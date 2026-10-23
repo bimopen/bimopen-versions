@@ -2,6 +2,50 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Complete native comparison and explicit adoption (2026-10-23)
+
+The [native comparison report](benchmarks/native-comparison-2026-10-23.json) records signed implementation `f60e190f0b4e6632113737c51ddb13924fb58f2e` with `129` frozen build-input hashes and executable `30729345b95d9387b37b8842dbf788ffa218047025075894818dc71d077cc58d`. One local process per size uses synthetic native codec-2/projection-1 records. Each initial snapshot contains N distinct Element records plus ten rows covering metadata, Type, View, Blob, Family and Journal namespaces. An unchanged one-MiB Blob remains outside changed-envelope staging. Six retained versions comprise the initial import and five fresh native batch commits.
+
+The consumer validates its original baseline and prepares its exact old transaction-2 batch before a separate publishing session advances the selected branch. The five setup commits change a saved value, move another saved record between namespaces, add an overlay and tombstone, and remove a prior journal tombstone. The consumer then compares its unchanged private baseline against the final target 101 times in Saved mode and 101 times in Recovered mode. Every completed result contains six raw-record events; effective element changes are one Saved and three Recovered. Display limits do not truncate these complete events.
+
+### Complete producer timings
+
+Each row describes one mode's 101 calls, including its first call. The report retains every raw sample and its complete work counters. Quantiles describe individual producer calls, not import/opening, setup commits, adoption or an end-to-end user operation.
+
+| Initial Elements | State | First ms | p50 ms | p95 ms | Maximum ms | Structural node reads | Native point probes | Envelope bytes | Cumulative staging charge bytes |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | Saved | 3.767 | 3.051 | 3.767 | 5.484 | 193 | 25 | 564 | 5,505 |
+| 100,000 | Recovered | 4.190 | 3.516 | 5.821 | 6.669 | 193 | 31 | 648 | 7,416 |
+| 500,000 | Saved | 3.628 | 3.295 | 4.069 | 4.724 | 256 | 25 | 564 | 5,505 |
+| 500,000 | Recovered | 3.665 | 3.879 | 4.941 | 5.913 | 256 | 31 | 648 | 7,416 |
+| 1,000,000 | Saved | 3.614 | 3.519 | 4.433 | 5.035 | 266 | 25 | 564 | 5,505 |
+| 1,000,000 | Recovered | 5.111 | 4.058 | 4.884 | 5.618 | 266 | 31 | 648 | 7,416 |
+| 10,000,000 | Saved | 4.478 | 4.051 | 4.966 | 5.782 | 352 | 25 | 564 | 5,505 |
+| 10,000,000 | Recovered | 4.465 | 4.670 | 6.768 | 8.415 | 352 | 31 | 648 | 7,416 |
+
+Read counters are logical accepted work, not physical disk reads. Repeated point probes and envelope copies are charged repeatedly; the structural counters exclude those point-lookup traversals and storage health checks. The prepared operation reserves the configured maximum staging allowance plus fixed metadata in the session ledger, independently of the smaller reported actual cumulative charge. Ledger caps bound outstanding operations in that session, not total process RSS.
+
+### Setup, complete validation and whole-process memory
+
+| Initial Elements | Initial full import s | Consumer complete opening s | Publisher complete opening s | Five setup commits aggregate ms | Complete initial load s | Complete final load s | Full Saved diff s | Full Recovered diff s | Peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.326 | 0.387 | 0.404 | 54.597 | 0.467 | 0.463 | 0.131 | 0.140 | 105,940 |
+| 500,000 | 7.022 | 2.203 | 2.466 | 58.158 | 2.602 | 2.484 | 0.743 | 0.720 | 464,352 |
+| 1,000,000 | 13.472 | 4.576 | 4.641 | 67.154 | 5.193 | 5.462 | 1.789 | 1.728 | 911,936 |
+| 10,000,000 | 189.680 | 110.358 | 113.734 | 72.319 | 121.461 | 115.767 | 18.497 | 18.379 | 6,955,172 |
+
+Fixture creation, retained old-batch preparation, complete generated-key/value oracle passes, historical-target preparation, adoption/refusal checks, exact old model retry, reopen and parent-history checks have separate raw `stages` fields. They are outside the 202 timed producer calls. The five setup commits have one aggregate timer, not individual commit-timing samples. Apparent database file length is reported separately from allocated disk space. Do not add phase quantiles to manufacture an end-to-end percentile.
+
+At every size, including 10M, complete initial and final snapshots are loaded and every generated native key/value/count/ordered hash is checked. Both complete Saved and Recovered `diff` reports independently match the incremental reports. These full oracles run outside producer timers; they are not sampled or omitted at the largest size. The report also checks all six retained revision IDs and five parent links.
+
+The measured final target is explicitly adopted only after the repeated comparisons. Adoption is an in-memory acknowledgment, not a new durable model commit. A historical target is refused when it is not the selected branch head; stale-base tokens cannot rewind the consumer. An exact retry of the old successful transaction-2 batch returns its original revision while the session remains at the adopted tip. Read-only comparisons, adoption, checks and retries preserve the model head and storage witness. Dropping all prepared objects releases the shared reservations.
+
+Whole-process GNU peak RSS includes initial fixture construction, import, both full baseline openings, native caches, materialized selected snapshots and complete-diff structures. It is not steady-comparison memory or an isolated session-memory measurement. Initial opening is complete validation; no cold OS-cache condition is asserted. Repeated fixed-baseline comparisons and intervening checks exercise ordinary process/filesystem caches. This workload is distinct from earlier identity-only and write-session harnesses and does not establish a controlled causal timing comparison with them.
+
+Configured comparison caps are 128 native point probes, 64 KiB accepted envelopes, 128 KiB cumulative staging, eight touched IDs and 100 samples, plus the core comparison defaults of 1,000,000 node reads, 128 MiB accepted node bytes, 100,000 changes, 2,048 pending tasks and 4,000,000 popped tasks. Session caps are eight declared changes, 64 KiB raw batch input, 64 KiB preimages, 64 probes, four pending operations and 1 MiB charged outstanding bytes. Adapter caps are N+16 raw records, 2 MiB per value, 64 key bytes, max(128*N, 512 MiB) aggregate raw bytes and 16 GiB native file length. These logical allowances exclude allocator/native-cache overhead and do not bound RSS or elapsed time.
+
+This synthetic local result does not qualify arbitrary large changesets, all tree shapes, real geometry, permanent identity, semantic/dependency validity, editor feeds, network/shared review, full retained-history inspection, backup/restore, crash/power-loss behavior or production capacity. Limits and retained evidence remain explicit; no broad stability conclusion follows from the measurements.
+
 ## Cached protected native root reshaping (2026-10-23)
 
 The [complete report](benchmarks/cached-structural-edits-2026-10-23.json) matches signed implementation `dcf6487f54c0b983b038cd36c0b507f41fc6c475`, with 124 fixed build-input hashes and one release executable (SHA-256 `e5395f161dead1eff71ae7b24435fde20fc0b56d0f2412fa238bb10aaa34355a`). Initial state and all six main request/revision/parent/root/transaction identities match the pinned historical structural-edit report. Times and read counters are independently measured. The new example includes an extra branch and different code; it is not an isolated causal before/after timing experiment.
