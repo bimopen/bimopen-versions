@@ -52,6 +52,8 @@ cargo test --workspace --locked
 cargo run -p gitb-cli -- capabilities
 ```
 
+Hosted platform checks are opt-in through the **Rust checks** workflow's manual **Run workflow** action. Pushes and pull requests do not start hosted jobs automatically. Run the local checks above before publishing changes; manual hosted runs are a separate platform qualification step.
+
 The CLI supports `bimopen import/history/diff/export`, local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Authenticated commands require an independently enrolled `--trust-store`; see [host trust](docs/HOST-TRUST.md). Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
