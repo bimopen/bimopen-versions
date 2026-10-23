@@ -4,11 +4,15 @@
 use crate::authority_store::{
     ACTIONS, ANCHORS, CONTROLS, MAX_ACTION_JSON_BYTES, MAX_CONTROL_JSON_BYTES,
 };
+use crate::credential_store::{
+    ENROLLMENT_CHALLENGES, MAX_PROJECT_CREDENTIAL_JSON_BYTES, PROJECT_CREDENTIALS,
+};
 use crate::realization_store::{
     BRANCH_IDENTITIES, EDIT_DESCRIPTORS, EDIT_REALIZATIONS, EDIT_RESOURCES, REALIZATION_TX,
 };
 use crate::repository::{
-    FORMAT_V2, FORMAT_V3, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory,
+    FORMAT_V2, FORMAT_V3, FORMAT_V4, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head,
+    sync_directory,
 };
 use crate::verification::verify_snapshot;
 use crate::{
@@ -27,6 +31,7 @@ use std::{
 const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
 const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
 const MAGIC_V3: &[u8; 8] = b"GBBACK\x03\0";
+const MAGIC_V4: &[u8; 8] = b"GBBACK\x04\0";
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupReport {
     pub project: ProjectId,
@@ -164,7 +169,10 @@ impl Repository {
         let profile = crate::schema::read_profile(&tx)?;
         let journal = profile.has_journal();
         let realization = profile.has_realizations();
-        encoder.write(if realization {
+        let lifecycle = profile.has_credential_lifecycle();
+        encoder.write(if lifecycle {
+            MAGIC_V4
+        } else if realization {
             MAGIC_V3
         } else if journal {
             MAGIC_V2
@@ -188,6 +196,11 @@ impl Repository {
                 EDIT_REALIZATIONS,
                 REALIZATION_TX,
             ] {
+                encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
+            }
+        }
+        if lifecycle {
+            for definition in [PROJECT_CREDENTIALS, ENROLLMENT_CHALLENGES] {
                 encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
             }
         }
@@ -240,6 +253,17 @@ impl Repository {
                 EDIT_REALIZATIONS,
                 REALIZATION_TX,
             ] {
+                for row in tx.open_table(definition)?.iter()? {
+                    let (key, value) = row?;
+                    encoder.write(&(key.value().len() as u64).to_be_bytes())?;
+                    encoder.write(key.value())?;
+                    encoder.write(&(value.value().len() as u64).to_be_bytes())?;
+                    encoder.write(value.value())?;
+                }
+            }
+        }
+        if lifecycle {
+            for definition in [PROJECT_CREDENTIALS, ENROLLMENT_CHALLENGES] {
                 for row in tx.open_table(definition)?.iter()? {
                     let (key, value) = row?;
                     encoder.write(&(key.value().len() as u64).to_be_bytes())?;
@@ -315,7 +339,8 @@ impl Repository {
             start,
         };
         let magic = decoder.array::<8>()?;
-        let realization = magic == *MAGIC_V3;
+        let lifecycle = magic == *MAGIC_V4;
+        let realization = magic == *MAGIC_V3 || lifecycle;
         let journal = magic == *MAGIC_V2 || realization;
         if magic != *MAGIC && !journal {
             return Err(Error::Integrity("unsupported backup profile".into()));
@@ -339,6 +364,11 @@ impl Repository {
         } else {
             [0; 5]
         };
+        let credential_counts = if lifecycle {
+            [decoder.integer()?, decoder.integer()?]
+        } else {
+            [0; 2]
+        };
         let object_records = [
             objects,
             audit_counts[1],
@@ -346,6 +376,7 @@ impl Repository {
             realized_counts[1],
             realized_counts[2],
             realized_counts[3],
+            credential_counts[0],
         ]
         .into_iter()
         .try_fold(0u64, |n, k| {
@@ -361,6 +392,7 @@ impl Repository {
             audit_counts[2],
             realized_counts[3],
             realized_counts[4],
+            credential_counts[1],
         ]
         .into_iter()
         .try_fold(0u64, |n, k| {
@@ -431,8 +463,16 @@ impl Repository {
             }
         }
         if journal {
-            tx.open_table(META)?
-                .insert("format", if realization { FORMAT_V3 } else { FORMAT_V2 })?;
+            tx.open_table(META)?.insert(
+                "format",
+                if lifecycle {
+                    FORMAT_V4
+                } else if realization {
+                    FORMAT_V3
+                } else {
+                    FORMAT_V2
+                },
+            )?;
             for (definition, count, key_len) in [
                 (ANCHORS, audit_counts[0], 16),
                 (CONTROLS, audit_counts[1], 24),
@@ -514,6 +554,43 @@ impl Repository {
                     if key_len == 16 && value.len() != 32 {
                         return Err(Error::Integrity(
                             "invalid realization transaction binding".into(),
+                        ));
+                    }
+                    table.insert(key.as_slice(), value.as_slice())?;
+                    previous = Some(key);
+                }
+            }
+        }
+        if lifecycle {
+            for (definition, count, value_cap, exact_length) in [
+                (
+                    PROJECT_CREDENTIALS,
+                    credential_counts[0],
+                    limits
+                        .max_object_bytes
+                        .min(MAX_PROJECT_CREDENTIAL_JSON_BYTES as u64),
+                    None,
+                ),
+                (
+                    ENROLLMENT_CHALLENGES,
+                    credential_counts[1],
+                    limits.max_object_bytes.min(32),
+                    Some(32),
+                ),
+            ] {
+                let mut table = tx.open_table(definition)?;
+                let mut previous: Option<Vec<u8>> = None;
+                for _ in 0..count {
+                    let key = decoder.field(32)?;
+                    if key.len() != 32 || previous.as_ref().is_some_and(|p| p >= &key) {
+                        return Err(Error::Integrity(
+                            "invalid credential lifecycle key or row order".into(),
+                        ));
+                    }
+                    let value = decoder.field(value_cap)?;
+                    if exact_length.is_some_and(|length| value.len() != length) {
+                        return Err(Error::Integrity(
+                            "invalid enrollment challenge receipt".into(),
                         ));
                     }
                     table.insert(key.as_slice(), value.as_slice())?;

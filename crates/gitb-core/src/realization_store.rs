@@ -545,6 +545,7 @@ impl Repository {
                 ));
             }
             checked_decision = Some(decision);
+            authority.require_action_device(&tx, action)?;
             authority.retained(&tx, action)?;
             if tx
                 .open_table(TRANSACTIONS)?

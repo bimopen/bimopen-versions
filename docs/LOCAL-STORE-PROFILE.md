@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental local draft profile v1
 
-This document specifies the original draft object and request encodings, which remain unchanged in the later native profiles. The [authority journal](AUTHORITY-JOURNAL.md) and [signed local realization](SIGNED-REALIZATION.md) add explicitly versioned tables and behavior. This draft encoding is not the finalized shared event, signature, admission, or network protocol and does not resolve the open identity and authority contracts. Compatibility changes require a new explicit profile; signed public protocols must not be inferred from this draft format.
+This document specifies the original draft object and request encodings, which remain unchanged in the later native profiles. The [authority journal](AUTHORITY-JOURNAL.md) , [signed local realization](SIGNED-REALIZATION.md), and [credential lifecycle](CREDENTIAL-LIFECYCLE.md) add explicitly versioned tables and behavior. This draft encoding is not the finalized shared event, signature, admission, or network protocol and does not resolve the open identity and authority contracts. Compatibility changes require a new explicit profile; signed public protocols must not be inferred from this draft format.
 
 ## Canonical content
 

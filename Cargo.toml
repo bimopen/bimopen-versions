@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
-members = ["crates/gitb-core", "crates/gitb-cli"]
+members = ["crates/gitb-core", "crates/gitb-cli", "crates/gitb-credentials"]
 resolver = "2"
 
 [workspace.package]

@@ -5,16 +5,21 @@
 //! These experimental records verify a local policy history. They do not prove
 //! shared-quorum admission, trusted wall-clock time, or receipt by offline peers.
 use super::crypto::{CryptoError, PublicKey, Signature, Signer};
-use crate::{ContentId, CredentialId, DomainId, NodeId, ProjectId, ServiceId, UserId};
+use super::enrollment::{EnrollmentCeremony, EnrollmentError};
+use crate::{
+    ContentId, CredentialId, DomainId, EnrollmentId, NodeId, ProjectId, ServiceId, UserId,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// Hard bounds for this experimental policy profile; action history is separate.
 pub const MAX_CONTROL_RECORDS: usize = 65_536;
 pub const MAX_CONTROL_BYTES: usize = 512;
+/// Embedded lifecycle evidence uses separate version-2 domains and bounds.
+pub const MAX_LIFECYCLE_CONTROL_BYTES: usize = 1_536;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     content = "id",
@@ -110,6 +115,11 @@ impl TrustAnchor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlChange {
+    /// Signed one-way activation; historical legacy enrollments remain valid.
+    RequireCredentialProofs,
+    CredentialLifecycle {
+        ceremony: Box<EnrollmentCeremony>,
+    },
     Enroll {
         subject: Subject,
         public_key: PublicKey,
@@ -126,7 +136,16 @@ pub enum ControlChange {
     },
 }
 
-fn deserialize_permissions<'de, D>(deserializer: D) -> Result<Vec<Permission>, D::Error>
+impl ControlChange {
+    pub fn requires_credential_profile(&self) -> bool {
+        matches!(
+            self,
+            Self::CredentialLifecycle { .. } | Self::RequireCredentialProofs
+        )
+    }
+}
+
+pub(crate) fn deserialize_permissions<'de, D>(deserializer: D) -> Result<Vec<Permission>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -174,13 +193,24 @@ impl ControlRecord {
 
     /// Exact control-body encoding. JSON is only a transport representation.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, PolicyError> {
-        let mut bytes = b"gitb.policy.control.v1\0".to_vec();
+        let mut bytes = if self.change.requires_credential_profile() {
+            b"gitb.policy.control.v2\0".to_vec()
+        } else {
+            b"gitb.policy.control.v1\0".to_vec()
+        };
         bytes.extend_from_slice(self.project.as_bytes());
         bytes.extend_from_slice(self.domain.as_bytes());
         bytes.extend_from_slice(&self.sequence.to_be_bytes());
         bytes.extend_from_slice(self.previous.as_bytes());
         bytes.extend_from_slice(self.issuer.as_bytes());
         match &self.change {
+            ControlChange::RequireCredentialProofs => bytes.push(5),
+            ControlChange::CredentialLifecycle { ceremony } => {
+                bytes.push(4);
+                let canonical = ceremony.canonical_bytes()?;
+                bytes.extend_from_slice(&(canonical.len() as u16).to_be_bytes());
+                bytes.extend_from_slice(&canonical);
+            }
             ControlChange::Enroll {
                 subject,
                 public_key,
@@ -217,7 +247,12 @@ impl ControlRecord {
                 append_permissions(&mut bytes, permissions)?;
             }
         }
-        if bytes.len() > MAX_CONTROL_BYTES {
+        let limit = if self.change.requires_credential_profile() {
+            MAX_LIFECYCLE_CONTROL_BYTES
+        } else {
+            MAX_CONTROL_BYTES
+        };
+        if bytes.len() > limit {
             return Err(PolicyError::Limit);
         }
         Ok(bytes)
@@ -290,7 +325,11 @@ impl SignedControlRecord {
     }
 
     pub fn id(&self) -> Result<ContentId, PolicyError> {
-        let mut bytes = b"gitb.policy.signed-control.v1\0".to_vec();
+        let mut bytes = if self.record.change.requires_credential_profile() {
+            b"gitb.policy.signed-control.v2\0".to_vec()
+        } else {
+            b"gitb.policy.signed-control.v1\0".to_vec()
+        };
         bytes.extend_from_slice(&self.signing_bytes()?);
         bytes.extend_from_slice(self.signature.as_bytes());
         Ok(ContentId::hash(&bytes))
@@ -305,7 +344,11 @@ fn confirmed_control_bytes(
         return Err(PolicyError::Confirmation);
     }
     let body = record.canonical_bytes()?;
-    let mut bytes = b"gitb.policy.confirmed-control.v1\0".to_vec();
+    let mut bytes = if record.change.requires_credential_profile() {
+        b"gitb.policy.confirmed-control.v2\0".to_vec()
+    } else {
+        b"gitb.policy.confirmed-control.v1\0".to_vec()
+    };
     bytes.extend_from_slice(&(body.len() as u16).to_be_bytes());
     bytes.extend_from_slice(&body);
     bytes.extend_from_slice(confirmation.as_bytes());
@@ -315,6 +358,8 @@ fn confirmed_control_bytes(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CredentialBinding {
     pub subject: Subject,
+    /// A lifecycle-attested logical device; legacy attestations remain unknown.
+    pub device: Option<NodeId>,
     pub public_key: PublicKey,
     pub permissions: Vec<Permission>,
     pub enrolled_at: ContentId,
@@ -329,6 +374,11 @@ pub struct PolicyState {
     head: ContentId,
     records: Vec<SignedControlRecord>,
     bindings: BTreeMap<CredentialId, CredentialBinding>,
+    enrollments: BTreeSet<EnrollmentId>,
+    subjects: BTreeSet<Subject>,
+    devices: BTreeSet<(Subject, NodeId)>,
+    active_devices: BTreeMap<(Subject, NodeId), CredentialId>,
+    credential_proofs_required: bool,
 }
 
 #[derive(Debug, Error)]
@@ -361,6 +411,12 @@ pub enum PolicyError {
     Signer,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Enrollment(#[from] EnrollmentError),
+    #[error("signed credential proof mode is already active")]
+    ProofModeActive,
+    #[error("legacy enrollment is forbidden after signed proof-mode activation")]
+    ProofsRequired,
 }
 
 impl PolicyState {
@@ -370,6 +426,11 @@ impl PolicyState {
             anchor,
             records: Vec::new(),
             bindings: BTreeMap::new(),
+            enrollments: BTreeSet::new(),
+            subjects: BTreeSet::new(),
+            devices: BTreeSet::new(),
+            active_devices: BTreeMap::new(),
+            credential_proofs_required: false,
         }
     }
 
@@ -384,6 +445,50 @@ impl PolicyState {
     }
     pub fn records(&self) -> &[SignedControlRecord] {
         &self.records
+    }
+    pub const fn credential_proofs_required(&self) -> bool {
+        self.credential_proofs_required
+    }
+    pub fn anchor_head(&self) -> ContentId {
+        self.anchor.head()
+    }
+    pub fn root_credential(&self) -> CredentialId {
+        self.anchor.root.credential_id()
+    }
+    pub fn bindings(&self) -> impl Iterator<Item = (CredentialId, &CredentialBinding)> {
+        self.bindings
+            .iter()
+            .map(|(credential, binding)| (*credential, binding))
+    }
+    pub fn enrollment_used(&self, id: EnrollmentId) -> bool {
+        self.enrollments.contains(&id)
+    }
+    pub fn subject_seen(&self, subject: Subject) -> bool {
+        self.subjects.contains(&subject)
+    }
+    pub fn device_seen(&self, subject: Subject, device: NodeId) -> bool {
+        self.devices.contains(&(subject, device))
+    }
+    pub fn active_device_credential(
+        &self,
+        subject: Subject,
+        device: NodeId,
+    ) -> Option<CredentialId> {
+        self.active_devices.get(&(subject, device)).copied()
+    }
+    /// Resolve a root or active user administrator under this exact checkpoint.
+    pub fn control_issuer_key(&self, issuer: CredentialId) -> Result<PublicKey, PolicyError> {
+        if issuer == self.root_credential() {
+            return Ok(self.anchor.root);
+        }
+        let binding = self.bindings.get(&issuer).ok_or(PolicyError::Issuer)?;
+        if binding.revoked_at.is_some()
+            || !matches!(binding.subject, Subject::User(_))
+            || !binding.permissions.contains(&Permission::Administer)
+        {
+            return Err(PolicyError::Issuer);
+        }
+        Ok(binding.public_key)
     }
     /// Whether this verified state retains the earlier state's exact control
     /// lineage. A policy at an older or competing checkpoint cannot stand in for
@@ -452,40 +557,44 @@ impl PolicyState {
         SignedControlRecord::sign_record(record, signer, confirmation)
     }
 
-    /// Verify everything before changing any binding or advancing the head.
-    pub fn apply(&mut self, signed: SignedControlRecord) -> Result<ContentId, PolicyError> {
+    /// Validate an unsigned exact next control before accessing a signing
+    /// provider. This is a local preflight; apply verifies its actual signature
+    /// and rechecks the authoritative state before any mutation.
+    pub fn validate_prepared_control(&self, record: &ControlRecord) -> Result<(), PolicyError> {
         if self.records.len() >= MAX_CONTROL_RECORDS {
             return Err(PolicyError::Limit);
         }
-        let record = &signed.record;
         if record.project != self.project() || record.domain != self.domain() {
             return Err(PolicyError::Context);
         }
         if record.sequence != self.records.len() as u64 + 1 || record.previous != self.head {
             return Err(PolicyError::Chain);
         }
-        let issuer = if record.issuer == self.anchor.root.credential_id() {
-            &self.anchor.root
-        } else {
-            let binding = self
-                .bindings
-                .get(&record.issuer)
-                .ok_or(PolicyError::Issuer)?;
-            if binding.revoked_at.is_some()
-                || !matches!(binding.subject, Subject::User(_))
-                || !binding.permissions.contains(&Permission::Administer)
-            {
-                return Err(PolicyError::Issuer);
-            }
-            &binding.public_key
-        };
-        issuer.verify(&signed.signing_bytes()?, &signed.signature)?;
+        record.canonical_bytes()?;
+        self.control_issuer_key(record.issuer)?;
+        self.validate_control_change(record)
+    }
+    fn validate_control_change(&self, record: &ControlRecord) -> Result<(), PolicyError> {
         match &record.change {
+            ControlChange::RequireCredentialProofs => {
+                if self.credential_proofs_required {
+                    return Err(PolicyError::ProofModeActive);
+                }
+            }
+            ControlChange::CredentialLifecycle { ceremony } => {
+                if ceremony.challenge.body.issuer != record.issuer {
+                    return Err(PolicyError::Issuer);
+                }
+                ceremony.verify_at(self)?;
+            }
             ControlChange::Enroll {
                 subject,
                 public_key,
                 permissions,
             } => {
+                if self.credential_proofs_required {
+                    return Err(PolicyError::ProofsRequired);
+                }
                 if public_key.credential_id() == self.anchor.root.credential_id()
                     || self.bindings.contains_key(&public_key.credential_id())
                 {
@@ -516,8 +625,63 @@ impl PolicyState {
                 check_role(binding.subject, permissions)?;
             }
         }
+        Ok(())
+    }
+
+    /// Verify everything before changing any binding or advancing the head.
+    pub fn apply(&mut self, signed: SignedControlRecord) -> Result<ContentId, PolicyError> {
+        if self.records.len() >= MAX_CONTROL_RECORDS {
+            return Err(PolicyError::Limit);
+        }
+        let record = &signed.record;
+        if record.project != self.project() || record.domain != self.domain() {
+            return Err(PolicyError::Context);
+        }
+        if record.sequence != self.records.len() as u64 + 1 || record.previous != self.head {
+            return Err(PolicyError::Chain);
+        }
+        let issuer = self.control_issuer_key(record.issuer)?;
+        issuer.verify(&signed.signing_bytes()?, &signed.signature)?;
+        self.validate_control_change(record)?;
         let head = signed.id()?;
         match &record.change {
+            ControlChange::RequireCredentialProofs => {
+                self.credential_proofs_required = true;
+            }
+            ControlChange::CredentialLifecycle { ceremony } => {
+                let body = &ceremony.challenge.body;
+                if let Some(previous) = body.purpose.replaced_credential() {
+                    let binding = self
+                        .bindings
+                        .get_mut(&previous)
+                        .expect("validated replacement");
+                    if binding.revoked_at.is_none() {
+                        binding.revoked_at = Some(head);
+                    }
+                    if let Some(device) = binding.device
+                        && self.active_devices.get(&(binding.subject, device)) == Some(&previous)
+                    {
+                        self.active_devices.remove(&(binding.subject, device));
+                    }
+                }
+                let credential = body.public_key.credential_id();
+                self.bindings.insert(
+                    credential,
+                    CredentialBinding {
+                        subject: body.subject,
+                        device: Some(body.device),
+                        public_key: body.public_key,
+                        permissions: body.permissions.clone(),
+                        enrolled_at: head,
+                        revoked_at: None,
+                    },
+                );
+                self.subjects.insert(body.subject);
+                self.devices.insert((body.subject, body.device));
+                self.active_devices
+                    .insert((body.subject, body.device), credential);
+                self.enrollments.insert(body.id);
+            }
             ControlChange::Enroll {
                 subject,
                 public_key,
@@ -527,14 +691,20 @@ impl PolicyState {
                     public_key.credential_id(),
                     CredentialBinding {
                         subject: *subject,
+                        device: None,
                         public_key: *public_key,
                         permissions: permissions.clone(),
                         enrolled_at: head,
                         revoked_at: None,
                     },
                 );
+                self.subjects.insert(*subject);
             }
             ControlChange::Revoke { credential } => {
+                let binding = self.bindings.get(credential).expect("validated credential");
+                if let Some(device) = binding.device {
+                    self.active_devices.remove(&(binding.subject, device));
+                }
                 self.bindings
                     .get_mut(credential)
                     .expect("validated credential")
@@ -557,7 +727,7 @@ impl PolicyState {
     }
 }
 
-fn check_role(subject: Subject, permissions: &[Permission]) -> Result<(), PolicyError> {
+pub(crate) fn check_role(subject: Subject, permissions: &[Permission]) -> Result<(), PolicyError> {
     let allowed = permissions.iter().all(|permission| match subject {
         Subject::User(_) => true,
         Subject::Node(_) => matches!(permission, Permission::Compute | Permission::Connect),
@@ -1362,5 +1532,139 @@ mod tests {
                 .authorize(user.public_key().credential_id(), actor, Permission::Edit)
                 .is_ok()
         );
+    }
+    #[test]
+    fn signed_proof_mode_is_one_way_and_rejects_later_legacy_enrollment() {
+        let (mut state, mut root, user, actor) = fixture();
+        enroll(&mut state, &mut root, actor, &user, vec![Permission::Edit]);
+        let prior = state.clone();
+        assert!(!state.credential_proofs_required());
+        let marker = state
+            .test_confirm_control(ControlChange::RequireCredentialProofs, &mut root)
+            .unwrap();
+        assert!(
+            marker
+                .record
+                .canonical_bytes()
+                .unwrap()
+                .starts_with(b"gitb.policy.control.v2\0")
+        );
+        let marker_id = state.apply(marker.clone()).unwrap();
+        assert!(state.credential_proofs_required());
+        let other = MemorySigner::from_seed([9; 32]);
+        let legacy = state
+            .test_confirm_control(
+                ControlChange::Enroll {
+                    subject: Subject::User(UserId::from_bytes([9; 16])),
+                    public_key: other.public_key(),
+                    permissions: vec![Permission::Edit],
+                },
+                &mut root,
+            )
+            .unwrap();
+        assert!(matches!(
+            state.apply(legacy),
+            Err(PolicyError::ProofsRequired)
+        ));
+        assert_eq!(state.head(), marker_id);
+        assert!(state.binding(other.public_key().credential_id()).is_none());
+        let repeated = state
+            .test_confirm_control(ControlChange::RequireCredentialProofs, &mut root)
+            .unwrap();
+        assert!(matches!(
+            state.apply(repeated),
+            Err(PolicyError::ProofModeActive)
+        ));
+        assert_eq!(state.head(), marker_id);
+        let mut replay = prior.clone();
+        replay.apply(marker).unwrap();
+        assert!(replay.credential_proofs_required());
+        assert_eq!(replay.head(), state.head());
+        assert_eq!(
+            prior
+                .binding(user.public_key().credential_id())
+                .unwrap()
+                .device,
+            None
+        );
+    }
+    #[test]
+    fn proof_activation_needs_valid_authority_signature_and_exact_confirmation() {
+        let (state, mut root, user, _) = fixture();
+        let marker = state
+            .test_confirm_control(ControlChange::RequireCredentialProofs, &mut root)
+            .unwrap();
+        for bad in [0, 1, 2] {
+            let mut signed = marker.clone();
+            match bad {
+                0 => signed.signature = Signature::from_bytes([0; 64]),
+                1 => signed.confirmation = ContentId::hash(b"other confirmation"),
+                _ => signed.record.issuer = user.public_key().credential_id(),
+            }
+            let mut trial = state.clone();
+            assert!(trial.apply(signed).is_err());
+            assert!(!trial.credential_proofs_required());
+            assert_eq!(trial.head(), state.head());
+        }
+    }
+    #[test]
+    fn proof_activation_uses_distinct_version_two_conformance_bytes() {
+        let record = ControlRecord {
+            project: ProjectId::from_bytes([3; 16]),
+            domain: DomainId::from_bytes([4; 16]),
+            sequence: u64::MAX,
+            previous: ContentId::from_bytes([5; 32]),
+            issuer: CredentialId::from_bytes([6; 32]),
+            change: ControlChange::RequireCredentialProofs,
+        };
+        assert_eq!(record.canonical_bytes().unwrap().len(), 128);
+        assert_eq!(
+            record.digest().unwrap().to_string(),
+            "238c44558cbcc6bb4ea001fc4a63043be7467276ddddac18a112d99865ec674d"
+        );
+        let bytes = confirmed_control_bytes(&record, record.digest().unwrap()).unwrap();
+        assert_eq!(bytes.len(), 195);
+        assert_eq!(
+            ContentId::hash(&bytes).to_string(),
+            "9928c7b0010f1ca66a1f8c96d9e5991a34574a2da92e1158a5489e6927c262c1"
+        );
+    }
+    #[test]
+    fn prepared_control_preflight_checks_exact_context_and_semantics_without_mutating() {
+        let (mut state, mut root, user, actor) = fixture();
+        let marker = state.prepare_control(
+            ControlChange::RequireCredentialProofs,
+            root.public_key().credential_id(),
+        );
+        state.validate_prepared_control(&marker).unwrap();
+        assert!(!state.credential_proofs_required());
+        for mode in 0..4 {
+            let mut invalid = marker.clone();
+            match mode {
+                0 => invalid.project = ProjectId::from_bytes([9; 16]),
+                1 => invalid.sequence += 1,
+                2 => invalid.previous = ContentId::hash(b"other head"),
+                _ => invalid.issuer = user.public_key().credential_id(),
+            }
+            assert!(state.validate_prepared_control(&invalid).is_err());
+            assert!(!state.credential_proofs_required());
+        }
+        let digest = marker.digest().unwrap();
+        state
+            .apply(SignedControlRecord::sign_record(marker, &mut root, digest).unwrap())
+            .unwrap();
+        let legacy = state.prepare_control(
+            ControlChange::Enroll {
+                subject: actor,
+                public_key: user.public_key(),
+                permissions: vec![Permission::Edit],
+            },
+            root.public_key().credential_id(),
+        );
+        assert!(matches!(
+            state.validate_prepared_control(&legacy),
+            Err(PolicyError::ProofsRequired)
+        ));
+        assert!(state.bindings().next().is_none());
     }
 }

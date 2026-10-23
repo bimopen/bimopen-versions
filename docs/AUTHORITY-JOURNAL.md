@@ -6,7 +6,7 @@ The native repository can retain signed controls and action evidence durably. Th
 
 ## Explicit repository upgrade
 
-`Repository::enable_authority_journal` atomically changes the repository marker from `gitb-local-draft-v1` to `gitb-authority-journal-v2` and creates three authoritative tables. Existing objects, revisions, branch heads, request fingerprints, and transaction receipts keep their exact bytes and identities. Repeating the upgrade is safe. On profile 3, enabling the journal validates the complete signed-realization inventory and preserves its format instead of downgrading it. Older binaries reject the new marker, preventing them from silently ignoring the journal.
+`Repository::enable_authority_journal` atomically changes the repository marker from `gitb-local-draft-v1` to `gitb-authority-journal-v2` and creates three authoritative tables. Existing objects, revisions, branch heads, request fingerprints, and transaction receipts keep their exact bytes and identities. Repeating the upgrade is safe. On profiles 3 and 4, enabling the journal validates the complete declared inventory and preserves its format. Older binaries reject the new marker, preventing them from silently ignoring the journal.
 
 `Repository::open` requires the exact table inventory associated with the declared format. A missing journal table causes an error; a write must not silently recreate an empty table and lose the earlier evidence. Unknown tables are also rejected. Profile 1 remains readable and its backups remain restorable.
 
@@ -20,7 +20,7 @@ Stored JSON must round-trip to the exact implementation serialization; reordered
 
 ## Caller trust and authority updates
 
-Every registering or writing caller explicitly provides the project/domain/root `TrustAnchor`. CLI writes require an independently expected `--project`, and reject a repository with a different project identity. A root declaration read from a restored or copied database does not establish trusted enrollment. Registering a domain cannot replace an existing root. Credential-to-subject binding is enforced per domain; project/organization-wide prevention of conflicting key roles across domains remains AUT-03 integration work. Root rotation, protected host trust storage, and recovery need explicit future protocols.
+Every registering or writing caller explicitly provides the project/domain/root `TrustAnchor`. CLI writes require an independently expected `--project`, and reject a repository with a different project identity. A root declaration read from a restored or copied database does not establish trusted enrollment. Registering a domain cannot replace an existing root. Profiles 2/3 enforce credential-to-subject binding per domain. The explicit [credential lifecycle profile](CREDENTIAL-LIFECYCLE.md) adds permanent project-wide role/subject/device reservations, signed activation and public enrollment/rotation/recovery ceremonies. Organization-wide federation, root rotation and protected host trust/checkpoint storage remain future protocols.
 
 `append_control` checks the expected predecessor, project, domain, sequence, issuer authority, signature, and content confirmation. The control and format changes use immediate native transactions. Exact replay retrieves an existing verified control identity even if later records revoke the issuer; changed content at the same sequence is rejected. Retrieving historical evidence does not perform new administration.
 
@@ -77,4 +77,4 @@ gitb retained-action project-repository --domain <domain-id> --action <action-id
 
 Historically unverifiable or malformed proposals are rejected by these APIs; their input files are left unchanged. A separate bounded untrusted intake/quarantine and signed importer records remain required before the full offline-import workflow is complete.
 
-Inputs contain public evidence only. The CLI does not generate, unlock, or write private keys. Host-protected credential providers and authenticated administrative UI remain required integration work. Existing [identity boundaries](IDENTITY-AND-ACTIONS.md), C-01/C-02, and D-01 through D-10 remain applicable.
+Journal command inputs contain public evidence only. Separate credential commands use a protected software-key manager; private keys never belong in journal files. Native provider runtime qualification and an authenticated administrative UI remain required integration work. Existing [identity boundaries](IDENTITY-AND-ACTIONS.md), C-01/C-02, and D-01 through D-10 remain applicable.

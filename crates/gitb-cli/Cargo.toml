@@ -15,12 +15,15 @@ path = "src/main.rs"
 
 [dependencies]
 gitb-core = { path = "../gitb-core" }
+gitb-credentials = { path = "../gitb-credentials" }
+tempfile.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+redb.workspace = true
 
 [lints]
 workspace = true

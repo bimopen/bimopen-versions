@@ -430,6 +430,15 @@ pub fn verify_action(
         action.body.actor,
         action.body.operation.permission(),
     )?;
+    if signing_policy
+        .binding(action.body.credential)
+        .and_then(|binding| binding.device)
+        .is_some_and(|device| device != action.body.node)
+    {
+        return Err(ActionError::Invalid(
+            "action node differs from the credential's attested device".into(),
+        ));
+    }
     authorization.public_key.verify(&bytes, &action.signature)?;
     Ok(VerifiedAction {
         action: action.body.id,
@@ -439,6 +448,25 @@ pub fn verify_action(
         signing_policy: signing_policy.head(),
         permission: action.body.operation.permission(),
     })
+}
+
+/// Supplemental realized-checkpoint device guard. After signed proof-mode
+/// activation, a realization requires the credential's exact attested device.
+/// This does not verify signatures, scope, actor, permission, chronology or
+/// admission; callers must perform those checks against the same checkpoint.
+pub fn require_realization_device(
+    action: &SignedAction,
+    policy: &PolicyState,
+) -> Result<(), ActionError> {
+    if policy.credential_proofs_required()
+        && policy
+            .binding(action.body.credential)
+            .and_then(|binding| binding.device)
+            != Some(action.body.node)
+    {
+        return Err(ActionError::Invalid("realization requires the credential's exact attested device after signed proof-mode activation".into()));
+    }
+    Ok(())
 }
 
 /// Re-evaluates a historically attributable action against the explicitly
@@ -1269,5 +1297,93 @@ mod tests {
             sign_action(body, &mut faulty, SigningIntent::Routine),
             Err(ActionError::Crypto(CryptoError::InvalidSignature))
         ));
+    }
+    #[test]
+    fn signed_proof_activation_blocks_new_legacy_realization_without_erasing_evidence() {
+        let (mut policy, mut signer, mut authority) = fixture(user(), vec![Permission::Edit]);
+        let historical = policy.clone();
+        let action = sign_action(
+            body(&policy, &signer, Operation::Edit(edit())),
+            &mut signer,
+            SigningIntent::Routine,
+        )
+        .unwrap();
+        verify_action(&action, &historical).unwrap();
+        require_realization_device(&action, &historical).unwrap();
+        let marker = confirmed_control(
+            &policy,
+            ControlChange::RequireCredentialProofs,
+            &mut authority,
+        )
+        .unwrap();
+        policy.apply(marker).unwrap();
+        verify_action(&action, &historical).unwrap();
+        // Historical eligibility alone does not grant a post-marker realization.
+        check_admission(&action, &historical, &policy).unwrap();
+        assert!(require_realization_device(&action, &policy).is_err());
+        let later = sign_action(
+            body(&policy, &signer, Operation::Edit(edit())),
+            &mut signer,
+            SigningIntent::Routine,
+        )
+        .unwrap();
+        verify_action(&later, &policy).unwrap();
+        assert!(require_realization_device(&later, &policy).is_err());
+    }
+    #[test]
+    fn realization_device_guard_accepts_exact_lifecycle_binding_and_rejects_another_node() {
+        use crate::identity::enrollment::{
+            EnrollmentCeremony, EnrollmentChallenge, EnrollmentPurpose, SignedEnrollmentChallenge,
+        };
+        let (mut policy, mut old, mut authority) = fixture(user(), vec![Permission::Edit]);
+        let marker = confirmed_control(
+            &policy,
+            ControlChange::RequireCredentialProofs,
+            &mut authority,
+        )
+        .unwrap();
+        policy.apply(marker).unwrap();
+        let mut new = MemorySigner::from_seed([5; 32]);
+        let request = EnrollmentChallenge {
+            profile: 1,
+            project: policy.project(),
+            domain: policy.domain(),
+            anchor: policy.anchor_head(),
+            policy: policy.head(),
+            id: crate::EnrollmentId::from_bytes([9; 16]),
+            subject: user(),
+            public_key: new.public_key(),
+            device: NodeId::from_bytes([10; 16]),
+            permissions: vec![Permission::Edit],
+            purpose: EnrollmentPurpose::Rotation {
+                previous: old.public_key().credential_id(),
+            },
+            issuer: authority.public_key().credential_id(),
+        };
+        let digest = request.digest().unwrap();
+        let challenge = SignedEnrollmentChallenge::sign(request, &mut authority, digest).unwrap();
+        let ceremony = EnrollmentCeremony::sign(challenge, &mut new, Some(&mut old)).unwrap();
+        let control = confirmed_control(
+            &policy,
+            ControlChange::CredentialLifecycle {
+                ceremony: Box::new(ceremony),
+            },
+            &mut authority,
+        )
+        .unwrap();
+        policy.apply(control).unwrap();
+        let action = sign_action(
+            body(&policy, &new, Operation::Edit(edit())),
+            &mut new,
+            SigningIntent::Routine,
+        )
+        .unwrap();
+        verify_action(&action, &policy).unwrap();
+        require_realization_device(&action, &policy).unwrap();
+        let mut wrong = action.body;
+        wrong.node = NodeId::from_bytes([11; 16]);
+        let wrong = sign_action(wrong, &mut new, SigningIntent::Routine).unwrap();
+        assert!(verify_action(&wrong, &policy).is_err());
+        assert!(require_realization_device(&wrong, &policy).is_err());
     }
 }

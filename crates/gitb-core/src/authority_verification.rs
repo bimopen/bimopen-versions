@@ -29,6 +29,10 @@ pub struct AuthorityVerificationReport {
     pub authorities: u64,
     pub controls: u64,
     pub actions: u64,
+    pub project_credentials: u64,
+    pub enrollment_challenges: u64,
+    /// Subset of `bytes` occupied by the two lifecycle indexes.
+    pub credential_bytes: u64,
     /// Exact stored keys and values, excluding temporary inspection indexes.
     pub bytes: u64,
 }
@@ -68,9 +72,13 @@ fn account(
         report
             .controls
             .checked_add(report.actions)
+            .and_then(|n| n.checked_add(report.project_credentials))
             .ok_or(Error::Limit("authority record count"))?,
         report.authorities,
-        report.actions,
+        report
+            .actions
+            .checked_add(report.enrollment_challenges)
+            .ok_or(Error::Limit("authority transaction count"))?,
     )
 }
 
@@ -214,6 +222,8 @@ impl Checkpoints<'_> {
                                 "realization was not authorized at its policy checkpoint: {error}"
                             ))
                         })?;
+                    crate::identity::action::require_realization_device(&retained.action, policy)
+                        .map_err(|error| integrity(format!("post-activation realization: {error}")))?;
                     self.verified.remove(action_key.as_slice())?;
                     self.work.realized += 1;
                 }
@@ -271,7 +281,21 @@ fn verify_inner(
     let anchors = tx.open_table(ANCHORS)?;
     let controls = tx.open_table(CONTROLS)?;
     let actions = tx.open_table(ACTIONS)?;
+    let lifecycle = crate::schema::read_profile(tx)?.has_credential_lifecycle();
     let mut report = AuthorityVerificationReport {
+        project_credentials: if lifecycle {
+            tx.open_table(crate::credential_store::PROJECT_CREDENTIALS)?
+                .len()?
+        } else {
+            0
+        },
+        enrollment_challenges: if lifecycle {
+            tx.open_table(crate::credential_store::ENROLLMENT_CHALLENGES)?
+                .len()?
+        } else {
+            0
+        },
+        credential_bytes: 0,
         authorities: anchors.len()?,
         controls: controls.len()?,
         actions: actions.len()?,
@@ -281,9 +305,13 @@ fn verify_inner(
         report
             .controls
             .checked_add(report.actions)
+            .and_then(|n| n.checked_add(report.project_credentials))
             .ok_or(Error::Limit("authority record count"))?,
         report.authorities,
-        report.actions,
+        report
+            .actions
+            .checked_add(report.enrollment_challenges)
+            .ok_or(Error::Limit("authority transaction count"))?,
     )?;
     if (report.controls != 0 || report.actions != 0) && limits.max_pending_work == 0 {
         return Err(Error::Limit("authority inspection pending work"));
@@ -315,6 +343,14 @@ fn verify_inner(
         .create_file(file)?;
     let mut scratch_tx = scratch.begin_write()?;
     scratch_tx.set_durability(Durability::None)?;
+    let mut credentials = if lifecycle {
+        Some(crate::credential_verification::CredentialInspection::new(
+            tx,
+            &scratch_tx,
+        )?)
+    } else {
+        None
+    };
     let mut checkpoints = Checkpoints {
         actions,
         pending: scratch_tx.open_table(PENDING)?,
@@ -394,6 +430,9 @@ fn verify_inner(
             .map_err(|_| integrity("invalid declared authority key length"))?;
         let public_key = PublicKey::from_bytes(raw)
             .map_err(|error| integrity(format!("invalid declared authority key: {error}")))?;
+        if let Some(inspection) = &mut credentials {
+            inspection.root(public_key)?;
+        }
         let mut policy = PolicyState::new(TrustAnchor::new(project, domain, public_key));
         checkpoints.inspect(&policy)?;
         let mut lower = [0; 24];
@@ -412,12 +451,42 @@ fn verify_inner(
             if record.record.domain != domain || record.record.sequence != sequence {
                 return Err(integrity("authority control key mismatch"));
             }
+            if !lifecycle && record.record.change.requires_credential_profile() {
+                return Err(integrity(
+                    "credential lifecycle control requires the lifecycle repository profile",
+                ));
+            }
             policy.apply(record).map_err(|error| {
                 integrity(format!("invalid authority control history: {error}"))
             })?;
+            if let Some(inspection) = &mut credentials {
+                inspection.control(
+                    policy.records().last().expect("applied control"),
+                    policy.head(),
+                )?;
+            }
             checkpoints.work.controls += 1;
             checkpoints.inspect(&policy)?;
         }
+        if lifecycle && !policy.credential_proofs_required() {
+            return Err(integrity(
+                "lifecycle authority lacks its signed proof requirement",
+            ));
+        }
+    }
+    if let Some(inspection) = &credentials {
+        let remaining = MaintenanceLimits {
+            max_bytes: limits
+                .max_bytes
+                .checked_sub(report.bytes)
+                .ok_or(Error::Limit("authority aggregate bytes"))?,
+            ..limits
+        };
+        report.credential_bytes = inspection.finish(remaining, start)?;
+        report.bytes = report
+            .bytes
+            .checked_add(report.credential_bytes)
+            .ok_or(Error::Limit("authority aggregate bytes"))?;
     }
     if !checkpoints.pending.is_empty()? || !checkpoints.verified.is_empty()? {
         return Err(integrity(
@@ -472,6 +541,17 @@ mod tests {
             let user = MemorySigner::from_seed([4; 32]);
             let policy = PolicyState::new(TrustAnchor::new(project, domain, root.public_key()));
             let tx = db.begin_write().unwrap();
+            tx.open_table(crate::repository::META)
+                .unwrap()
+                .insert("format", crate::repository::FORMAT_V2)
+                .unwrap();
+            tx.open_table(crate::repository::META)
+                .unwrap()
+                .insert("project", project.as_bytes().as_slice())
+                .unwrap();
+            tx.open_table(crate::repository::OBJECTS).unwrap();
+            tx.open_table(crate::repository::REFS).unwrap();
+            tx.open_table(crate::repository::TRANSACTIONS).unwrap();
             tx.open_table(ANCHORS)
                 .unwrap()
                 .insert(

@@ -70,6 +70,7 @@ identifier!(ServiceId, 16);
 identifier!(SessionId, 16);
 identifier!(ActionId, 16);
 identifier!(CredentialId, 32);
+identifier!(EnrollmentId, 16);
 
 impl ContentId {
     /// SHA-256 of exact canonical object bytes; this does not normalize input.

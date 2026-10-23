@@ -12,6 +12,10 @@ mod authority_verification;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod backup;
 mod codec;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod credential_store;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod credential_verification;
 pub mod draft;
 pub mod edit;
 mod error;
@@ -32,11 +36,13 @@ mod verification;
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use authority_store::{RetainedAction, RetainedActionReceipt};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use credential_store::{ProjectCredential, ProjectCredentialBinding};
 pub use draft::{Change, CommitRequest, Limits};
 pub use error::{Error, Result};
 pub use id::{
-    ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, NodeId, ProjectId, ServiceId,
-    SessionId, TransactionId, UserId,
+    ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, EnrollmentId, NodeId,
+    ProjectId, ServiceId, SessionId, TransactionId, UserId,
 };
 pub use realization_data::BranchBinding;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

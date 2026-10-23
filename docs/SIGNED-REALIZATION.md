@@ -101,9 +101,9 @@ Signed opaque profile 1 uses fixed limits independently of mutable native draft 
 
 The realization CLI bounds its public input to 128 MiB before deserialization. Maintenance has separate model-object, resource, descriptor, authoritative aggregate, transition scratch-byte, pending-work, and deadline limits. The default 64 MiB generated-key-plus-canonical-byte allowance per realization-verification overlay is independent of the authoritative data quota and is not a total process-memory cap. These transport/work budgets do not imply production capacity qualification.
 
-Every realization receives caller trust explicitly. Restored root declarations do not become trusted enrollment. Callers must establish and protect the project/domain/root anchor and any remembered checkpoint through their own trusted integration. No protected platform key provider, enrollment/recovery UI, or organization authority service is supplied by this milestone.
+Every realization receives caller trust explicitly. Restored root declarations do not become trusted enrollment. Callers must establish and protect the project/domain/root anchor and any remembered checkpoint through their own trusted integration. The separate [credential lifecycle profile](CREDENTIAL-LIFECYCLE.md) adds retained public ceremonies, permanent project reservations and protected software-provider integration. Enrollment/recovery UI, native-provider qualification and an organization authority service remain unfinished.
 
-Credential/subject key binding is currently enforced **per authority domain**. Project- or organization-wide enforcement that prevents one key serving conflicting user/node/service roles across different domains remains AUT-03 work. Domain-separated signatures prevent cross-domain signature replay; they do not complete that wider lifecycle requirement.
+Profile 3 enforces credential/subject binding per authority domain. The explicit [credential lifecycle profile](CREDENTIAL-LIFECYCLE.md) extends this with permanent project-wide root/subject/device reservations and rejects conflicting retained histories. Organization-wide federation and protected host trust remain AUT integration work. Domain signatures alone do not establish those properties.
 
 ## Verification and independent recovery
 
@@ -129,4 +129,4 @@ gitb realize-edit project-repository --project <project-id> --domain <domain-id>
 
 The CLI consumes public signed evidence; it does not generate, unlock, or persist private keys. Ordinary draft preservation remains available without manufacturing authenticated authorship.
 
-Shared control authority, protected credentials, untrusted intake, importer provenance, typed adapters, semantic merging, live networking, consensus, delivery/review workflows, browser persistence, and production qualification remain in the [implementation sequence](IMPLEMENTATION.md) and [open contracts](OPEN-QUESTIONS.md).
+Shared control authority, native credential qualification and protected host trust/checkpoints, untrusted intake, importer provenance, typed adapters, semantic merging, live networking, consensus, delivery/review workflows, browser persistence, and production qualification remain in the [implementation sequence](IMPLEMENTATION.md) and [open contracts](OPEN-QUESTIONS.md).

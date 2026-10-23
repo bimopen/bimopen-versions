@@ -59,6 +59,10 @@ pub struct VerificationReport {
     pub authority_controls: u64,
     pub retained_actions: u64,
     pub authority_bytes: u64,
+    pub project_credentials: u64,
+    pub enrollment_challenges: u64,
+    /// Subset of authority bytes used by lifecycle indexes.
+    pub credential_bytes: u64,
     pub realization_branches: u64,
     pub edit_descriptors: u64,
     pub edit_resources: u64,
@@ -365,6 +369,9 @@ pub(crate) fn verify_snapshot(
             authority_controls: 0,
             retained_actions: 0,
             authority_bytes: 0,
+            project_credentials: 0,
+            enrollment_challenges: 0,
+            credential_bytes: 0,
             realization_branches: 0,
             edit_descriptors: 0,
             edit_resources: 0,
@@ -485,6 +492,9 @@ pub(crate) fn verify_snapshot(
         report.authority_controls = audit.controls;
         report.retained_actions = audit.actions;
         report.authority_bytes = audit.bytes;
+        report.project_credentials = audit.project_credentials;
+        report.enrollment_challenges = audit.enrollment_challenges;
+        report.credential_bytes = audit.credential_bytes;
     }
 
     Ok(report)

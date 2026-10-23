@@ -195,6 +195,11 @@ impl MemorySigner {
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self(SigningKey::from_bytes(&seed))
     }
+    /// Borrow a caller-owned seed, allowing its zeroizing owner to retain
+    /// responsibility for wiping the input without an extra owned parameter.
+    pub fn from_seed_ref(seed: &[u8; 32]) -> Self {
+        Self(SigningKey::from_bytes(seed))
+    }
 }
 
 impl fmt::Debug for MemorySigner {

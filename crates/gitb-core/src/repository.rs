@@ -20,6 +20,7 @@ pub(crate) const TRANSACTIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::
 pub(crate) const FORMAT: &[u8] = b"gitb-local-draft-v1";
 pub(crate) const FORMAT_V2: &[u8] = b"gitb-authority-journal-v2";
 pub(crate) const FORMAT_V3: &[u8] = b"gitb-signed-realization-v3";
+pub(crate) const FORMAT_V4: &[u8] = b"gitb-credential-lifecycle-v4";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct WriteStats {
@@ -1041,5 +1042,133 @@ mod io_failure_tests {
             assert_eq!(retry.revision, first.revision);
             assert_eq!(failures.load(Ordering::SeqCst), 0);
         }
+    }
+
+    fn credential_failure(mode: u8) {
+        use crate::identity::{
+            crypto::{MemorySigner, Signer},
+            enrollment::{
+                ENROLLMENT_PROFILE, EnrollmentCeremony, EnrollmentChallenge, EnrollmentPurpose,
+                SignedEnrollmentChallenge,
+            },
+            policy::{ControlChange, Permission, PolicyState, Subject, TrustAnchor},
+        };
+        use crate::{DomainId, EnrollmentId, NodeId, UserId};
+        for operation in ["upgrade", "register", "enroll", "rotate", "recover"] {
+            let (repo, faults, failures, anchor, mut policy, _, binding) = signed_fixture();
+            repo.enable_signed_realization(&[binding]).unwrap();
+            let mut root = MemorySigner::from_seed([2; 32]);
+            let change = ControlChange::RequireCredentialProofs;
+            let digest = policy
+                .prepare_control(change.clone(), root.public_key().credential_id())
+                .digest()
+                .unwrap();
+            let activation = policy.create_control(change, &mut root, digest).unwrap();
+            if operation != "upgrade" {
+                repo.enable_credential_lifecycle(std::slice::from_ref(&activation))
+                    .unwrap();
+                policy.apply(activation.clone()).unwrap();
+            }
+            let mut old = MemorySigner::from_seed([3; 32]);
+            if operation == "recover" {
+                let change = ControlChange::Revoke {
+                    credential: old.public_key().credential_id(),
+                };
+                let digest = policy
+                    .prepare_control(change.clone(), root.public_key().credential_id())
+                    .digest()
+                    .unwrap();
+                let revoke = policy.create_control(change, &mut root, digest).unwrap();
+                repo.append_control(&anchor, policy.head(), revoke.clone())
+                    .unwrap();
+                policy.apply(revoke).unwrap();
+            }
+            let mut new_key = MemorySigner::from_seed([40; 32]);
+            let purpose = match operation {
+                "rotate" => EnrollmentPurpose::Rotation {
+                    previous: old.public_key().credential_id(),
+                },
+                "recover" => EnrollmentPurpose::Recovery {
+                    previous: old.public_key().credential_id(),
+                },
+                _ => EnrollmentPurpose::FirstEnrollment,
+            };
+            let body = EnrollmentChallenge {
+                profile: ENROLLMENT_PROFILE,
+                project: anchor.project(),
+                domain: anchor.domain(),
+                anchor: anchor.head(),
+                policy: policy.head(),
+                id: EnrollmentId::from_bytes([41; 16]),
+                subject: Subject::User(UserId::from_bytes(
+                    [if operation == "enroll" { 42 } else { 5 }; 16],
+                )),
+                public_key: new_key.public_key(),
+                device: NodeId::from_bytes([43; 16]),
+                permissions: vec![Permission::Edit],
+                purpose,
+                issuer: root.public_key().credential_id(),
+            };
+            let digest = body.digest().unwrap();
+            let challenge = SignedEnrollmentChallenge::sign(body, &mut root, digest).unwrap();
+            let endorser = if operation == "rotate" {
+                Some(&mut old as &mut dyn Signer)
+            } else {
+                None
+            };
+            let ceremony = EnrollmentCeremony::sign(challenge, &mut new_key, endorser).unwrap();
+            let change = ControlChange::CredentialLifecycle {
+                ceremony: Box::new(ceremony),
+            };
+            let digest = policy
+                .prepare_control(change.clone(), root.public_key().credential_id())
+                .digest()
+                .unwrap();
+            let enrollment = policy.create_control(change, &mut root, digest).unwrap();
+            let mut second_root = MemorySigner::from_seed([44; 32]);
+            let second_anchor = TrustAnchor::new(
+                anchor.project(),
+                DomainId::from_bytes([45; 16]),
+                second_root.public_key(),
+            );
+            let second_policy = PolicyState::new(second_anchor.clone());
+            let change = ControlChange::RequireCredentialProofs;
+            let digest = second_policy
+                .prepare_control(change.clone(), second_root.public_key().credential_id())
+                .digest()
+                .unwrap();
+            let second_activation = second_policy
+                .create_control(change, &mut second_root, digest)
+                .unwrap();
+            faults.store(mode, Ordering::SeqCst);
+            let acknowledged = match operation {
+                "upgrade" => repo.enable_credential_lifecycle(&[activation]).is_ok(),
+                "register" => repo
+                    .register_lifecycle_authority(second_anchor, second_activation)
+                    .is_ok(),
+                "enroll" | "rotate" | "recover" => repo
+                    .append_control(&anchor, policy.head(), enrollment)
+                    .is_ok(),
+                _ => unreachable!(),
+            };
+            faults.store(0, Ordering::SeqCst);
+            assert!(
+                !acknowledged,
+                "{operation} acknowledged credential failure mode {mode}"
+            );
+            assert!(
+                failures.load(Ordering::SeqCst) > 0,
+                "{operation} did not reach its intended persistence fault"
+            );
+        }
+    }
+
+    #[test]
+    fn lifecycle_capacity_failure_never_acknowledges_migration_registration_or_credentials() {
+        credential_failure(1);
+    }
+    #[test]
+    fn lifecycle_sync_failure_never_acknowledges_migration_registration_or_credentials() {
+        credential_failure(2);
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod credentials;
 use clap::{Parser, Subcommand};
 use gitb_core::{
     ActionId, DomainId,
@@ -28,6 +29,27 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
+    /// Local protected software keys and public enrollment/signing artifacts.
+    Credentials {
+        #[command(subcommand)]
+        command: credentials::CredentialCommand,
+    },
+    /// Atomically activate proof-based credentials for every current domain.
+    EnableCredentialLifecycle {
+        path: PathBuf,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        activations: PathBuf,
+    },
+    /// Register a new profile-4 authority with a confirmed signed activation.
+    RegisterLifecycleAuthority {
+        path: PathBuf,
+        #[command(flatten)]
+        authority: AuthorityArgs,
+        #[arg(long)]
+        activation: PathBuf,
+    },
     /// Atomically add signed-edit storage and explicit identities for every branch.
     EnableSignedRealization {
         path: PathBuf,
@@ -250,10 +272,35 @@ impl MaintenanceArgs {
 }
 fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
+        Command::Credentials { command } => credentials::run(command)?,
+        Command::EnableCredentialLifecycle {
+            path,
+            project,
+            activations,
+        } => {
+            let activations: Vec<SignedControlRecord> = public_json(activations, 16 << 20)?;
+            let repository = Repository::open(path)?;
+            if repository.project() != project {
+                return Err("repository does not match the independently expected project".into());
+            }
+            repository.enable_credential_lifecycle(&activations)?;
+            json!({"profile":"gitb-credential-lifecycle-v4","shared_admission":false})
+        }
+        Command::RegisterLifecycleAuthority {
+            path,
+            authority,
+            activation,
+        } => {
+            let activation: SignedControlRecord = public_json(activation, 16 << 10)?;
+            let repository = Repository::open(path)?;
+            let anchor = authority.anchor(&repository)?;
+            let head = repository.register_lifecycle_authority(anchor, activation)?;
+            json!({"declared_policy":head,"shared_admission":false})
+        }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources"],
-            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer"],
+            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4"],
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),

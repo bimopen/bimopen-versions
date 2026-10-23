@@ -5,4 +5,5 @@
 pub mod action;
 pub mod crypto;
 pub mod dossier;
+pub mod enrollment;
 pub mod policy;

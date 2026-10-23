@@ -3,7 +3,7 @@
 //! Exact native format families. Unknown or partial inventories fail closed.
 use crate::{
     Error, Result,
-    repository::{FORMAT, FORMAT_V2, FORMAT_V3, META},
+    repository::{FORMAT, FORMAT_V2, FORMAT_V3, FORMAT_V4, META},
 };
 use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableHandle, WriteTransaction};
 
@@ -12,13 +12,17 @@ pub(crate) enum Profile {
     Draft,
     Journal,
     Realization,
+    CredentialLifecycle,
 }
 impl Profile {
     pub(crate) fn has_journal(self) -> bool {
         self != Self::Draft
     }
     pub(crate) fn has_realizations(self) -> bool {
-        self == Self::Realization
+        matches!(self, Self::Realization | Self::CredentialLifecycle)
+    }
+    pub(crate) fn has_credential_lifecycle(self) -> bool {
+        self == Self::CredentialLifecycle
     }
     pub(crate) fn tables(self) -> &'static [&'static str] {
         match self {
@@ -46,6 +50,22 @@ impl Profile {
                 "realization_transactions",
                 "transactions",
             ],
+            Self::CredentialLifecycle => &[
+                "authority_actions",
+                "authority_anchors",
+                "authority_controls",
+                "branch_identities",
+                "branches",
+                "edit_descriptors",
+                "edit_realizations",
+                "edit_resources",
+                "enrollment_challenges",
+                "metadata",
+                "objects",
+                "project_credentials",
+                "realization_transactions",
+                "transactions",
+            ],
         }
     }
 }
@@ -66,6 +86,7 @@ macro_rules! profile_check {
             f if f == FORMAT => Profile::Draft,
             f if f == FORMAT_V2 => Profile::Journal,
             f if f == FORMAT_V3 => Profile::Realization,
+            f if f == FORMAT_V4 => Profile::CredentialLifecycle,
             _ => return Err(Error::Integrity("unsupported repository format".into())),
         };
         let mut names = $tx

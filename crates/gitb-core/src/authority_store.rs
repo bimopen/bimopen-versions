@@ -56,6 +56,7 @@ struct CachedAuthority {
     current: PolicyState,
     checkpoints: BTreeMap<ContentId, u64>,
     historical: Option<PolicyState>,
+    lifecycle: bool,
 }
 
 /// Bounded, disposable verified snapshots. A transaction reads its actual
@@ -70,13 +71,18 @@ pub(crate) struct AuthorityCache {
     control_applications: usize,
 }
 impl AuthorityCache {
-    fn take(&mut self, anchor: &TrustAnchor, head: ContentId) -> Option<CachedAuthority> {
+    fn take(
+        &mut self,
+        anchor: &TrustAnchor,
+        head: ContentId,
+        lifecycle: bool,
+    ) -> Option<CachedAuthority> {
         let index = self
             .entries
             .iter()
             .position(|entry| &entry.anchor == anchor)?;
         let entry = self.entries.swap_remove(index);
-        (entry.current.head() == head).then_some(entry)
+        (entry.current.head() == head && entry.lifecycle == lifecycle).then_some(entry)
     }
     fn store(&mut self, entry: CachedAuthority) {
         self.entries
@@ -200,6 +206,7 @@ fn replay<T: ReadableTable<&'static [u8], &'static [u8]>>(
     controls: &T,
     anchor: &TrustAnchor,
     through: Option<u64>,
+    lifecycle: bool,
 ) -> Result<(PolicyState, BTreeMap<ContentId, u64>)> {
     let mut policy = PolicyState::new(anchor.clone());
     let mut checkpoints = BTreeMap::from([(policy.head(), 0)]);
@@ -214,6 +221,11 @@ fn replay<T: ReadableTable<&'static [u8], &'static [u8]>>(
             ));
         }
         let control = decode_control(value.value())?;
+        if !lifecycle && control.record.change.requires_credential_profile() {
+            return Err(Error::Integrity(
+                "lifecycle control exists outside its declared format".into(),
+            ));
+        }
         let head = policy.apply(control).map_err(integrity)?;
         checkpoints.insert(head, next);
     }
@@ -226,19 +238,25 @@ fn load<T: ReadableTable<&'static [u8], &'static [u8]>>(
     controls: &T,
     anchor: &TrustAnchor,
     cache: &mut AuthorityCache,
+    lifecycle: bool,
 ) -> Result<CachedAuthority> {
     let actual = actual_head(controls, anchor)?;
-    if let Some(entry) = cache.take(anchor, actual) {
+    if let Some(entry) = cache.take(anchor, actual, lifecycle) {
         return Ok(entry);
     }
     #[cfg(test)]
     {
         cache.current_replays += 1;
     }
-    let (current, checkpoints) = replay(controls, anchor, None)?;
+    let (current, checkpoints) = replay(controls, anchor, None, lifecycle)?;
     #[cfg(test)]
     {
         cache.control_applications += current.records().len();
+    }
+    if lifecycle && !current.credential_proofs_required() {
+        return Err(Error::Integrity(
+            "credential lifecycle domain lacks signed activation".into(),
+        ));
     }
     if current.head() != actual {
         return Err(Error::Integrity(
@@ -250,6 +268,7 @@ fn load<T: ReadableTable<&'static [u8], &'static [u8]>>(
         current,
         checkpoints,
         historical: None,
+        lifecycle,
     })
 }
 fn signing_policy<'a, T: ReadableTable<&'static [u8], &'static [u8]>>(
@@ -265,7 +284,8 @@ fn signing_policy<'a, T: ReadableTable<&'static [u8], &'static [u8]>>(
         .get(&checkpoint)
         .ok_or_else(|| Error::Invalid("signing policy checkpoint is not retained".into()))?;
     if entry.historical.as_ref().map(PolicyState::head) != Some(checkpoint) {
-        entry.historical = Some(replay(controls, &entry.anchor, Some(sequence))?.0);
+        entry.historical =
+            Some(replay(controls, &entry.anchor, Some(sequence), entry.lifecycle)?.0);
     }
     Ok(entry
         .historical
@@ -329,7 +349,28 @@ impl AuthorityWrite<'_> {
                 .as_ref()
                 .expect("signing checkpoint loaded")
         };
-        proposal_decision(action, historical, &self.entry.current)
+        crate::credential_store::presented_credential_decision(
+            tx,
+            action,
+            proposal_decision(action, historical, &self.entry.current)?,
+        )
+    }
+    /// First-application check only: old successful receipts retain their
+    /// historical identity even when a legacy credential needs replacement.
+    pub(crate) fn require_action_device(
+        &self,
+        tx: &WriteTransaction,
+        action: &SignedAction,
+    ) -> Result<()> {
+        if !crate::schema::write_profile(tx)?.has_credential_lifecycle() {
+            return Ok(());
+        }
+        let binding = self
+            .entry
+            .current
+            .binding(action.body.credential)
+            .ok_or_else(|| Error::Invalid("action credential is not enrolled".into()))?;
+        crate::credential_store::require_action_device(tx, action, binding)
     }
     pub(crate) fn verify_realized(
         &mut self,
@@ -350,11 +391,23 @@ impl AuthorityWrite<'_> {
         };
         if checkpoint == self.entry.current.head() {
             check_admission(action, historical, &self.entry.current).map_err(integrity)?;
+            crate::identity::action::require_realization_device(action, &self.entry.current)
+                .map_err(integrity)?;
         } else if checkpoint == historical.head() {
             verify_action(action, historical).map_err(integrity)?;
+            crate::identity::action::require_realization_device(action, historical)
+                .map_err(integrity)?;
         } else {
-            let realized = replay(&controls, &self.entry.anchor, Some(sequence))?.0;
+            let realized = replay(
+                &controls,
+                &self.entry.anchor,
+                Some(sequence),
+                self.entry.lifecycle,
+            )?
+            .0;
             check_admission(action, historical, &realized).map_err(integrity)?;
+            crate::identity::action::require_realization_device(action, &realized)
+                .map_err(integrity)?;
         }
         Ok(())
     }
@@ -421,14 +474,133 @@ impl Repository {
         }
         require_v2(tx)?;
         check_anchor(&tx.open_table(ANCHORS)?, anchor)?;
+        crate::credential_store::require_root_reservation(tx, *anchor.root())?;
         let controls = tx.open_table(CONTROLS)?;
         let mut cache = self
             .authority_cache
             .lock()
             .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
-        let entry = load(&controls, anchor, &mut cache)?;
+        let entry = load(
+            &controls,
+            anchor,
+            &mut cache,
+            crate::schema::write_profile(tx)?.has_credential_lifecycle(),
+        )?;
         require_checkpoint(&entry, remembered)?;
         Ok(AuthorityWrite { cache, entry })
+    }
+
+    /// Validate a new lifecycle domain before requesting an authority signer.
+    /// This is a read-only preparation step; registration still rechecks the
+    /// same project reservations and absence in its eventual writer transaction.
+    pub fn prepare_lifecycle_authority(&self, anchor: &TrustAnchor) -> Result<PolicyState> {
+        if anchor.project() != self.project {
+            return Err(Error::Invalid("foreign authority project".into()));
+        }
+        let tx = self.db.begin_read()?;
+        if !crate::schema::read_profile(&tx)?.has_credential_lifecycle() {
+            return Err(Error::Invalid(
+                "new lifecycle authority preparation requires profile 4".into(),
+            ));
+        }
+        let anchors = tx.open_table(ANCHORS)?;
+        if let Some(row) = anchors.get(anchor.domain().as_bytes().as_slice())? {
+            let bytes = row
+                .value()
+                .try_into()
+                .map_err(|_| Error::Integrity("invalid declared authority key".into()))?;
+            crate::identity::crypto::PublicKey::from_bytes(bytes).map_err(integrity)?;
+            return Err(Error::Invalid(
+                "new authority domain is already declared".into(),
+            ));
+        }
+        if anchors.len()? >= MAX_AUTHORITIES {
+            return Err(Error::Limit("authority domain count"));
+        }
+        let table = tx.open_table(crate::credential_store::PROJECT_CREDENTIALS)?;
+        if let Some(row) = table.get(anchor.root().credential_id().as_bytes().as_slice())? {
+            let reservation = crate::credential_store::decode_project_credential(row.value())?;
+            if reservation.credential() != anchor.root().credential_id() {
+                return Err(Error::Integrity(
+                    "project credential index does not match its key".into(),
+                ));
+            }
+            let expected = crate::credential_store::ProjectCredential {
+                public_key: *anchor.root(),
+                binding: crate::credential_store::ProjectCredentialBinding::AuthorityRoot,
+            };
+            if reservation != expected {
+                return Err(Error::Invalid(
+                    "new authority root conflicts with its permanent project reservation".into(),
+                ));
+            }
+        }
+        let controls = tx.open_table(CONTROLS)?;
+        if actual_head(&controls, anchor)? != anchor.head() {
+            return Err(Error::Integrity(
+                "controls exist without an authority declaration".into(),
+            ));
+        }
+        let actions = tx.open_table(ACTIONS)?;
+        if actions
+            .range(
+                action_key(anchor.domain(), ActionId::from_bytes([0; 16])).as_slice()
+                    ..=action_key(anchor.domain(), ActionId::from_bytes([255; 16])).as_slice(),
+            )?
+            .next()
+            .is_some()
+        {
+            return Err(Error::Integrity(
+                "proposals exist without an authority declaration".into(),
+            ));
+        }
+        Ok(PolicyState::new(anchor.clone()))
+    }
+
+    /// Read one verified per-domain policy snapshot for offline administrative
+    /// preparation. The caller pins trust and a known minimum checkpoint. A
+    /// later mutation must still compare its expected policy in the writer.
+    pub fn authority_policy_snapshot(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+    ) -> Result<PolicyState> {
+        if anchor.project() != self.project {
+            return Err(Error::Invalid("foreign authority project".into()));
+        }
+        let tx = self.db.begin_read()?;
+        require_v2_read(&tx)?;
+        check_anchor(&tx.open_table(ANCHORS)?, anchor)?;
+        let lifecycle = crate::schema::read_profile(&tx)?.has_credential_lifecycle();
+        if lifecycle {
+            let table = tx.open_table(crate::credential_store::PROJECT_CREDENTIALS)?;
+            let row = table
+                .get(anchor.root().credential_id().as_bytes().as_slice())?
+                .ok_or_else(|| {
+                    Error::Integrity(
+                        "authority root lacks its permanent project reservation".into(),
+                    )
+                })?;
+            let expected = crate::credential_store::ProjectCredential {
+                public_key: *anchor.root(),
+                binding: crate::credential_store::ProjectCredentialBinding::AuthorityRoot,
+            };
+            if crate::credential_store::decode_project_credential(row.value())? != expected {
+                return Err(Error::Integrity(
+                    "authority root conflicts with permanent project reservation".into(),
+                ));
+            }
+        }
+        let controls = tx.open_table(CONTROLS)?;
+        let mut cache = self
+            .authority_cache
+            .lock()
+            .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
+        let entry = load(&controls, anchor, &mut cache, lifecycle)?;
+        require_checkpoint(&entry, remembered)?;
+        let snapshot = entry.current.clone();
+        cache.store(entry);
+        Ok(snapshot)
     }
 
     /// Explicit atomic upgrade. Existing draft revisions remain byte-identical
@@ -442,6 +614,7 @@ impl Repository {
             .map(|value| value.value().to_vec());
         if format.as_deref() == Some(FORMAT_V2)
             || format.as_deref() == Some(crate::repository::FORMAT_V3)
+            || format.as_deref() == Some(crate::repository::FORMAT_V4)
         {
             return require_v2(&tx);
         }
@@ -488,10 +661,22 @@ impl Repository {
             .is_some()
         {
             check_anchor(&anchors, &anchor)?;
-            let entry = load(&controls, &anchor, &mut cache)?;
+            crate::credential_store::require_root_reservation(&tx, *anchor.root())?;
+            let entry = load(
+                &controls,
+                &anchor,
+                &mut cache,
+                crate::schema::write_profile(&tx)?.has_credential_lifecycle(),
+            )?;
             let head = entry.current.head();
             cache.store(entry);
             return Ok(head);
+        }
+        if crate::schema::write_profile(&tx)?.has_credential_lifecycle() {
+            return Err(Error::Invalid(
+                "new lifecycle domains require register_lifecycle_authority with signed activation"
+                    .into(),
+            ));
         }
         if anchors.len()? >= MAX_AUTHORITIES {
             return Err(Error::Limit("authority domain count"));
@@ -513,6 +698,9 @@ impl Repository {
                 "proposals exist without an authority declaration".into(),
             ));
         }
+        if crate::schema::write_profile(&tx)?.has_credential_lifecycle() {
+            crate::credential_store::reserve_root(&tx, *anchor.root())?;
+        }
         anchors.insert(
             anchor.domain().as_bytes().as_slice(),
             anchor.root().as_bytes().as_slice(),
@@ -520,6 +708,7 @@ impl Repository {
         drop(actions);
         drop(controls);
         drop(anchors);
+        let lifecycle = crate::schema::write_profile(&tx)?.has_credential_lifecycle();
         tx.commit()?;
         let head = anchor.head();
         cache.store(CachedAuthority {
@@ -527,8 +716,110 @@ impl Repository {
             anchor,
             checkpoints: BTreeMap::from([(head, 0)]),
             historical: None,
+            lifecycle,
         });
         Ok(head)
+    }
+
+    /// Atomically register a new V4 domain and its signed proof requirement.
+    /// Trust remains an independent caller input; replay returns the original
+    /// activation identity after verifying its retained lineage.
+    pub fn register_lifecycle_authority(
+        &self,
+        anchor: TrustAnchor,
+        activation: SignedControlRecord,
+    ) -> Result<ContentId> {
+        use crate::identity::policy::ControlChange;
+        if anchor.project() != self.project
+            || activation.record.project != self.project
+            || activation.record.domain != anchor.domain()
+            || activation.record.sequence != 1
+            || activation.record.previous != anchor.head()
+            || !matches!(
+                activation.record.change,
+                ControlChange::RequireCredentialProofs
+            )
+        {
+            return Err(Error::Invalid(
+                "invalid lifecycle authority activation context".into(),
+            ));
+        }
+        let id = activation.id().map_err(invalid)?;
+        let bytes = canonical_json(&activation, MAX_CONTROL_JSON_BYTES)?;
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        if !crate::schema::write_profile(&tx)?.has_credential_lifecycle() {
+            return Err(Error::Invalid(
+                "lifecycle authority registration requires profile 4".into(),
+            ));
+        }
+        let mut anchors = tx.open_table(ANCHORS)?;
+        let mut controls = tx.open_table(CONTROLS)?;
+        let mut cache = self
+            .authority_cache
+            .lock()
+            .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
+        if anchors
+            .get(anchor.domain().as_bytes().as_slice())?
+            .is_some()
+        {
+            check_anchor(&anchors, &anchor)?;
+            crate::credential_store::require_root_reservation(&tx, *anchor.root())?;
+            let entry = load(&controls, &anchor, &mut cache, true)?;
+            let old = controls
+                .get(control_key(anchor.domain(), 1).as_slice())?
+                .ok_or_else(|| {
+                    Error::Integrity("registered lifecycle authority lacks activation".into())
+                })?;
+            if old.value() != bytes || !entry.checkpoints.contains_key(&id) {
+                return Err(Error::Invalid(
+                    "authority registration activation differs from retained history".into(),
+                ));
+            }
+            cache.store(entry);
+            return Ok(id);
+        }
+        if anchors.len()? >= MAX_AUTHORITIES {
+            return Err(Error::Limit("authority domain count"));
+        }
+        if actual_head(&controls, &anchor)? != anchor.head() {
+            return Err(Error::Integrity(
+                "controls exist without an authority declaration".into(),
+            ));
+        }
+        let actions = tx.open_table(ACTIONS)?;
+        if actions
+            .range(
+                action_key(anchor.domain(), ActionId::from_bytes([0; 16])).as_slice()
+                    ..=action_key(anchor.domain(), ActionId::from_bytes([255; 16])).as_slice(),
+            )?
+            .next()
+            .is_some()
+        {
+            return Err(Error::Integrity(
+                "proposals exist without an authority declaration".into(),
+            ));
+        }
+        let mut policy = PolicyState::new(anchor.clone());
+        policy.apply(activation).map_err(invalid)?;
+        crate::credential_store::reserve_root(&tx, *anchor.root())?;
+        anchors.insert(
+            anchor.domain().as_bytes().as_slice(),
+            anchor.root().as_bytes().as_slice(),
+        )?;
+        controls.insert(control_key(anchor.domain(), 1).as_slice(), bytes.as_slice())?;
+        drop(actions);
+        drop(controls);
+        drop(anchors);
+        tx.commit()?;
+        cache.store(CachedAuthority {
+            checkpoints: BTreeMap::from([(anchor.head(), 0), (id, 1)]),
+            anchor,
+            current: policy,
+            historical: None,
+            lifecycle: true,
+        });
+        Ok(id)
     }
 
     /// Retain one strictly chained control record. An exact replay retrieves
@@ -569,12 +860,18 @@ impl Repository {
         tx.set_durability(Durability::Immediate)?;
         require_v2(&tx)?;
         check_anchor(&tx.open_table(ANCHORS)?, anchor)?;
+        crate::credential_store::require_root_reservation(&tx, *anchor.root())?;
         let mut controls = tx.open_table(CONTROLS)?;
         let mut cache = self
             .authority_cache
             .lock()
             .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
-        let mut entry = load(&controls, anchor, &mut cache)?;
+        let mut entry = load(
+            &controls,
+            anchor,
+            &mut cache,
+            crate::schema::write_profile(&tx)?.has_credential_lifecycle(),
+        )?;
         require_checkpoint(&entry, remembered)?;
         let key = control_key(anchor.domain(), record.record.sequence);
         if let Some(old) = controls.get(key.as_slice())? {
@@ -589,13 +886,16 @@ impl Repository {
                     "replayed control is not in the verified chain".into(),
                 ));
             }
+            crate::credential_store::validate_control_index(&tx, &record, &entry.current, true)?;
             cache.store(entry);
             return Ok(head);
         }
         if entry.current.head() != expected_policy {
             return Err(Error::HeadChanged);
         }
-        let head = entry.current.apply(record).map_err(invalid)?;
+        crate::credential_store::validate_control_index(&tx, &record, &entry.current, false)?;
+        let head = entry.current.apply(record.clone()).map_err(invalid)?;
+        crate::credential_store::retain_control_reservations(&tx, &record)?;
         entry
             .checkpoints
             .insert(head, entry.current.records().len() as u64);
@@ -640,13 +940,19 @@ impl Repository {
         tx.set_durability(Durability::Immediate)?;
         require_v2(&tx)?;
         check_anchor(&tx.open_table(ANCHORS)?, anchor)?;
+        crate::credential_store::require_root_reservation(&tx, *anchor.root())?;
         let controls = tx.open_table(CONTROLS)?;
         let mut actions = tx.open_table(ACTIONS)?;
         let mut cache = self
             .authority_cache
             .lock()
             .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
-        let mut entry = load(&controls, anchor, &mut cache)?;
+        let mut entry = load(
+            &controls,
+            anchor,
+            &mut cache,
+            crate::schema::write_profile(&tx)?.has_credential_lifecycle(),
+        )?;
         require_checkpoint(&entry, remembered)?;
         let key = action_key(anchor.domain(), action.body.id);
         let existing = actions
@@ -692,7 +998,11 @@ impl Repository {
                 .as_ref()
                 .expect("signing checkpoint loaded")
         };
-        let decision = proposal_decision(&action, historical, &entry.current)?;
+        let decision = crate::credential_store::presented_credential_decision(
+            &tx,
+            &action,
+            proposal_decision(&action, historical, &entry.current)?,
+        )?;
         if !replayed {
             let value = canonical_json(
                 &RetainedAction {
@@ -791,13 +1101,19 @@ impl Repository {
         tx.set_durability(Durability::Immediate)?;
         require_v2(&tx)?;
         check_anchor(&tx.open_table(ANCHORS)?, anchor)?;
+        crate::credential_store::require_root_reservation(&tx, *anchor.root())?;
         let controls = tx.open_table(CONTROLS)?;
         let mut table = tx.open_table(ACTIONS)?;
         let mut cache = self
             .authority_cache
             .lock()
             .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
-        let mut entry = load(&controls, anchor, &mut cache)?;
+        let mut entry = load(
+            &controls,
+            anchor,
+            &mut cache,
+            crate::schema::write_profile(&tx)?.has_credential_lifecycle(),
+        )?;
         require_checkpoint(&entry, remembered)?;
         let current_head = entry.current.head();
         let current_sequence = entry.current.records().len() as u64;
@@ -884,7 +1200,11 @@ impl Repository {
             };
             for index in indices {
                 let item = &pending[index];
-                let decision = proposal_decision(&item.action, signing, &entry.current)?;
+                let decision = crate::credential_store::presented_credential_decision(
+                    &tx,
+                    &item.action,
+                    proposal_decision(&item.action, signing, &entry.current)?,
+                )?;
                 receipts[index] = Some(RetainedActionReceipt {
                     action: item.action.body.id,
                     signed_content: item.signed_content,
@@ -1219,6 +1539,114 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn new_authority_preparation_is_read_only_exact_and_profile_gated() {
+        let mut f = Fixture::new();
+        f.enroll();
+        let branch = crate::BranchBinding {
+            name: "main".into(),
+            branch: BranchId::from_bytes([80; 16]),
+            domain: f.anchor.domain(),
+        };
+        let candidate = TrustAnchor::new(
+            f.anchor.project(),
+            DomainId::from_bytes([81; 16]),
+            f.root.public_key(),
+        );
+        assert!(f.repo.prepare_lifecycle_authority(&candidate).is_err());
+        f.repo.enable_signed_realization(&[branch]).unwrap();
+        let body = f.policy.prepare_control(
+            ControlChange::RequireCredentialProofs,
+            f.root.public_key().credential_id(),
+        );
+        let digest = body.digest().unwrap();
+        let activation = SignedControlRecord::sign_record(body, &mut f.root, digest).unwrap();
+        f.repo.enable_credential_lifecycle(&[activation]).unwrap();
+        let initial = f.repo.prepare_lifecycle_authority(&candidate).unwrap();
+        assert_eq!(initial.head(), candidate.head());
+        assert!(initial.records().is_empty());
+        assert!(!initial.credential_proofs_required());
+        assert!(f.repo.authority_policy_snapshot(&candidate, None).is_err());
+        assert!(f.repo.prepare_lifecycle_authority(&f.anchor).is_err());
+        let substituted =
+            TrustAnchor::new(f.anchor.project(), f.anchor.domain(), f.user.public_key());
+        assert!(f.repo.prepare_lifecycle_authority(&substituted).is_err());
+        let foreign = TrustAnchor::new(
+            ProjectId::from_bytes([82; 16]),
+            candidate.domain(),
+            *candidate.root(),
+        );
+        assert!(f.repo.prepare_lifecycle_authority(&foreign).is_err());
+        let user_root = TrustAnchor::new(
+            f.anchor.project(),
+            DomainId::from_bytes([83; 16]),
+            f.user.public_key(),
+        );
+        assert!(f.repo.prepare_lifecycle_authority(&user_root).is_err());
+        assert_eq!(
+            f.repo
+                .verify(crate::MaintenanceLimits::default())
+                .unwrap()
+                .authorities,
+            1
+        );
+    }
+
+    #[test]
+    fn new_authority_preparation_propagates_registry_corruption_and_domain_budget() {
+        let mut f = Fixture::new();
+        f.repo
+            .enable_signed_realization(&[crate::BranchBinding {
+                name: "main".into(),
+                branch: BranchId::from_bytes([84; 16]),
+                domain: f.anchor.domain(),
+            }])
+            .unwrap();
+        let body = f.policy.prepare_control(
+            ControlChange::RequireCredentialProofs,
+            f.root.public_key().credential_id(),
+        );
+        let digest = body.digest().unwrap();
+        let activation = SignedControlRecord::sign_record(body, &mut f.root, digest).unwrap();
+        f.repo.enable_credential_lifecycle(&[activation]).unwrap();
+        let candidate = TrustAnchor::new(
+            f.anchor.project(),
+            DomainId::from_bytes([85; 16]),
+            f.user.public_key(),
+        );
+        let tx = f.repo.db.begin_write().unwrap();
+        tx.open_table(crate::credential_store::PROJECT_CREDENTIALS)
+            .unwrap()
+            .insert(
+                candidate.root().credential_id().as_bytes().as_slice(),
+                b"invalid".as_slice(),
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(matches!(
+            f.repo.prepare_lifecycle_authority(&candidate),
+            Err(Error::Integrity(_))
+        ));
+        let tx = f.repo.db.begin_write().unwrap();
+        let mut anchors = tx.open_table(ANCHORS).unwrap();
+        for number in 1000..2023u128 {
+            anchors
+                .insert(
+                    DomainId::from_bytes(number.to_be_bytes())
+                        .as_bytes()
+                        .as_slice(),
+                    f.root.public_key().as_bytes().as_slice(),
+                )
+                .unwrap();
+        }
+        drop(anchors);
+        tx.commit().unwrap();
+        assert!(matches!(
+            f.repo.prepare_lifecycle_authority(&candidate),
+            Err(Error::Limit(_))
+        ));
     }
 
     #[test]

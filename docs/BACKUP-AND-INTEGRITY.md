@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Integrity inspection and independent backups
 
-Status: implemented for experimental local draft profile 1, authority journal profile 2, and signed local-realization profile 3. This provides an independent recoverable copy of each implemented profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
+Status: implemented for experimental local draft profile 1, authority journal profile 2, signed local-realization profile 3, and credential-lifecycle profile 4. This provides an independent recoverable copy of each implemented profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
 
 ## Commands
 
@@ -25,8 +25,9 @@ Inspection pins one database read view and checks:
 - Tree search ordering over full descendant ranges, deterministic heap priorities, value kinds, and bounded height.
 - Revision project identity, parent and model-root kinds, and the complete retained dependency closure.
 - Branch names and heads, transaction receipts, and their reverse correspondence to revision transaction IDs and request fingerprints.
-- In profiles 2 and 3, canonical authority declarations/controls/proposals, control signatures, historical action signatures and checkpoint chronology, with no implicit trust in restored roots.
-- In profile 3, stable branch/domain bindings, normalized descriptor identities, typed resource hashes/graphs, exact signed edit commitments, actual base reads, deterministic model transitions, reverse transaction indexes, and historical first-realization eligibility.
+- In profiles 2, 3 and 4, canonical authority declarations/controls/proposals, control signatures, historical action signatures and checkpoint chronology, with no implicit trust in restored roots.
+- In profile 4, signed proof-mode activation for every domain, exact permanent project-wide credential reservations, domain-scoped challenge receipts, and the enrolled device requirement at post-activation first-realization checkpoints.
+- In profiles 3 and 4, stable branch/domain bindings, normalized descriptor identities, typed resource hashes/graphs, exact signed edit commitments, actual base reads, deterministic model transitions, reverse transaction indexes, and historical first-realization eligibility.
 
 Disk-backed verification summaries avoid rehashing a shared immutable subtree for every historical root. Each stage configures its scratch database cache to 16 MiB. Native-tree summaries are released before realization verification; that stage returns before authority verification allocates its scratch state. These sequential scratch-cache budgets are not an overall process-memory cap: native repository caches, policy snapshots, resource metadata, parsed inputs, and bounded transition overlays have separate costs. Traversal uses an explicit bounded work stack rather than recursively following an unbounded revision chain. Scratch summaries are disposable and are never authoritative project data. Resource hashes/typed closure metadata are reused across retained descriptors rather than hashing a shared body for every edit.
 
@@ -34,7 +35,7 @@ This validates the implemented storage structure and opaque values. It does not 
 
 ## Snapshot consistency and retention
 
-A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, transaction receipts, the three public authority journal tables in profiles 2/3, and all five additional realization tables in profile 3. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
+A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, transaction receipts, the three public authority journal tables in profiles 2/3/4, all five additional realization tables in profiles 3/4, and both public credential-index tables in profile 4. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
 
 Only authoritative database content is serialized. Adjacent operating-system files, caches, session credentials, and unrelated files are not copied. Future authoritative tables must be incorporated by a declared profile upgrade; the current exporter refuses an unknown table set.
 
@@ -96,3 +97,10 @@ Rows are strictly increasing by key. Resource and descriptor allocations respect
 The pinned snapshot retains all twelve authoritative tables, including old resources and realization evidence outside current heads. Restore constructs the declared complete profile in staging and validates descriptors, resource closure, exact signed intent, deterministic model results, historical policy eligibility, and receipt/index relationships before publication. Unrelated journal proposals can still reference payloads that have never been supplied; these are not converted into complete model data by backup.
 
 Source-deletion restore/re-export, hostile reverse-link changes with recomputed archive checksums, concurrent signed updates during pinned backup, and per-kind restore budgets have dedicated integration coverage. See [signed realization](SIGNED-REALIZATION.md) for the implemented local scope. Independently pinned roots, remembered policy checkpoints, and known snapshot IDs remain caller trust inputs; restoring a declaration does not establish authenticated enrollment or global freshness.
+
+
+## Canonical backup profile v4
+
+Profile 4 uses header bytes `47 42 42 41 43 4b 04 00`. Its header extends the eleven profile-3 counts with project-credential and consumed-challenge counts. All profile-3 sections remain unchanged, followed by `project_credentials` and `enrollment_challenges` in that order. Both sections use length-prefixed 32-byte keys and length-prefixed values in strictly increasing key order. Credential values are canonical public JSON capped to 512 bytes and the configured individual-record allowance. Challenge receipt values must be exactly 32 bytes. Credential rows consume the combined object allowance; challenge receipts consume the combined transaction allowance. All rows consume the shared authoritative-byte budget.
+
+The exporter pins all fourteen authoritative tables through verification and serialization. Restore constructs the exact profile in staging and independently rebuilds credential indexes from verified retained control chains. A checksum-correct changed credential/device binding, repointed challenge receipt, missing activation, post-activation legacy enrollment, or attempted downgrade that preserves new controls fails before destination publication. Successful old realizations retain their original pre-activation meaning. Backup contains no provider secrets or account-local key handles. Profile-1/2/3 byte encodings remain unchanged. See [credential lifecycle](CREDENTIAL-LIFECYCLE.md).
