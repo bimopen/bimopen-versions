@@ -98,6 +98,9 @@ The [independent host-trust CI run](https://github.com/atsanna/gitb/actions/runs
 
 ## Scale evidence
 
+The [persistent integration measurement](benchmarks/local-integration-2026-10-23.json), matching `de2a5fa`, exercises 100,000 structural native fixtures with one conflicting edit and one independently selected edit. Start, one-choice resolution and atomic finalization take 1.589s/1.662s/2.820s; completed inspection and exact retry take 3.646s/2.868s. The complete candidate and original history are checked, with 41 stable source hashes and 185.39 MiB whole-process peak memory. These phases reprocess full snapshots, carry an explicit unvalidated-result flag and do not qualify geometry or 10M native-model capacity. Detailed boundaries are in [benchmark results](BENCHMARKS.md).
+
+
 A separate [initial adapter measurement](benchmarks/bimopen-adapter-2026-10-23.json), matching `a77c7a1`, exercises 100,000 structural native element fixtures: initial import 0.794s, unchanged import 0.663s, one-element changed import 0.698s, and loading/comparing both versions 0.923s. Source/executable hashes and workload exclusions are recorded. These are full-snapshot adapter timings, not incremental edit latency or native geometry capacity; [benchmark results](BENCHMARKS.md) retain the detailed boundary.
 
 

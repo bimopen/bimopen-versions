@@ -4,11 +4,11 @@
 
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, and signed application through independent host-trust coordination. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, and persistent local conflict review. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 
-All completed reports declare release-mode Rust 1.99.0 builds on Linux x86-64 and local native storage. They are exploratory single runs per size. The core-store reports use synthetic 16-byte opaque element values; the separate native-record adapter workload below uses structural MessagePack element fixtures. Sample medians and p95 describe edits within those runs; they are not repeated-run confidence intervals or production regression thresholds.
+All completed reports declare release-mode Rust 1.99.0 builds on Linux x86-64 and local native storage. They are exploratory single runs per size. The core-store reports use synthetic 16-byte opaque element values; the separate native-record adapter and integration workloads below use structural MessagePack element fixtures. Sample medians and p95 describe edits within those runs; they are not repeated-run confidence intervals or production regression thresholds.
 
 The authority and signed-realization reports record an Intel Core i9-9880H, eight physical cores and sixteen logical processors, approximately 61.5 GiB of operating-system-reported RAM, Ubuntu 26.04.1 LTS, and local NVMe storage with ext4. The older two reports record a less detailed environment; their JSON does not independently attest the same complete hardware configuration. Each process builds a fresh temporary repository. Ordinary operating-system cache state is retained, with no enforced cold cache or exclusive CPU scheduling.
 
@@ -248,3 +248,33 @@ cargo run -p gitb-bimopen --release --example native_record_scale -- new-adapter
 ```
 
 The harness accepts 1 through 100,000 elements and refuses an existing repository destination. The [adapter guide](BIMOPEN-ADAPTER.md) describes preservation, configurable limits and remaining identity/integration boundaries.
+
+## Persistent local record integration
+
+Source: [local integration JSON](benchmarks/local-integration-2026-10-23.json), matching implementation `de2a5fa`. All 41 recorded build-input hashes were stable during measurement and verified against the signed implementation commit; the executable SHA-256 is retained. This is an explicit unvalidated local workflow, separate from geometry or semantic integration.
+
+The dataset has 100,000 structural MessagePack element fixtures plus three metadata rows, using the same incomplete `id`/kind/`x` fixture shape described above. Three retained source revisions share a base. Both sides edit one element differently, producing one conflict; the alternate side also edits one other element. The workflow opens a separate review branch, inspects, selects our conflict alternative, atomically finalizes, inspects the completed provenance and retries finalization exactly. It asserts the complete candidate and original history, preserves the target until finalization, and confirms both retry receipts.
+
+| Phase | Seconds |
+|---|---:|
+| Three source imports and branch setup | 2.389 |
+| Start integration draft | 1.589 |
+| Inspect unresolved draft | 1.573 |
+| Persist one conflict choice | 1.662 |
+| Finalize target and completion | 2.820 |
+| Inspect finalized candidate and provenance | 3.646 |
+| Exact historical finalization retry | 2.868 |
+
+Whole-process peak RSS was 189,836 KiB (185.39 MiB), including retained inputs, temporary projections and database caches. Apparent database length was 33,689,600 bytes (32.13 MiB). The final target commit inserted two native immutable CAS objects and the completion commit inserted four; these are stored nodes/blobs/revisions, not counts of changed model elements. Relative to our input, the target changes one raw native element record; the conflict keeps our existing bytes.
+
+Source-preparation timing starts after the synthetic fixtures are constructed. Subsequent phase timings include source snapshot loading/plan derivation and the relevant workspace-history checks. Finalization includes immediate two-phase atomic publication of both branches. Finalized inspection rederives typed closure/candidate/result; exact retry verifies the retained transitions and generated content without rewinding heads.
+
+These operations still process complete snapshots. Repeated individual resolutions therefore repeat model-size work; bounded history replay adds work as decisions accumulate. The timings do not qualify an interactive incremental planner, large-conflict throughput, native file I/O, editor geometry, semantic/reference validation, network exchange, complete backup/restore or physical power loss. This single 100k run supplies no 1M/10M native integration result or extrapolated production capacity.
+
+Reproduce into a new destination:
+
+```sh
+cargo run -p gitb-bimopen --release --example local_integration_scale -- new-integration-repository 100000
+```
+
+The harness accepts 2 through 100,000 elements. See [local integration](LOCAL-INTEGRATION.md) for conflict choices, typed provenance, fixed limits and the explicit unvalidated-result gate.
