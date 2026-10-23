@@ -2,6 +2,53 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Protected native root reshaping (2026-10-23)
+
+The [complete report](benchmarks/structural-edits-2026-10-23.json) matches signed implementation `d65788863fb8def9d98063f3a8b694dcfd72a576`, with 121 fixed build-input hashes and one release executable across all four sizes. This measures the explicit depth-proof fallback, not the earlier existing-value update workload. Each initial model has N distinct 16-byte opaque values, using keys 0 through N with the strictly interior global minimum-priority key omitted. Inserting that key makes it the root with two nonempty children; deleting it must restore the exact initial root CID.
+
+Three alternating cycles produce six real fresh-transaction commits per size. The following table retains every commit/proof observation instead of inferring percentiles from three samples. Values are rounded to three decimal places; the JSON retains full precision. Each pair is **durable commit / separate exact-transition verification**, in seconds. Commit includes protected native durability; verification runs `verify_draft_revision` read-only after that commit. The object-read counter belongs to the commit and includes ordinary paths plus the complete affected-subtree depth proof; it is not a physical page-I/O counter.
+
+| Initial records | Operation | Cycle 1 commit / proof (s) | Cycle 2 commit / proof (s) | Cycle 3 commit / proof (s) | Object reads per commit |
+|---:|---|---:|---:|---:|---:|
+| 100,000 | Root promotion | 0.141 / 0.126 | 0.159 / 0.125 | 0.139 / 0.121 | 100,030 |
+| 100,000 | Two-child root deletion | 0.153 / 0.122 | 0.134 / 0.126 | 0.153 / 0.127 | 100,029 |
+| 500,000 | Root promotion | 0.820 / 0.779 | 0.809 / 0.763 | 0.824 / 0.765 | 500,058 |
+| 500,000 | Two-child root deletion | 0.839 / 0.835 | 0.811 / 0.773 | 0.820 / 0.771 | 500,055 |
+| 1,000,000 | Root promotion | 1.718 / 1.636 | 1.748 / 1.673 | 1.700 / 1.624 | 1,000,070 |
+| 1,000,000 | Two-child root deletion | 1.760 / 1.661 | 1.730 / 1.635 | 1.686 / 1.620 | 1,000,067 |
+| 10,000,000 | Root promotion | 45.859 / 48.628 | 47.154 / 80.946 | 46.815 / 46.930 | 10,000,066 |
+| 10,000,000 | Two-child root deletion | 47.648 / 47.757 | 77.225 / 48.485 | 45.427 / 45.714 | 10,000,063 |
+
+Initial import and both complete ordered snapshot oracles are separately timed, outside those edit/proof samples. Every key and value, complete count and streaming hash is checked against the index-generated expectation at **all four sizes, including 10M**. Initial/final model roots and ordered key/value hashes match. This is stronger selected-snapshot coverage than sampling, but it is not complete retained-history graph verification.
+
+| Initial records | Initial protected commit (s) | Initial full oracle (s) | Final full oracle (s) | Whole-process peak (MiB) | Whole-process elapsed (s) |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.063 | 0.307 | 0.311 | 67.25 | 3.52 |
+| 500,000 | 5.766 | 1.774 | 1.788 | 320.40 | 20.03 |
+| 1,000,000 | 11.737 | 3.815 | 3.762 | 635.86 | 41.78 |
+| 10,000,000 | 160.527 | 94.167 | 66.079 | 4154.15 | 984.90 |
+
+Exact receipt retries are a separate path: each reads one retained revision and inserts no objects. They do not rerun the full transition proof. Raw immediate retry observations, in cycle order, are:
+
+| Initial records | Operation | Cycle 1 / 2 / 3 receipt retry (ms) |
+|---:|---|---:|
+| 100,000 | Root promotion | 0.250 / 0.192 / 0.186 |
+| 100,000 | Two-child root deletion | 0.185 / 0.194 / 0.183 |
+| 500,000 | Root promotion | 0.251 / 0.190 / 0.232 |
+| 500,000 | Two-child root deletion | 0.199 / 0.208 / 0.198 |
+| 1,000,000 | Root promotion | 0.204 / 0.240 / 0.205 |
+| 1,000,000 | Two-child root deletion | 0.200 / 0.247 / 0.190 |
+| 10,000,000 | Root promotion | 0.346 / 0.844 / 13.981 |
+| 10,000,000 | Two-child root deletion | 0.316 / 0.290 / 14.049 |
+
+At 10M, the second deletion commit is 77.225 seconds and the second promotion proof is 80.946 seconds; these observations remain in the table and raw report. The last two immediate receipt retries take 13.981/14.049 ms despite reading only one revision. The late first-operation proof after normal reopen takes 31.215 seconds, while its receipt retry takes 0.220 ms and leaves the latest head unchanged. These timings are not cold-cache conditions or isolated before/after comparisons.
+
+Each edit and request-level transition proof has the fixed 32,000,000 additional shape-fetch allowance and depth limit 256. Every fresh commit asserts at least N object reads. Later cycles reuse canonical objects retained by the first: at 10M, the first promotion inserts 33 objects, subsequent promotions only their new revision, and each deletion only its new revision. Deduplication does not remove the repeated depth scans in this measured implementation. No height cache is included in this measured source.
+
+The initial full oracle precedes the first edit; each complete transition proof and retry also intervenes before subsequent edits, warming ordinary native/OS caches. Normal reopen is not a cold-start test. All six structural requests have immediate exact retry checks; a late retry verifies original receipt identity without head rewind, and six parent links plus source-bound witness invariance around read-only/retry operations are checked. The dropped bulk-import request is not retried. No restoration or physical fault is induced.
+
+The 10M whole-process peak is 4,253,852 KiB (4,154.15 MiB), covering bulk input/build, caches, structural edits, complete snapshot oracles and cleanup; it is not incremental proof memory. Apparent database file length is reported separately and excludes guard/redo files, filesystem allocation and transient overlap. Single local Linux processes, short histories and synthetic 16-byte values do not qualify real geometry, editor interaction, arbitrary workloads, concurrent/network use, full maintenance/recovery, power loss or production stability. The measured large structural scans do not replace or invalidate the separately scoped historical value-update reports.
+
 ## Streaming native-session baseline (2026-10-23)
 
 The [complete report](benchmarks/streaming-native-sessions-2026-10-23.json) matches signed implementation `5248402a1e40b4a934cd26310af1531996593ded`, with all 119 build-input hashes fixed and one release executable for all four sizes. The workload source is byte-identical to the earlier native-session harness. For every size, the initial revision and complete initial write-statistics object exactly match the pinned historical report; canonical projection remains unchanged. These are separate process runs with ordinary caches and shared-machine scheduling, not isolated or cold-cache before/after timing comparisons.
