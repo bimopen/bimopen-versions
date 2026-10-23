@@ -146,6 +146,50 @@ mod native {
     }
 
     impl Repository {
+        /// Visit changed opaque record identities between two immutable revisions.
+        ///
+        /// Revision and tree reads share one pinned native read transaction. The
+        /// callback receives old/new blob identities in increasing element order;
+        /// no payloads are loaded. Equal subtree identities
+        /// skip the root object itself and its descendants, including missing
+        /// or corrupt objects in those skipped regions. This is a comparison,
+        /// not complete graph verification, authentication, freshness, semantic
+        /// validation, or proof that all required payloads are present. Validate
+        /// source snapshots separately before relying on those properties.
+        ///
+        /// Limits/report count tree work, excluding the two bounded revision reads
+        /// and native cache memory. Earlier callbacks are not rolled back when a
+        /// later read, limit or callback fails; stage atomic output until success.
+        pub fn visit_changes(
+            &self,
+            before: ContentId,
+            after: ContentId,
+            limits: tree::ChangeLimits,
+            visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+        ) -> Result<tree::ChangeReport> {
+            let tx = self.db.begin_read()?;
+            crate::schema::read_profile(&tx)?;
+            let meta = tx.open_table(META)?;
+            if meta
+                .get("project")?
+                .is_none_or(|value| value.value() != self.project.as_bytes())
+            {
+                return Err(Error::Integrity(
+                    "repository project identity changed".into(),
+                ));
+            }
+            let mut store = ReadObjects {
+                table: tx.open_table(OBJECTS)?,
+                max_value_bytes: 0,
+            };
+            let before = Revision::decode(&store.get(before)?)?;
+            let after = Revision::decode(&store.get(after)?)?;
+            if before.project != self.project || after.project != self.project {
+                return Err(Error::Integrity("foreign project revision".into()));
+            }
+            tree::visit_changes(&mut store, before.root, after.root, limits, visitor)
+        }
+
         /// Visit one revision's complete opaque record state in element order.
         ///
         /// All revision/tree/value reads share one pinned native transaction,
@@ -217,6 +261,567 @@ mod native {
                 Ok(())
             })?;
             Ok(records)
+        }
+    }
+
+    // SPDX-License-Identifier: AGPL-3.0-or-later
+    #[cfg(test)]
+    mod change_tests {
+        use crate::{
+            Change, CommitRequest, ContentId, ElementId, Error, ProjectId, RecordReadLimits,
+            Repository, Revision, TransactionId,
+            repository::OBJECTS,
+            tree::{self, ChangeLimits, ChangeReport},
+        };
+
+        type Row = (ElementId, Option<ContentId>, Option<ContentId>);
+
+        fn key(number: u128) -> ElementId {
+            ElementId::from_bytes(number.to_be_bytes())
+        }
+        fn limits() -> ChangeLimits {
+            ChangeLimits {
+                max_node_reads: 10_000,
+                max_read_bytes: 1 << 20,
+                max_changes: 1_000,
+                max_pending_work: 1_000,
+                max_work: 100_000,
+            }
+        }
+        fn exact(report: ChangeReport) -> ChangeLimits {
+            ChangeLimits {
+                max_node_reads: report.nodes_read,
+                max_read_bytes: report.node_bytes,
+                max_changes: report.changes,
+                max_pending_work: report.peak_pending_work,
+                max_work: report.work,
+            }
+        }
+        fn change(number: u128, old: Option<&[u8]>, new: Option<&[u8]>) -> Change {
+            Change {
+                element: key(number),
+                expected: old.map(Repository::blob_id),
+                value: new.map(<[u8]>::to_vec),
+            }
+        }
+        fn commit(
+            repository: &Repository,
+            tx: u8,
+            expected_head: Option<ContentId>,
+            changes: Vec<Change>,
+        ) -> ContentId {
+            repository
+                .commit(&CommitRequest {
+                    branch: "main".into(),
+                    transaction: TransactionId::from_bytes([tx; 16]),
+                    expected_head,
+                    changes,
+                    message: format!("Test revision {tx}"),
+                })
+                .unwrap()
+                .revision
+        }
+        fn fixture() -> (tempfile::TempDir, Repository, ContentId, ContentId) {
+            let directory = tempfile::tempdir().unwrap();
+            let repository = Repository::create(
+                directory.path().join("model"),
+                ProjectId::from_bytes([31; 16]),
+            )
+            .unwrap();
+            let before = commit(
+                &repository,
+                1,
+                None,
+                vec![
+                    change(7, None, Some(b"shared")),
+                    change(4, None, Some(b"unchanged")),
+                    change(2, None, Some(b"")),
+                    change(1, None, Some(b"old")),
+                ],
+            );
+            repository
+                .create_branch("historical", Some(before))
+                .unwrap();
+            let after = commit(
+                &repository,
+                2,
+                Some(before),
+                vec![
+                    change(3, None, Some(b"")),
+                    change(2, Some(b""), Some(b"new")),
+                    change(1, Some(b"old"), None),
+                ],
+            );
+            (directory, repository, before, after)
+        }
+        fn collect(
+            repository: &Repository,
+            before: ContentId,
+            after: ContentId,
+            limits: ChangeLimits,
+        ) -> (ChangeReport, Vec<Row>) {
+            let mut rows = Vec::new();
+            let report = repository
+                .visit_changes(before, after, limits, |key, old, new| {
+                    rows.push((key, old, new));
+                    Ok(())
+                })
+                .unwrap();
+            (report, rows)
+        }
+        fn expected() -> Vec<Row> {
+            vec![
+                (key(1), Some(Repository::blob_id(b"old")), None),
+                (
+                    key(2),
+                    Some(Repository::blob_id(b"")),
+                    Some(Repository::blob_id(b"new")),
+                ),
+                (key(3), None, Some(Repository::blob_id(b""))),
+            ]
+        }
+        fn store_bytes(repository: &Repository, bytes: &[u8]) -> ContentId {
+            let id = ContentId::hash(bytes);
+            let tx = repository.db.begin_write().unwrap();
+            tx.open_table(OBJECTS)
+                .unwrap()
+                .insert(id.as_bytes().as_slice(), bytes)
+                .unwrap();
+            tx.commit().unwrap();
+            id
+        }
+        fn store_revision(repository: &Repository, revision: &Revision) -> ContentId {
+            store_bytes(repository, &revision.encode())
+        }
+        fn remove_objects(repository: &Repository, ids: &[ContentId]) {
+            let tx = repository.db.begin_write().unwrap();
+            {
+                let mut objects = tx.open_table(OBJECTS).unwrap();
+                for id in ids {
+                    objects.remove(id.as_bytes().as_slice()).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+
+        #[test]
+        fn historical_changes_are_ordered_and_distinguish_absence_from_empty() {
+            let (_directory, repository, before, after) = fixture();
+            let latest = commit(
+                &repository,
+                3,
+                Some(after),
+                vec![change(2, Some(b"new"), Some(b"later"))],
+            );
+            let (report, rows) = collect(&repository, before, after, limits());
+            assert_eq!(rows, expected());
+            assert_eq!(
+                (
+                    report.changes,
+                    report.added,
+                    report.removed,
+                    report.modified
+                ),
+                (3, 1, 1, 1)
+            );
+            assert_eq!(repository.head("historical").unwrap(), Some(before));
+            assert_eq!(repository.head("main").unwrap(), Some(latest));
+            assert_eq!(repository.value(before, key(2)).unwrap(), Some(vec![]));
+            assert_eq!(
+                repository.value(after, key(2)).unwrap(),
+                Some(b"new".to_vec())
+            );
+            let (reverse, rows) = collect(&repository, after, before, limits());
+            let reversed: Vec<_> = expected()
+                .into_iter()
+                .map(|(key, old, new)| (key, new, old))
+                .collect();
+            assert_eq!(rows, reversed);
+            assert_eq!(
+                (
+                    reverse.changes,
+                    reverse.added,
+                    reverse.removed,
+                    reverse.modified
+                ),
+                (3, 1, 1, 1)
+            );
+        }
+
+        #[test]
+        fn every_native_tree_budget_has_an_exact_success_and_one_below_failure() {
+            let (_directory, repository, before, after) = fixture();
+            let (report, rows) = collect(&repository, before, after, limits());
+            let exact = exact(report);
+            assert_eq!(
+                collect(&repository, before, after, exact),
+                (report, rows.clone())
+            );
+            assert!(report.nodes_read > 0 && report.node_bytes > 0);
+            assert!(report.work > 0 && report.peak_pending_work > 0);
+            let insufficient = [
+                ChangeLimits {
+                    max_node_reads: report.nodes_read - 1,
+                    ..exact
+                },
+                ChangeLimits {
+                    max_read_bytes: report.node_bytes - 1,
+                    ..exact
+                },
+                ChangeLimits {
+                    max_changes: report.changes - 1,
+                    ..exact
+                },
+                ChangeLimits {
+                    max_pending_work: report.peak_pending_work - 1,
+                    ..exact
+                },
+                ChangeLimits {
+                    max_work: report.work - 1,
+                    ..exact
+                },
+            ];
+            for budget in insufficient {
+                let mut partial = Vec::new();
+                assert!(matches!(
+                    repository.visit_changes(before, after, budget, |key, old, new| {
+                        partial.push((key, old, new));
+                        Ok(())
+                    }),
+                    Err(Error::Limit(_))
+                ));
+                assert!(rows.starts_with(&partial));
+            }
+            let mut partial = Vec::new();
+            assert!(matches!(
+                repository.visit_changes(
+                    before,
+                    after,
+                    ChangeLimits {
+                        max_changes: 2,
+                        ..exact
+                    },
+                    |key, old, new| {
+                        partial.push((key, old, new));
+                        Ok(())
+                    }
+                ),
+                Err(Error::Limit(_))
+            ));
+            assert_eq!(partial, rows[..2]);
+        }
+
+        #[test]
+        fn identical_roots_read_no_tree_nodes_but_still_validate_both_revisions() {
+            let (_directory, repository, before, after) = fixture();
+            let report = repository
+                .visit_changes(
+                    before,
+                    before,
+                    ChangeLimits {
+                        max_node_reads: 0,
+                        max_read_bytes: 0,
+                        max_changes: 0,
+                        ..limits()
+                    },
+                    |_, _, _| panic!("identical roots have no change"),
+                )
+                .unwrap();
+            assert_eq!(
+                (report.nodes_read, report.node_bytes, report.changes),
+                (0, 0, 0)
+            );
+            assert_eq!(report.equal_subtrees_skipped, 1);
+            let exact = exact(report);
+            assert_eq!(collect(&repository, before, before, exact).0, report);
+            let missing = ContentId::from_bytes([90; 32]);
+            for (left, right) in [(missing, before), (before, missing), (missing, missing)] {
+                assert!(matches!(
+                    repository.visit_changes(left, right, limits(), |_, _, _| panic!("missing revision")),
+                    Err(Error::Missing(id)) if id == missing
+                ));
+            }
+            let mut foreign = repository.revision(after).unwrap();
+            foreign.project = ProjectId::from_bytes([32; 16]);
+            let foreign = store_revision(&repository, &foreign);
+            for (left, right) in [(foreign, before), (before, foreign), (foreign, foreign)] {
+                assert!(matches!(
+                    repository
+                        .visit_changes(left, right, limits(), |_, _, _| panic!("foreign revision")),
+                    Err(Error::Integrity(_))
+                ));
+            }
+        }
+
+        #[test]
+        fn empty_trees_and_revisions_with_equal_roots_have_explicit_change_counts() {
+            let (_directory, repository, before, _after) = fixture();
+            let mut empty = repository.revision(before).unwrap();
+            empty.root = None;
+            empty.message = "Empty native comparison fixture".into();
+            let empty = store_revision(&repository, &empty);
+            let (added, rows) = collect(&repository, empty, before, limits());
+            assert_eq!(
+                (added.changes, added.added, added.removed, added.modified),
+                (4, 4, 0, 0)
+            );
+            assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            assert!(
+                rows.iter()
+                    .all(|(_, old, new)| old.is_none() && new.is_some())
+            );
+            let (removed, reverse) = collect(&repository, before, empty, limits());
+            assert_eq!(
+                (
+                    removed.changes,
+                    removed.added,
+                    removed.removed,
+                    removed.modified
+                ),
+                (4, 0, 4, 0)
+            );
+            assert_eq!(
+                reverse,
+                rows.into_iter()
+                    .map(|(key, old, new)| (key, new, old))
+                    .collect::<Vec<_>>()
+            );
+            let mut same = repository.revision(before).unwrap();
+            same.message = "Distinct revision, identical model root".into();
+            let same = store_revision(&repository, &same);
+            assert_ne!(same, before);
+            let (unchanged, rows) = collect(&repository, before, same, limits());
+            assert!(rows.is_empty());
+            assert_eq!(
+                (
+                    unchanged.nodes_read,
+                    unchanged.node_bytes,
+                    unchanged.changes
+                ),
+                (0, 0, 0)
+            );
+        }
+
+        #[test]
+        fn callback_cancellation_stops_before_later_changes_and_returns_no_report() {
+            let (_directory, repository, before, after) = fixture();
+            let mut partial = Vec::new();
+            assert!(matches!(
+                repository.visit_changes(before, after, limits(), |key, old, new| {
+                    partial.push((key, old, new));
+                    Err(Error::Invalid("consumer cancelled".into()))
+                }),
+                Err(Error::Invalid(message)) if message == "consumer cancelled"
+            ));
+            assert_eq!(partial, expected()[..1]);
+            assert_eq!(collect(&repository, before, after, limits()).1, expected());
+        }
+
+        #[test]
+        fn native_read_transaction_remains_pinned_across_callback_writer_and_object_removal() {
+            let (_directory, repository, template, current) = fixture();
+            let middle = (2..10_000u128)
+                .find(|&n| tree::above(key(n), key(n - 1)) && tree::above(key(n), key(n + 1)))
+                .unwrap();
+            let old_value = Repository::blob_id(b"old");
+            let new_value = Repository::blob_id(b"new");
+            let leaf = |element, value| {
+                tree::Node {
+                    key: element,
+                    value,
+                    left: None,
+                    right: None,
+                }
+                .encode()
+            };
+            let old_left = store_bytes(&repository, &leaf(key(middle - 1), old_value));
+            let new_left = store_bytes(&repository, &leaf(key(middle - 1), new_value));
+            let old_right = store_bytes(&repository, &leaf(key(middle + 1), old_value));
+            let new_right = store_bytes(&repository, &leaf(key(middle + 1), new_value));
+            let root = |left, right| {
+                tree::Node {
+                    key: key(middle),
+                    value: Repository::blob_id(b"unchanged"),
+                    left: Some(left),
+                    right: Some(right),
+                }
+                .encode()
+            };
+            let old_root = store_bytes(&repository, &root(old_left, old_right));
+            let new_root = store_bytes(&repository, &root(new_left, new_right));
+            let mut revision = repository.revision(template).unwrap();
+            revision.root = Some(old_root);
+            let before = store_revision(&repository, &revision);
+            revision.root = Some(new_root);
+            let after = store_revision(&repository, &revision);
+            let expected = vec![
+                (key(middle - 1), Some(old_value), Some(new_value)),
+                (key(middle + 1), Some(old_value), Some(new_value)),
+            ];
+            let mut partial = Vec::new();
+            let mut newer = None;
+            let report = repository
+                .visit_changes(before, after, limits(), |key, old, new| {
+                    partial.push((key, old, new));
+                    if partial.len() == 1 {
+                        assert_eq!(key, expected[0].0);
+                        newer = Some(commit(
+                            &repository,
+                            4,
+                            Some(current),
+                            vec![change(9, None, Some(b"writer"))],
+                        ));
+                        // Both root comparisons and the left comparison precede the
+                        // first emission. The RIGHT compare task is still pending:
+                        // neither right leaf has been fetched from the pinned table.
+                        // Removing only roots would not expose a per-node reopen bug.
+                        remove_objects(&repository, &[old_right, new_right]);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(report.changes, 2);
+            assert_eq!(partial, expected);
+            assert_eq!(repository.head("main").unwrap(), newer);
+            assert!(matches!(
+                repository.visit_changes(before, after, limits(), |_, _, _| Ok(())),
+                Err(Error::Missing(id)) if id == old_right || id == new_right
+            ));
+        }
+
+        #[test]
+        fn traversed_corruption_fails_while_blob_closure_is_explicitly_outside_comparison_scope() {
+            let (_directory, repository, before, after) = fixture();
+            remove_objects(
+                &repository,
+                &[Repository::blob_id(b"old"), Repository::blob_id(b"new")],
+            );
+            assert_eq!(collect(&repository, before, after, limits()).1, expected());
+            assert!(matches!(
+                repository.records(before, RecordReadLimits::default()),
+                Err(Error::Missing(_))
+            ));
+            let root = repository.revision(before).unwrap().root.unwrap();
+            let tx = repository.db.begin_write().unwrap();
+            tx.open_table(OBJECTS)
+                .unwrap()
+                .insert(root.as_bytes().as_slice(), b"corrupt".as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+            assert!(matches!(
+                repository.visit_changes(before, after, limits(), |_, _, _| panic!("corrupt root")),
+                Err(Error::Integrity(_))
+            ));
+            // Equal roots skip the root and its entire closure by explicit contract.
+            let (skipped, rows) = collect(&repository, before, before, limits());
+            assert!(rows.is_empty());
+            assert_eq!(skipped.nodes_read, 0);
+            assert_eq!(skipped.equal_subtrees_skipped, 1);
+        }
+
+        #[test]
+        fn changed_sibling_does_not_verify_the_interior_of_an_equal_shared_subtree() {
+            let (_directory, repository, template, _after) = fixture();
+            // Choose an interior key with valid deterministic treap priority over
+            // both neighbors; do not depend on a guessed shape of the larger tree.
+            let middle = (2..10_000u128)
+                .find(|&n| tree::above(key(n), key(n - 1)) && tree::above(key(n), key(n + 1)))
+                .unwrap();
+            let leaf = |element, value| {
+                tree::Node {
+                    key: element,
+                    value,
+                    left: None,
+                    right: None,
+                }
+                .encode()
+            };
+            let old_value = Repository::blob_id(b"old");
+            let new_value = Repository::blob_id(b"new");
+            let shared = store_bytes(&repository, &leaf(key(middle - 1), old_value));
+            let old_right = store_bytes(&repository, &leaf(key(middle + 1), old_value));
+            let new_right = store_bytes(&repository, &leaf(key(middle + 1), new_value));
+            let root = |right| {
+                tree::Node {
+                    key: key(middle),
+                    value: old_value,
+                    left: Some(shared),
+                    right: Some(right),
+                }
+                .encode()
+            };
+            let old_root = store_bytes(&repository, &root(old_right));
+            let new_root = store_bytes(&repository, &root(new_right));
+            let mut revision = repository.revision(template).unwrap();
+            revision.root = Some(old_root);
+            let before = store_revision(&repository, &revision);
+            revision.root = Some(new_root);
+            let after = store_revision(&repository, &revision);
+            remove_objects(&repository, &[shared]);
+            let (report, rows) = collect(&repository, before, after, limits());
+            assert_eq!(
+                rows,
+                vec![(key(middle + 1), Some(old_value), Some(new_value))]
+            );
+            assert_eq!(report.modified, 1);
+            assert!(report.equal_subtrees_skipped >= 1);
+            assert!(
+                matches!(repository.records(before, RecordReadLimits::default()), Err(Error::Missing(id)) if id == shared)
+            );
+        }
+        #[test]
+        fn native_provider_rejects_oversized_revisions_nodes_and_wrong_kind_roots_before_delivery()
+        {
+            let (_directory, repository, template, _after) = fixture();
+            let mut revision = repository.revision(template).unwrap();
+            revision.root = None;
+            let empty = store_revision(&repository, &revision);
+
+            let mut oversized_revision = revision.clone();
+            oversized_revision.message = "r".repeat(5_000);
+            assert!(oversized_revision.encode().len() > 4_338);
+            let oversized_revision = store_revision(&repository, &oversized_revision);
+            assert!(matches!(
+                repository.visit_changes(empty, oversized_revision, limits(), |_, _, _| panic!(
+                    "oversized revision"
+                )),
+                Err(Error::Limit("record encoded object bytes"))
+            ));
+
+            let mut oversized_node = tree::Node {
+                key: key(1),
+                value: Repository::blob_id(b"old"),
+                left: None,
+                right: None,
+            }
+            .encode();
+            oversized_node.resize(119, 0);
+            assert!(oversized_node.len() > 118);
+            revision.root = Some(store_bytes(&repository, &oversized_node));
+            let oversized_node_revision = store_revision(&repository, &revision);
+            assert!(matches!(
+                repository.visit_changes(
+                    empty,
+                    oversized_node_revision,
+                    limits(),
+                    |_, _, _| panic!("oversized node")
+                ),
+                Err(Error::Limit("record encoded object bytes"))
+            ));
+
+            // A canonical present-empty blob fits the provider's zero-value cap,
+            // but it is still an invalid structural root, not an empty model tree.
+            revision.root = Some(store_bytes(
+                &repository,
+                &crate::codec::header(crate::codec::BLOB),
+            ));
+            let wrong_kind = store_revision(&repository, &revision);
+            assert!(matches!(
+                repository.visit_changes(empty, wrong_kind, limits(), |_, _, _| panic!(
+                    "wrong-kind root"
+                )),
+                Err(Error::Integrity(_))
+            ));
         }
     }
 }

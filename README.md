@@ -27,6 +27,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Offline exchange](docs/OFFLINE-EXCHANGE.md): complete history, stable received references, exact guards and experimental limits.
 - [Local integration](docs/LOCAL-INTEGRATION.md): three-way alternatives, persistent conflicts, retry and atomic finalization.
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
+- [Incremental identity comparison](docs/INCREMENTAL-COMPARISON.md): bounded library traversal, unchanged-subtree skips and integrity limits; editor feeds remain pending.
 - [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.
 - [Specification](docs/SPECIFICATION.md): inherited requirements and invariants with stable IDs.
 - [Architecture](docs/ARCHITECTURE.md): independent Rust library, CLI, service, and format adapters.

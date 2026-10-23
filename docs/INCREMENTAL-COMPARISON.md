@@ -1,0 +1,89 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Bounded incremental identity comparison
+
+GitB exposes a portable immutable-tree comparison and a native revision wrapper. They enumerate added, removed and modified opaque record identities while skipping compatible unchanged subtrees. They read structural nodes, not model value payloads. This is a library primitive; the BIMopen importer, comparison planner and integration workflow still process complete native snapshots. An incremental native-record session, editor feed and semantic identity mapping remain unfinished.
+
+## Library entry points
+
+The portable API is reexported through `gitb_core::tree`:
+
+```rust
+pub fn visit_changes<O: Objects>(
+    store: &mut O,
+    before: Option<ContentId>,
+    after: Option<ContentId>,
+    limits: ChangeLimits,
+    visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+) -> Result<ChangeReport>;
+```
+
+Its inputs are canonical treap roots from the same immutable object namespace. `None` means an empty tree. The provider implements `tree::Objects` and must bound allocations before returning object bytes; this API does not write through that provider.
+
+The native-store API is:
+
+```rust
+pub fn visit_changes(
+    &self,
+    before: ContentId,
+    after: ContentId,
+    limits: tree::ChangeLimits,
+    visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+) -> Result<tree::ChangeReport>;
+```
+
+The native inputs are immutable revision IDs, not tree roots or branch names. Both revisions and all traversed nodes share one pinned native read transaction. The wrapper checks the repository profile/project and rejects missing or foreign-project revisions, including when their claimed roots would otherwise compare equal. It uses the normal native storage health boundary. It neither changes branches nor writes model data or policy evidence.
+
+Both APIs deliver callbacks in strictly increasing `ElementId` order:
+
+| Before blob ID | After blob ID | Meaning |
+|---|---|---|
+| Absent | Present | Added record |
+| Present | Absent | Removed record |
+| Present | Different present ID | Modified record |
+
+Equal blob IDs produce no callback. A present empty blob is different from an absent record. Returned IDs retain their full content identity; they are not decoded native object numbers, geometry, properties or original payload bytes. No ancestry relationship between the compared revisions is established.
+
+## Shared subtrees and tree reshaping
+
+The traversal aligns key intervals using deterministic treap priorities. It handles insertions/deletions that change the tree shape rather than comparing only corresponding left/right child positions. It creates no temporary split trees and writes no objects. Loaded nodes are hash/encoding checked and validated against their physical search-tree bounds, parent priority and depth.
+
+Matching subtree IDs at compatible physical contexts skip the root object itself and all descendants. Equal nonempty whole-tree roots therefore require no tree fetches. If the same identity appears under changed physical bounds or ancestry, the relevant boundary paths are exposed rather than assuming its new attachment is valid. Repeated fetches are counted; there is no unbounded cache of every previously encountered node.
+
+Skipping is deliberately narrower than full integrity verification. An absent or corrupt object can be inside an identity-skipped subtree, including its root, and remain unread. Blob payloads are never fetched or checked for presence, correct kind or hash. A successful report establishes the requested identity comparison under its input assumptions; it does not prove complete retained closure, adapter validity, semantic consistency, authorship, authorization, freshness or shared admission. Validate untrusted baselines and use full graph/record inspection when those properties are required. `visit_records` loads and validates the traversed value objects; it has a different scope and cost.
+
+There is no fixed small-change complexity or latency guarantee. Reshaping, changed key ranges and physical context checks can require additional boundary work or repeated reads. Broad changes can traverse much of both inputs. Explicit limits bound the traversal work that is accepted.
+
+## Limits and reports
+
+`tree::ChangeLimits` has five independent caps:
+
+| Field | Default | Scope |
+|---|---:|---|
+| `max_node_reads` | 1,000,000 | Node fetch calls, counting repeated reads |
+| `max_read_bytes` | 128 MiB | Accepted encoded node bytes |
+| `max_changes` | 100,000 | Successful change deliveries; checked before the next callback |
+| `max_pending_work` | 2,048 | Maximum simultaneous comparison/emission tasks |
+| `max_work` | 4,000,000 | Popped comparison/emission tasks, including empty/equal comparisons |
+
+`ChangeReport` returns `nodes_read`, `node_bytes`, `work`, `peak_pending_work`, `equal_subtrees_skipped`, `changes`, `added`, `removed` and `modified`. The final three change categories sum to `changes`. A skipped-subtree counter counts comparison skips, not the unseen number of records below them. Identical nonempty roots still consume a comparison task; setting every work allowance to zero is not an equal-root success shortcut.
+
+The native report/limits exclude the two bounded revision reads, native cache memory and callback work. Native structural reads cap encoded revisions at 4,338 bytes and nodes at 118 bytes before copying their stored bytes. These ceilings do not turn traversal counters into physical disk-I/O or total memory limits.
+
+The byte budget has an important failed-fetch boundary. Before a node fetch the traversal checks that at least the minimum canonical node length remains. Its exact encoded length is known only after the provider returns. One final bounded node can therefore be returned before a byte-limit failure even though its full size would exceed the remaining allowance. An unbounded custom provider could allocate more before returning; the portable caller must supply a suitably bounded provider. A failed operation returns an error, not a completed report of physical bytes read.
+
+Caps do not bound filesystem reads performed by the storage health gate, provider caches, callback allocations, blocked I/O or elapsed time. A synchronous callback can run arbitrarily long while the native read transaction remains pinned. Callers needing short ownership periods should stage a bounded owned result, release the read view, and then invoke editor/plugin code. Cancellation is cooperative through callback errors and traversal checks, not a hard deadline.
+
+## Partial delivery and caller publication
+
+Callbacks are provisional until the API returns `Ok(report)`. A later missing node, malformed input, exceeded budget or callback error does not roll back earlier callback effects. The failing callback does not receive a successful completion acknowledgment; subsequent changes are not delivered.
+
+For atomic consumer updates, privately stage a bounded batch and publish it only after successful traversal. On any error discard the batch or explicitly mark its earlier events incomplete. Do not advance an editor cursor, accept a complete comparison or publish a durable merged result from a prefix. Callback memory and downstream publication need their own limits and failure handling.
+
+Native MVCC keeps the chosen revision/tree reads coherent even if a concurrent writer commits newer work. This does not authorize mutating either compared input through a portable provider callback, nor does it make a callback's external effects transactional. The comparison is read-only and supplies no write receipt.
+
+## Remaining native-record integration
+
+Projection-v1 native records retain namespaced original keys and opaque bytes. A future incremental adapter must decode and validate changed envelopes, preserve metadata/resources/journal records, enforce mandatory codec markers and check final cross-table element placement. A manifest alone cannot prove that an otherwise generic core revision is a valid native model.
+
+The current BIMopen import, native diff and persistent integration planner still validate/materialize complete snapshots. This primitive does not replace that work, implement validated session baselines, provide a native editor event feed, establish permanent identity, resolve dependencies or validate geometry. It also does not add missing-content network transport or shared review. See the [native adapter](BIMOPEN-ADAPTER.md), [local delivery plan](LOCAL-FIRST-DELIVERY.md) and [implementation status](IMPLEMENTATION.md) for their delivered and pending boundaries. Executed qualification and historical benchmark scope remain recorded separately from this API description.

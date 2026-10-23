@@ -4,6 +4,8 @@ use crate::codec::{self, Reader};
 use crate::{ContentId, ElementId, Error, Result};
 use sha2::{Digest, Sha256};
 
+pub use crate::tree_changes::{ChangeLimits, ChangeReport, visit_changes};
+
 pub const MAX_DEPTH: usize = 256;
 
 /// Backend-neutral immutable object access. Implementations must verify content

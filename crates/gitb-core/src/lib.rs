@@ -64,6 +64,7 @@ pub use storage_recovery::{RecoveryLimits, RecoveryReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use storage_status::StorageStatus;
 pub mod tree;
+mod tree_changes;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod verification;
 
