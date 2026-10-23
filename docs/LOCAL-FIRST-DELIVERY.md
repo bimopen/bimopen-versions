@@ -10,7 +10,7 @@ Keep the implemented signing and independent host-trust interfaces. Further auth
 
 The experimental [native-record adapter](BIMOPEN-ADAPTER.md) now imports exported version-2 copies, retains complete supported raw rows in local history/branches, compares native element envelopes, and writes new native files without overwriting originals. CLI import/history/diff/export, two actual-copy round trips, bounded malformed-input tests and portable compilation checks have executed.
 
-This is the first subset of the milestone below. Archive import/export preserves both saved rows and the working journal; saved/recovered selection currently changes only the element comparison projection. Stable lineage/identity mapping, complete recovered-state materialization, persistent conflicts, semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
+This is the first subset of the milestone below. Archive import/export preserves both saved rows and the working journal; saved/recovered selection currently changes only the element comparison projection. A separate [local integration workflow](LOCAL-INTEGRATION.md) now retains three-way whole-record conflicts, decisions and atomic target/completion publication. Stable lineage/identity mapping, complete recovered-state materialization, qualified semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
 
 ## Verified integration boundaries
 
@@ -53,7 +53,7 @@ Export creates a new materialized project file and never overwrites the source. 
 
 ## Local integration milestone
 
-Provide conservative three-way integration against an explicit common ancestor:
+An experimental record-level subset is implemented in [local integration](LOCAL-INTEGRATION.md): verified common ancestry, preserved alternatives and decisions, and explicit unvalidated finalization. Dependency/reference validation and permanent identity qualification remain unfinished. The full milestone requires:
 
 1. Apply changes made on only one side when their recorded preconditions still hold.
 2. Recognize identical changes to an established base record. Equal bytes alone cannot resolve ambiguous independently created object identities.

@@ -7,7 +7,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod compare;
+pub mod merge;
 mod msgpack;
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
+pub mod workflow;
 pub use compare::*;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod native;

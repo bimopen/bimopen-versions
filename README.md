@@ -11,17 +11,19 @@ GitB is developed with the assistance of artificial intelligence. AI-assisted co
 - Save exported BIMopen version-2 copies as local versions with `bimopen import`.
 - Read history and create branches with `bimopen history`, `branch` and `head`.
 - Compare saved or journal-overlaid element records with `bimopen diff`.
+- Retain conflict decisions and finalize explicit local record integrations with `bimopen integrate`.
 - Restore an archived model into a new file with `bimopen export`.
 - Verify, back up and restore complete retained repository history with `verify`, `backup` and `restore`.
 
-**Status:** experimental implementation. The Rust libraries and CLI provide a first BIMopen native-record adapter, local history, branches, exact record comparisons and new-file exports. Editor integration, semantic merging, persistent conflicts and shared collaboration remain unfinished. The current adapter processes complete snapshots; it is not an incremental editor feed. See the implementation status for measured evidence and unresolved reliability limits.
+**Status:** experimental implementation. The Rust libraries and CLI provide a first BIMopen native-record adapter, local history, branches, exact record comparisons and new-file exports. Persistent local conflict drafts and explicit record integration are available. Editor integration, qualified semantic merging and shared collaboration remain unfinished; integrated results are explicitly unvalidated. The current adapter processes complete snapshots; it is not an incremental editor feed. See the implementation status for measured evidence and unresolved reliability limits.
 
 **Implementation language: Rust.** All maintained project content, including comments, documentation, CLI messages, and commit messages, is written in English.
 
-GitB is intended to provide an independent core library, a CLI, and an optional persistent local service. Planned format-specific adapters will handle BIMopen, IFC, OBJ, glTF/GLB, DWG, and DXF at explicitly qualified support levels. The design preserves complete local repositories, retained history, offline work, USB transfer, and controlled integration.
+GitB is intended to provide an independent core library, a CLI, and an optional persistent local service. Format-specific adapters target BIMopen, IFC, OBJ, glTF/GLB, DWG, and DXF at explicitly qualified support levels. The design preserves complete local repositories, retained history, offline work, USB transfer, and controlled integration.
 
 ## Documentation
 
+- [Local integration](docs/LOCAL-INTEGRATION.md): three-way alternatives, persistent conflicts, retry and atomic finalization.
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
 - [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.
 - [Specification](docs/SPECIFICATION.md): inherited requirements and invariants with stable IDs.

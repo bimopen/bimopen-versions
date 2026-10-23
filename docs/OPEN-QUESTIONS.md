@@ -53,7 +53,9 @@ The current account store serializes short local operations globally. It relies 
 | D-09 | LAN/WAN operations | Enrollment, discovery, peer contacts, supported relay deployment, reconnect, diagnostics. |
 | D-10 | Capacity and performance | Corpus, hardware, users, history/resource growth, measured end-to-end budgets and failure workloads. |
 
-A potential relay is not a deployed relay. A limited qualified adapter is an acceptable first scope; opaque file preservation is not object-level collaboration. A successful data merge, a shared revision, a consumed discipline model, and an approved delivery remain distinct states.
+A potential relay is not a deployed relay. The experimental [local integration workflow](LOCAL-INTEGRATION.md) implements persistent raw-record conflicts and atomic local publication, with explicit semantic-validation absence. This does not close D-07/D-08, permanent identity, multi-parent ancestry, shared review or rebase contracts.
+
+A limited qualified adapter is an acceptable first scope; opaque file preservation is not object-level collaboration. A successful data merge, a shared revision, a consumed discipline model, and an approved delivery remain distinct states.
 
 An initial version-2 raw-record preservation/comparison subset of D-06 is implemented in the [BIMopen adapter](BIMOPEN-ADAPTER.md). It does not close permanent identity mapping, semantic integration, recovered-document materialization, migration pairs or editor qualification.
 

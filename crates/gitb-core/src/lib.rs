@@ -17,6 +17,10 @@ mod credential_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod credential_verification;
 pub mod draft;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod draft_pair;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod draft_replay;
 pub mod edit;
 mod error;
 mod id;

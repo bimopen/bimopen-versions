@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental BIMopen native-record adapter
 
-`gitb-bimopen` is an initial local adapter for preserving and comparing exported BIMopen native version-2 records. It can save those records as unattributed GitB draft revisions, load earlier snapshots, and write a newly materialized native file. It does not yet provide editor integration, automatic integration of concurrent changes, or a complete collaboration workflow.
+`gitb-bimopen` is an initial local adapter for preserving and comparing exported BIMopen native version-2 records. It can save those records as unattributed GitB draft revisions, load earlier snapshots, and write a newly materialized native file. A separate [local integration workflow](LOCAL-INTEGRATION.md) now retains three-way record conflicts and explicit choices. Editor integration, qualified semantic integration and a complete collaboration workflow remain unfinished.
 
 The native format is evolving. This adapter records its versioned projection separately from GitB's general history engine. It does not freeze the native format or establish compatibility with unqualified future versions. See the [local delivery plan](LOCAL-FIRST-DELIVERY.md), [implementation status](IMPLEMENTATION.md), and [open contracts](OPEN-QUESTIONS.md).
 
@@ -94,7 +94,7 @@ The state choice changes only the element comparison projection. It does not dis
 
 Added, removed and modified elements describe presence and exact envelope bytes. Optional before/after kind strings summarize a supported envelope field. Each preview is limited to 256 UTF-8 bytes at a character boundary; `before_kind_truncated` and `after_kind_truncated` explicitly indicate shortened previews. The archived envelope itself remains complete. Moving an unchanged envelope between element/type/view tables produces raw-record changes without inventing a new element difference. Header-only or resource-only changes remain visible as record differences even when the element count is zero.
 
-Byte equality is not geometric equivalence, and a modified envelope does not identify which property changed. No geometric/property merge, reference repair, dependency inference, conflict resolution, or automatic three-way integration is provided by this adapter.
+Byte equality is not geometric equivalence, and a modified envelope does not identify which property changed. The comparison API does not merge geometry/properties, repair references or infer dependencies. The separate [local integration workflow](LOCAL-INTEGRATION.md) provides conservative whole-record alternatives, persistent conflict choices and an explicit unvalidated result.
 
 ## Identity and lineage
 

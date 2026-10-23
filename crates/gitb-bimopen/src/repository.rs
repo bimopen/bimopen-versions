@@ -42,7 +42,7 @@ fn encoded(key: &RecordKey, value: &[u8]) -> Result<(ElementId, Vec<u8>)> {
     bytes.extend(value);
     Ok((identifier, bytes))
 }
-fn read_limits(limits: AdapterLimits) -> Result<RecordReadLimits> {
+pub(crate) fn read_limits(limits: AdapterLimits) -> Result<RecordReadLimits> {
     let overhead = limits
         .max_key_bytes
         .checked_add(10)
@@ -176,6 +176,48 @@ pub fn import_snapshot(
     request: &ImportRequest,
     limits: AdapterLimits,
 ) -> Result<ImportReport> {
+    let prepared = prepare_import(repository, snapshot, request, limits, false)?;
+    let Some(prepared) = prepared else {
+        return Ok(ImportReport {
+            revision: request.expected_head,
+            changed_records: 0,
+            unchanged: true,
+            receipt: None,
+        });
+    };
+    repository.set_limits(import_limits(limits)?)?;
+    let changed_records = prepared
+        .changes
+        .iter()
+        .filter(|change| change.element != manifest_id())
+        .count();
+    let receipt = repository.commit(&prepared)?;
+    Ok(ImportReport {
+        revision: Some(receipt.revision),
+        changed_records,
+        unchanged: false,
+        receipt: Some(receipt),
+    })
+}
+pub(crate) fn import_limits(limits: AdapterLimits) -> Result<Limits> {
+    let caps = read_limits(limits)?;
+    Ok(Limits {
+        max_changes: caps
+            .max_records
+            .checked_mul(2)
+            .ok_or(Error::Limit("adapter changes overflow"))?,
+        max_value_bytes: caps.max_value_bytes,
+        max_commit_bytes: caps.max_total_bytes,
+        max_message_bytes: 4096,
+    })
+}
+pub(crate) fn prepare_import(
+    repository: &Repository,
+    snapshot: &NativeSnapshot,
+    request: &ImportRequest,
+    limits: AdapterLimits,
+    force_revision: bool,
+) -> Result<Option<CommitRequest>> {
     snapshot.validate(limits)?;
     if repository.profile()? != RepositoryProfile::LocalDraft {
         return Err(Error::Invalid(
@@ -225,41 +267,27 @@ pub fn import_snapshot(
         }
     }
     if changes.is_empty() {
-        if repository.head(&request.branch)? != request.expected_head {
-            return Err(Error::Invalid("branch moved during unchanged import"));
+        if force_revision {
+            // Retain an explicit integration revision even when its model tree
+            // equals the selected input. Prior revision identities stay intact.
+            let value = manifest(repository.project());
+            changes.push(Change {
+                element: manifest_id(),
+                expected: Some(Repository::blob_id(&value)),
+                value: Some(value),
+            });
+        } else {
+            if repository.head(&request.branch)? != request.expected_head {
+                return Err(Error::Invalid("branch moved during unchanged import"));
+            }
+            return Ok(None);
         }
-        return Ok(ImportReport {
-            revision: request.expected_head,
-            changed_records: 0,
-            unchanged: true,
-            receipt: None,
-        });
     }
-    let caps = read_limits(limits)?;
-    repository.set_limits(Limits {
-        max_changes: caps
-            .max_records
-            .checked_mul(2)
-            .ok_or(Error::Limit("adapter changes overflow"))?,
-        max_value_bytes: caps.max_value_bytes,
-        max_commit_bytes: caps.max_total_bytes,
-        max_message_bytes: 4096,
-    })?;
-    let changed_records = changes
-        .iter()
-        .filter(|change| change.element != manifest_id())
-        .count();
-    let receipt = repository.commit(&CommitRequest {
+    Ok(Some(CommitRequest {
         branch: request.branch.clone(),
         transaction: request.transaction,
         expected_head: request.expected_head,
         changes,
         message: request.message.clone(),
-    })?;
-    Ok(ImportReport {
-        revision: Some(receipt.revision),
-        changed_records,
-        unchanged: false,
-        receipt: Some(receipt),
-    })
+    }))
 }

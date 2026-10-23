@@ -327,9 +327,9 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration"],
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4"],
-            "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"semantic_merge":false,"global_lineage_identity":false},
+            "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"structural_integration":true,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),

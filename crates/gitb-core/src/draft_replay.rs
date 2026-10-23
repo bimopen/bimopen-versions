@@ -1,0 +1,695 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Bounded immutable draft-transition inspection without writes.
+//! These checks establish exact local bytes and preconditions, not authorship,
+//! shared admission, freshness or preservation beyond the storage fault boundary.
+use crate::{
+    CommitRequest, ContentId, ElementId, Error, Limits, Repository, Result, Revision,
+    codec::{self, Reader},
+    repository::{META, OBJECTS},
+    tree::{self, Objects},
+};
+use redb::{ReadableDatabase, ReadableTable};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_NODE_BYTES: usize = 118;
+const MAX_REVISION_BYTES: usize = 4338;
+
+struct NativeObjects<T> {
+    table: T,
+    remaining: usize,
+}
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> NativeObjects<T> {
+    fn value(&self, id: ContentId, limit: usize) -> Result<Vec<u8>> {
+        let guard = self
+            .table
+            .get(id.as_bytes().as_slice())?
+            .ok_or(Error::Missing(id))?;
+        let bytes = guard.value();
+        if bytes.len() > limit.saturating_add(4) {
+            return Err(Error::Limit("bounded value bytes"));
+        }
+        Reader::new(bytes, codec::BLOB)?;
+        if ContentId::hash(bytes) != id {
+            return Err(Error::Integrity(format!("content hash mismatch: {id}")));
+        }
+        Ok(bytes[4..].to_vec())
+    }
+}
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T> {
+    fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or(Error::Limit("draft replay object reads"))?;
+        let guard = self
+            .table
+            .get(id.as_bytes().as_slice())?
+            .ok_or(Error::Missing(id))?;
+        let bytes = guard.value();
+        if bytes.get(..3) != Some(codec::MAGIC.as_slice()) {
+            return Err(Error::Integrity(
+                "unsupported structural object profile".into(),
+            ));
+        }
+        let limit = match bytes.get(3).copied() {
+            Some(codec::NODE) => MAX_NODE_BYTES,
+            Some(codec::REVISION) => MAX_REVISION_BYTES,
+            _ => return Err(Error::Integrity("unexpected structural object kind".into())),
+        };
+        if bytes.len() > limit {
+            return Err(Error::Limit("draft structural object bytes"));
+        }
+        if ContentId::hash(bytes) != id {
+            return Err(Error::Integrity(format!("content hash mismatch: {id}")));
+        }
+        Ok(bytes.to_vec())
+    }
+    fn put(&mut self, _: &[u8]) -> Result<ContentId> {
+        Err(Error::Invalid("read-only draft inspection".into()))
+    }
+}
+struct Overlay<T> {
+    native: NativeObjects<T>,
+    objects: BTreeMap<ContentId, Vec<u8>>,
+    remaining_reads: usize,
+    remaining_puts: usize,
+    remaining_bytes: usize,
+}
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
+    fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        self.remaining_reads = self
+            .remaining_reads
+            .checked_sub(1)
+            .ok_or(Error::Limit("draft replay work"))?;
+        match self.objects.get(&id) {
+            Some(bytes) => {
+                // A malformed inherited child may name a generated value blob.
+                // Structural reads must reject it before cloning its payload.
+                let structural = bytes.get(..3) == Some(codec::MAGIC.as_slice())
+                    && match bytes.get(3).copied() {
+                        Some(codec::NODE) => bytes.len() <= MAX_NODE_BYTES,
+                        Some(codec::REVISION) => bytes.len() <= MAX_REVISION_BYTES,
+                        _ => false,
+                    };
+                if !structural {
+                    return Err(Error::Integrity(
+                        "unexpected cached structural object".into(),
+                    ));
+                }
+                Ok(bytes.clone())
+            }
+            None => self.native.get(id),
+        }
+    }
+    fn put(&mut self, bytes: &[u8]) -> Result<ContentId> {
+        self.remaining_puts = self
+            .remaining_puts
+            .checked_sub(1)
+            .ok_or(Error::Limit("draft replay generated objects"))?;
+        let id = ContentId::hash(bytes);
+        if let Some(previous) = self.objects.get(&id) {
+            if previous != bytes {
+                return Err(Error::Integrity("draft replay content collision".into()));
+            }
+        } else {
+            let charge = bytes
+                .len()
+                .checked_add(32)
+                .ok_or(Error::Limit("draft replay scratch bytes"))?;
+            self.remaining_bytes = self
+                .remaining_bytes
+                .checked_sub(charge)
+                .ok_or(Error::Limit("draft replay scratch bytes"))?;
+            self.objects.insert(id, bytes.to_vec());
+        }
+        Ok(id)
+    }
+}
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Overlay<T> {
+    fn verify_retained(
+        &mut self,
+        root: Option<ContentId>,
+        values: BTreeSet<ContentId>,
+    ) -> Result<()> {
+        let mut pending: Vec<_> = values.into_iter().collect();
+        pending.extend(root);
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(expected) = self.objects.get(&id) {
+                self.native.remaining = self
+                    .native
+                    .remaining
+                    .checked_sub(1)
+                    .ok_or(Error::Limit("draft replay retained objects"))?;
+                let guard = self
+                    .native
+                    .table
+                    .get(id.as_bytes().as_slice())?
+                    .ok_or(Error::Missing(id))?;
+                // Generated identities already hash these exact bounded bytes.
+                // Compare borrowed native content without cloning value payloads.
+                if guard.value() != expected.as_slice() {
+                    return Err(Error::Integrity(
+                        "retained draft replay content mismatch".into(),
+                    ));
+                }
+                if expected.get(3) == Some(&codec::NODE) {
+                    let node = tree::Node::decode(expected)?;
+                    for child in [node.left, node.right, Some(node.value)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if self.objects.contains_key(&child) {
+                            pending.push(child);
+                        }
+                    }
+                } else if expected.get(3) != Some(&codec::BLOB) {
+                    return Err(Error::Integrity(
+                        "unexpected generated draft replay kind".into(),
+                    ));
+                }
+            } else if Some(id) == root {
+                // A no-op request may keep an inherited root. Its opaque
+                // descendants are outside this incremental transition proof.
+                tree::Node::decode(&self.native.get(id)?)?;
+            } else {
+                return Err(Error::Integrity("missing generated replay content".into()));
+            }
+        }
+        Ok(())
+    }
+}
+fn same_project<T: ReadableTable<&'static str, &'static [u8]>>(
+    table: &T,
+    repository: &Repository,
+) -> Result<()> {
+    if table
+        .get("project")?
+        .is_none_or(|value| value.value() != repository.project.as_bytes())
+    {
+        return Err(Error::Integrity(
+            "repository project identity changed".into(),
+        ));
+    }
+    Ok(())
+}
+fn revision<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    store: &mut NativeObjects<T>,
+    id: ContentId,
+    repository: &Repository,
+) -> Result<Revision> {
+    let revision = Revision::decode(&store.get(id)?)?;
+    if revision.project != repository.project {
+        return Err(Error::Integrity("foreign project revision".into()));
+    }
+    Ok(revision)
+}
+impl Repository {
+    /// Decode a hash-verified immutable revision with its structural size cap
+    /// checked before copying. All checks use one pinned read transaction.
+    pub fn bounded_revision(&self, id: ContentId) -> Result<Revision> {
+        let tx = self.db.begin_read()?;
+        crate::schema::read_profile(&tx)?;
+        same_project(&tx.open_table(META)?, self)?;
+        let mut store = NativeObjects {
+            table: tx.open_table(OBJECTS)?,
+            remaining: 1,
+        };
+        revision(&mut store, id, self)
+    }
+    /// Read one opaque value, preserving present-empty versus absent. The raw
+    /// value limit is checked before hashing or copying the stored payload.
+    pub fn value_bounded(
+        &self,
+        revision_id: ContentId,
+        element: ElementId,
+        max_value_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let tx = self.db.begin_read()?;
+        crate::schema::read_profile(&tx)?;
+        same_project(&tx.open_table(META)?, self)?;
+        let mut store = NativeObjects {
+            table: tx.open_table(OBJECTS)?,
+            remaining: tree::MAX_DEPTH + 2,
+        };
+        let revision = revision(&mut store, revision_id, self)?;
+        tree::get(&mut store, revision.root, element)?
+            .map(|id| store.value(id, max_value_bytes))
+            .transpose()
+    }
+    /// Verify that a retained draft revision is the exact result of this
+    /// request, including preconditions and the resulting immutable root.
+    ///
+    /// This requires the local-draft profile. It reads one pinned snapshot and
+    /// replays into memory only. Work and transient canonical bytes are bounded
+    /// by the actual change count, payload bytes and persistent-tree depth.
+    /// Generated live outputs and replacement blobs must exist with exact bytes.
+    /// Untouched inherited subtrees are not exhaustively scanned; complete
+    /// retained closure requires separate snapshot/history verification.
+    /// These are not total process RSS or wall-clock limits. No branch/receipt,
+    /// cache, authentication or filesystem write is performed.
+    pub fn verify_draft_revision(
+        &self,
+        revision_id: ContentId,
+        request: &CommitRequest,
+        limits: Limits,
+    ) -> Result<()> {
+        let fingerprint =
+            ContentId::hash(&crate::draft::request_bytes(self.project, request, limits)?);
+        let tx = self.db.begin_read()?;
+        if crate::schema::read_profile(&tx)? != crate::schema::Profile::Draft {
+            return Err(Error::Invalid(
+                "draft replay requires local draft profile".into(),
+            ));
+        }
+        same_project(&tx.open_table(META)?, self)?;
+        // Preconditions and path-copy replay are O(changes * maximum depth).
+        // The factor eight covers precondition, split/join, and rewrite paths.
+        let work = request
+            .changes
+            .len()
+            .checked_mul(tree::MAX_DEPTH + 1)
+            .and_then(|n| n.checked_mul(8))
+            .and_then(|n| n.checked_add(2))
+            .ok_or(Error::Limit("draft replay work"))?;
+        let mut native = NativeObjects {
+            table: tx.open_table(OBJECTS)?,
+            remaining: work,
+        };
+        let actual = revision(&mut native, revision_id, self)?;
+        if actual.transaction != request.transaction
+            || actual.parent != request.expected_head
+            || actual.request != fingerprint
+            || actual.message != request.message
+        {
+            return Err(Error::Integrity(
+                "draft request does not match revision context".into(),
+            ));
+        }
+        let parent_root = request
+            .expected_head
+            .map(|id| revision(&mut native, id, self).map(|revision| revision.root))
+            .transpose()?
+            .flatten();
+        let mut value_bytes = 0usize;
+        for change in &request.changes {
+            if let Some(value) = &change.value {
+                value_bytes = value_bytes
+                    .checked_add(value.len())
+                    .and_then(|n| n.checked_add(36))
+                    .ok_or(Error::Limit("draft replay scratch bytes"))?;
+            }
+        }
+        let scratch = work
+            .checked_mul(MAX_NODE_BYTES + 32)
+            .and_then(|n| n.checked_add(value_bytes))
+            .ok_or(Error::Limit("draft replay scratch bytes"))?;
+        let mut store = Overlay {
+            native,
+            objects: BTreeMap::new(),
+            remaining_reads: work,
+            remaining_puts: work,
+            remaining_bytes: scratch,
+        };
+        for change in &request.changes {
+            if tree::get(&mut store, parent_root, change.element)? != change.expected {
+                return Err(Error::Precondition(change.element.to_string()));
+            }
+        }
+        let mut changes: Vec<_> = request.changes.iter().collect();
+        changes.sort_unstable_by_key(|change| change.element);
+        let mut root = parent_root;
+        let empty = root.is_none();
+        let mut initial = Vec::new();
+        let mut new_values = BTreeSet::new();
+        for change in changes {
+            let value = change
+                .value
+                .as_ref()
+                .map(|value| {
+                    let mut bytes = codec::header(codec::BLOB);
+                    bytes.extend_from_slice(value);
+                    store.put(&bytes)
+                })
+                .transpose()?;
+            if let Some(value) = value {
+                new_values.insert(value);
+            }
+            if empty {
+                if let Some(value) = value {
+                    initial.push((change.element, value));
+                }
+            } else {
+                root = tree::set(&mut store, root, change.element, value)?;
+            }
+        }
+        if empty {
+            root = tree::build(&mut store, &initial)?;
+        }
+        if root != actual.root {
+            return Err(Error::Integrity("draft replay result root mismatch".into()));
+        }
+        store.verify_retained(root, new_values)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Change, ProjectId, TransactionId};
+    fn key(value: u128) -> ElementId {
+        ElementId::from_bytes(value.to_be_bytes())
+    }
+    fn request(transaction: u8, parent: Option<ContentId>, changes: Vec<Change>) -> CommitRequest {
+        CommitRequest {
+            branch: "main".into(),
+            transaction: TransactionId::from_bytes([transaction; 16]),
+            expected_head: parent,
+            changes,
+            message: "Exact draft replay".into(),
+        }
+    }
+    fn change(element: u128, old: Option<&[u8]>, value: Option<&[u8]>) -> Change {
+        Change {
+            element: key(element),
+            expected: old.map(Repository::blob_id),
+            value: value.map(<[u8]>::to_vec),
+        }
+    }
+    fn fixture() -> (tempfile::TempDir, Repository, CommitRequest, ContentId) {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = Repository::create(
+            directory.path().join("model"),
+            ProjectId::from_bytes([1; 16]),
+        )
+        .unwrap();
+        let request = request(
+            1,
+            None,
+            vec![
+                change(2, None, Some(b"two")),
+                change(1, None, Some(b"")),
+                change(3, None, Some(b"three")),
+            ],
+        );
+        let revision = repository.commit(&request).unwrap().revision;
+        (directory, repository, request, revision)
+    }
+    fn store_revision(repository: &Repository, revision: &Revision) -> ContentId {
+        let bytes = revision.encode();
+        let id = ContentId::hash(&bytes);
+        let tx = repository.db.begin_write().unwrap();
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .insert(id.as_bytes().as_slice(), bytes.as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        id
+    }
+    fn inventory(repository: &Repository) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let tx = repository.db.begin_read().unwrap();
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect()
+    }
+    #[test]
+    fn exact_initial_bulk_sparse_delete_and_empty_model_replay_without_writes() {
+        let (_directory, repository, first, revision) = fixture();
+        let before = inventory(&repository);
+        repository
+            .verify_draft_revision(revision, &first, Limits::default())
+            .unwrap();
+        assert_eq!(inventory(&repository), before);
+        let next = request(
+            2,
+            Some(revision),
+            vec![
+                change(2, Some(b"two"), None),
+                change(1, Some(b""), Some(b"updated")),
+            ],
+        );
+        let second = repository.commit(&next).unwrap().revision;
+        repository
+            .verify_draft_revision(second, &next, Limits::default())
+            .unwrap();
+        let delete = request(
+            3,
+            Some(second),
+            vec![
+                change(1, Some(b"updated"), None),
+                change(3, Some(b"three"), None),
+            ],
+        );
+        let empty = repository.commit(&delete).unwrap().revision;
+        repository
+            .verify_draft_revision(empty, &delete, Limits::default())
+            .unwrap();
+        assert!(repository.bounded_revision(empty).unwrap().root.is_none());
+        assert_eq!(
+            repository.value_bounded(revision, key(1), 0).unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(
+            repository.value_bounded(revision, key(99), 0).unwrap(),
+            None
+        );
+        assert_eq!(
+            repository.value_bounded(second, key(1), 7).unwrap(),
+            Some(b"updated".to_vec())
+        );
+    }
+    #[test]
+    fn coherent_result_root_forgery_with_exact_request_fingerprint_is_rejected() {
+        let (_directory, repository, _first, revision) = fixture();
+        let next = request(
+            2,
+            Some(revision),
+            vec![change(2, Some(b"two"), Some(b"changed"))],
+        );
+        let correct = repository.commit(&next).unwrap().revision;
+        let mut forged = repository.bounded_revision(correct).unwrap();
+        forged.root = repository.bounded_revision(revision).unwrap().root;
+        let forged = store_revision(&repository, &forged);
+        assert!(matches!(
+            repository.verify_draft_revision(forged, &next, Limits::default()),
+            Err(Error::Integrity(_))
+        ));
+        // Generic content verification still sees a valid old model root; the
+        // transition check is what binds it to the claimed request.
+        assert_eq!(
+            repository.value_bounded(forged, key(2), 64).unwrap(),
+            Some(b"two".to_vec())
+        );
+        repository
+            .verify_draft_revision(correct, &next, Limits::default())
+            .unwrap();
+    }
+    #[test]
+    fn request_context_and_false_preconditions_cannot_be_forged() {
+        let (_directory, repository, first, revision) = fixture();
+        let mut wrong = first.clone();
+        wrong.message.push('!');
+        assert!(
+            repository
+                .verify_draft_revision(revision, &wrong, Limits::default())
+                .is_err()
+        );
+        let mut foreign = repository.bounded_revision(revision).unwrap();
+        foreign.project = ProjectId::from_bytes([2; 16]);
+        let foreign = store_revision(&repository, &foreign);
+        assert!(repository.bounded_revision(foreign).is_err());
+        assert!(
+            repository
+                .verify_draft_revision(foreign, &first, Limits::default())
+                .is_err()
+        );
+        let invalid = request(2, Some(revision), vec![change(2, None, Some(b"changed"))]);
+        let mut claimed = repository.bounded_revision(revision).unwrap();
+        claimed.transaction = invalid.transaction;
+        claimed.parent = invalid.expected_head;
+        claimed.message = invalid.message.clone();
+        claimed.request = ContentId::hash(
+            &crate::draft::request_bytes(repository.project(), &invalid, Limits::default())
+                .unwrap(),
+        );
+        let claimed = store_revision(&repository, &claimed);
+        assert!(matches!(
+            repository.verify_draft_revision(claimed, &invalid, Limits::default()),
+            Err(Error::Precondition(_))
+        ));
+    }
+    #[test]
+    fn request_and_stored_object_caps_are_enforced_before_delivery() {
+        let (_directory, repository, first, revision) = fixture();
+        for limits in [
+            Limits {
+                max_changes: 2,
+                ..Limits::default()
+            },
+            Limits {
+                max_value_bytes: 2,
+                ..Limits::default()
+            },
+            Limits {
+                max_commit_bytes: 2,
+                ..Limits::default()
+            },
+        ] {
+            assert!(matches!(
+                repository.verify_draft_revision(revision, &first, limits),
+                Err(Error::Limit(_))
+            ));
+        }
+        assert!(matches!(
+            repository.value_bounded(revision, key(2), 2),
+            Err(Error::Limit(_))
+        ));
+        let mut oversized = codec::header(codec::REVISION);
+        oversized.extend(vec![0; MAX_REVISION_BYTES]);
+        let id = ContentId::hash(&oversized);
+        let tx = repository.db.begin_write().unwrap();
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .insert(id.as_bytes().as_slice(), oversized.as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(matches!(
+            repository.bounded_revision(id),
+            Err(Error::Limit(_))
+        ));
+        assert!(matches!(
+            repository.verify_draft_revision(id, &first, Limits::default()),
+            Err(Error::Limit(_))
+        ));
+    }
+    #[test]
+    fn missing_corrupt_and_wrong_kind_content_fail_without_model_changes() {
+        let (_directory, repository, first, revision) = fixture();
+        assert!(matches!(
+            repository.bounded_revision(ContentId::from_bytes([99; 32])),
+            Err(Error::Missing(_))
+        ));
+        let root = repository.bounded_revision(revision).unwrap().root.unwrap();
+        let tx = repository.db.begin_write().unwrap();
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .insert(
+                root.as_bytes().as_slice(),
+                codec::header(codec::BLOB).as_slice(),
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(
+            repository
+                .verify_draft_revision(revision, &first, Limits::default())
+                .is_err()
+        );
+        assert!(repository.value_bounded(revision, key(2), 64).is_err());
+        assert_eq!(repository.head("main").unwrap(), Some(revision));
+    }
+    #[test]
+    fn missing_generated_result_node_or_value_is_not_recreated_as_valid_evidence() {
+        for remove_blob in [false, true] {
+            let (_directory, repository, _first, revision) = fixture();
+            let next = request(
+                2,
+                Some(revision),
+                vec![change(2, Some(b"two"), Some(b"changed"))],
+            );
+            let result = repository.commit(&next).unwrap().revision;
+            let missing = if remove_blob {
+                Repository::blob_id(b"changed")
+            } else {
+                repository.bounded_revision(result).unwrap().root.unwrap()
+            };
+            let tx = repository.db.begin_write().unwrap();
+            tx.open_table(OBJECTS)
+                .unwrap()
+                .remove(missing.as_bytes().as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+            assert!(matches!(
+                repository.verify_draft_revision(result, &next, Limits::default()),
+                Err(Error::Missing(_))
+            ));
+        }
+    }
+    #[test]
+    fn corrupt_generated_child_and_noop_value_are_detected() {
+        let (_directory, repository, first, revision) = fixture();
+        let root = repository.bounded_revision(revision).unwrap().root.unwrap();
+        let tx = repository.db.begin_read().unwrap();
+        let table = tx.open_table(OBJECTS).unwrap();
+        let node = tree::Node::decode(
+            table
+                .get(root.as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+        )
+        .unwrap();
+        let child = node.left.or(node.right).unwrap();
+        drop(table);
+        drop(tx);
+        let tx = repository.db.begin_write().unwrap();
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .insert(
+                child.as_bytes().as_slice(),
+                codec::header(codec::BLOB).as_slice(),
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(
+            repository
+                .verify_draft_revision(revision, &first, Limits::default())
+                .is_err()
+        );
+        let (_directory, repository, _first, revision) = fixture();
+        let noop = request(
+            2,
+            Some(revision),
+            vec![change(2, Some(b"two"), Some(b"two"))],
+        );
+        let result = repository.commit(&noop).unwrap().revision;
+        let tx = repository.db.begin_write().unwrap();
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .remove(Repository::blob_id(b"two").as_bytes().as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(matches!(
+            repository.verify_draft_revision(result, &noop, Limits::default()),
+            Err(Error::Missing(_))
+        ));
+    }
+    #[test]
+    fn cached_payload_is_not_cloned_as_a_structural_node() {
+        let (_directory, repository, _first, _revision) = fixture();
+        let tx = repository.db.begin_read().unwrap();
+        let mut overlay = Overlay {
+            native: NativeObjects {
+                table: tx.open_table(OBJECTS).unwrap(),
+                remaining: 1,
+            },
+            objects: BTreeMap::new(),
+            remaining_reads: 1,
+            remaining_puts: 1,
+            remaining_bytes: 2048,
+        };
+        let bytes = [codec::header(codec::BLOB), vec![7; 1024]].concat();
+        let id = overlay.put(&bytes).unwrap();
+        assert!(matches!(overlay.get(id), Err(Error::Integrity(_))));
+    }
+}

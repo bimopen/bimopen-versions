@@ -3,7 +3,9 @@
 //! Local, unattributed versioning of exported native copies. The caller selects
 //! the document lineage; the native codec does not supply a global project ID.
 use clap::{Args, Subcommand, ValueEnum};
-use gitb_bimopen::{AdapterLimits, NativeSnapshot, NativeState, RecordKey, native, repository};
+use gitb_bimopen::{
+    AdapterLimits, NativeSnapshot, NativeState, RecordKey, native, repository, workflow,
+};
 use gitb_core::{ContentId, Repository, TransactionId};
 use gitb_credentials::{Entropy, SystemEntropy};
 use serde_json::{Value, json};
@@ -13,6 +15,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub(crate) enum BimopenCommand {
+    /// Review a persistent local integration without advancing its target until finalization.
+    Integrate {
+        #[command(subcommand)]
+        command: IntegrationCommand,
+    },
     /// Save an exported/quiescent copy in the selected document lineage.
     Import {
         path: PathBuf,
@@ -67,6 +74,198 @@ pub(crate) enum BimopenCommand {
         limits: NativeLimits,
     },
 }
+#[derive(Subcommand)]
+pub(crate) enum IntegrationCommand {
+    /// Start a workspace from clean saved snapshots sharing the specified ancestor.
+    Start {
+        path: PathBuf,
+        workspace: String,
+        #[arg(long, default_value = "main")]
+        target: String,
+        #[arg(long)]
+        base: ContentId,
+        #[arg(long)]
+        ours: ContentId,
+        #[arg(long)]
+        theirs: ContentId,
+        #[arg(long)]
+        expected_target_head: ContentId,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[command(flatten)]
+        limits: IntegrationBudget,
+    },
+    /// Inspect bounded conflict and resolution summaries without native payloads.
+    Inspect {
+        path: PathBuf,
+        workspace: String,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[command(flatten)]
+        limits: IntegrationBudget,
+    },
+    /// Save an exact conflict choice on the workspace branch only.
+    Resolve {
+        path: PathBuf,
+        workspace: String,
+        #[arg(long)]
+        expected_head: ContentId,
+        #[arg(long)]
+        conflict: ContentId,
+        #[arg(long, value_enum)]
+        choice: IntegrationChoice,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[command(flatten)]
+        limits: IntegrationBudget,
+    },
+    /// Atomically save the candidate and finalized workspace; semantic validation is unavailable.
+    Finalize {
+        path: PathBuf,
+        workspace: String,
+        #[arg(long)]
+        expected_head: ContentId,
+        #[arg(long)]
+        transaction: TransactionId,
+        /// Explicitly accept structural checks without qualified model validation.
+        #[arg(long)]
+        allow_unvalidated: bool,
+        #[arg(long, default_value = "Integrate BIMopen native records")]
+        message: String,
+        #[command(flatten)]
+        limits: IntegrationBudget,
+    },
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum IntegrationChoice {
+    Ours,
+    Theirs,
+    Base,
+    Delete,
+}
+#[derive(Args)]
+pub(crate) struct IntegrationBudget {
+    #[command(flatten)]
+    native: NativeLimits,
+    #[arg(long, default_value_t = 100_000)]
+    max_ancestry: usize,
+    #[arg(long, default_value_t = 100_000)]
+    max_workspace_records: usize,
+    #[arg(long, default_value_t = 32_usize << 20)]
+    max_workspace_bytes: usize,
+}
+impl IntegrationBudget {
+    fn integration(&self) -> workflow::IntegrationLimits {
+        workflow::IntegrationLimits {
+            adapter: self.native.adapter(),
+            max_ancestry: self.max_ancestry,
+            max_workspace_records: self.max_workspace_records,
+            max_workspace_bytes: self.max_workspace_bytes,
+        }
+    }
+}
+fn integration(command: IntegrationCommand) -> Result<Value> {
+    Ok(match command {
+        IntegrationCommand::Start {
+            path,
+            workspace,
+            target,
+            base,
+            ours,
+            theirs,
+            expected_target_head,
+            transaction,
+            limits,
+        } => {
+            let mut repo = Repository::open(path)?;
+            let receipt = workflow::start_integration(
+                &mut repo,
+                &workflow::StartIntegration {
+                    workspace: workspace.clone(),
+                    target,
+                    base,
+                    ours,
+                    theirs,
+                    expected_target_head,
+                    transaction,
+                },
+                limits.integration(),
+            )?;
+            json!({"workspace":workspace,"receipt":receipt,"target_advanced":false,"semantically_validated":false})
+        }
+        IntegrationCommand::Inspect {
+            path,
+            workspace,
+            limit,
+            limits,
+        } => {
+            if limit > 1000 {
+                return Err("integration sample limit must not exceed 1000".into());
+            }
+            let repo = Repository::open(path)?;
+            let mut report =
+                workflow::inspect_integration(&repo, &workspace, limits.integration())?;
+            let conflicts = report.plan.conflicts.len();
+            let resolutions = report.resolutions.len();
+            report.plan.conflicts.truncate(limit);
+            report.resolutions.truncate(limit);
+            json!({"inspection":report,"conflict_count":conflicts,"resolution_count":resolutions,
+                "conflicts_truncated":conflicts>limit,"resolutions_truncated":resolutions>limit})
+        }
+        IntegrationCommand::Resolve {
+            path,
+            workspace,
+            expected_head,
+            conflict,
+            choice,
+            transaction,
+            limits,
+        } => {
+            let mut repo = Repository::open(path)?;
+            let choice = match choice {
+                IntegrationChoice::Ours => gitb_bimopen::merge::ResolutionChoice::Ours,
+                IntegrationChoice::Theirs => gitb_bimopen::merge::ResolutionChoice::Theirs,
+                IntegrationChoice::Base => gitb_bimopen::merge::ResolutionChoice::Base,
+                IntegrationChoice::Delete => gitb_bimopen::merge::ResolutionChoice::Delete,
+            };
+            let receipt = workflow::resolve_integration(
+                &mut repo,
+                &workflow::ResolveIntegration {
+                    workspace: workspace.clone(),
+                    expected_head,
+                    conflict,
+                    choice,
+                    transaction,
+                },
+                limits.integration(),
+            )?;
+            json!({"workspace":workspace,"receipt":receipt,"target_advanced":false,"semantically_validated":false})
+        }
+        IntegrationCommand::Finalize {
+            path,
+            workspace,
+            expected_head,
+            transaction,
+            allow_unvalidated,
+            message,
+            limits,
+        } => {
+            let mut repo = Repository::open(path)?;
+            let receipt = workflow::finalize_integration(
+                &mut repo,
+                &workflow::FinalizeIntegration {
+                    workspace,
+                    expected_head,
+                    transaction,
+                    allow_unvalidated,
+                    message,
+                },
+                limits.integration(),
+            )?;
+            json!({"integration":receipt,"attribution":"unattributed-draft","validation":"native-envelope-only"})
+        }
+    })
+}
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum ComparisonState {
     Saved,
@@ -115,6 +314,7 @@ fn record_totals(snapshot: &NativeSnapshot) -> Value {
 }
 pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
     Ok(match command {
+        BimopenCommand::Integrate { command } => integration(command)?,
         BimopenCommand::Import {
             path,
             source,

@@ -16,6 +16,8 @@ native = ["gitb-core/native-store", "dep:redb", "dep:tempfile"]
 [dependencies]
 gitb-core = { path = "../gitb-core", default-features = false }
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -30,4 +32,8 @@ workspace = true
 
 [[example]]
 name = "native_record_scale"
+required-features = ["native"]
+
+[[example]]
+name = "local_integration_scale"
 required-features = ["native"]

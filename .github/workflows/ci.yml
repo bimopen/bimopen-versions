@@ -35,6 +35,7 @@ jobs:
       - run: cargo test -p gitb-credentials --no-default-features --lib --locked
       - run: cargo test -p gitb-bimopen --no-default-features --lib --locked
       - run: cargo test -p gitb-bimopen --no-default-features --test portable_compare --locked
+      - run: cargo test -p gitb-bimopen --no-default-features --test merge --locked
   portable:
     runs-on: ubuntu-latest
     timeout-minutes: 15
