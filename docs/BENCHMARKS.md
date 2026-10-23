@@ -2,6 +2,80 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Reusable incremental native integration (2026-10-23)
+
+The [incremental integration report](benchmarks/incremental-integration-2026-10-23.json) records implementation `aed34c893d48ac6b8fa2688cc986fcea1c18601a`, `137` unchanged build-input hashes and executable `05b84bfed80686b869fb08444f60314fc565e88727c69f97c98c8337eaaffc98`. One serial local process per size exercises N distinct clean saved Element records plus eight metadata/Type/View/Blob/Family rows. A one-MiB opaque Blob remains unchanged. Two bounded native batch publications produce divergent branches with two conflicts (one Element value and the header), an independent edit on each side, an Element-to-Type move, opaque metadata and a Family change.
+
+The consumer facade completely validates its private base before those external publications. Two additional full native-session openings publish the branches. The reusable facade then performs 101 active/unresolved inspections, records two explicit choices, and performs 101 resolved inspections. Each mode includes its first call and retains every raw sample. The same exact endpoints and workspace state are reused within a mode; this does not simulate a stream of 202 different model edits.
+
+### Actual reusable inspection calls
+
+Timers include endpoint preview production, typed workspace/history auditing and resolved-candidate validation when applicable. They exclude the earlier full opening and later finalization/oracles. These are individual inspection quantiles, not end-to-end user-operation percentiles; do not add phase quantiles.
+
+| Initial Elements | State | First ms | p50 ms | p95 ms | p99 ms | Maximum ms |
+|---:|---|---:|---:|---:|---:|---:|
+| 100,000 | Active | 10.901 | 9.940 | 11.694 | 12.647 | 15.274 |
+| 100,000 | Resolved | 10.550 | 10.631 | 11.618 | 12.638 | 12.641 |
+| 500,000 | Active | 12.068 | 10.928 | 12.100 | 12.450 | 15.303 |
+| 500,000 | Resolved | 14.145 | 12.688 | 15.044 | 15.444 | 15.489 |
+| 1,000,000 | Active | 14.198 | 11.434 | 13.435 | 14.198 | 14.598 |
+| 1,000,000 | Resolved | 12.959 | 12.731 | 15.854 | 16.523 | 16.715 |
+| 10,000,000 | Active | 14.967 | 12.584 | 15.152 | 15.386 | 16.671 |
+| 10,000,000 | Resolved | 13.662 | 13.569 | 16.406 | 22.064 | 22.709 |
+
+The following work values repeat within each mode's samples. Structural fetches add the two endpoint preview counters. The complete per-endpoint counters, byte/work/peak/skip/depth observations and all raw timing samples remain in the report.
+
+| Initial Elements | State | Preview structural node fetches | Preview point probes | Preview envelope bytes | Preview staging charge | Logical keys | History/ancestry visits | Typed history bytes |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | Active | 346 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 100,000 | Resolved | 346 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+| 500,000 | Active | 418 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 500,000 | Resolved | 418 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+| 1,000,000 | Active | 476 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 1,000,000 | Resolved | 476 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+| 10,000,000 | Active | 544 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 10,000,000 | Resolved | 544 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+
+`preview_work` counts the two endpoint producers and logical-neighborhood assembly. It excludes workspace ancestry/history, candidate construction, exact transition replay internals, storage health checks and the tree paths underlying bounded point lookups. `audit_steps` counts endpoint ancestry plus workspace-revision visits; `audit_bytes` counts returned typed history point-read bytes. Neither adding these counters nor their timing phases creates a complete physical-I/O, CPU or allocation account. Repeated/absent probes and accepted envelope copies are charged according to their API contracts.
+
+### Complete opening, actual publication and retry phases
+
+| Initial Elements | Full import s | Facade base opening s | Ours base opening s | Theirs base opening s | Workspace start ms | Two choices aggregate ms | Atomic finalization ms | Cold convenience retry s | Whole-process peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.263 | 0.358 | 0.361 | 0.365 | 35.544 | 47.729 | 36.369 | 0.378 | 137,028 |
+| 500,000 | 6.524 | 2.135 | 2.167 | 2.111 | 27.164 | 54.385 | 33.538 | 2.202 | 606,620 |
+| 1,000,000 | 13.297 | 4.443 | 4.497 | 4.457 | 37.784 | 57.316 | 37.853 | 4.608 | 1,192,932 |
+| 10,000,000 | 177.222 | 104.430 | 106.164 | 106.577 | 31.790 | 46.638 | 39.937 | 78.135 | 9,645,952 |
+
+There are three complete baseline openings before the repeated inspections. The separately timed cold convenience finalize retry performs a fourth complete opening after reopening the repository in the same process. It is a new handle/facade context, not cold OS storage, and is distinct from repeated in-process facade calls. The ordinary CLI's separate invocations likewise use cold-open convenience APIs rather than preserving an in-process facade.
+
+The report separately retains fixture creation, each setup batch's preparation and durable commit, final-state inspection, external publication, historical workflow retries, original model retry, repository reopening and seven retained parent-link checks. The two choices have one aggregate timer. Apparent database file length is not allocated disk blocks or whole-directory usage. Existing sources remain unchanged; historical report timings retain their named implementation/workload scope.
+
+Finalization publishes the exact model delta and workspace completion atomically. A later independent native-metadata publication advances the model head. Original start/resolve/finalize requests and the original setup transaction then return their retained successful identities without rewinding that later head or changing the guarded witness. A cold finalize retry preserves the same result. The run retains five model revisions and four workspace revisions; the model result transaction is independently derived from the exact project/finalization transaction and checked against stored context/history.
+
+### Independent complete native/result oracles
+
+Every size, including 10M, loads all four selected states: initial, ours, theirs and finalized integration result. Each complete map is checked against every generated typed key/value, expected count, aggregate bytes and ordered hash. The original complete planner independently matches conflict classes and exact alternatives; its complete resolved snapshot must equal the final native snapshot. Profile-specific plan/conflict IDs intentionally differ. These oracles are outside the 202 inspection timers and are neither sampled nor omitted at the largest size.
+
+| Initial Elements | Initial load s | Ours load s | Theirs load s | Final load s | Full three-way plan s | Full resolved-snapshot oracle s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 0.418 | 0.397 | 0.410 | 0.408 | 0.230 | 0.295 |
+| 500,000 | 2.341 | 2.388 | 2.482 | 2.411 | 1.233 | 1.537 |
+| 1,000,000 | 5.049 | 5.185 | 5.244 | 5.181 | 2.525 | 3.160 |
+| 10,000,000 | 113.333 | 116.460 | 117.100 | 116.084 | 30.181 | 38.246 |
+
+The four generated-row/hash oracle durations are separately retained alongside the four full-load durations. The latest post-finalization metadata revision is point-checked; it is not a fifth complete selected-state oracle. Full model-history inspection, backup/restore and crash recovery are outside this harness.
+
+GNU peak RSS covers the whole process: initial fixture/import, native caches, all complete openings, four materialized selected snapshots, full-planner structures and the independently reconstructed oracle candidate. It is not steady-state preview memory, an isolated facade allocation result or a process-memory bound. Original native setup-session lease counts are checked for release. The facade's private occupancy is not exposed as a measured zero gauge; repeated successful calls under its fixed caps test a narrower boundary.
+
+### Explicit workload limits and qualification
+
+The report retains every configured cap. Adapter limits are N+16 records, 2 MiB per value, max(128*N, 512 MiB) aggregate raw bytes, 64 key bytes and 16 GiB apparent native file length. Native sessions use eight changes, 64 KiB raw batch bytes, 64 KiB preimage bytes, 128 point probes, eight pending objects and 2 MiB charged outstanding bytes. Integration preview limits are 256 shared point probes, 64 KiB shared accepted envelopes, 256 KiB cumulative staging, 16 logical keys, 64 KiB serialized plan JSON, 16 candidate changes and 64 KiB candidate charges. Candidate and batch caps also intersect the configured core limits.
+
+Structural comparison retains default shared allowances of 1,000,000 node reads, 128 MiB node bytes, 100,000 structural changes, 2,048 pending tasks and 4,000,000 popped tasks. The shared touched-ID allowance remains 10,000. Workspace allowances are 100,000 ancestry/history visits, 100,000 retained workspace rows, 32 MiB workspace bytes and 128 MiB typed history bytes. Maximum staging reservations and accepted logical counters have different scope; allocator slack, native caches, parser scratch, point-lookup paths, caller inputs and process RSS remain separate. No hard elapsed-time limit or capacity guarantee follows from these settings.
+
+This is one local serial synthetic clean-saved workload with two conflicts, fixed repeated endpoints and a short retained history. It does not qualify arbitrary large deltas, deep histories, all shapes, real geometry, permanent identity, dependency/semantic merging, editor undo/feed/overlays, network/shared admission, CPU-parallel execution, platform/power-loss behavior or production stability. It supplies no controlled causal timing comparison with older harnesses or implementations. The complete local collaboration specification remains broader than these measurements.
+
 ## Complete native comparison and explicit adoption (2026-10-23)
 
 The [native comparison report](benchmarks/native-comparison-2026-10-23.json) records signed implementation `f60e190f0b4e6632113737c51ddb13924fb58f2e` with `129` frozen build-input hashes and executable `30729345b95d9387b37b8842dbf788ffa218047025075894818dc71d077cc58d`. One local process per size uses synthetic native codec-2/projection-1 records. Each initial snapshot contains N distinct Element records plus ten rows covering metadata, Type, View, Blob, Family and Journal namespaces. An unchanged one-MiB Blob remains outside changed-envelope staging. Six retained versions comprise the initial import and five fresh native batch commits.
