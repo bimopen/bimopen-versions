@@ -20,7 +20,7 @@ The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) p
 
 ## Backend boundary
 
-`gitb-core` exposes backend-neutral immutable tree operations, canonical identifiers, and portable identity/action verification. Signing sessions use caller-supplied monotonic durations and have no native timer or protected-key-store dependency. The default `native-store` feature adds the native transactional repository on non-WebAssembly targets. Disable default features to use the portable core independently. The CLI currently requires the native backend.
+`gitb-core` exposes backend-neutral immutable tree operations, canonical identifiers, and portable identity/action verification. Signing sessions use caller-supplied monotonic durations and have no native timer or protected-key-store dependency. The default `native-store` feature adds the native transactional repository on non-WebAssembly targets. Disable default features to use the portable core independently. The CLI and persistent authority journal currently require the native backend. Exact edit packages and draft-request preimages compile without native storage. Journal durability, protected credential providers, browser trust persistence and authenticated model application have separate qualification boundaries.
 
 A browser implementation needs a qualified asynchronous persistence and recovery backend, capacity/eviction handling, and real restart tests. An in-memory tree cannot be advertised as a complete durable replica. It must not inherit the native backend's storage guarantees merely because model logic compiles.
 

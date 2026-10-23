@@ -3,7 +3,6 @@
 use crate::{ContentId, Error, Result};
 
 pub(crate) const MAGIC: &[u8; 3] = b"GB\x01";
-#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub(crate) const BLOB: u8 = 0;
 pub(crate) const NODE: u8 = 1;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -13,7 +12,6 @@ pub(crate) fn header(kind: u8) -> Vec<u8> {
     [MAGIC.as_slice(), &[kind]].concat()
 }
 
-#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
     out.extend_from_slice(bytes);

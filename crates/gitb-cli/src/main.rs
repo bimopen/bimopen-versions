@@ -1,11 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use clap::{Parser, Subcommand};
-use gitb_core::{CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository};
 use gitb_core::{
-    DomainId,
-    identity::{crypto::PublicKey, dossier::AuthorityDossier, policy::TrustAnchor},
+    ActionId, DomainId,
+    identity::{
+        action::SignedAction,
+        crypto::PublicKey,
+        dossier::AuthorityDossier,
+        policy::{SignedControlRecord, TrustAnchor},
+    },
 };
+use gitb_core::{CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};
 
@@ -23,6 +28,56 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
+    /// Derive exact opaque-edit intent from bounded, complete declared preimages.
+    InspectEdit { package: PathBuf },
+    /// Atomically upgrade a draft repository to retain authority evidence.
+    EnableJournal { path: PathBuf },
+    /// Register a public declaration using an independently pinned project and root.
+    RegisterAuthority {
+        path: PathBuf,
+        #[command(flatten)]
+        authority: AuthorityArgs,
+    },
+    /// Append an exactly confirmed signed permission control.
+    AppendControl {
+        path: PathBuf,
+        #[command(flatten)]
+        authority: AuthorityArgs,
+        #[arg(long)]
+        expected_policy: ContentId,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        record: PathBuf,
+    },
+    /// Retain historically valid signed intent as a durable proposal.
+    RetainAction {
+        path: PathBuf,
+        #[command(flatten)]
+        authority: AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        action: PathBuf,
+    },
+    /// Atomically retain a bounded batch of historically valid signed proposals.
+    RetainActions {
+        path: PathBuf,
+        #[command(flatten)]
+        authority: AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        actions: PathBuf,
+    },
+    /// Read retained evidence without asserting a trusted identity or freshness.
+    RetainedAction {
+        path: PathBuf,
+        #[arg(long)]
+        domain: DomainId,
+        #[arg(long)]
+        action: ActionId,
+    },
     /// Verify public action evidence against an independently trusted root.
     InspectAction {
         dossier: PathBuf,
@@ -68,7 +123,7 @@ enum Command {
         revision: ContentId,
         element: ElementId,
     },
-    /// Verify all retained history, resources, tree structure, and receipts.
+    /// Verify stored draft content, receipts, and public authority evidence.
     Verify {
         path: PathBuf,
         #[command(flatten)]
@@ -90,6 +145,38 @@ enum Command {
         #[command(flatten)]
         limits: MaintenanceArgs,
     },
+}
+#[derive(clap::Args)]
+struct AuthorityArgs {
+    #[arg(long)]
+    project: ProjectId,
+    #[arg(long)]
+    domain: DomainId,
+    #[arg(long)]
+    trusted_root: PublicKey,
+}
+impl AuthorityArgs {
+    fn anchor(&self, repo: &Repository) -> Result<TrustAnchor, Box<dyn std::error::Error>> {
+        if self.project != repo.project() {
+            return Err("repository does not match the independently expected project".into());
+        }
+        Ok(TrustAnchor::new(
+            self.project,
+            self.domain,
+            self.trusted_root,
+        ))
+    }
+}
+fn public_json<T: serde::de::DeserializeOwned>(
+    path: PathBuf,
+    max: u64,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err("public evidence input exceeds its byte limit".into());
+    }
+    Ok(serde_json::from_slice(&bytes)?)
 }
 #[derive(clap::Args)]
 struct MaintenanceArgs {
@@ -125,9 +212,79 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals"],
+            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2"],
+            "signed_model_application":false,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),
+        Command::InspectEdit { package } => {
+            let package: gitb_core::edit::EditPackage = public_json(package, 32 << 20)?;
+            json!({"profile":"opaque-local-edit-v1","package":package.content_id(gitb_core::Limits::default())?,
+                "intent":package.edit_intent(gitb_core::Limits::default())?,"model_applied":false,"semantic_dependencies_inferred":false})
+        }
+        Command::EnableJournal { path } => {
+            let repo = Repository::open(path)?;
+            repo.enable_authority_journal()?;
+            json!({"profile":"gitb-authority-journal-v2","shared_admission":false})
+        }
+        Command::RegisterAuthority { path, authority } => {
+            let repo = Repository::open(path)?;
+            let head = repo.register_authority(authority.anchor(&repo)?)?;
+            json!({"declared_policy":head,"shared_admission":false})
+        }
+        Command::AppendControl {
+            path,
+            authority,
+            expected_policy,
+            remembered_policy,
+            record,
+        } => {
+            let record: SignedControlRecord = public_json(record, 16 << 10)?;
+            let repo = Repository::open(path)?;
+            let head = repo.append_control_with_checkpoint(
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                expected_policy,
+                record,
+            )?;
+            json!({"retained_control":head,"shared_admission":false})
+        }
+        Command::RetainAction {
+            path,
+            authority,
+            remembered_policy,
+            action,
+        } => {
+            let action: SignedAction = public_json(action, 16 << 20)?;
+            let repo = Repository::open(path)?;
+            serde_json::to_value(repo.retain_action_with_checkpoint(
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                action,
+            )?)?
+        }
+        Command::RetainActions {
+            path,
+            authority,
+            remembered_policy,
+            actions,
+        } => {
+            let actions: Vec<SignedAction> = public_json(actions, 16 << 20)?;
+            let repo = Repository::open(path)?;
+            serde_json::to_value(repo.retain_actions_with_checkpoint(
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                actions,
+            )?)?
+        }
+        Command::RetainedAction {
+            path,
+            domain,
+            action,
+        } => {
+            let repo = Repository::open(path)?;
+            json!({"evidence":repo.retained_action(domain,action)?,"interpretation":"stored-evidence-only","shared_admission":false})
+        }
         Command::InspectAction {
             dossier,
             project,

@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental identity and signed-action foundation
 
-This portable Rust layer verifies public signatures, credential attestations, historical permissions, and exact signed intent. It is separate from the native local-draft repository. Local commits remain unattributed drafts; inspecting an action does not publish it or attach it to a stored revision.
+This portable Rust layer verifies public signatures, credential attestations, historical permissions, and exact signed intent. It is separate from the native local-draft repository. Local commits remain unattributed drafts; inspecting an action does not publish it or attach it to a stored revision. The [native journal](AUTHORITY-JOURNAL.md) now retains public control chains and signed proposal evidence independently of model application.
 
 ## Trust and attribution
 

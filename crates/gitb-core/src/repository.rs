@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#[cfg(test)]
+use crate::Change;
 use crate::codec::{self, Reader};
+pub(crate) use crate::draft::branch_name;
 use crate::tree::{self, Objects};
-use crate::{ContentId, ElementId, Error, ProjectId, Result, TransactionId};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use crate::{CommitRequest, ContentId, ElementId, Error, Limits, ProjectId, Result, TransactionId};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     fs::{self, OpenOptions},
     path::Path,
 };
@@ -16,45 +18,7 @@ pub(crate) const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("
 pub(crate) const REFS: TableDefinition<&str, &[u8]> = TableDefinition::new("branches");
 pub(crate) const TRANSACTIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("transactions");
 pub(crate) const FORMAT: &[u8] = b"gitb-local-draft-v1";
-
-/// Resource limits are checked before opening a write transaction.
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
-    pub max_changes: usize,
-    pub max_value_bytes: usize,
-    pub max_commit_bytes: usize,
-    pub max_message_bytes: usize,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_changes: 10_000,
-            max_value_bytes: 1 << 20,
-            max_commit_bytes: 16 << 20,
-            max_message_bytes: 4096,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Change {
-    pub element: ElementId,
-    /// Exact previous blob identity, or None to require absence.
-    pub expected: Option<ContentId>,
-    /// None deletes the element; Some(empty) stores a present empty value.
-    pub value: Option<Vec<u8>>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CommitRequest {
-    pub branch: String,
-    pub transaction: TransactionId,
-    pub expected_head: Option<ContentId>,
-    pub changes: Vec<Change>,
-    pub message: String,
-}
+pub(crate) const FORMAT_V2: &[u8] = b"gitb-authority-journal-v2";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct WriteStats {
@@ -173,24 +137,9 @@ pub struct Repository {
     pub(crate) db: Database,
     pub(crate) project: ProjectId,
     limits: Limits,
+    pub(crate) authority_cache: std::sync::Mutex<crate::authority_store::AuthorityCache>,
 }
 
-pub(crate) fn branch_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > 128
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-/.".contains(&c))
-        || name
-            .split('/')
-            .any(|s| s.is_empty() || s == "." || s == "..")
-    {
-        return Err(Error::Invalid(
-            "branch requires a portable nonempty name".into(),
-        ));
-    }
-    Ok(())
-}
 pub(crate) fn read_head(bytes: &[u8]) -> Result<Option<ContentId>> {
     match bytes.len() {
         0 => Ok(None),
@@ -244,6 +193,7 @@ impl Repository {
             db,
             project,
             limits: Limits::default(),
+            authority_cache: Default::default(),
         })
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -252,8 +202,36 @@ impl Repository {
         {
             let tx = db.begin_read()?;
             let meta = tx.open_table(META)?;
-            if meta.get("format")?.as_ref().map(|v| v.value()) != Some(FORMAT) {
+            let format = meta
+                .get("format")?
+                .ok_or_else(|| Error::Integrity("missing repository format".into()))?
+                .value()
+                .to_vec();
+            if format != FORMAT && format != FORMAT_V2 {
                 return Err(Error::Integrity("unsupported repository format".into()));
+            }
+            let mut tables = tx
+                .list_tables()?
+                .map(|t| t.name().to_owned())
+                .collect::<Vec<_>>();
+            tables.sort();
+            let expected: &[&str] = if format == FORMAT_V2 {
+                &[
+                    "authority_actions",
+                    "authority_anchors",
+                    "authority_controls",
+                    "branches",
+                    "metadata",
+                    "objects",
+                    "transactions",
+                ]
+            } else {
+                &["branches", "metadata", "objects", "transactions"]
+            };
+            if tables != expected || tx.list_multimap_tables()?.next().is_some() {
+                return Err(Error::Integrity(
+                    "repository table inventory does not match its format".into(),
+                ));
             }
             let bytes = meta
                 .get("project")?
@@ -269,6 +247,7 @@ impl Repository {
             db,
             project,
             limits: Limits::default(),
+            authority_cache: Default::default(),
         })
     }
     pub fn project(&self) -> ProjectId {
@@ -351,57 +330,14 @@ impl Repository {
         Ok(Some(bytes[4..].to_vec()))
     }
     pub fn blob_id(value: &[u8]) -> ContentId {
-        let mut bytes = codec::header(codec::BLOB);
-        bytes.extend_from_slice(value);
-        ContentId::hash(&bytes)
+        crate::draft::blob_id(value)
     }
     fn fingerprint(&self, request: &CommitRequest) -> Result<ContentId> {
-        branch_name(&request.branch)?;
-        if request.changes.is_empty() {
-            return Err(Error::Invalid("empty changeset".into()));
-        }
-        if request.changes.len() > self.limits.max_changes {
-            return Err(Error::Limit("changes per commit"));
-        }
-        if request.message.len() > self.limits.max_message_bytes {
-            return Err(Error::Limit("message bytes"));
-        }
-        let mut total = 0usize;
-        let mut ids = BTreeSet::new();
-        for c in &request.changes {
-            if !ids.insert(c.element) {
-                return Err(Error::Invalid("duplicate element in changeset".into()));
-            }
-            if let Some(value) = &c.value {
-                if value.len() > self.limits.max_value_bytes {
-                    return Err(Error::Limit("element value bytes"));
-                }
-                total = total
-                    .checked_add(value.len())
-                    .ok_or(Error::Limit("changeset bytes"))?;
-            }
-        }
-        if total > self.limits.max_commit_bytes {
-            return Err(Error::Limit("changeset bytes"));
-        }
-        let mut b = b"gitb/local-draft-request/v1\0".to_vec();
-        b.extend_from_slice(self.project.as_bytes());
-        b.extend_from_slice(request.transaction.as_bytes());
-        codec::put_bytes(&mut b, request.branch.as_bytes());
-        codec::put_option(&mut b, request.expected_head);
-        codec::put_bytes(&mut b, request.message.as_bytes());
-        let mut changes: Vec<_> = request.changes.iter().collect();
-        changes.sort_unstable_by_key(|c| c.element);
-        b.extend_from_slice(&(changes.len() as u64).to_be_bytes());
-        for change in changes {
-            b.extend_from_slice(change.element.as_bytes());
-            codec::put_option(&mut b, change.expected);
-            b.push(u8::from(change.value.is_some()));
-            if let Some(value) = &change.value {
-                codec::put_bytes(&mut b, value);
-            }
-        }
-        Ok(ContentId::hash(&b))
+        Ok(ContentId::hash(&crate::draft::request_bytes(
+            self.project,
+            request,
+            self.limits,
+        )?))
     }
     /// Atomically save an unattributed local draft with idempotent retry.
     /// A transaction ID is project-scoped and cannot be reused for changed input.
@@ -777,7 +713,7 @@ mod io_failure_tests {
             self.inner.sync_data()
         }
     }
-    fn fails_without_receipt(mode: u8) {
+    fn injected_repository() -> (Repository, Arc<AtomicU8>, Arc<AtomicUsize>) {
         let control = Arc::new(AtomicU8::new(0));
         let failures = Arc::new(AtomicUsize::new(0));
         let db = Database::builder()
@@ -788,6 +724,17 @@ mod io_failure_tests {
             })
             .unwrap();
         let tx = db.begin_write().unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert("format", FORMAT)
+            .unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert(
+                "project",
+                ProjectId::from_bytes([1; 16]).as_bytes().as_slice(),
+            )
+            .unwrap();
         tx.open_table(OBJECTS).unwrap();
         tx.open_table(TRANSACTIONS).unwrap();
         tx.open_table(REFS)
@@ -800,7 +747,12 @@ mod io_failure_tests {
             db,
             project: ProjectId::from_bytes([1; 16]),
             limits: Limits::default(),
+            authority_cache: Default::default(),
         };
+        (repo, control, failures)
+    }
+    fn fails_without_receipt(mode: u8) {
+        let (repo, control, failures) = injected_repository();
         control.store(mode, Ordering::SeqCst);
         let result = repo.commit(&CommitRequest {
             branch: "main".into(),
@@ -830,5 +782,94 @@ mod io_failure_tests {
     #[test]
     fn sync_error_is_not_a_durable_acknowledgment() {
         fails_without_receipt(2);
+    }
+    fn journal_fails_without_acknowledgment(mode: u8) {
+        use crate::identity::{
+            action::{ActionBody, Operation, SigningIntent, sign_action},
+            crypto::{MemorySigner, Signer},
+            policy::{ControlChange, Permission, PolicyState, Subject, TrustAnchor},
+        };
+        use crate::{ActionId, DomainId, NodeId, SessionId, UserId};
+        for operation in ["upgrade", "register", "control", "proposal", "batch"] {
+            let (repo, control, failures) = injected_repository();
+            let mut root = MemorySigner::from_seed([2; 32]);
+            let mut user = MemorySigner::from_seed([3; 32]);
+            let anchor = TrustAnchor::new(
+                repo.project(),
+                DomainId::from_bytes([4; 16]),
+                root.public_key(),
+            );
+            let mut policy = PolicyState::new(anchor.clone());
+            let change = ControlChange::Enroll {
+                subject: Subject::User(UserId::from_bytes([5; 16])),
+                public_key: user.public_key(),
+                permissions: vec![Permission::Comment],
+            };
+            let digest = policy
+                .prepare_control(change.clone(), root.public_key().credential_id())
+                .digest()
+                .unwrap();
+            let record = policy.create_control(change, &mut root, digest).unwrap();
+            if operation != "upgrade" {
+                repo.enable_authority_journal().unwrap();
+            }
+            if matches!(operation, "control" | "proposal" | "batch") {
+                repo.register_authority(anchor.clone()).unwrap();
+            }
+            if matches!(operation, "proposal" | "batch") {
+                repo.append_control(&anchor, policy.head(), record.clone())
+                    .unwrap();
+            }
+            policy.apply(record.clone()).unwrap();
+            let action = sign_action(
+                ActionBody {
+                    version: 1,
+                    profile: 1,
+                    project: repo.project(),
+                    domain: anchor.domain(),
+                    id: ActionId::from_bytes([6; 16]),
+                    actor: Subject::User(UserId::from_bytes([5; 16])),
+                    credential: user.public_key().credential_id(),
+                    node: NodeId::from_bytes([7; 16]),
+                    session: SessionId::from_bytes([8; 16]),
+                    policy: policy.head(),
+                    claimed_timestamp: None,
+                    sources: vec![],
+                    operation: Operation::Comment {
+                        content_root: ContentId::hash(b"body"),
+                        anchor_root: ContentId::hash(b"anchor"),
+                    },
+                },
+                &mut user,
+                SigningIntent::Routine,
+            )
+            .unwrap();
+            control.store(mode, Ordering::SeqCst);
+            let acknowledged = match operation {
+                "upgrade" => repo.enable_authority_journal().is_ok(),
+                "register" => repo.register_authority(anchor.clone()).is_ok(),
+                "control" => repo.append_control(&anchor, anchor.head(), record).is_ok(),
+                "proposal" => repo.retain_action(&anchor, action).is_ok(),
+                "batch" => repo.retain_actions(&anchor, vec![action]).is_ok(),
+                _ => unreachable!(),
+            };
+            control.store(0, Ordering::SeqCst);
+            assert!(
+                !acknowledged,
+                "{operation} emitted a durable acknowledgment after injected failure {mode}"
+            );
+            assert!(
+                failures.load(Ordering::SeqCst) > 0,
+                "{operation} did not exercise its intended persistence fault"
+            );
+        }
+    }
+    #[test]
+    fn journal_capacity_failures_never_acknowledge_durable_evidence() {
+        journal_fails_without_acknowledgment(1);
+    }
+    #[test]
+    fn journal_sync_failures_never_acknowledge_durable_evidence() {
+        journal_fails_without_acknowledgment(2);
     }
 }

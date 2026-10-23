@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Integrity inspection and independent backups
 
-Status: implemented for the experimental local draft profile. This provides an independent recoverable copy of that profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
+Status: implemented for experimental local draft profile 1 and authority journal profile 2. This provides an independent recoverable copy of that profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
 
 ## Commands
 
@@ -25,14 +25,15 @@ Inspection pins one database read view and checks:
 - Tree search ordering over full descendant ranges, deterministic heap priorities, value kinds, and bounded height.
 - Revision project identity, parent and model-root kinds, and the complete retained dependency closure.
 - Branch names and heads, transaction receipts, and their reverse correspondence to revision transaction IDs and request fingerprints.
+- In profile 2, canonical authority declarations/controls/proposals, control signatures, historical action signatures and checkpoint chronology, with no implicit trust in restored roots.
 
-Disk-backed verification summaries avoid rehashing a shared immutable subtree for every historical root. The scratch cache is capped at 16 MiB; traversal uses an explicit bounded work stack rather than recursively following an unbounded revision chain. Scratch summaries are disposable and are never authoritative project data. The native database's own cache and source-model loading have separate memory costs.
+Disk-backed verification summaries avoid rehashing a shared immutable subtree for every historical root. Each scratch database cache is configured to 16 MiB; profile 2 can retain both native-tree and journal scratch databases concurrently, for up to 32 MiB of configured scratch caches, in addition to policy state and native repository memory. Traversal uses an explicit bounded work stack rather than recursively following an unbounded revision chain. Scratch summaries are disposable and are never authoritative project data. The native database's own cache and source-model loading have separate memory costs.
 
-This validates the implemented storage structure and opaque values. It does not validate building geometry, design constraints, user enrollment, signatures, authorization, or knowledge of unseen shared updates. It cannot prove a locally valid snapshot is newer than a checkpoint that was never received.
+This validates the implemented storage structure and opaque values. It does not validate building geometry, design constraints, externally trusted enrollment, complete payloads referenced only by signed action hashes, or knowledge of unseen shared updates. Journal signatures are checked relative to declared roots; this is not independent trust or shared admission. It cannot prove a locally valid snapshot is newer than a checkpoint that was never received.
 
 ## Snapshot consistency and retention
 
-A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, and transaction receipts. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
+A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, transaction receipts, and, in profile 2, all three public authority journal tables. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
 
 Only authoritative database content is serialized. Adjacent operating-system files, caches, session credentials, and unrelated files are not copied. Future authoritative tables must be incorporated by a declared profile upgrade; the current exporter refuses an unknown table set.
 
@@ -44,7 +45,7 @@ Restore reads a regular file, applies byte/count/allocation/deadline limits, ver
 
 The destination parent must be a trusted local directory. An existing destination is never overwritten. Only after verification does restore reserve a new destination directory and rename the closed, fully written database into it on the same filesystem. On Unix, new directory entries are synced. Platform-specific power-loss qualification remains pending as described in [Portability](PORTABILITY.md).
 
-A crash before publication may leave an unpublished staging directory or an empty reserved destination; neither is accepted as a usable repository. A crash after publication may leave a complete repository even if the caller did not receive the result. Inspect that repository rather than overwriting it. Original backups remain unchanged, and a retry to a fresh destination remains possible. Automatic recovery/cleanup of interrupted staging directories remains future work; never delete a staging area merely because another process's operation appears slow.
+A crash before publication may leave an unpublished staging directory or an empty reserved destination; neither is accepted as a usable repository. A crash or directory-sync error after publication may leave a complete repository even if the caller received no successful result. This is an uncertain outcome, rather than evidence that the destination is absent. Inspect that repository rather than overwriting it. Original backups remain unchanged, and a retry to a fresh destination remains possible. Automatic recovery/cleanup of interrupted staging directories remains future work; never delete a staging area merely because another process's operation appears slow.
 
 ## Resource controls
 
@@ -67,3 +68,9 @@ All integers are unsigned 64-bit big-endian. IDs are raw fixed-width bytes, not 
 The snapshot ID is the trailer digest. Identical logical repositories produce identical backup bytes independent of database page layout and folder location. This profile is deliberately versioned separately from any future network protocol or signed event envelope.
 
 See [Implementation status](IMPLEMENTATION.md) for evidence and [maintenance measurements](benchmarks/maintenance-2026-10-23.json) for the declared synthetic workload.
+
+## Canonical backup profile v2
+
+Profile 2 uses header bytes `47 42 42 41 43 4b 02 00`. After project ID and the three profile-1 counts it adds authority-anchor, control, and retained-action counts. The original objects/branches/transactions sections remain unchanged. Three further sections serialize `authority_anchors`, `authority_controls`, and `authority_actions` in that order. Each row contains key length, key bytes, value length, and exact stored value bytes; rows are strictly increasing by key. Key lengths are exactly 16, 24, and 32 bytes respectively. Anchor values are 32 bytes; control and action allocations are additionally capped to their 4 KiB and 64 KiB stored-record limits before reading.
+
+The same SHA-256 trailer covers the complete body. Combined counts and bytes share maintenance budgets with native model content. Restoration creates all journal tables and the new repository marker in staging, then verifies historical signatures and checkpoint chronology before publication. It does not establish that a stored declaration is trusted by the receiving user or that referenced action payloads are available. See [authority journal](AUTHORITY-JOURNAL.md).

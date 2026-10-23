@@ -3,7 +3,7 @@
 use crate::{ContentId, ElementId, Error, ProjectId, Repository, Result, Revision, TransactionId};
 use crate::{
     codec,
-    repository::{FORMAT, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
+    repository::{FORMAT, FORMAT_V2, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
     tree::{self, Node},
 };
 use redb::{
@@ -48,6 +48,10 @@ pub struct VerificationReport {
     pub branches: u64,
     pub transactions: u64,
     pub object_bytes: u64,
+    pub authorities: u64,
+    pub authority_controls: u64,
+    pub retained_actions: u64,
+    pub authority_bytes: u64,
 }
 impl MaintenanceLimits {
     pub(crate) fn deadline(&self, start: Instant) -> Result<()> {
@@ -317,16 +321,33 @@ pub(crate) fn verify_snapshot(
         .map(|t| t.name().to_owned())
         .collect::<Vec<_>>();
     tables.sort();
-    if tables != ["branches", "metadata", "objects", "transactions"]
-        || tx.list_multimap_tables()?.next().is_some()
-    {
+    let metadata = tx.open_table(META)?;
+    let format = metadata
+        .get("format")?
+        .ok_or_else(|| Error::Integrity("missing repository format".into()))?
+        .value()
+        .to_vec();
+    let journal = format == FORMAT_V2;
+    let expected: &[&str] = if journal {
+        &[
+            "authority_actions",
+            "authority_anchors",
+            "authority_controls",
+            "branches",
+            "metadata",
+            "objects",
+            "transactions",
+        ]
+    } else {
+        &["branches", "metadata", "objects", "transactions"]
+    };
+    if tables != expected || tx.list_multimap_tables()?.next().is_some() {
         return Err(Error::Integrity(
             "unsupported repository tables; refusing incomplete inspection".into(),
         ));
     }
-    let metadata = tx.open_table(META)?;
     if metadata.len()? != 2
-        || metadata.get("format")?.as_ref().map(|v| v.value()) != Some(FORMAT)
+        || (format != FORMAT && !journal)
         || metadata.get("project")?.as_ref().map(|v| v.value())
             != Some(project.as_bytes().as_slice())
     {
@@ -359,6 +380,10 @@ pub(crate) fn verify_snapshot(
             branches: refs.len()?,
             transactions: tx.open_table(TRANSACTIONS)?.len()?,
             object_bytes: 0,
+            authorities: 0,
+            authority_controls: 0,
+            retained_actions: 0,
+            authority_bytes: 0,
         },
     };
     let all_objects = tx.open_table(OBJECTS)?;
@@ -406,6 +431,34 @@ pub(crate) fn verify_snapshot(
                 "transaction receipt references a different request".into(),
             ));
         }
+    }
+    if journal {
+        let report = &mut inspector.report;
+        let remaining = MaintenanceLimits {
+            max_objects: limits
+                .max_objects
+                .checked_sub(report.objects)
+                .ok_or(Error::Limit("maintenance object count"))?,
+            max_branches: limits
+                .max_branches
+                .checked_sub(report.branches)
+                .ok_or(Error::Limit("maintenance branch count"))?,
+            max_transactions: limits
+                .max_transactions
+                .checked_sub(report.transactions)
+                .ok_or(Error::Limit("maintenance transaction count"))?,
+            max_bytes: limits
+                .max_bytes
+                .checked_sub(report.object_bytes)
+                .ok_or(Error::Limit("maintenance bytes"))?,
+            ..limits
+        };
+        let audit =
+            crate::authority_verification::verify_authority_journal(tx, project, remaining, start)?;
+        report.authorities = audit.authorities;
+        report.authority_controls = audit.controls;
+        report.retained_actions = audit.actions;
+        report.authority_bytes = audit.bytes;
     }
     Ok(inspector.report)
 }

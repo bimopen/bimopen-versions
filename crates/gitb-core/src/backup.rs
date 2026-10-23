@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Canonical snapshot backup and restoration; not the authenticated sync protocol.
-use crate::repository::{OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory};
+use crate::authority_store::{
+    ACTIONS, ANCHORS, CONTROLS, MAX_ACTION_JSON_BYTES, MAX_CONTROL_JSON_BYTES,
+};
+use crate::repository::{
+    FORMAT_V2, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory,
+};
 use crate::verification::verify_snapshot;
 use crate::{
     ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, VerificationReport,
@@ -17,6 +22,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
+const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupReport {
     pub project: ProjectId,
@@ -151,10 +157,19 @@ impl Repository {
             limits,
             start,
         };
-        encoder.write(MAGIC)?;
+        let journal = tx
+            .open_table(META)?
+            .get("format")?
+            .is_some_and(|v| v.value() == FORMAT_V2);
+        encoder.write(if journal { MAGIC_V2 } else { MAGIC })?;
         encoder.write(self.project.as_bytes())?;
         for count in [objects.len()?, refs.len()?, transactions.len()?] {
             encoder.write(&count.to_be_bytes())?;
+        }
+        if journal {
+            for definition in [ANCHORS, CONTROLS, ACTIONS] {
+                encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
+            }
         }
         for row in objects.iter()? {
             let (id, value) = row?;
@@ -178,6 +193,18 @@ impl Repository {
             let (id, receipt) = row?;
             encoder.write(id.value())?;
             encoder.write(receipt.value())?;
+        }
+        if journal {
+            for definition in [ANCHORS, CONTROLS, ACTIONS] {
+                let table = tx.open_table(definition)?;
+                for row in table.iter()? {
+                    let (key, value) = row?;
+                    encoder.write(&(key.value().len() as u64).to_be_bytes())?;
+                    encoder.write(key.value())?;
+                    encoder.write(&(value.value().len() as u64).to_be_bytes())?;
+                    encoder.write(value.value())?;
+                }
+            }
         }
         let (snapshot, bytes) = encoder.finish()?;
         Ok(BackupReport {
@@ -244,13 +271,31 @@ impl Repository {
             limits,
             start,
         };
-        if decoder.array::<8>()? != *MAGIC {
+        let magic = decoder.array::<8>()?;
+        let journal = magic == *MAGIC_V2;
+        if magic != *MAGIC && !journal {
             return Err(Error::Integrity("unsupported backup profile".into()));
         }
         let project = ProjectId::from_bytes(decoder.array()?);
         let (objects, branches, transactions) =
             (decoder.integer()?, decoder.integer()?, decoder.integer()?);
-        limits.counts(objects, branches, transactions)?;
+        let audit_counts = if journal {
+            [decoder.integer()?, decoder.integer()?, decoder.integer()?]
+        } else {
+            [0; 3]
+        };
+        limits.counts(
+            objects
+                .checked_add(audit_counts[1])
+                .and_then(|n| n.checked_add(audit_counts[2]))
+                .ok_or(Error::Limit("backup combined objects"))?,
+            branches
+                .checked_add(audit_counts[0])
+                .ok_or(Error::Limit("backup combined branches"))?,
+            transactions
+                .checked_add(audit_counts[2])
+                .ok_or(Error::Limit("backup combined transactions"))?,
+        )?;
         let staging = tempfile::Builder::new()
             .prefix(".gitb-restore-")
             .tempdir_in(parent)?;
@@ -311,6 +356,36 @@ impl Repository {
                 }
                 previous = Some(id);
                 table.insert(id.as_slice(), decoder.array::<64>()?.as_slice())?;
+            }
+        }
+        if journal {
+            tx.open_table(META)?.insert("format", FORMAT_V2)?;
+            for (definition, count, key_len) in [
+                (ANCHORS, audit_counts[0], 16),
+                (CONTROLS, audit_counts[1], 24),
+                (ACTIONS, audit_counts[2], 32),
+            ] {
+                let mut table = tx.open_table(definition)?;
+                let mut previous: Option<Vec<u8>> = None;
+                for _ in 0..count {
+                    let key = decoder.field(key_len)?;
+                    if key.len() as u64 != key_len || previous.as_ref().is_some_and(|p| p >= &key) {
+                        return Err(Error::Integrity(
+                            "invalid authority row key or order".into(),
+                        ));
+                    }
+                    let value_bound = match key_len {
+                        16 => limits.max_object_bytes.min(32),
+                        24 => limits.max_object_bytes.min(MAX_CONTROL_JSON_BYTES as u64),
+                        _ => limits.max_object_bytes.min(MAX_ACTION_JSON_BYTES as u64),
+                    };
+                    let value = decoder.field(value_bound)?;
+                    if key_len == 16 && value.len() != 32 {
+                        return Err(Error::Integrity("invalid authority anchor bytes".into()));
+                    }
+                    table.insert(key.as_slice(), value.as_slice())?;
+                    previous = Some(key);
+                }
             }
         }
         let (snapshot, bytes) = decoder.finish()?;

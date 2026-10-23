@@ -168,7 +168,7 @@ fn truncated_changed_trailing_and_unknown_profile_backups_are_rejected() {
     extra.push(0);
     failed_restore(&extra, MaintenanceLimits::default());
     let mut unknown = good.clone();
-    unknown[6] = 2;
+    unknown[6] = 99;
     checksum(&mut unknown);
     failed_restore(&unknown, MaintenanceLimits::default());
 }
