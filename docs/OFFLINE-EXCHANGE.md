@@ -1,0 +1,123 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Experimental offline history exchange
+
+`gitb-exchange` joins complete local-draft history and retains stable branch observations. It supports transferring a bundle by removable media or another transport chosen by the caller. Import adds immutable objects, transaction history and received references; it never advances a local model branch or integrates a model automatically.
+
+This subset requires `RepositoryProfile::LocalDraft` on both sides. It neither upgrades nor accepts signed-authority repository profiles automatically. It has no server, peer discovery, live synchronization, authenticated sender, shared admission or automatic merge. See the [native adapter](BIMOPEN-ADAPTER.md), [local integration](LOCAL-INTEGRATION.md) and [implementation status](IMPLEMENTATION.md) for the separate boundaries.
+
+## Stable observations
+
+An `Advertisement` contains a project ID, claimed origin `NodeId`, logical `BranchId`, physical branch name and observed immutable head, which may be empty. The logical branch identity binds the project, origin and name. Its advertisement ID also binds the observed head. Publishing a renamed branch therefore establishes a different logical identity; observing another head produces another advertisement for the same logical branch.
+
+The origin and name are unverified labels. Anyone supplying these inputs can claim them; their hashes do not prove device identity, authorship, ownership, authorization or freshness. Two divergent observations coexist. The catalog does not select an implicit latest head, even when their origin and name match.
+
+The catalog lives on the dedicated `exchange/catalog` branch. Received references use `received/ADVERTISEMENT_ID`, derived from the immutable advertisement ID. The transfer bundle checksum is never used to rename an observation or prefix its references. Forwarding an advertisement preserves all its fields and ID. Repeated exchange of already known observations does not create another catalog version merely because the transport bytes or sender changed.
+
+Local publication does not create a received reference. CLI listing reports `received_ref: null` when that reference is absent. An occupied incoming reference is accepted only when the local catalog already retains the exact mapping and its head matches; equal head bytes alone are insufficient. Collisions fail rather than overwrite an unrelated branch. The implementation namespaces `exchange/` and `received/` cannot be published as ordinary branches.
+
+## Short local walkthrough
+
+Both repositories must already be initialized with the same independently established project/document lineage. Initializing another repository with that project ID is a caller assertion, not proof that two models belong together. Uppercase names below are placeholders for full returned identifiers. Each `TX_*` is a distinct caller-established transaction ID retained before submission.
+
+Initialize the catalog explicitly on each replica:
+
+```sh
+gitb exchange init replica-a.gitb --transaction TX_INIT_A
+gitb exchange init replica-b.gitb --transaction TX_INIT_B
+gitb exchange list replica-a.gitb
+gitb exchange list replica-b.gitb
+```
+
+Read the catalog heads from the results. After saving a local model version on replica A, publish that exact observation and export a new bundle:
+
+```sh
+gitb exchange publish replica-a.gitb --branch main --origin ORIGIN_A --expected-head MODEL_A --expected-catalog-head CATALOG_A --transaction TX_PUBLISH_A
+gitb exchange export replica-a.gitb a-to-b.bundle
+```
+
+`ORIGIN_A` is a public claimed label. To publish an empty branch, use `--expected-empty` instead of `--expected-head`; one of these guards is required. The branch name defaults to `main`. Preserve the bundle checksum returned by export if checking the exact transported bytes separately is useful.
+
+Import on B with its current catalog head and, optionally, the expected bundle checksum:
+
+```sh
+gitb exchange import replica-b.gitb a-to-b.bundle --expected-catalog-head CATALOG_B --expected-bundle BUNDLE_CHECKSUM --transaction TX_IMPORT_B
+gitb exchange list replica-b.gitb --limit 100
+```
+
+B's existing model branches are unchanged. Inspect the received immutable model head before explicitly creating a local working branch:
+
+```sh
+gitb branch replica-b.gitb proposal --from MODEL_A
+```
+
+After saving work on `proposal`, publish its observed head with B's current catalog head and export another bundle. Existing observations, including A's, are forwarded unchanged:
+
+```sh
+gitb exchange publish replica-b.gitb --branch proposal --origin ORIGIN_B --expected-head MODEL_B --expected-catalog-head UPDATED_CATALOG_B --transaction TX_PUBLISH_B
+gitb exchange export replica-b.gitb b-to-a.bundle
+gitb exchange import replica-a.gitb b-to-a.bundle --expected-catalog-head UPDATED_CATALOG_A --transaction TX_IMPORT_A
+```
+
+The receiving model branch still does not move. For native BIMopen model revisions, compare the retained revision IDs and start a new [local integration workspace](LOCAL-INTEGRATION.md#cli-sequence) using an explicit common base, local `ours` and received `theirs`. Structural-only finalization continues to require `--allow-unvalidated`; exchange supplies neither that choice nor semantic validation.
+
+All CLI results use bounded metadata/counts rather than raw model payloads. `list` defaults to 100 observations, permits 1 through 1,000, and returns `next` for use with `--after`. Pagination is ordered by advertisement ID, not recency. It does not imply a pinned catalog across separate calls: retain/check the returned catalog context if publications occur between pages.
+
+## What the bundle and intake retain
+
+The distinct version-1 exchange envelope contains canonical bounded metadata, sorted immutable advertisements and a complete verified local-draft backup payload. `BundleReport` identifies the project, exact transfer checksum, embedded backup snapshot, byte counts, advertisement count and verification result. A checksum detects changed bytes relative to an expected value; a checksum obtained from the same untrusted sender is not authentication.
+
+Intake verifies the same project and supported profile, then joins the source's immutable object and transaction rows. Matching identities must contain identical bytes. Conflicting rows fail the operation. The destination's existing metadata and model branches remain local; remote physical branch names are not installed wholesale. Advertised heads receive stable tracking references, and new observations are committed into the local catalog together with the history/reference intake. A failed fresh intake does not acknowledge a partially joined destination.
+
+This retains full source object/transaction history, including objects outside the advertised model tips. Advertising one branch is not a selective export or a confidentiality filter. Source physical branch mappings are not all reproduced as local branch names. Generic core backups and exchange bundles have different purposes: use backup/restore when reproducing a repository's original local reference layout is required.
+
+Export creates a new destination without overwriting an existing file. Import and export use isolated temporary staging; `--staging-directory` chooses an existing parent directory, otherwise the host temporary directory is used. Preparation cleanup is separate from a storage failure's durability outcome. Retain the exact request and inspect/retry after an uncertain response; do not assume an error proves that no durable result exists.
+
+## Guards, retries and manual initialization
+
+Catalog initialization is explicit. Publish, export, import and list do not create a missing catalog. An occupied non-catalog branch at `exchange/catalog` is refused, and initialization never resets existing content. A failure after creating its empty branch but before committing the header can leave an empty implementation branch for retry.
+
+Publish requires the exact observed model head and catalog head. Import requires the expected catalog head and can additionally require an exact bundle checksum. New requests fail on stale catalog context. Keep the transaction ID, expected heads, labels and exact source bundle before submission so an acknowledged or uncertain request can be repeated without guessing new inputs.
+
+Exact retained publication/import requests can replay after later catalog changes when their original committed transition is still in the validated local catalog history. Reusing a transaction for changed content fails. Forwarding only observations already present can return no new catalog receipt; that is a no-change observation, not a new durable publication. Such no-change requests still require current catalog context. Receipts are unattributed local durability evidence, not signatures, ownership or shared acceptance.
+
+Catalog validation checks canonical typed rows and bounded append-only transition history. Older observations cannot be silently removed or rewritten by a later catalog snapshot. This is application-level history validation, not independent protection against replacing the entire repository with an older valid copy. Policy/root trust stores do not supply a model/catalog freshness anchor for this unsigned exchange profile.
+
+## Opaque content and evolving native codecs
+
+Exchange treats model and workflow payloads as opaque immutable bytes. It performs core storage/history validation, not native BIM/CAD schema migration, geometry checks, reference repair or adapter normalization. The evolving `.bimopen` codec remains separately versioned in `gitb-bimopen`. The current adapter rejects unsupported native versions/layouts and preserves unknown supported fields; exchanging retained bytes does not expand that adapter's supported versions or qualify their native export.
+
+Model objects, source revisions and workflow decision bytes can all be retained in the imported object history. Imported workflow metadata still names its original workspace and target. A received alias is not automatically a usable renamed integration workspace: typed workflow checks bind those original names and exact context. Exchange does not rewrite that metadata or reconnect its target to a local branch. Create a new local integration from the retained model revision IDs instead of renaming an imported workspace and treating its choices as local authorization.
+
+## Bounds and cost
+
+`ExchangeLimits` combines `CatalogLimits`, `MaintenanceLimits`, a bundle-size cap and a metadata-size cap. The default catalog bounds are 10,000 advertisements, 32 MiB of current catalog values and 2,048 bytes per catalog record. They are capacity ceilings, not promised interactive workloads.
+
+| CLI limit | Default |
+|---|---:|
+| `--max-advertisements` | 10,000 |
+| `--max-catalog-bytes` | 32 MiB |
+| `--max-catalog-record-bytes` | 2,048 bytes |
+| `--max-catalog-history-work` | 100,000 record/revision work units |
+| `--max-bundle-bytes` | 8 GiB |
+| `--max-metadata-bytes` | 32 MiB |
+| `--max-bytes` | 4 GiB |
+| `--max-objects` | 10,000,000 |
+| `--max-branches` | 100,000 |
+| `--max-transactions` | 2,000,000 |
+| `--max-object-bytes` | 16 MiB + 4 bytes |
+| `--max-scratch-bytes` | 64 MiB |
+| `--max-pending-work` | 100,000 |
+| `--max-seconds` | 600 |
+
+MiB/GiB use binary units. Maintenance quotas conservatively account for source and destination history plus intake changes before deduplication; a large overlapping transfer can therefore fail even when its eventual distinct union would fit. Bundle framing and payload bounds are checked separately. Scratch quotas, temporary disk usage and object byte limits are not process RSS limits or a physical-disk reservation.
+
+Catalog history auditing charges bounded revision/record work against `CatalogLimits::max_history_work` (`--max-catalog-history-work`). The initial validator can inspect complete catalog snapshots across retained publications; its worst-case work follows the sum of those catalog sizes. Many individual publications can exhaust the history-work quota before reaching the current-catalog advertisement ceiling. Listing only a few observations does not skip that audit. The separate maintenance `max_pending_work` bounds native graph-verifier pending work; it is not the catalog history budget. Catalog validation itself does not scan every model record, but full-history export/intake separately verify and copy the complete bounded source/destination storage involved. These are not incremental transport, latency or production-scale guarantees.
+
+There is no automatic pruning to make a transfer fit. An explicit limit failure preserves the caller's choice to increase a reviewed budget, use backup/restore, or defer the operation. It does not silently omit unknown records, old revisions, observations or transaction history.
+
+## Library entry points and local qualification
+
+The native API exposes `initialize`, `catalog_status`, `publish`, `export`, `import` and paginated `list`. Requests are `PublishRequest` and `ImportRequest`; statuses/reports carry catalog heads, immutable advertisement identities, transfer verification and intake counts. `branch_identity` and `tracking_ref` provide the published deterministic naming scheme. Portable advertisement identity/validation is separate from native staging, repository I/O and union. The lower-level `write_bundle` and `stage_bundle` functions provide bounded framing and verified staging; `StagedBundle` exposes the project, advertisements, checksum and report while keeping its staged repository private. These primitives do not install received references or initialize a catalog; use the catalog-level import/export workflow for that behavior.
+
+Local CLI tests cover two replicas forwarding observations across repeated exchanges without catalog growth, new branch work, unchanged local model heads, full historical reads, exact retries, occupied aliases even with matching heads, malformed/truncated inputs, checksums, quotas, wrong projects, explicit initialization, bounded pagination and no-overwrite export. A combined native test transfers a BIMopen branch, creates a new local integration, explicitly finalizes an unvalidated candidate and exports native version 2 while preserving unknown header/metadata, blob and family bytes. These tests do not qualify networking, sender authentication, future native formats, hardware power loss or production capacity. See implementation status for final executed suite/platform evidence.

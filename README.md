@@ -13,9 +13,10 @@ GitB is developed with the assistance of artificial intelligence. AI-assisted co
 - Compare saved or journal-overlaid element records with `bimopen diff`.
 - Retain conflict decisions and finalize explicit local record integrations with `bimopen integrate`.
 - Restore an archived model into a new file with `bimopen export`.
+- Exchange complete local-draft history with `exchange init/publish/export/import/list`; received model heads require explicit integration.
 - Verify, back up and restore complete retained repository history with `verify`, `backup` and `restore`.
 
-**Status:** experimental implementation. The Rust libraries and CLI provide a first BIMopen native-record adapter, local history, branches, exact record comparisons and new-file exports. Persistent local conflict drafts and explicit record integration are available. Editor integration, qualified semantic merging and shared collaboration remain unfinished; integrated results are explicitly unvalidated. The current adapter processes complete snapshots; it is not an incremental editor feed. See the implementation status for measured evidence and unresolved reliability limits.
+**Status:** experimental implementation. The Rust libraries and CLI provide a first BIMopen native-record adapter, local history, branches, exact record comparisons and new-file exports. Persistent local conflict drafts, explicit record integration and bounded offline history exchange are available. Editor integration, qualified semantic merging and shared collaboration remain unfinished; integrated results are explicitly unvalidated. The current adapter processes complete snapshots; it is not an incremental editor feed. See the implementation status for measured evidence and unresolved reliability limits.
 
 **Implementation language: Rust.** All maintained project content, including comments, documentation, CLI messages, and commit messages, is written in English.
 
@@ -23,6 +24,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 
 ## Documentation
 
+- [Offline exchange](docs/OFFLINE-EXCHANGE.md): complete history, stable received references, exact guards and experimental limits.
 - [Local integration](docs/LOCAL-INTEGRATION.md): three-way alternatives, persistent conflicts, retry and atomic finalization.
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
 - [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.
@@ -54,7 +56,7 @@ cargo run -p gitb-cli -- capabilities
 
 Hosted platform checks are opt-in through the **Rust checks** workflow's manual **Run workflow** action. Pushes and pull requests do not start hosted jobs automatically. Run the local checks above before publishing changes; manual hosted runs are a separate platform qualification step.
 
-The CLI supports `bimopen import/history/diff/export`, local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Authenticated commands require an independently enrolled `--trust-store`; see [host trust](docs/HOST-TRUST.md). Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
+The CLI supports `exchange init/publish/export/import/list`, `bimopen import/history/diff/export`, local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Authenticated commands require an independently enrolled `--trust-store`; see [host trust](docs/HOST-TRUST.md). Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
 

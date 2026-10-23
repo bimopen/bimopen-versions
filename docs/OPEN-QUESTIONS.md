@@ -55,6 +55,8 @@ The current account store serializes short local operations globally. It relies 
 
 A potential relay is not a deployed relay. The experimental [local integration workflow](LOCAL-INTEGRATION.md) implements persistent raw-record conflicts and atomic local publication, with explicit semantic-validation absence. This does not close D-07/D-08, permanent identity, multi-parent ancestry, shared review or rebase contracts.
 
+The experimental [offline exchange](OFFLINE-EXCHANGE.md) implements full local-draft object/transaction union, stable forwarded observations and explicit received references without advancing local model branches. It does not close D-03/D-09: source identity, signed-profile synchronization, incremental/resumable transport and LAN/WAN deployment remain open. Its append-only catalog audit scans historical catalog snapshots within a separate history-work quota; incremental typed history inspection is required before large publication histories are qualified. Complete rollback to an older internally valid repository remains the model/history freshness gap, even when all surviving catalog transitions validate.
+
 A limited qualified adapter is an acceptable first scope; opaque file preservation is not object-level collaboration. A successful data merge, a shared revision, a consumed discipline model, and an approved delivery remain distinct states.
 
 An initial version-2 raw-record preservation/comparison subset of D-06 is implemented in the [BIMopen adapter](BIMOPEN-ADAPTER.md). It does not close permanent identity mapping, semantic integration, recovered-document materialization, migration pairs or editor qualification.

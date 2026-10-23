@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 mod bimopen;
 mod credentials;
+mod exchange;
 mod trust;
 use clap::{Parser, Subcommand};
 use gitb_core::{
@@ -35,6 +36,11 @@ enum Command {
     Bimopen {
         #[command(subcommand)]
         command: bimopen::BimopenCommand,
+    },
+    /// Exchange complete offline history and stable, unattributed branch observations.
+    Exchange {
+        #[command(subcommand)]
+        command: exchange::ExchangeCommand,
     },
     /// Independently confirmed roots and account-local policy floors.
     Trust {
@@ -286,6 +292,7 @@ impl MaintenanceArgs {
 fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Bimopen { command } => bimopen::run(command)?,
+        Command::Exchange { command } => exchange::run(command)?,
         Command::Credentials { command } => credentials::run(command)?,
         Command::Trust { command } => trust::run(command)?,
         Command::EnableCredentialLifecycle {
@@ -327,9 +334,10 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "offline-history-exchange", "stable-branch-advertisements"],
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4"],
             "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"structural_integration":true,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
+            "offline_exchange":{"local_draft_only":true,"stable_advertisements":true,"model_head_updates":false,"authenticated_origins":false,"automatic_initialization":false},
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),

@@ -2,15 +2,32 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Local workflow delivery priority
 
-GitB's next usable milestone is a BIMopen-oriented local workflow: save a version, inspect history, create a branch, compare changes, and integrate compatible work with explicit conflicts. One or two users must be able to exercise that workflow without a voter cluster or mandatory signing. Existing unattributed drafts already provide the local starting point; distributed consensus remains planned, not implemented.
+GitB's delivery priority is a usable BIMopen-oriented local workflow: save a version, inspect history, create a branch, compare changes, and integrate selected work with explicit conflicts. Experimental adapter, integration and offline exchange components now connect that local sequence without a voter cluster or mandatory signing. This is a locally exercised subset, with final aggregate qualification recorded separately; it is not stable storage or a complete collaboration product.
 
-Keep the implemented signing and independent host-trust interfaces. Further authentication and consensus expansion follows the demonstrated local workflow. The separately documented model-history corruption gap remains a release blocker for a stable-storage claim, even while an experimental adapter and comparison workflow are developed.
+Keep the implemented signing, protected software-key and independent host-trust interfaces as foundations. They do not authenticate the unsigned offline exchange path or complete the user workflow. Distributed consensus and shared admission remain planned, not implemented; their design is not an end-to-end delivery claim. The separately documented model-history corruption gap remains a release blocker for a stable-storage claim.
 
 ## Delivered initial subset
 
 The experimental [native-record adapter](BIMOPEN-ADAPTER.md) now imports exported version-2 copies, retains complete supported raw rows in local history/branches, compares native element envelopes, and writes new native files without overwriting originals. CLI import/history/diff/export, two actual-copy round trips, bounded malformed-input tests and portable compilation checks have executed.
 
-This is the first subset of the milestone below. Archive import/export preserves both saved rows and the working journal; saved/recovered selection currently changes only the element comparison projection. A separate [local integration workflow](LOCAL-INTEGRATION.md) now retains three-way whole-record conflicts, decisions and atomic target/completion publication. Stable lineage/identity mapping, complete recovered-state materialization, qualified semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
+Archive import/export preserves both saved rows and the working journal; saved/recovered selection currently changes only the element comparison projection. A separate [local integration workflow](LOCAL-INTEGRATION.md) retains three-way whole-record conflicts, decisions and atomic target/completion publication with an explicit unvalidated-result opt-in. [Offline exchange](OFFLINE-EXCHANGE.md) now transfers full local-draft history and stable unsigned branch observations without advancing model branches. Local CLI tests connect native import, branch exchange, explicit integration and native export while preserving unknown supported data. Final suite/platform qualification remains recorded in implementation status.
+
+Stable lineage/identity mapping, complete recovered-state materialization, qualified semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
+
+## Roadmap and current boundary
+
+| Phase | Current status | Remaining user-visible outcome |
+|---|---|---|
+| Local versions, history and branches | Implemented experimental core/CLI | Stable-storage and recovery qualification remains open |
+| Native archival import, comparison and export | Implemented for the advertised native version-2 codec | Qualify further codec/migration pairs explicitly as the format evolves |
+| Persistent record-level integration | Implemented experimental subset | Permanent identity, dependency/reference rules and qualified semantic validation |
+| Offline full-history exchange | Implemented; local end-to-end tests executed, final qualification tracked separately | Broader interrupted-transfer/platform/capacity qualification; no implicit merge |
+| Incremental editor workflow and visible comparison | Planned next integration work | Change feed, overlays, latency, undo grouping and cancellation in the editor |
+| Multiple-parent history and rebase | Not implemented | Retained integration DAG semantics, replay/rebase rules and conflict provenance |
+| Model-history durability and recovery | Stable-release blocker remains open | Independent retention/freshness checks and corruption/interruption qualification |
+| Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
+
+Identity/dependency semantics and incremental editor operation are the next product priorities alongside the durability blocker. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
 
 ## Verified integration boundaries
 
@@ -41,9 +58,9 @@ Separate capabilities for exact archival preservation, object-level inspection/c
 
 Qualification must cover every advertised read/write version and migration pair, including added/removed fields, unknown records/resources, identity-scheme changes and independent reloads. Preserve old-version round trips where claimed. Coordinate a logical adapter/change interface with BIMopen as its implementation evolves; a stable GitB interface does not require freezing its native file format.
 
-## First adapter milestone
+## Native adapter: delivered subset and remaining gates
 
-Implement a GitB-owned Rust adapter operating on exported copies. It must identify the supported native schema, read one consistent snapshot, preserve complete supported table records and produce an exact manifest of retained content. The initial archive preserves both saved rows and the working journal. Separate saved/recovered materialization choices require further qualification; the current state selector applies only to element comparison.
+The GitB-owned Rust adapter operates on exported copies. It identifies the supported native schema, reads one consistent snapshot, preserves complete supported table records and records a versioned adapter manifest. The initial archive preserves both saved rows and the working journal. Separate saved/recovered materialization choices require further qualification; the current state selector applies only to element comparison.
 
 Element identity must span the native element/type/view table placement: moving an existing element between those tables must not silently create a new object. Raw table records still need separate namespaces. Reject ambiguous duplicate element IDs and preserve the mapping to native identifiers.
 
@@ -67,9 +84,13 @@ Do not equate record-level non-conflict with semantic compatibility. Host/type/m
 
 Expose comparison data suitable for an editor overlay: added, changed and removed elements, with before/after identity and content references. Removed objects need their previous geometry for a visible comparison. The adapter/CLI can deliver this data before an editor integration exists; a colored BIMopen view requires a separate editor change and must not be advertised as implemented prematurely.
 
-Follow with bounded verified bundles for a shared folder or removable drive, retaining the complete supported repository history and referenced content. Importing bytes, selecting a branch and integrating work remain separate actions. A network service, a public endpoint and a voter cluster are not prerequisites for the first local demonstration.
+The implemented offline subset uses bounded verified bundles suitable for transfer through a shared folder or removable drive. It joins full local-draft object/transaction history, forwards immutable advertisements unchanged and adds stable received references. Catalog initialization and head guards are explicit. No source label is authenticated, no model branch moves automatically, and incompatible signed repository profiles are refused instead of silently converted. See [offline exchange](OFFLINE-EXCHANGE.md) for exact commands and limits.
 
-## Acceptance evidence
+Importing bytes, selecting a local branch and integrating work remain separate actions. Imported workflow metadata retains its original names; creating a new local integration from retained model revision IDs is distinct from renaming a received workspace. The exchange engine treats model bytes opaquely, so it does not migrate an evolving `.bimopen` format or extend an adapter codec's supported versions. A network service, public endpoint and voter cluster remain unnecessary for this experimental local sequence.
+
+## Full acceptance targets
+
+These are the full workflow targets, not a list of universally completed checks. The executed local subset and remaining platform/durability gates are recorded in implementation status.
 
 - A real exported building model completes import, local version save, history lookup, branching and export without editing the original.
 - A no-change independent reload produces no element differences; header/resource-only changes are still detected.

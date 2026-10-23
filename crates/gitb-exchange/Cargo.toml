@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "gitb-exchange"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded, offline local-draft replica exchange for GitB"
+
+[features]
+default = ["native"]
+native = ["gitb-core/native-store", "dep:tempfile"]
+
+[dependencies]
+gitb-core = { path = "../gitb-core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "offline_scale"
+required-features = ["native"]

@@ -34,6 +34,8 @@ mod realization_store;
 mod realization_verification;
 pub mod record_read;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod replica_intake;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod schema;
@@ -64,3 +66,6 @@ pub use repository::{Receipt, Repository, RepositoryProfile, Revision, WriteStat
 pub use backup::BackupReport;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use verification::{MaintenanceLimits, VerificationReport};
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use replica_intake::{IncomingRef, IntakeReport};

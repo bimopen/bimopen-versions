@@ -745,6 +745,7 @@ dependencies = [
  "gitb-bimopen",
  "gitb-core",
  "gitb-credentials",
+ "gitb-exchange",
  "gitb-trust",
  "redb",
  "serde",
@@ -781,6 +782,17 @@ dependencies = [
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
  "zeroize",
+]
+
+[[package]]
+name = "gitb-exchange"
+version = "0.1.0"
+dependencies = [
+ "gitb-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

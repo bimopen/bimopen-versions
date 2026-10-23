@@ -31,6 +31,7 @@ jobs:
       - run: cargo test -p gitb-core --no-default-features --lib --locked
       - run: cargo test -p gitb-core --no-default-features --test identity_dossier --locked
       - run: cargo test -p gitb-credentials --no-default-features --lib --locked
+      - run: cargo test -p gitb-exchange --no-default-features --lib --locked
       - run: cargo test -p gitb-bimopen --no-default-features --lib --locked
       - run: cargo test -p gitb-bimopen --no-default-features --test portable_compare --locked
       - run: cargo test -p gitb-bimopen --no-default-features --test merge --locked
@@ -45,6 +46,7 @@ jobs:
       - run: cargo check -p gitb-core --no-default-features --target wasm32-unknown-unknown --locked
       - run: cargo check -p gitb-credentials --target wasm32-unknown-unknown --locked
       - run: cargo check -p gitb-bimopen --no-default-features --target wasm32-unknown-unknown --locked
+      - run: cargo check -p gitb-exchange --no-default-features --target wasm32-unknown-unknown --locked
       - run: cargo check --workspace --target aarch64-linux-android --locked
       - run: cargo check --workspace --target x86_64-pc-windows-gnu --locked
       - run: cargo check --workspace --target x86_64-unknown-freebsd --locked
@@ -59,6 +61,7 @@ jobs:
       - run: cargo check -p gitb-core --target aarch64-apple-ios --locked
       - run: cargo check -p gitb-credentials --target aarch64-apple-ios --locked
       - run: cargo check -p gitb-bimopen --target aarch64-apple-ios --locked
+      - run: cargo check -p gitb-exchange --target aarch64-apple-ios --locked
 
   msrv:
     runs-on: ubuntu-latest

@@ -14,6 +14,7 @@ name = "gitb"
 path = "src/main.rs"
 
 [dependencies]
+gitb-exchange = { path = "../gitb-exchange" }
 gitb-bimopen = { path = "../gitb-bimopen" }
 gitb-core = { path = "../gitb-core" }
 gitb-credentials = { path = "../gitb-credentials" }
