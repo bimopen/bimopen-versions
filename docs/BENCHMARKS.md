@@ -2,6 +2,20 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Explicit prepared-state recovery (2026-10-23)
+
+The [complete report](benchmarks/prepared-recovery-2026-10-23.json) matches implementation `7da11d783ff920de1dc7054b537a3b68f48c4863`. Each unsigned synthetic model has two committed revisions over distinct sixteen-byte values. The fixture changes only the canonical witness envelope to Prepared while the database already contains the proposed state. This measures the actual recovery APIs, rather than an induced crash, earlier-state recovery or signed-policy finalization. An independent account store is used with no enrolled authority or pending policy operation.
+
+| Records | Preparation (s) | Private destination staging (s) | Ready-candidate coordination (s) | Three recovery phases (s) | Whole-process peak (MiB) |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 5.650 | 3.917 | 0.350 | 9.916 | 102.66 |
+| 1,000,000 | 78.486 | 51.623 | 4.720 | 134.829 | 831.43 |
+| 10,000,000 | 1045.987 | 722.739 | 24.113 | 1792.839 | 4156.26 |
+
+The three-phase total sums nonoverlapping timers. Preparation and private staging include full reconstruction, canonical export/restore and graph verification; the coordination timer uses the already-staged candidate and includes source fingerprint scans. Initial loading, fixture construction and final checks are separate in the JSON. Source database/witness hashes and all source file lengths remain unchanged, and historical/current samples plus exact transaction replay pass. Final checks do not repeat full graph verification.
+
+RSS covers the whole process. Apparent file lengths omit filesystem allocation and overlapping temporary copies. Driver-observed wall time includes up to roughly one second of polling delay. One exploratory run per size does not establish confidence intervals, geometry/editor capacity, signed-policy or ancestor recovery throughput, long-history behavior, physical power-loss durability or other target runtimes. Historical measurements below retain their own source and scope.
+
 ## Independent native storage floors (2026-10-23)
 
 The [machine-readable report](benchmarks/guarded-storage-2026-10-23.json) matches implementation `07b9b05600bf19e0297fdd35856d6731e700504a`. One Linux x86-64 release executable records 100k, 1M and 10M distinct sixteen-byte values, followed by twenty one-record edits per size. Timers include retained redo verification/sync, immutable floors, Prepared/Completed witness publication and immediate two-phase native commits. Repository bootstrap and baseline input construction are excluded.
@@ -16,7 +30,7 @@ Raw sorted edit samples and independently verified source/binary hashes are reta
 
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, temporary native mutation capture, and independent persistent native storage floors. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, temporary native mutation capture, independent persistent native storage floors, and explicit prepared-state recovery. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 
