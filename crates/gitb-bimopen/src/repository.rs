@@ -67,76 +67,86 @@ pub(crate) fn read_limits(limits: AdapterLimits) -> Result<RecordReadLimits> {
             .ok_or(Error::Limit("adapter total limit overflow"))?,
     })
 }
-/// Load a complete adapter snapshot. Foreign records, unsupported manifests,
-/// key/hash collisions and invalid native envelopes fail without partial output.
-pub fn load_snapshot(
+/// Decode one exact projected row while borrowing its native payload. The
+/// manifest is a separate project-bound row, not a native record.
+fn decoded_record<'a>(
+    identifier: ElementId,
+    bytes: &'a [u8],
+    project: ProjectId,
+    limits: AdapterLimits,
+    validation: &crate::validation::RecordValidation,
+) -> Result<Option<(RecordKey, &'a [u8])>> {
+    if identifier == manifest_id() {
+        if bytes != manifest(project) {
+            return Err(Error::Invalid(
+                "unsupported adapter manifest or project binding",
+            ));
+        }
+        return Ok(None);
+    }
+    if !bytes.starts_with(RECORD) || bytes.len() < RECORD.len() + 4 {
+        return Err(Error::Invalid("foreign adapter record"));
+    }
+    let start = RECORD.len() + 4;
+    let length = u32::from_be_bytes(
+        bytes[RECORD.len()..start]
+            .try_into()
+            .expect("length checked"),
+    ) as usize;
+    if length > limits.max_key_bytes.saturating_add(1) {
+        return Err(Error::Limit("adapter key bytes"));
+    }
+    let end = start
+        .checked_add(length)
+        .ok_or(Error::Limit("adapter key bytes"))?;
+    let raw_key = bytes
+        .get(start..end)
+        .ok_or(Error::Invalid("truncated adapter key"))?;
+    // Reject aggregate/count/key/value quotas before hashing an allocated key
+    // projection buffer or decoding/copying an owned metadata/blob key.
+    validation.preflight(raw_key.len().saturating_sub(1), bytes.len() - end)?;
+    if identifier != record_id(raw_key) {
+        return Err(Error::Invalid("adapter key identity collision"));
+    }
+    if bytes.len() - end > limits.max_record_bytes {
+        return Err(Error::Limit("native record bytes"));
+    }
+    if raw_key.len().saturating_sub(1) > limits.max_key_bytes {
+        return Err(Error::Limit("native record key bytes"));
+    }
+    let key = RecordKey::decode(raw_key)?;
+    if key.encode() != raw_key {
+        return Err(Error::Invalid("noncanonical adapter key"));
+    }
+    Ok(Some((key, &bytes[end..])))
+}
+
+/// All tree/blob reads use one pinned core traversal. Neither payloads nor all
+/// native keys are retained here. Canonical key projection plus strict core-key
+/// uniqueness excludes duplicate native keys; saved cross-namespace numeric IDs
+/// are checked separately by the shared bounded validation accumulator.
+fn visit_snapshot(
     repository: &Repository,
     revision: ContentId,
     limits: AdapterLimits,
-) -> Result<NativeSnapshot> {
-    let mut snapshot = NativeSnapshot::default();
+    mut visitor: impl FnMut(RecordKey, &[u8]) -> Result<()>,
+) -> Result<crate::validation::ValidatedCounts> {
     let mut found_manifest = false;
-    let expected_manifest = manifest(repository.project());
+    let mut validation = crate::validation::RecordValidation::new(limits);
     let mut failure = None;
-    let mut raw_bytes = 0usize;
     repository
         .visit_records(revision, read_limits(limits)?, |identifier, bytes| {
             let result = (|| -> Result<()> {
-                if identifier == manifest_id() {
-                    if bytes != expected_manifest {
-                        return Err(Error::Invalid(
-                            "unsupported adapter manifest or project binding",
-                        ));
+                if let Some((key, value)) =
+                    decoded_record(identifier, bytes, repository.project(), limits, &validation)?
+                {
+                    validation.observe(&key, value)?;
+                    visitor(key, value)?;
+                } else {
+                    if found_manifest {
+                        return Err(Error::Invalid("duplicate adapter manifest"));
                     }
                     found_manifest = true;
-                    return Ok(());
-                }
-                if !bytes.starts_with(RECORD) || bytes.len() < RECORD.len() + 4 {
-                    return Err(Error::Invalid("foreign adapter record"));
-                }
-                let start = RECORD.len() + 4;
-                let length = u32::from_be_bytes(
-                    bytes[RECORD.len()..start]
-                        .try_into()
-                        .expect("length checked"),
-                ) as usize;
-                if length > limits.max_key_bytes.saturating_add(1) {
-                    return Err(Error::Limit("adapter key bytes"));
-                }
-                let end = start
-                    .checked_add(length)
-                    .ok_or(Error::Limit("adapter key bytes"))?;
-                let key = bytes
-                    .get(start..end)
-                    .ok_or(Error::Invalid("truncated adapter key"))?;
-                if identifier != record_id(key) {
-                    return Err(Error::Invalid("adapter key identity collision"));
-                }
-                if snapshot.records.len() >= limits.max_records {
-                    return Err(Error::Limit("native record count"));
-                }
-                let value_len = bytes.len() - end;
-                if value_len > limits.max_record_bytes {
-                    return Err(Error::Limit("native record bytes"));
-                }
-                let key_len = key.len().saturating_sub(1);
-                if key_len > limits.max_key_bytes {
-                    return Err(Error::Limit("native record key bytes"));
-                }
-                raw_bytes = raw_bytes
-                    .checked_add(key_len)
-                    .and_then(|n| n.checked_add(value_len))
-                    .ok_or(Error::Limit("native total bytes"))?;
-                if raw_bytes > limits.max_total_bytes {
-                    return Err(Error::Limit("native total bytes"));
-                }
-                let key = RecordKey::decode(key)?;
-                if snapshot
-                    .records
-                    .insert(key, bytes[end..].to_vec())
-                    .is_some()
-                {
-                    return Err(Error::Invalid("duplicate adapter record"));
                 }
                 Ok(())
             })();
@@ -150,7 +160,33 @@ pub fn load_snapshot(
     if !found_manifest {
         return Err(Error::Invalid("missing adapter manifest"));
     }
-    snapshot.validate(limits)?;
+    validation.finish()
+}
+
+/// Complete retained snapshot validation without materializing native payloads.
+/// The temporary saved-ID set is bounded by the native record-count quota.
+pub(crate) fn validate_snapshot(
+    repository: &Repository,
+    revision: ContentId,
+    limits: AdapterLimits,
+) -> Result<crate::validation::ValidatedCounts> {
+    visit_snapshot(repository, revision, limits, |_, _| Ok(()))
+}
+
+/// Load a complete adapter snapshot. Foreign records, unsupported manifests,
+/// key/hash collisions and invalid native envelopes fail without partial output.
+pub fn load_snapshot(
+    repository: &Repository,
+    revision: ContentId,
+    limits: AdapterLimits,
+) -> Result<NativeSnapshot> {
+    let mut snapshot = NativeSnapshot::default();
+    visit_snapshot(repository, revision, limits, |key, value| {
+        if snapshot.records.insert(key, value.to_vec()).is_some() {
+            return Err(Error::Invalid("duplicate adapter record"));
+        }
+        Ok(())
+    })?;
     Ok(snapshot)
 }
 #[derive(Clone, Debug)]

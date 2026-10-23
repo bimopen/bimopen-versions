@@ -6,7 +6,7 @@
 //! then check declared record deltas and final native placement. This unsigned
 //! profile provides no semantic identity or validation, editor feed/following,
 //! authentication, shared admission, or automatic native codec conversion.
-use super::{encoded, import_limits, load_snapshot, read_limits};
+use super::{encoded, import_limits, read_limits, validate_snapshot};
 use crate::{AdapterLimits, Error, RecordKey, Result, check_element, msgpack};
 use gitb_core::{
     Change, CommitRequest, ContentId, ProjectId, Receipt, Repository, RepositoryProfile,
@@ -313,27 +313,15 @@ impl<'repo> NativeEditSession<'repo> {
         {
             return Err(Error::Invalid("zero native session work limit"));
         }
-        let snapshot = load_snapshot(repository, revision, limits.adapter)?;
-        let mut current = BaselineSummary {
+        let counts = validate_snapshot(repository, revision, limits.adapter)?;
+        let current = BaselineSummary {
             project: repository.project(),
             revision,
-            records: snapshot.records.len(),
-            bytes: 0,
-            max_key_bytes_upper_bound: 0,
-            max_record_bytes_upper_bound: 0,
+            records: counts.records,
+            bytes: counts.bytes,
+            max_key_bytes_upper_bound: counts.max_key_bytes,
+            max_record_bytes_upper_bound: counts.max_record_bytes,
         };
-        for (key, value) in &snapshot.records {
-            current.bytes = add(
-                current.bytes,
-                add(key.key_len(), value.len(), "native baseline bytes")?,
-                "native baseline bytes",
-            )?;
-            current.max_key_bytes_upper_bound =
-                current.max_key_bytes_upper_bound.max(key.key_len());
-            current.max_record_bytes_upper_bound =
-                current.max_record_bytes_upper_bound.max(value.len());
-        }
-        drop(snapshot);
         let core_limits = core_limits(limits)?;
         repository.set_limits(core_limits)?;
         Ok(Self {

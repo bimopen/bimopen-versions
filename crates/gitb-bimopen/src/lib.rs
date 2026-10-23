@@ -5,10 +5,11 @@
 //! validation, permanent element identity, or compatibility with future codecs.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 mod compare;
 pub mod merge;
 mod msgpack;
+mod validation;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod workflow;
 pub use compare::*;
@@ -145,67 +146,11 @@ impl NativeSnapshot {
         if self.records.len() > limits.max_records {
             return Err(Error::Limit("native record count"));
         }
-        let mut total = 0usize;
+        let mut validation = validation::RecordValidation::new(limits);
         for (key, value) in &self.records {
-            if key.key_len() > limits.max_key_bytes {
-                return Err(Error::Limit("native record key bytes"));
-            }
-            if value.len() > limits.max_record_bytes {
-                return Err(Error::Limit("native record bytes"));
-            }
-            total = total
-                .checked_add(key.key_len())
-                .and_then(|n| n.checked_add(value.len()))
-                .ok_or(Error::Limit("native total bytes"))?;
-            if total > limits.max_total_bytes {
-                return Err(Error::Limit("native total bytes"));
-            }
+            validation.observe(key, value)?;
         }
-        if self
-            .records
-            .get(&RecordKey::Meta("format".into()))
-            .map(Vec::as_slice)
-            != Some(b"bimopen")
-        {
-            return Err(Error::Invalid("native format marker"));
-        }
-        let version = self
-            .records
-            .get(&RecordKey::Meta("version".into()))
-            .ok_or(Error::Invalid("missing native version"))?;
-        let version = u32::from_le_bytes(
-            version
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::Invalid("native version encoding"))?,
-        );
-        if version != 2 {
-            return Err(Error::UnsupportedVersion(version));
-        }
-        let header = self
-            .records
-            .get(&RecordKey::Meta("header".into()))
-            .ok_or(Error::Invalid("missing native header"))?;
-        msgpack::validate_map(header)?;
-        let mut ids = BTreeSet::new();
-        for (key, value) in &self.records {
-            match key {
-                RecordKey::Element(id) | RecordKey::Type(id) | RecordKey::View(id) => {
-                    if !ids.insert(id) {
-                        return Err(Error::Invalid("duplicate native element identity"));
-                    }
-                    check_element(value, *id)?;
-                }
-                RecordKey::Journal(id) if !value.is_empty() => {
-                    check_element(value, *id)?;
-                }
-                RecordKey::Meta(name) if name == "journal_header" => {
-                    msgpack::validate_map(value)?;
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+        validation.finish().map(|_| ())
     }
 }
 fn check_element(bytes: &[u8], expected: u64) -> Result<msgpack::Fields<'_>> {
