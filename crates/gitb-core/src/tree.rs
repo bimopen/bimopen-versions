@@ -191,6 +191,69 @@ fn set_at(
     Ok(Some(node.save(store)?))
 }
 
+/// Visit immutable tree entries in strictly increasing key order.
+///
+/// Traversal uses at most [`MAX_DEPTH`] nested frames and checks ancestor key
+/// bounds, treap priorities and total entry count. The bounds and increasing
+/// order also reject repeated subtrees and cycles without an O(n) visited set.
+/// `Objects` must enforce its content-hash read contract. The callback can use
+/// the same store to read the value object; it must not mutate the traversed
+/// tree. Earlier callbacks are not rolled back if a later entry fails.
+pub fn visit_in_order<O: Objects>(
+    store: &mut O,
+    root: Option<ContentId>,
+    max_records: usize,
+    mut visitor: impl FnMut(&mut O, ElementId, ContentId) -> Result<()>,
+) -> Result<usize> {
+    struct Walk<'a, O, F> {
+        store: &'a mut O,
+        visitor: &'a mut F,
+        max_records: usize,
+        count: usize,
+        previous: Option<ElementId>,
+    }
+    impl<O: Objects, F: FnMut(&mut O, ElementId, ContentId) -> Result<()>> Walk<'_, O, F> {
+        fn visit(
+            &mut self,
+            root: Option<ContentId>,
+            lower: Option<ElementId>,
+            upper: Option<ElementId>,
+            parent: Option<ElementId>,
+            depth: usize,
+        ) -> Result<()> {
+            let Some(id) = root else { return Ok(()) };
+            bounded(depth)?;
+            let node = Node::load(self.store, id)?;
+            if lower.is_some_and(|key| node.key <= key)
+                || upper.is_some_and(|key| node.key >= key)
+                || parent.is_some_and(|key| !above(key, node.key))
+            {
+                return Err(Error::Integrity("invalid persistent tree order".into()));
+            }
+            self.visit(node.left, lower, Some(node.key), Some(node.key), depth + 1)?;
+            if self.previous.is_some_and(|key| node.key <= key) {
+                return Err(Error::Integrity("duplicate or unordered tree key".into()));
+            }
+            if self.count >= self.max_records {
+                return Err(Error::Limit("record count"));
+            }
+            (self.visitor)(self.store, node.key, node.value)?;
+            self.count += 1;
+            self.previous = Some(node.key);
+            self.visit(node.right, Some(node.key), upper, Some(node.key), depth + 1)
+        }
+    }
+    let mut walk = Walk {
+        store,
+        visitor: &mut visitor,
+        max_records,
+        count: 0,
+        previous: None,
+    };
+    walk.visit(root, None, None, None, 0)?;
+    Ok(walk.count)
+}
+
 /// Build an empty model from strictly sorted keys without storing intermediate
 /// roots for each insertion. Memory and writes are O(number of changed keys).
 pub fn build(
@@ -395,5 +458,140 @@ mod tests {
         assert!(store.reads < 128);
         assert!(store.writes < 128);
         assert_eq!(get(&mut store, root, key(5000)).unwrap(), Some(value(5000)));
+    }
+    #[test]
+    fn visitor_rejects_reused_subtrees_duplicate_keys_and_wrong_priorities() {
+        let mut store = Memory::default();
+        let child = Node {
+            key: key(10),
+            value: value(10),
+            left: None,
+            right: None,
+        }
+        .save(&mut store)
+        .unwrap();
+        let root = Node {
+            key: key(20),
+            value: value(20),
+            left: Some(child),
+            right: Some(child),
+        }
+        .save(&mut store)
+        .unwrap();
+        assert!(matches!(
+            visit_in_order(&mut store, Some(root), 10, |_, _, _| Ok(())),
+            Err(Error::Integrity(_))
+        ));
+        let duplicate = Node {
+            key: key(10),
+            value: value(20),
+            left: Some(child),
+            right: None,
+        }
+        .save(&mut store)
+        .unwrap();
+        assert!(matches!(
+            visit_in_order(&mut store, Some(duplicate), 10, |_, _, _| Ok(())),
+            Err(Error::Integrity(_))
+        ));
+        let (parent, child_key) = if above(key(1), key(2)) {
+            (key(2), key(1))
+        } else {
+            (key(1), key(2))
+        };
+        let child = Node {
+            key: child_key,
+            value: value(10),
+            left: None,
+            right: None,
+        }
+        .save(&mut store)
+        .unwrap();
+        let root = Node {
+            key: parent,
+            value: value(20),
+            left: (child_key < parent).then_some(child),
+            right: (child_key > parent).then_some(child),
+        }
+        .save(&mut store)
+        .unwrap();
+        assert!(matches!(
+            visit_in_order(&mut store, Some(root), 10, |_, _, _| Ok(())),
+            Err(Error::Integrity(_))
+        ));
+    }
+    #[test]
+    fn visitor_rejects_a_cyclic_provider_without_unbounded_work() {
+        // A real content-addressed cycle would violate the hash contract.
+        // Deliberately bypass that contract to exercise structural defenses too.
+        let mut store = Memory::default();
+        let id = ContentId::from_bytes([99; 32]);
+        store.objects.insert(
+            id,
+            Node {
+                key: key(1),
+                value: value(1),
+                left: None,
+                right: Some(id),
+            }
+            .encode(),
+        );
+        assert!(matches!(
+            visit_in_order(&mut store, Some(id), usize::MAX, |_, _, _| Ok(())),
+            Err(Error::Integrity(_))
+        ));
+        assert_eq!(store.reads, 2);
+    }
+    #[test]
+    fn visitor_bounds_a_valid_but_excessively_deep_chain() {
+        // Find a deterministic increasing subsequence of priority hashes. Its
+        // keys and priorities both increase, producing a valid right-only treap
+        // whose excessive depth must fail independently of record-count limits.
+        let mut entries = Vec::new();
+        let mut tails: Vec<usize> = Vec::new();
+        let mut previous = Vec::new();
+        let mut priorities = Vec::new();
+        for n in 0..100_000u128 {
+            let k = key(n);
+            let p = priority(k);
+            let position = tails.partition_point(|&index| priorities[index] < p);
+            let index = entries.len();
+            entries.push(k);
+            priorities.push(p);
+            previous.push(position.checked_sub(1).map(|prior| tails[prior]));
+            if position == tails.len() {
+                tails.push(index);
+            } else {
+                tails[position] = index;
+            }
+            if tails.len() == MAX_DEPTH + 2 {
+                break;
+            }
+        }
+        assert_eq!(tails.len(), MAX_DEPTH + 2);
+        let mut sequence = Vec::new();
+        let mut cursor = tails.last().copied();
+        while let Some(index) = cursor {
+            sequence.push(entries[index]);
+            cursor = previous[index];
+        }
+        let mut store = Memory::default();
+        let mut root = None;
+        for k in sequence {
+            root = Some(
+                Node {
+                    key: k,
+                    value: value(0),
+                    left: None,
+                    right: root,
+                }
+                .save(&mut store)
+                .unwrap(),
+            );
+        }
+        assert!(matches!(
+            visit_in_order(&mut store, root, usize::MAX, |_, _, _| Ok(())),
+            Err(Error::Limit("persistent tree depth"))
+        ));
     }
 }

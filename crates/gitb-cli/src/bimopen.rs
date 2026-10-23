@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Local, unattributed versioning of exported native copies. The caller selects
+//! the document lineage; the native codec does not supply a global project ID.
+use clap::{Args, Subcommand, ValueEnum};
+use gitb_bimopen::{AdapterLimits, NativeSnapshot, NativeState, RecordKey, native, repository};
+use gitb_core::{ContentId, Repository, TransactionId};
+use gitb_credentials::{Entropy, SystemEntropy};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Subcommand)]
+pub(crate) enum BimopenCommand {
+    /// Save an exported/quiescent copy in the selected document lineage.
+    Import {
+        path: PathBuf,
+        source: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        /// Public retry identity; generated when omitted and returned in the result.
+        #[arg(long)]
+        transaction: Option<TransactionId>,
+        /// Original head for an exact retry; otherwise the current head is used.
+        #[arg(long, conflicts_with = "expected_empty")]
+        expected_head: Option<ContentId>,
+        /// Assert that the original branch was empty (including an initial retry).
+        #[arg(long)]
+        expected_empty: bool,
+        #[arg(long, default_value = "Import BIMopen exported copy")]
+        message: String,
+        #[command(flatten)]
+        limits: NativeLimits,
+    },
+    /// List local version metadata, newest first, with bounded pagination.
+    History {
+        path: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        /// Start inclusively at this immutable revision instead of the branch head.
+        #[arg(long)]
+        start: Option<ContentId>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Compare exact rows and document-local element IDs between two versions.
+    Diff {
+        path: PathBuf,
+        before: ContentId,
+        after: ContentId,
+        /// Recovered overlays the working journal only for element comparison.
+        #[arg(long, value_enum, default_value_t = ComparisonState::Saved)]
+        state: ComparisonState,
+        /// Maximum samples in each list; zero returns totals only.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[command(flatten)]
+        limits: NativeLimits,
+    },
+    /// Write all archived rows, including the journal, to a new native file.
+    Export {
+        path: PathBuf,
+        revision: ContentId,
+        output: PathBuf,
+        #[command(flatten)]
+        limits: NativeLimits,
+    },
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum ComparisonState {
+    Saved,
+    Recovered,
+}
+#[derive(Args)]
+pub(crate) struct NativeLimits {
+    #[arg(long, default_value_t = 1_000_000)]
+    max_records: usize,
+    #[arg(long, default_value_t = 64_usize << 20)]
+    max_record_bytes: usize,
+    #[arg(long, default_value_t = 512_usize << 20)]
+    max_total_bytes: usize,
+    #[arg(long, default_value_t = 4096)]
+    max_key_bytes: usize,
+    #[arg(long, default_value_t = 8_u64 << 30)]
+    max_file_bytes: u64,
+}
+impl NativeLimits {
+    fn adapter(&self) -> AdapterLimits {
+        AdapterLimits {
+            max_records: self.max_records,
+            max_record_bytes: self.max_record_bytes,
+            max_total_bytes: self.max_total_bytes,
+            max_key_bytes: self.max_key_bytes,
+            max_file_bytes: self.max_file_bytes,
+        }
+    }
+}
+fn record_totals(snapshot: &NativeSnapshot) -> Value {
+    let mut counts = [0_usize; 7];
+    for key in snapshot.records.keys() {
+        let index = match key {
+            RecordKey::Meta(_) => 0,
+            RecordKey::Element(_) => 1,
+            RecordKey::Type(_) => 2,
+            RecordKey::View(_) => 3,
+            RecordKey::Blob(_) => 4,
+            RecordKey::Family(_) => 5,
+            RecordKey::Journal(_) => 6,
+        };
+        counts[index] += 1;
+    }
+    json!({"total":snapshot.records.len(),"metadata":counts[0],"elements":counts[1],
+        "types":counts[2],"views":counts[3],"blobs":counts[4],"families":counts[5],"journal":counts[6]})
+}
+pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
+    Ok(match command {
+        BimopenCommand::Import {
+            path,
+            source,
+            branch,
+            transaction,
+            expected_head,
+            expected_empty,
+            message,
+            limits,
+        } => {
+            let limits = limits.adapter();
+            // Read-only opening never repairs or recovers the supplied native copy.
+            let snapshot = native::read_exported_copy(source, limits)?;
+            let mut repo = Repository::open(path)?;
+            let expected_head = if expected_empty {
+                None
+            } else {
+                expected_head.or(repo.head(&branch)?)
+            };
+            let transaction = match transaction {
+                Some(id) => id,
+                None => {
+                    let mut bytes = [0; 16];
+                    SystemEntropy.fill(&mut bytes)?;
+                    TransactionId::from_bytes(bytes)
+                }
+            };
+            let report = repository::import_snapshot(
+                &mut repo,
+                &snapshot,
+                &repository::ImportRequest {
+                    branch: branch.clone(),
+                    transaction,
+                    expected_head,
+                    message,
+                },
+                limits,
+            )?;
+            json!({"branch":branch,"transaction":transaction,"expected_head":expected_head,
+                "import":report,"records":record_totals(&snapshot),"attribution":"unattributed-draft","lineage":"caller-selected",
+                "native_codec":"bimopen-native-v2/adapter-v1"})
+        }
+        BimopenCommand::History {
+            path,
+            branch,
+            start,
+            limit,
+        } => {
+            if !(1..=1000).contains(&limit) {
+                return Err("history limit must be between 1 and 1000".into());
+            }
+            let repo = Repository::open(path)?;
+            let mut next = match start {
+                Some(id) => Some(id),
+                None => repo.head(&branch)?,
+            };
+            let mut versions = Vec::with_capacity(limit);
+            while versions.len() < limit {
+                let Some(id) = next else {
+                    break;
+                };
+                let metadata = repo.revision(id)?;
+                next = metadata.parent;
+                versions.push(json!({"revision":id,"metadata":metadata}));
+            }
+            json!({"branch":branch,"versions":versions,"truncated":next.is_some(),"next_revision":next})
+        }
+        BimopenCommand::Diff {
+            path,
+            before,
+            after,
+            state,
+            limit,
+            limits,
+        } => {
+            if limit > 1000 {
+                return Err("diff sample limit must not exceed 1000".into());
+            }
+            let limits = limits.adapter();
+            let repo = Repository::open(path)?;
+            let before = repository::load_snapshot(&repo, before, limits)?;
+            let after = repository::load_snapshot(&repo, after, limits)?;
+            let state = match state {
+                ComparisonState::Saved => NativeState::Saved,
+                ComparisonState::Recovered => NativeState::Recovered,
+            };
+            serde_json::to_value(gitb_bimopen::diff(&before, &after, state, limits, limit)?)?
+        }
+        BimopenCommand::Export {
+            path,
+            revision,
+            output,
+            limits,
+        } => {
+            let limits = limits.adapter();
+            let repo = Repository::open(path)?;
+            let snapshot = repository::load_snapshot(&repo, revision, limits)?;
+            native::write_new(&snapshot, output, limits)?;
+            json!({"revision":revision,"records":record_totals(&snapshot),
+                "native_codec":"bimopen-native-v2/adapter-v1","export_mode":"raw-rows-with-journal",
+                "materialized_recovered_state":false})
+        }
+    })
+}

@@ -725,10 +725,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitb-bimopen"
+version = "0.1.0"
+dependencies = [
+ "gitb-core",
+ "redb",
+ "serde",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "gitb-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "gitb-bimopen",
  "gitb-core",
  "gitb-credentials",
  "gitb-trust",

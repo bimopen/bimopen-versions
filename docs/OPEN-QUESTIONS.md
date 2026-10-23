@@ -55,6 +55,8 @@ The current account store serializes short local operations globally. It relies 
 
 A potential relay is not a deployed relay. A limited qualified adapter is an acceptable first scope; opaque file preservation is not object-level collaboration. A successful data merge, a shared revision, a consumed discipline model, and an approved delivery remain distinct states.
 
+An initial version-2 raw-record preservation/comparison subset of D-06 is implemented in the [BIMopen adapter](BIMOPEN-ADAPTER.md). It does not close permanent identity mapping, semantic integration, recovered-document materialization, migration pairs or editor qualification.
+
 The BIMopen native format remains evolving. D-06 must qualify versioned codecs, identity-scheme mappings, logical projection/canonicalization and explicit migration pairs; current native table layouts are observations rather than a frozen integration contract. See the [local-first delivery plan](LOCAL-FIRST-DELIVERY.md).
 
 Rust, English maintained content, and AGPL-3.0-or-later are selected project decisions. They do not close these technical contracts. See [architecture](ARCHITECTURE.md) and [acceptance scenarios](ACCEPTANCE.md).

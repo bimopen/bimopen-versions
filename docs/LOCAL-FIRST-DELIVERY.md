@@ -6,6 +6,12 @@ GitB's next usable milestone is a BIMopen-oriented local workflow: save a versio
 
 Keep the implemented signing and independent host-trust interfaces. Further authentication and consensus expansion follows the demonstrated local workflow. The separately documented model-history corruption gap remains a release blocker for a stable-storage claim, even while an experimental adapter and comparison workflow are developed.
 
+## Delivered initial subset
+
+The experimental [native-record adapter](BIMOPEN-ADAPTER.md) now imports exported version-2 copies, retains complete supported raw rows in local history/branches, compares native element envelopes, and writes new native files without overwriting originals. CLI import/history/diff/export, two actual-copy round trips, bounded malformed-input tests and portable compilation checks have executed.
+
+This is the first subset of the milestone below. Archive import/export preserves both saved rows and the working journal; saved/recovered selection currently changes only the element comparison projection. Stable lineage/identity mapping, complete recovered-state materialization, persistent conflicts, semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
+
 ## Verified integration boundaries
 
 The following observations describe the currently inspected BIMopen implementation, not a frozen native format or permanent table layout. The `.bimopen` format is evolving. Its current foundations require explicit adapter handling:
@@ -37,13 +43,13 @@ Qualification must cover every advertised read/write version and migration pair,
 
 ## First adapter milestone
 
-Implement a GitB-owned Rust adapter operating on exported copies. It must identify the supported native schema, read one consistent snapshot, preserve complete supported table records and produce an exact manifest of retained content. Saved state and recovered working state are explicit import choices.
+Implement a GitB-owned Rust adapter operating on exported copies. It must identify the supported native schema, read one consistent snapshot, preserve complete supported table records and produce an exact manifest of retained content. The initial archive preserves both saved rows and the working journal. Separate saved/recovered materialization choices require further qualification; the current state selector applies only to element comparison.
 
 Element identity must span the native element/type/view table placement: moving an existing element between those tables must not silently create a new object. Raw table records still need separate namespaces. Reject ambiguous duplicate element IDs and preserve the mapping to native identifiers.
 
 The first comparison reports additions, modifications and deletions by element, plus separate header/resource changes. Exact bytes and content hashes establish unchanged data across independent loads. Model-aware summaries can identify supported object kinds without claiming complete semantic merge or dependency validation.
 
-Export creates a new materialized project file and never overwrites the source. A no-edit round trip must preserve supported records, header, resources and selected working state. Unsupported schemas or unpreservable records fail explicitly.
+Export creates a new materialized project file and never overwrites the source. The delivered no-edit raw-row round trip preserves supported records, header, resources and the working journal. A future selected-state materializer must separately qualify its preservation and recovery semantics. Unsupported schemas or unpreservable records fail explicitly.
 
 ## Local integration milestone
 

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "gitb-bimopen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Versioned, lossless native-record adapter for BIMopen"
+
+[features]
+default = ["native"]
+native = ["gitb-core/native-store", "dep:redb", "dep:tempfile"]
+
+[dependencies]
+gitb-core = { path = "../gitb-core", default-features = false }
+serde.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+redb = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "native_record_scale"
+required-features = ["native"]

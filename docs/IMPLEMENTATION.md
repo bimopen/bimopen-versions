@@ -6,7 +6,7 @@ Updated 2026-10-23. The implementation goal is a stable, reliable, performant co
 
 ## Implemented foundation
 
-- Rust workspace with an independent `gitb-core` library and `gitb` CLI, licensed AGPL-3.0-or-later.
+- Rust workspace with independent `gitb-core` and `gitb-bimopen` libraries and the `gitb` CLI, licensed AGPL-3.0-or-later.
 - Portable 128-bit identifiers, strict lowercase textual encoding, canonical binary content and SHA-256 identities, known-answer vectors.
 - Deterministic immutable model trees with incremental path copying and linear initial bulk construction. Model versions share unchanged content.
 - Native packed transactional storage with immutable local revisions, parent history, local branches, and historical point reads.
@@ -32,9 +32,19 @@ Updated 2026-10-23. The implementation goal is a stable, reliable, performant co
 
 No supplied name, email, machine address, or local path is accepted as verified authorship. This layer preserves drafts while the credential and admission systems are being built.
 
+## Experimental native-record adapter
+
+The [BIMopen adapter](BIMOPEN-ADAPTER.md) supports exported native version-2 copies through an isolated versioned codec. Read-only native reads retain all supported metadata, element/type/view, blob, family and working-journal rows in one pinned snapshot. New-file exports preserve exact keys/values, use staged publication and refuse existing destinations. Future versions, unknown tables and unsupported envelopes fail explicitly; no original-file migration or automatic repair is performed.
+
+`bimopen import`, `history`, `diff` and `export` exercise unattributed local versioning without a signing or voter prerequisite. Comparisons report raw-row changes and added/removed/changed native element envelopes, with saved or journal-overlaid element selection. Large native IDs are JSON strings; kind previews and output samples are bounded. Exact row equality is not geometric equivalence or semantic merge. The caller establishes document lineage; reusable native numeric IDs are not permanent global identities.
+
+Two actual exported copies completed import, history, new-file export, reimport-with-no-change and full repository verification. One retained 251 rows (189 elements, 54 types, 4 views, 4 metadata); the other retained 253 rows (193 elements, 52 types, 4 views, 4 metadata). Both had empty blob/family/journal tables; synthetic tests separately cover those namespaces and unknown data. Source SHA-256 values remained unchanged. These are row-preservation checks, not editor-open or geometry qualification.
+
+Complete snapshots and additional comparison/projection structures are currently materialized. Input limits do not bound total process memory; a one-object import still examines the full snapshot. The earlier 10M opaque-store measurements do not qualify 10M native models. A direct incremental editor change interface, persistent identity mapping, semantic merge/conflicts, qualified recovered-state materialization and editor integration remain open.
+
 ## Executed checks
 
-Local Linux x86-64 checks use Rust 1.99.0. The integrated host-trust workspace suite passes 368 tests with no failures. Six tests are ignored by the ordinary runner: five subprocess workers are invoked by their parent process-termination tests, and the native-vault mutation test was separately executed once under explicit authorization. The portable no-native-storage suite passes 109 library tests and eight dossier integration tests; the credential manager additionally passes 23 fake-store tests with native features disabled. Workspace formatting and Clippy across all targets pass with warnings denied. Final integrated Android ARM64 and Windows GNU checks pass; portable core and default-feature credential-provider WebAssembly checks also pass. These local checks are separate from hosted CI and device/runtime qualification. The single authorized local Linux native-entry result is described below; no Windows/macOS native-entry or reboot-persistence result is claimed.
+Local Linux x86-64 checks use Rust 1.99.0. The integrated workspace run with the initial adapter passed 406 tests with no failures. A subsequently added table-placement comparison regression also passes with native features enabled and disabled; moving an unchanged envelope between element/view tables produces two raw-row changes and zero element changes. Six tests are ignored by the ordinary runner: five subprocess workers are invoked by their parent process-termination tests, and the native-vault mutation test was separately executed once under explicit authorization. The portable no-native-storage suite passes 115 library tests and eight dossier integration tests; the credential manager additionally passes 23 fake-store tests with native features disabled. Workspace formatting and Clippy across all targets pass with warnings denied. The adapter additionally passes its no-native-feature tests and strict portable lint; its native and CLI tests include unsupported versions, raw quotas before allocation, exact retries, table/key mismatches, source preservation, Unicode preview bounds and no-overwrite export. Final integrated Android ARM64 and Windows GNU checks pass; independent adapter/CLI Android checks, Windows GNU all-target strict lint and portable adapter WebAssembly compilation also pass; portable core and default-feature credential-provider WebAssembly checks also pass. These local checks are separate from hosted CI and device/runtime qualification. The single authorized local Linux native-entry result is described below; no Windows/macOS native-entry or reboot-persistence result is claimed.
 
 The previous credential-lifecycle milestone passed 294 workspace tests; the earlier persistent-evidence milestone passed 146 workspace tests and 65 portable library tests. Those counts are historical context. Current executed coverage includes:
 
@@ -108,8 +118,8 @@ A separate corruption probe remains a blocking model-storage qualification gap: 
 
 The next user-facing milestone is the [local BIMopen workflow](LOCAL-FIRST-DELIVERY.md). Advanced collaboration requirements remain in the specification; their implementation must follow a working local path rather than postpone it.
 
-1. Deliver a qualified first BIMopen adapter on exported copies: explicit saved/recovered state, stable lineage identity mapping, complete supported metadata/resources, lossless bounded import/export, and content-based change detection.
-2. Deliver local history/branches and element comparison, followed by conservative three-way integration with persistent conflicts. Keep document-wide settings, identity collisions and coupled references explicit. Supply comparison data for an editor overlay before claiming a completed editor integration.
+1. Extend the initial version-2 native-record adapter with qualified stable lineage/identity mapping, explicit selected-state materialization, incremental editor changes and large-resource handling. Preserve existing exact archive/import/export and unsupported-version rejection.
+2. Extend the delivered local history/branches and element comparison with conservative three-way integration and persistent conflicts. Keep document-wide settings, identity collisions and coupled references explicit. Supply comparison data for an editor overlay before claiming a completed editor integration.
 3. Deliver bounded verified offline bundles for a shared folder/removable drive and a concrete one/two-user demonstration. Complete replicas and synchronization-versus-integration distinctions remain required.
 4. Address release-blocking model/history rollback detection and uncertain-write recovery alongside this experimental workflow. Complete further power-loss, capacity, filesystem, portable persistence and materialization qualification before a stable-storage claim. Existing integrity checks and independent backups are a foundation, not closure of this gap.
 5. Extend model-aware dependency validation, field-level merging, rebase provenance, staging, revert, workspaces and property history based on the first adapter's evidence.

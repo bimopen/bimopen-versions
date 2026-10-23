@@ -28,6 +28,7 @@ pub mod realization_data;
 mod realization_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod realization_verification;
+pub mod record_read;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -51,6 +52,7 @@ pub use policy_write::PreparedPolicyWrite;
 pub use realization_data::BranchBinding;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
+pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use repository::{Receipt, Repository, RepositoryProfile, Revision, WriteStats};
 
