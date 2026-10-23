@@ -21,6 +21,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Acceptance scenarios](docs/ACCEPTANCE.md): specified checks, not executed test results.
 - [Portability](docs/PORTABILITY.md): target platforms and verification boundaries.
 - [Implementation status](docs/IMPLEMENTATION.md): delivered components, test evidence, and remaining work.
+- [Identity and actions](docs/IDENTITY-AND-ACTIONS.md): explicit trust, signed controls, historical attribution, and evidence inspection.
 - [Integrity and backups](docs/BACKUP-AND-INTEGRITY.md): full inspection, pinned snapshots, staged restore, and resource limits.
 - [Local storage profile](docs/LOCAL-STORE-PROFILE.md): experimental canonical encoding and durability boundary.
 - [Reference material and provenance](docs/REFERENCES.md).
@@ -33,7 +34,7 @@ cargo test --workspace --locked
 cargo run -p gitb-cli -- capabilities
 ```
 
-The initial CLI supports `init`, `head`, `branch`, `commit`, `revision`, `get`, `verify`, `backup`, and `restore`. Run `gitb --help` for arguments. Commits currently save **unattributed local drafts**, not authenticated shared project revisions. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
+The initial CLI supports `init`, `head`, `branch`, `commit`, `revision`, `get`, `verify`, `backup`, `restore`, and `inspect-action`. Run `gitb --help` for arguments. Commits currently save **unattributed local drafts**, not authenticated shared project revisions. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
 

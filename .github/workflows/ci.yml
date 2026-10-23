@@ -31,6 +31,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test -p gitb-core --no-default-features --lib --locked
+      - run: cargo test -p gitb-core --no-default-features --test identity_dossier --locked
   portable:
     runs-on: ubuntu-latest
     timeout-minutes: 15

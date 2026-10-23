@@ -12,6 +12,7 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/atsanna/gitb"
 
 [workspace.dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
 redb = "=4.3.0"
 sha2 = "=0.10.9"
 hex = "=0.4.3"

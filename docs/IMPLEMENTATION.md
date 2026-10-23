@@ -16,11 +16,13 @@ Updated 2026-10-23. The implementation goal is a stable, reliable, performant co
 - Full structural inspection with disk-backed reusable summaries, dependency-closure and receipt validation, and explicit work budgets.
 - Pinned canonical full-history backups, known-checkpoint matching, staged restore into a new repository, and protection against replacing existing destinations.
 
+- Portable Ed25519 signing/provider boundaries, signed credential controls, immutable typed actions, exact-context confirmations, and public evidence inspection against caller-pinned trust. See [identity and actions](IDENTITY-AND-ACTIONS.md) for the separate historical, presented-policy, and shared-admission boundaries.
+
 No supplied name, email, machine address, or local path is accepted as verified authorship. This layer preserves drafts while the credential and admission systems are being built.
 
 ## Executed checks
 
-Local Linux x86-64 checks use Rust 1.99.0:
+Local Linux x86-64 checks use Rust 1.99.0. After integrating the identity foundation, the complete workspace suite passes 94 tests, with one subprocess helper intentionally ignored and invoked by its parent crash tests. The portable no-native-storage suite passes 53 library tests plus six dossier integration tests:
 
 - Workspace unit and integration tests for history, branch isolation, canonical identity, deterministic tree shape, randomized edits against an ordered-map reference, empty-versus-absent values, retries, conflicts, rollback, limits, and concurrent conditional writers.
 - Subprocess termination before commit and after a durable commit; reopened data and idempotent retry identity verified. The ignored subprocess-worker function is invoked by these parent tests, not an omitted acceptance scenario.
@@ -29,6 +31,7 @@ Local Linux x86-64 checks use Rust 1.99.0:
 - Synthetic backend injection of capacity/write and flush failures: no local-durable receipt is emitted when persistence fails. These tests are not physical power-loss qualification.
 - Malformed canonical headers, optional tags, truncated data, oversized lengths, and trailing bytes are rejected.
 - CLI end-to-end draft creation/read/retry, error-channel behavior, malformed requests, and explicit unimplemented capabilities.
+- Ed25519 known-answer vectors, strict signatures/keys, faulty-provider rejection, signing-session lock/expiry, signed control confirmation, role and domain isolation, historical revocation, policy ancestry, exact action/approval binding, dossier trust/checkpoint checks, and CLI public-evidence inspection.
 - Formatting and Clippy with warnings denied.
 - Independent backup/restore, retained resources and branches, byte-identical re-export, and a save accepted concurrently with a pinned backup.
 - Recomputed-checksum hostile archives, unsupported content, duplicate rows, missing dependencies, malformed branch names, and partial-output cleanup.
@@ -52,6 +55,7 @@ The [maintenance measurement report](benchmarks/maintenance-2026-10-23.json) mea
 
 | Requirement area | Current evidence | Remaining scope |
 |---|---|---|
+| AUT-01 through AUT-19 (partial foundation) | Signed attestation chains, separated user/node/service roles, immutable typed intent, exact confirmations, historical attribution, later presented-policy checks, and caller-pinned public evidence inspection. | Protected credentials, authenticated enrollment/recovery, durable signed repository integration, quorum ordering, transport identity, full audit and authentication acceptance qualification. |
 | DUR-05, AT-35 | A concurrent save is accepted while a backup retains its pinned older read view. | Future external pack retention, application materialization, and physical power-loss qualification. |
 | DUR-06, AT-36 | Bounded regular-file parser; checksum, checkpoint, ordering and complete graph checks; staging before publication; hostile and truncated archives rejected. | Authenticated transfer, resumable/import workflows, and future profile data. |
 | DUR-07, AT-45 | Restore after deleting the source test repository; historical resource and receipt retention; canonical re-export match. | Browser persistence, full application assets/adapters, recovery administration, and long-history/platform qualification. |
@@ -62,7 +66,7 @@ No complete shared-collaboration acceptance scenario is certified by these local
 ## Remaining implementation sequence
 
 1. Complete storage hardening: interrupted-staging recovery, physical power-loss and filesystem capacity qualification, versioned materialization, further fault tests, and bounded portable persistence interfaces. Integrity inspection and independent snapshot backup/restore are implemented for the current local profile.
-2. Implement attested identities, platform-protected keys, canonical signed actions, policy/revocation history, exact-context approvals, and audit anchors. Preserve unsigned drafts without inventing attribution.
+2. Integrate the implemented portable identity/action foundation with protected platform providers, durable signed history, admission, enrollment/recovery, and audit anchors. Existing tests cover local attestation, revocation history, and exact-context approval signatures; they do not qualify the complete authentication workflow. Preserve unsigned drafts without inventing attribution.
 3. Implement qualified typed adapters, coherent changesets, dependency closure, persistent conflicts, semantic three-way integration, rebase provenance, staging, revert, workspaces, and property history.
 4. Implement bounded streaming bundles, incremental synchronization, authenticated encrypted transport, replay protection, resumable transfer, and explicit complete-replica checkpoints.
 5. Implement persistent local service/IPC and live branch following with the C-01/C-02 state and signature contracts.

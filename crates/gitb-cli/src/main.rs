@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use clap::{Parser, Subcommand};
 use gitb_core::{CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository};
+use gitb_core::{
+    DomainId,
+    identity::{crypto::PublicKey, dossier::AuthorityDossier, policy::TrustAnchor},
+};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};
 
@@ -19,6 +23,18 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
+    /// Verify public action evidence against an independently trusted root.
+    InspectAction {
+        dossier: PathBuf,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        domain: DomainId,
+        #[arg(long)]
+        trusted_root: String,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+    },
     /// Initialize a new repository directory. Existing paths are never overwritten.
     Init {
         path: PathBuf,
@@ -109,9 +125,31 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection"],
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),
+        Command::InspectAction {
+            dossier,
+            project,
+            domain,
+            trusted_root,
+            remembered_policy,
+        } => {
+            let public_key: PublicKey = serde_json::from_value(Value::String(trusted_root))?;
+            let mut bytes = Vec::new();
+            File::open(dossier)?
+                .take((16 << 20) + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 16 << 20 {
+                return Err("authority dossier exceeds 16 MiB".into());
+            }
+            let dossier: AuthorityDossier = serde_json::from_slice(&bytes)?;
+            let evaluation = dossier.evaluate(
+                TrustAnchor::new(project, domain, public_key),
+                remembered_policy,
+            )?;
+            json!({"evaluation":evaluation,"freshness_scope":"presented-policy-only","shared_admission":false})
+        }
         Command::Verify { path, limits } => {
             serde_json::to_value(Repository::open(path)?.verify(limits.limits())?)?
         }

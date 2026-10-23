@@ -62,6 +62,14 @@ identifier!(ContentId, 32);
 identifier!(ElementId, 16);
 identifier!(ProjectId, 16);
 identifier!(TransactionId, 16);
+identifier!(DomainId, 16);
+identifier!(BranchId, 16);
+identifier!(UserId, 16);
+identifier!(NodeId, 16);
+identifier!(ServiceId, 16);
+identifier!(SessionId, 16);
+identifier!(ActionId, 16);
+identifier!(CredentialId, 32);
 
 impl ContentId {
     /// SHA-256 of exact canonical object bytes; this does not normalize input.
