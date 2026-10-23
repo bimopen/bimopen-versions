@@ -89,7 +89,13 @@ With a privately retained, trusted maximum-depth bound `H` associated with the e
 
 Complete walkers provide a different observation. Portable `tree::visit_in_order_report` returns `TreeReadReport { records, max_depth }` after the entire structural walk succeeds. The existing `visit_in_order` count-only API delegates to that same walker; it does not perform a second traversal. Portable and native `visit_records` return `RecordReadReport { records, bytes, max_depth }`, deriving the depth in that same complete tree walk while also checking every delivered value under their provider/size contracts. Empty reports have `max_depth = None`, a single leaf has `Some(0)`, and an actual depth-256 tree has `Some(256)`. Any deeper required node, missing/corrupt content, limit or callback failure returns an error without a completed report; earlier callbacks remain provisional.
 
-These are completed observations, not private baseline tokens, intrinsic subtree-height cache entries, authorization proofs or a revision-adoption operation. No cache, session-following or adoption protocol is implemented by adding these public fields. Full structural/value inspection still has its own scope; complete retained-history closure, native adapter validity and lineage remain separate requirements.
+These are completed observations, not private baseline tokens, intrinsic subtree-height cache entries, authorization proofs or a revision-adoption operation. Adding these public fields does not construct a cache, session-following or adoption protocol. Full structural/value inspection still has its own scope; complete retained-history closure, native adapter validity and lineage remain separate requirements.
+
+## Separate native writer height facts
+
+Protected native mutations have a separate private per-handle intrinsic-height cache, described in [tree edit limits](TREE-EDIT-LIMITS.md). Exact facts come from verified construction/structural proof or known same-shape value rewrites, with bounded per-write staging and publication only after guarded `Completed` success. Neither `ChangeReport` nor `TreeReadReport` is an input to that cache, and comparison does not hydrate it.
+
+The cache does not participate in this identity traversal, complete record walks or full/transition verification. Identity skipping and native height reuse have different scopes; neither establishes fresh retained closure. A known old height must not be attached to a structurally changed session revision without a valid derivation. Unknown result height remains unknown until the required evidence is obtained. Native comparison/adoption and editor following still require their own private baseline, native-envelope checks, budgets and publication contract.
 
 ## Partial delivery and caller publication
 

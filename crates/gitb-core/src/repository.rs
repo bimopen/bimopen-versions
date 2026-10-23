@@ -478,6 +478,7 @@ impl Repository {
             return Err(Error::HeadChanged);
         }
         let (revision_id, stats) = {
+            let mut shape_proofs = tx.shape_context();
             let mut store = WriteObjects {
                 table: tx.open_table(OBJECTS)?,
                 stats: WriteStats::default(),
@@ -515,17 +516,18 @@ impl Repository {
                         initial.push((change.element, value));
                     }
                 } else {
-                    root = tree::set_with_budget(
+                    root = tree::set_with_proofs(
                         &mut store,
                         root,
                         change.element,
                         value,
                         shape_budget,
+                        &mut shape_proofs,
                     )?;
                 }
             }
             if empty {
-                root = tree::build(&mut store, &initial)?;
+                root = tree::build_with_proofs(&mut store, &initial, &mut shape_proofs)?;
             }
             let revision = Revision {
                 project: self.project,

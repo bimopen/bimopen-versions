@@ -58,3 +58,7 @@ required-features = ["native-store"]
 [[example]]
 name = "structural_edit_scale"
 required-features = ["native-store"]
+
+[[example]]
+name = "cached_structural_edit_scale"
+required-features = ["native-store"]

@@ -43,6 +43,8 @@ mod replica_intake;
 mod repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod schema;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod shape_cache;
 pub mod storage_delta;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod storage_floor;

@@ -8,6 +8,7 @@
 use crate::{
     Error, Result,
     repository::META,
+    shape_cache::{DEFAULT_CAPACITY, HeightCache, HeightStage, ShapeContext},
     storage_delta::{DeltaReport, Encoder, KeyEncoding, MutationLimits},
     storage_floor::{Floor, GuardFiles, TableCount, Witness},
 };
@@ -233,6 +234,7 @@ pub(crate) struct NativeDatabase {
     guard: Option<Arc<GuardContext>>,
     healthy: Arc<AtomicBool>,
     initializing: Arc<AtomicBool>,
+    shape_cache: Arc<HeightCache>,
     read_only: bool,
     #[cfg(test)]
     observer: Observer,
@@ -244,12 +246,14 @@ impl NativeDatabase {
         read_only: bool,
         initializing: bool,
     ) -> Self {
+        let shape_capacity = if guard.is_some() { DEFAULT_CAPACITY } else { 0 };
         Self {
             database: Arc::new(database),
             limits: native_limits(),
             guard,
             healthy: Arc::new(AtomicBool::new(true)),
             initializing: Arc::new(AtomicBool::new(initializing)),
+            shape_cache: HeightCache::new(shape_capacity),
             read_only,
             #[cfg(test)]
             observer: Default::default(),
@@ -385,7 +389,12 @@ impl NativeDatabase {
         } else {
             None
         };
-        let mut write = NativeWrite::recording(raw, self.limits, self.database.clone())?;
+        let mut write = NativeWrite::recording(
+            raw,
+            self.limits,
+            self.database.clone(),
+            Arc::clone(&self.shape_cache),
+        )?;
         write.guard = self.guard.clone();
         write.prior = prior;
         write.healthy = self.healthy.clone();
@@ -419,6 +428,8 @@ pub(crate) struct NativeWrite {
     prior: Option<Floor>,
     healthy: Arc<AtomicBool>,
     initializing: Arc<AtomicBool>,
+    shape_cache: Arc<HeightCache>,
+    shape_stage: RefCell<HeightStage>,
     #[cfg(test)]
     observer: Option<Observer>,
 }
@@ -427,6 +438,7 @@ impl NativeWrite {
         transaction: WriteTransaction,
         limits: MutationLimits,
         database: Arc<Database>,
+        shape_cache: Arc<HeightCache>,
     ) -> Result<Self> {
         let mut names = BTreeSet::new();
         for table in transaction.list_tables()? {
@@ -445,9 +457,16 @@ impl NativeWrite {
             prior: None,
             healthy: Arc::new(AtomicBool::new(true)),
             initializing: Arc::new(AtomicBool::new(false)),
+            shape_stage: RefCell::new(HeightStage::new(Arc::clone(&shape_cache), DEFAULT_CAPACITY)),
+            shape_cache,
             #[cfg(test)]
             observer: None,
         })
+    }
+    /// Private transaction-associated shape observations. No borrow or lock
+    /// survives an individual lookup/remember call into native object I/O.
+    pub(crate) fn shape_context(&self) -> ShapeContext<'_> {
+        ShapeContext::new(&self.shape_stage)
     }
     fn raw(&self) -> &WriteTransaction {
         self.transaction.as_ref().expect("live native transaction")
@@ -527,6 +546,17 @@ impl NativeWrite {
         if !self.healthy.load(Ordering::Acquire) {
             return Err(uncertain());
         }
+        // Extract optional advisory state before partially moving the recorder.
+        // A contradictory trusted fact is an internal integrity failure; ordinary
+        // reservation/lock-poison fallback must remain a successful cold path.
+        let shape_stage = self.shape_stage.into_inner();
+        if !shape_stage.consistent() {
+            return Err(Error::Integrity(
+                "contradictory private tree shape facts".into(),
+            ));
+        }
+        let shape_cache = Arc::clone(&self.shape_cache);
+        let shape_snapshot = shape_stage.into_snapshot();
         let (tape, report) = self.recorder.into_inner().finish()?;
         let mut raw = self.transaction.take().expect("live native transaction");
         if let Some(guard) = &self.guard {
@@ -622,6 +652,12 @@ impl NativeWrite {
             self.initializing.store(false, Ordering::Release);
         } else {
             raw.commit()?;
+        }
+        // The guarded floor lock above is released before advisory publication.
+        // Unguarded fixtures never publish facts. Any earlier error/drop aborts
+        // this stage, including physically committed but uncertain outcomes.
+        if self.guard.is_some() && self.healthy.load(Ordering::Acquire) {
+            shape_cache.publish(shape_snapshot);
         }
         #[cfg(test)]
         if let Some(observer) = self.observer {
@@ -1089,10 +1125,17 @@ mod persistence_tests {
             .unwrap()
             .insert(id.as_bytes().as_slice(), &bytes)
             .unwrap();
+        let (shape_id, _) = super::guarded_tests::stage_leaf(&tx, 73);
+        assert_eq!(db.shape_cache.lookup(shape_id), None);
         fail.store(true, Ordering::SeqCst);
         let result = tx.commit();
         fail.store(false, Ordering::SeqCst);
         assert!(matches!(result, Err(Error::StorageUncertain(_))));
+        assert_eq!(
+            db.shape_cache.lookup(shape_id),
+            None,
+            "uncertain native commit must not publish its stage"
+        );
         assert_eq!(db.capture_count(), 1);
         assert!(matches!(db.check_health(), Err(Error::StorageUncertain(_))));
         assert!(matches!(db.begin_read(), Err(Error::StorageUncertain(_))));
@@ -1211,6 +1254,140 @@ mod guarded_tests {
         assert!(files.read_floor(first.id().unwrap()).is_ok());
         drop(db);
         reopen(dir.path()).unwrap().check_health().unwrap();
+    }
+    pub(super) fn stage_leaf(
+        tx: &NativeWrite,
+        marker: u8,
+    ) -> (crate::ContentId, crate::tree::ExactHeight) {
+        let node = crate::tree::Node {
+            key: crate::ElementId::from_bytes([marker; 16]),
+            value: crate::ContentId::hash(&[marker]),
+            left: None,
+            right: None,
+        };
+        let bytes = node.encode();
+        let id = crate::ContentId::hash(&bytes);
+        tx.open_table(OBJECTS)
+            .unwrap()
+            .insert(id.as_bytes().as_slice(), bytes.as_slice())
+            .unwrap();
+        let height = crate::tree::ExactHeight::leaf();
+        tx.shape_stage.borrow_mut().observe(id, height);
+        (id, height)
+    }
+    #[test]
+    fn shape_facts_publish_only_after_completed_and_aborted_stage_stays_private() {
+        let (dir, db) = fixture();
+        let tx = db.begin_write().unwrap();
+        let (id, height) = stage_leaf(&tx, 71);
+        assert_eq!(tx.shape_stage.borrow().lookup(id), Some(height));
+        assert_eq!(db.shape_cache.lookup(id), None);
+        drop(tx);
+        assert_eq!(db.shape_cache.lookup(id), None);
+        assert!(
+            db.begin_read()
+                .unwrap()
+                .open_table(OBJECTS)
+                .unwrap()
+                .get(id.as_bytes().as_slice())
+                .unwrap()
+                .is_none()
+        );
+
+        let tx = db.begin_write().unwrap();
+        assert_eq!(stage_leaf(&tx, 71), (id, height));
+        assert_eq!(db.shape_cache.lookup(id), None);
+        tx.commit().unwrap();
+        let (_, witness) = GuardFiles::load(dir.path()).unwrap();
+        assert!(matches!(witness, Witness::Completed { floor } if floor.sequence == 2));
+        assert_eq!(db.shape_cache.lookup(id), Some(height));
+        drop(db);
+        let reopened = reopen(dir.path()).unwrap();
+        assert_eq!(
+            reopened.shape_cache.lookup(id),
+            None,
+            "new handles begin cold"
+        );
+    }
+    #[test]
+    fn contradictory_shape_facts_abort_before_native_or_witness_publication() {
+        let (dir, db) = fixture();
+        let before = std::fs::read(dir.path().join(".gitb-storage/witness.json")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let (id, height) = stage_leaf(&tx, 72);
+        let wrong = crate::tree::ExactHeight::node(Some(height), None).unwrap();
+        // Deliberate private invariant violation: production constructors cannot
+        // claim a different exact height for the same verified encoded node.
+        tx.shape_stage.borrow_mut().observe(id, wrong);
+        assert!(!tx.shape_stage.borrow().consistent());
+        assert!(matches!(tx.commit(), Err(Error::Integrity(_))));
+        assert_eq!(
+            std::fs::read(dir.path().join(".gitb-storage/witness.json")).unwrap(),
+            before
+        );
+        assert!(
+            db.begin_read()
+                .unwrap()
+                .open_table(OBJECTS)
+                .unwrap()
+                .get(id.as_bytes().as_slice())
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[test]
+    fn warm_shape_facts_do_not_hide_node_or_value_corruption_from_full_verification() {
+        use crate::{Change, CommitRequest, MaintenanceLimits, Repository, TransactionId};
+        for corrupt_node in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let repository =
+                Repository::create(dir.path().join("repo"), ProjectId::from_bytes([76; 16]))
+                    .unwrap();
+            let receipt = repository
+                .commit(&CommitRequest {
+                    branch: "main".into(),
+                    transaction: TransactionId::from_bytes([77; 16]),
+                    expected_head: None,
+                    changes: (1..=16u8)
+                        .map(|marker| Change {
+                            element: crate::ElementId::from_bytes([marker; 16]),
+                            expected: None,
+                            value: Some(vec![marker]),
+                        })
+                        .collect(),
+                    message: "Warm cache closure fixture".into(),
+                })
+                .unwrap();
+            let root = repository
+                .bounded_revision(receipt.revision)
+                .unwrap()
+                .root
+                .unwrap();
+            assert!(
+                repository.db.shape_cache.lookup(root).is_some(),
+                "initial build must hydrate private exact heights"
+            );
+            repository.verify(MaintenanceLimits::default()).unwrap();
+            let damaged = if corrupt_node {
+                root
+            } else {
+                Repository::blob_id(&[1])
+            };
+            let raw = repository.db.raw_write_for_test().unwrap();
+            raw.open_table(OBJECTS)
+                .unwrap()
+                .insert(damaged.as_bytes().as_slice(), b"corrupt".as_slice())
+                .unwrap();
+            raw.commit().unwrap();
+            assert!(
+                repository.db.shape_cache.lookup(root).is_some(),
+                "verification must not rely on the warm fact"
+            );
+            assert!(
+                repository.verify(MaintenanceLimits::default()).is_err(),
+                "full verification must read required nodes and values independently"
+            );
+        }
     }
     #[test]
     fn earlier_valid_database_with_newer_witness_cannot_open_as_working_storage() {

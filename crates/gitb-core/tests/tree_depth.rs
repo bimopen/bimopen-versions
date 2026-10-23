@@ -391,6 +391,11 @@ fn large_valid_promotion_remains_exactly_replayable_with_bounded_output_scratch(
             message: "Valid baseline for structural replay".into(),
         })
         .unwrap();
+    // The retained-transition verifier is deliberately uncached. Reopen the
+    // writer too so this regression still exercises a complete cold depth
+    // proof beyond the old path-only allowance, rather than a warm cache hit.
+    drop(repository);
+    let repository = Repository::open(directory.path().join("repo")).unwrap();
     let request = CommitRequest {
         branch: "main".into(),
         transaction: TransactionId::from_bytes([2; 16]),

@@ -12,6 +12,86 @@ pub const MAX_DEPTH: usize = 256;
 /// still fit the fixed depth bound. These reads exclude ordinary edit paths.
 pub const DEFAULT_MAX_SHAPE_READS: usize = 32_000_000;
 
+/// Crate-private exact intrinsic edge height. Only verified construction or a
+/// complete structural proof may associate this value with a content ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ExactHeight(u16);
+impl ExactHeight {
+    pub(crate) fn leaf() -> Self {
+        Self(0)
+    }
+    pub(crate) fn node(left: Option<Self>, right: Option<Self>) -> Option<Self> {
+        match (left, right) {
+            (None, None) => Some(Self::leaf()),
+            _ => {
+                let child = left.into_iter().chain(right).max()?;
+                let edges = child.0.checked_add(1)?;
+                (usize::from(edges) <= MAX_DEPTH).then_some(Self(edges))
+            }
+        }
+    }
+    pub(crate) fn edges(self) -> usize {
+        usize::from(self.0)
+    }
+    pub(crate) fn fits_at(self, depth: usize) -> bool {
+        depth
+            .checked_add(self.edges())
+            .is_some_and(|n| n <= MAX_DEPTH)
+    }
+}
+
+/// Private advisory facts, never an input supplied by a portable caller.
+/// Implementations must not hold a borrow or cache lock across object I/O.
+pub(crate) trait ShapeProofs {
+    fn lookup(&mut self, id: ContentId) -> Option<ExactHeight>;
+    fn remember(&mut self, id: ContentId, height: ExactHeight);
+    fn consistent(&self) -> bool;
+}
+struct NoShapeProofs;
+impl ShapeProofs for NoShapeProofs {
+    fn lookup(&mut self, _: ContentId) -> Option<ExactHeight> {
+        None
+    }
+    fn remember(&mut self, _: ContentId, _: ExactHeight) {}
+    fn consistent(&self) -> bool {
+        true
+    }
+}
+fn proof_health(proofs: &impl ShapeProofs) -> Result<()> {
+    if proofs.consistent() {
+        Ok(())
+    } else {
+        Err(Error::Integrity("inconsistent derived tree height".into()))
+    }
+}
+
+/// A missing height is distinct from an empty child. Eviction cannot invent a
+/// leaf or change a parent result; derive only when both child facts exist.
+fn known_children(node: &Node, proofs: &mut impl ShapeProofs) -> Option<ExactHeight> {
+    let left = match node.left {
+        None => None,
+        Some(id) => Some(proofs.lookup(id)?),
+    };
+    let right = match node.right {
+        None => None,
+        Some(id) => Some(proofs.lookup(id)?),
+    };
+    ExactHeight::node(left, right)
+}
+fn save_proven(
+    store: &mut impl Objects,
+    node: &Node,
+    same_shape_height: Option<ExactHeight>,
+    proofs: &mut impl ShapeProofs,
+) -> Result<ContentId> {
+    let height = same_shape_height.or_else(|| known_children(node, proofs));
+    let id = node.save(store)?;
+    if let Some(height) = height {
+        proofs.remember(id, height);
+    }
+    Ok(id)
+}
+
 /// One operation's shared depth-proof allowance. It counts attempted nonempty
 /// node fetches, not bytes, payload reads, caches or total process work. Reuse
 /// one budget across a batch/atomic operation rather than resetting per edit.
@@ -136,28 +216,40 @@ fn split(
     root: Option<ContentId>,
     key: ElementId,
     depth: usize,
+    proofs: &mut impl ShapeProofs,
 ) -> Result<(Option<ContentId>, Option<ContentId>)> {
     let Some(id) = root else {
         return Ok((None, None));
     };
     bounded(depth)?;
     let mut node = Node::load(store, id)?;
+    let old_children = (node.left, node.right);
     if node.key < key {
-        let (left, right) = split(store, node.right, key, depth + 1)?;
+        let (left, right) = split(store, node.right, key, depth + 1, proofs)?;
         node.right = left;
-        Ok((Some(node.save(store)?), right))
+        let height = if old_children == (node.left, node.right) {
+            proofs.lookup(id)
+        } else {
+            None
+        };
+        Ok((Some(save_proven(store, &node, height, proofs)?), right))
     } else {
-        let (left, right) = split(store, node.left, key, depth + 1)?;
+        let (left, right) = split(store, node.left, key, depth + 1, proofs)?;
         node.left = right;
-        Ok((left, Some(node.save(store)?)))
+        let height = if old_children == (node.left, node.right) {
+            proofs.lookup(id)
+        } else {
+            None
+        };
+        Ok((left, Some(save_proven(store, &node, height, proofs)?)))
     }
 }
-
 fn join(
     store: &mut impl Objects,
     left: Option<ContentId>,
     right: Option<ContentId>,
     depth: usize,
+    proofs: &mut impl ShapeProofs,
 ) -> Result<Option<ContentId>> {
     let (Some(l), Some(r)) = (left, right) else {
         return Ok(left.or(right));
@@ -166,18 +258,17 @@ fn join(
     let mut a = Node::load(store, l)?;
     let mut b = Node::load(store, r)?;
     if above(a.key, b.key) {
-        a.right = join(store, a.right, right, depth + 1)?;
-        Ok(Some(a.save(store)?))
+        a.right = join(store, a.right, right, depth + 1, proofs)?;
+        Ok(Some(save_proven(store, &a, None, proofs)?))
     } else {
-        b.left = join(store, left, b.left, depth + 1)?;
-        Ok(Some(b.save(store)?))
+        b.left = join(store, left, b.left, depth + 1, proofs)?;
+        Ok(Some(save_proven(store, &b, None, proofs)?))
     }
 }
 
-/// Set one key using the default depth-proof budget. A valid inherited tree
-/// is required. Value-only edits retain their original shape; promotion and
-/// two-child deletion may scan entire affected subtrees to prove resulting
-/// depths. For multiple edits, use set_with_budget with one shared allowance.
+/// Set one key with the default proof budget and no trusted advisory cache.
+/// A valid inherited tree is required. Topology-preserving edits remain path
+/// only; structural edits can inspect complete affected subtrees.
 pub fn set(
     store: &mut impl Objects,
     root: Option<ContentId>,
@@ -187,9 +278,9 @@ pub fn set(
     set_with_budget(store, root, key, value, &mut EditBudget::default())
 }
 
-/// Like set, with an explicit shared operation budget. Failed portable writes
-/// may leave unreachable immutable objects; publish no result on failure.
-/// Native callers must roll back the surrounding transaction on any error.
+/// Like set, with a shared operation budget. Failed portable writes can leave
+/// unreachable immutable objects; publish no root on failure. Native callers
+/// must abort the surrounding transaction after any error.
 pub fn set_with_budget(
     store: &mut impl Objects,
     root: Option<ContentId>,
@@ -197,37 +288,56 @@ pub fn set_with_budget(
     value: Option<ContentId>,
     budget: &mut EditBudget,
 ) -> Result<Option<ContentId>> {
-    set_at(store, root, key, value, 0, budget)
+    set_with_proofs(store, root, key, value, budget, &mut NoShapeProofs)
 }
 
-/// Prove final physical depths after reparenting, including descendants that
-/// split/join did not read. Do not load payloads or retain a visited-key map.
-/// This preserves the depth invariant of a valid inherited tree; it is not a
-/// substitute for complete validation of arbitrary inherited structure.
-fn check_result_depth(
+pub(crate) fn set_with_proofs(
+    store: &mut impl Objects,
+    root: Option<ContentId>,
+    key: ElementId,
+    value: Option<ContentId>,
+    budget: &mut EditBudget,
+    proofs: &mut impl ShapeProofs,
+) -> Result<Option<ContentId>> {
+    proof_health(proofs)?;
+    let result = set_at(store, root, key, value, 0, budget, proofs)?;
+    proof_health(proofs)?;
+    Ok(result.root)
+}
+
+/// Resolve exact child heights bottom-up. A trusted hit checks its intrinsic
+/// height at the NEW physical placement; it is never an old absolute depth.
+/// Only actual nonempty proof fetches spend the existing shared allowance.
+fn prove_depth(
     store: &mut impl Objects,
     root: Option<ContentId>,
     depth: usize,
     budget: &mut EditBudget,
-) -> Result<()> {
-    let mut pending = Vec::new();
-    if let Some(root) = root {
-        pending.push((root, depth));
-    }
-    while let Some((id, depth)) = pending.pop() {
-        bounded(depth)?;
-        budget.charge()?;
-        let node = Node::load(store, id)?;
-        if let Some(right) = node.right {
-            pending.push((right, depth + 1));
+    proofs: &mut impl ShapeProofs,
+) -> Result<Option<ExactHeight>> {
+    let Some(id) = root else { return Ok(None) };
+    bounded(depth)?;
+    if let Some(height) = proofs.lookup(id) {
+        if !height.fits_at(depth) {
+            return Err(Error::Limit("persistent tree depth"));
         }
-        if let Some(left) = node.left {
-            pending.push((left, depth + 1));
-        }
+        return Ok(Some(height));
     }
-    Ok(())
+    budget.charge()?;
+    let node = Node::load(store, id)?;
+    let left = prove_depth(store, node.left, depth + 1, budget, proofs)?;
+    let right = prove_depth(store, node.right, depth + 1, budget, proofs)?;
+    let height = ExactHeight::node(left, right).ok_or(Error::Limit("persistent tree depth"))?;
+    if !height.fits_at(depth) {
+        return Err(Error::Limit("persistent tree depth"));
+    }
+    proofs.remember(id, height);
+    Ok(Some(height))
 }
-
+struct EditResult {
+    root: Option<ContentId>,
+    same_shape: bool,
+}
 fn set_at(
     store: &mut impl Objects,
     root: Option<ContentId>,
@@ -235,62 +345,103 @@ fn set_at(
     value: Option<ContentId>,
     depth: usize,
     budget: &mut EditBudget,
-) -> Result<Option<ContentId>> {
+    proofs: &mut impl ShapeProofs,
+) -> Result<EditResult> {
     let Some(id) = root else {
-        let Some(value) = value else { return Ok(None) };
+        let Some(value) = value else {
+            return Ok(EditResult {
+                root: None,
+                same_shape: true,
+            });
+        };
         bounded(depth)?;
-        return Ok(Some(
-            Node {
-                key,
-                value,
-                left: None,
-                right: None,
-            }
-            .save(store)?,
-        ));
+        let node = Node {
+            key,
+            value,
+            left: None,
+            right: None,
+        };
+        return Ok(EditResult {
+            root: Some(save_proven(
+                store,
+                &node,
+                Some(ExactHeight::leaf()),
+                proofs,
+            )?),
+            same_shape: false,
+        });
     };
     bounded(depth)?;
     let mut node = Node::load(store, id)?;
     if node.key == key {
         return match value {
             None => match (node.left, node.right) {
-                // A single surviving child only moves to a shallower depth.
-                (None, child) | (child, None) => Ok(child),
+                (None, child) | (child, None) => Ok(EditResult {
+                    root: child,
+                    same_shape: false,
+                }),
                 (Some(left), Some(right)) => {
-                    let root = join(store, Some(left), Some(right), depth)?;
-                    check_result_depth(store, root, depth, budget)?;
-                    Ok(root)
+                    let root = join(store, Some(left), Some(right), depth, proofs)?;
+                    prove_depth(store, root, depth, budget, proofs)?;
+                    Ok(EditResult {
+                        root,
+                        same_shape: false,
+                    })
                 }
             },
-            Some(value) if value == node.value => Ok(Some(id)),
+            Some(value) if value == node.value => Ok(EditResult {
+                root: Some(id),
+                same_shape: true,
+            }),
             Some(value) => {
                 node.value = value;
-                Ok(Some(node.save(store)?))
+                let old_height = proofs.lookup(id);
+                Ok(EditResult {
+                    root: Some(save_proven(store, &node, old_height, proofs)?),
+                    same_shape: true,
+                })
             }
         };
     }
     if let Some(value) = value
         && above(key, node.key)
     {
-        let (left, right) = split(store, root, key, depth + 1)?;
-        check_result_depth(store, left, depth + 1, budget)?;
-        check_result_depth(store, right, depth + 1, budget)?;
-        return Ok(Some(
-            Node {
-                key,
-                value,
-                left,
-                right,
-            }
-            .save(store)?,
-        ));
+        let (left, right) = split(store, root, key, depth + 1, proofs)?;
+        // Carry exact results directly: bounded cache admission can decline or
+        // evict either child while proving the other child.
+        let left_height = prove_depth(store, left, depth + 1, budget, proofs)?;
+        let right_height = prove_depth(store, right, depth + 1, budget, proofs)?;
+        let height = ExactHeight::node(left_height, right_height)
+            .ok_or(Error::Limit("persistent tree depth"))?;
+        let node = Node {
+            key,
+            value,
+            left,
+            right,
+        };
+        return Ok(EditResult {
+            root: Some(save_proven(store, &node, Some(height), proofs)?),
+            same_shape: false,
+        });
     }
-    if key < node.key {
-        node.left = set_at(store, node.left, key, value, depth + 1, budget)?;
+    let result = if key < node.key {
+        let result = set_at(store, node.left, key, value, depth + 1, budget, proofs)?;
+        node.left = result.root;
+        result
     } else {
-        node.right = set_at(store, node.right, key, value, depth + 1, budget)?;
-    }
-    Ok(Some(node.save(store)?))
+        let result = set_at(store, node.right, key, value, depth + 1, budget, proofs)?;
+        node.right = result.root;
+        result
+    };
+    let old_height = if result.same_shape {
+        proofs.lookup(id)
+    } else {
+        None
+    };
+    Ok(EditResult {
+        root: Some(save_proven(store, &node, old_height, proofs)?),
+        same_shape: result.same_shape,
+    })
 }
 
 /// Completed structural observations from a complete successful tree walk.
@@ -392,6 +543,14 @@ pub fn build(
     store: &mut impl Objects,
     entries: &[(ElementId, ContentId)],
 ) -> Result<Option<ContentId>> {
+    build_with_proofs(store, entries, &mut NoShapeProofs)
+}
+pub(crate) fn build_with_proofs(
+    store: &mut impl Objects,
+    entries: &[(ElementId, ContentId)],
+    proofs: &mut impl ShapeProofs,
+) -> Result<Option<ContentId>> {
+    proof_health(proofs)?;
     if entries.is_empty() {
         return Ok(None);
     }
@@ -405,6 +564,7 @@ pub fn build(
         left: Option<usize>,
         right: Option<usize>,
         priority: [u8; 32],
+        height: Option<ExactHeight>,
     }
     let mut nodes: Vec<Pending> = Vec::with_capacity(entries.len());
     let mut spine: Vec<usize> = Vec::new();
@@ -431,6 +591,7 @@ pub fn build(
             left,
             right: None,
             priority: p,
+            height: None,
         });
         spine.push(index);
     }
@@ -442,7 +603,26 @@ pub fn build(
         if visited {
             nodes[i].node.left = nodes[i].left.and_then(|child| saved[child]);
             nodes[i].node.right = nodes[i].right.and_then(|child| saved[child]);
-            saved[i] = Some(nodes[i].node.save(store)?);
+            let left_height = match nodes[i].left {
+                None => None,
+                Some(child) => Some(
+                    nodes[child]
+                        .height
+                        .ok_or_else(|| Error::Integrity("missing bulk child height".into()))?,
+                ),
+            };
+            let right_height = match nodes[i].right {
+                None => None,
+                Some(child) => Some(
+                    nodes[child]
+                        .height
+                        .ok_or_else(|| Error::Integrity("missing bulk child height".into()))?,
+                ),
+            };
+            let height = ExactHeight::node(left_height, right_height)
+                .ok_or(Error::Limit("persistent tree depth"))?;
+            nodes[i].height = Some(height);
+            saved[i] = Some(save_proven(store, &nodes[i].node, Some(height), proofs)?);
         } else {
             work.push((i, true, depth));
             if let Some(right) = nodes[i].right {
@@ -453,6 +633,7 @@ pub fn build(
             }
         }
     }
+    proof_health(proofs)?;
     Ok(saved[root])
 }
 
