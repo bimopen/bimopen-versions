@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # GitB
 
-Version control and collaboration for BIM and CAD, with BIMopen as the first client.
+GitB began as a collaboration and version-control system for BIMopen. Its goal is to provide an independent engine that can also be integrated with other CAD and BIM software.
 
 GitB is developed with the assistance of artificial intelligence. AI-assisted contributions are subject to the same review, testing, and qualification requirements as other contributions.
 
