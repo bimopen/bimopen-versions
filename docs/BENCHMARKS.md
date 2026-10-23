@@ -4,7 +4,7 @@
 
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, and complete-history offline exchange. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, and temporary native mutation capture. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 
@@ -301,4 +301,31 @@ Reproduce with a new destination directory:
 ```sh
 cargo build --release --locked -p gitb-exchange --example offline_scale
 cargo run --release --locked -p gitb-exchange --example offline_scale -- new-exchange-run 100000
+```
+
+## Temporary native mutation capture
+
+Source: [native mutation-capture JSON](benchmarks/native-mutation-capture-2026-10-23.json), matching implementation `cf73963`. The same release executable builds distinct 16-byte opaque records at 100k, 1M and **10M**, then applies twenty individually committed single-record edits per run. Every edit checks its retained initial and current value after timing. All authoritative native writes now pass through a temporary sequential mutation spool.
+
+| Records | Initial commit, s | Edit median, ms | Edit p95, ms | Model-layer maximum object reads | Maximum inserted object bytes |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 0.880 | 0.852 | 1.482 | 71 | 4,162 |
+| 1,000,000 | 9.431 | 1.351 | 2.262 | 67 | 3,990 |
+| 10,000,000 | 137.638 | 2.536 | 7.320 | 95 | 5,674 |
+
+| Records | Initial native CAS objects | Initial canonical object bytes | Apparent database, MiB | Whole-process peak RSS, MiB |
+|---:|---:|---:|---:|---:|
+| 100,000 | 200,001 | 10,600,101 | 32.13 | 66.77 |
+| 1,000,000 | 2,000,001 | 106,000,101 | 514.00 | 635.77 |
+| 10,000,000 | 20,000,001 | 1,060,000,101 | 4096.00 | 4153.62 |
+
+The 10M process completes in about 138.72 seconds including input construction, twenty updates, point assertions and temporary-corpus cleanup. Peak memory includes bulk construction and native caches. The object-read counter describes model-tree operations; it excludes recorder beforeimage lookups and native page I/O. Native recording validates bounded table inventory and only captures changed keys; it does not scan all model rows per ordinary edit. This is not a formal worst-case complexity result.
+
+Initial commit timers include temporary capture and flush; small-edit timers include request construction and commit, while value assertions are outside them. The configured recorder ceilings are 50 million events and 8 GiB per stream, with 4,096-byte keys, 1 GiB values and 64 inventory names; caller/profile limits remain independent. Successful commits prove those ceilings were not exceeded. Actual tape counters and peak temporary disk demand are not exposed by this harness.
+
+The spool is flushed and deleted; it is **not an independently durable model/history floor**. The rollback blocker remains open, and future witness persistence must be measured separately. No full graph verification or backup/restore runs in these three cases. Twenty edit samples per size, small opaque values and ordinary caches do not qualify native BIM capacity, geometry, semantic merging, networking, power-loss recovery or production latency. The JSON preserves exact timings, source/executable hashes, limits and a separately tested codec vector; older reports retain their original implementation identities.
+
+```sh
+cargo build --release --locked -p gitb-core --example local_scale
+cargo run --release --locked -p gitb-core --example local_scale -- 10000000
 ```
