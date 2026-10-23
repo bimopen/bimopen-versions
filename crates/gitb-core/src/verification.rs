@@ -608,7 +608,7 @@ mod tests {
         insert(&r, b"GB\x01\x03unsupported");
         assert!(error(&r).contains("unsupported object kind"));
         let (_t, r) = repo();
-        let tx = r.db.begin_write().unwrap();
+        let tx = r.db.raw_write_for_test().unwrap();
         tx.open_table(TableDefinition::<&str, &[u8]>::new("future-data"))
             .unwrap();
         tx.commit().unwrap();
@@ -626,7 +626,7 @@ mod tests {
             message: "Draft".into(),
         };
         r.commit(&request).unwrap();
-        let tx = r.db.begin_write().unwrap();
+        let tx = r.db.raw_write_for_test().unwrap();
         tx.open_table(TRANSACTIONS)
             .unwrap()
             .remove(request.transaction.as_bytes().as_slice())

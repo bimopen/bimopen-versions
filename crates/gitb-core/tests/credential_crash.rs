@@ -195,7 +195,21 @@ fn killed_at_lifecycle_boundaries_preserves_activation_credentials_and_receipts(
         .unwrap();
         drop(repo);
         terminate(&path, boundary);
-        let repo = Repository::open(&path).unwrap();
+        assert!(matches!(
+            Repository::open(&path),
+            Err(gitb_core::Error::StorageQuarantined(_))
+        ));
+        let (repo, recovery) = Repository::recover_completed_storage(
+            &path,
+            directory.path().join("recovered"),
+            gitb_core::RecoveryLimits::default(),
+        )
+        .unwrap();
+        assert!(recovery.replayed_floors > 0);
+        assert!(matches!(
+            Repository::open(&path),
+            Err(gitb_core::Error::StorageQuarantined(_))
+        ));
         let report = repo.verify(MaintenanceLimits::default()).unwrap();
         assert_eq!(report.authority_controls, boundary as u64);
         if boundary == 0 {

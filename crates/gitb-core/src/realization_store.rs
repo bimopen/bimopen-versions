@@ -264,6 +264,7 @@ pub(crate) fn verify_transition<T: ReadableTable<&'static [u8], &'static [u8]>>(
 
 impl Repository {
     pub fn enable_signed_realization(&self, bindings: &[BranchBinding]) -> Result<()> {
+        self.check_storage_health()?;
         if bindings.len() > MAX_BRANCH_BINDINGS {
             return Err(Error::Limit("branch identity count"));
         }
@@ -343,6 +344,7 @@ impl Repository {
         binding: BranchBinding,
         from: Option<ContentId>,
     ) -> Result<()> {
+        self.check_storage_health()?;
         binding.validate()?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
@@ -397,6 +399,7 @@ impl Repository {
         context: RealizationContext<'_>,
         request: &SignedEditRequest,
     ) -> Result<RealizationReceipt> {
+        self.check_storage_health()?;
         let limits = Limits::default();
         let package = &request.package;
         let action = &request.action;
@@ -654,6 +657,7 @@ impl Repository {
 
     /// Public stored evidence only; caller trust is not established by retrieval.
     pub fn realization(&self, domain: DomainId, action: ActionId) -> Result<LocalRealization> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         if !crate::schema::read_profile(&tx)?.has_realizations() {
             return Err(Error::Invalid("realization format required".into()));
@@ -665,6 +669,7 @@ impl Repository {
         decode_realization(row.value())
     }
     pub fn edit_descriptor(&self, id: ContentId) -> Result<EditDescriptor> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         if !crate::schema::read_profile(&tx)?.has_realizations() {
             return Err(Error::Invalid("realization format required".into()));
@@ -680,6 +685,7 @@ impl Repository {
         Ok(descriptor)
     }
     pub fn edit_resource(&self, id: ContentId) -> Result<Resource> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         if !crate::schema::read_profile(&tx)?.has_realizations() {
             return Err(Error::Invalid("realization format required".into()));
@@ -838,6 +844,25 @@ mod tests {
             self.policy.apply(signed.clone()).unwrap();
             signed
         }
+    }
+
+    #[test]
+    fn uncertain_storage_cannot_acknowledge_an_exact_signed_realization_retry() {
+        let mut f = Fixture::new();
+        let request = f.request(9, b"retained edit");
+        f.repo.realize_edit(f.context(), &request).unwrap();
+        let captures = f.repo.db.capture_count();
+        f.repo.db.force_uncertain_for_test();
+        assert!(matches!(
+            f.repo.realize_edit(f.context(), &request),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert!(matches!(
+            f.repo
+                .realization(request.action.body.domain, request.action.body.id),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert_eq!(f.repo.db.capture_count(), captures);
     }
 
     #[test]

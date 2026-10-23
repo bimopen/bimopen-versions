@@ -148,7 +148,21 @@ fn killed_process_retains_only_acknowledged_upgrade_control_and_proposal_boundar
         let waited = child.wait();
         assert!(killed.is_ok(), "failed to terminate worker: {mode}");
         assert!(waited.is_ok(), "failed to collect worker: {mode}");
-        let reopened = Repository::open(&path).unwrap();
+        assert!(matches!(
+            Repository::open(&path),
+            Err(gitb_core::Error::StorageQuarantined(_))
+        ));
+        let (reopened, recovery) = Repository::recover_completed_storage(
+            &path,
+            temp.path().join("recovered"),
+            gitb_core::RecoveryLimits::default(),
+        )
+        .unwrap();
+        assert!(recovery.replayed_floors > 0);
+        assert!(matches!(
+            Repository::open(&path),
+            Err(gitb_core::Error::StorageQuarantined(_))
+        ));
         assert_eq!(reopened.head("main").unwrap(), Some(revision));
         assert_eq!(reopened.commit(&request).unwrap().revision, revision);
         let report = reopened.verify(MaintenanceLimits::default()).unwrap();

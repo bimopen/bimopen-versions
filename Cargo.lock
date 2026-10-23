@@ -757,7 +757,9 @@ dependencies = [
 name = "gitb-core"
 version = "0.1.0"
 dependencies = [
+ "atomicwrites",
  "ed25519-dalek",
+ "getrandom 0.4.3",
  "hex",
  "redb",
  "serde",

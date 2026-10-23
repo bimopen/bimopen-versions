@@ -7,7 +7,9 @@ pub(crate) use crate::draft::branch_name;
 use crate::native_write::{LoggedTable, NativeDatabase, NativeWrite};
 use crate::tree::{self, Objects};
 use crate::{CommitRequest, ContentId, ElementId, Error, Limits, ProjectId, Result, TransactionId};
-use redb::{Database, Durability, ReadableTable, TableDefinition};
+use redb::{
+    Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -185,7 +187,22 @@ impl Repository {
             .write(true)
             .create_new(true)
             .open(path.join("repository.redb"))?;
-        let db = NativeDatabase::from_database(Database::builder().create_file(file)?);
+        let mut replica = [0; 16];
+        getrandom::fill(&mut replica)
+            .map_err(|_| Error::Storage("could not generate storage replica identity".into()))?;
+        let genesis = crate::storage_floor::Floor {
+            version: 1,
+            project,
+            replica: crate::NodeId::from_bytes(replica),
+            sequence: 0,
+            previous: None,
+            delta: None,
+            logical_profile: String::from_utf8(FORMAT.to_vec()).expect("ASCII format"),
+            tables: Vec::new(),
+        };
+        let files = crate::storage_floor::GuardFiles::bootstrap(path, &genesis)?;
+        let db =
+            NativeDatabase::initializing(Database::builder().create_file(file)?, files, genesis)?;
         let mut tx = db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         {
@@ -197,12 +214,20 @@ impl Repository {
             tx.open_table(REFS)?.insert("main", &[][..])?;
         }
         tx.commit()?;
-        sync_directory(path)?;
-        sync_directory(
-            path.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-        )?;
+        let publication: Result<()> = (|| {
+            sync_directory(path)?;
+            sync_directory(
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new(".")),
+            )?;
+            Ok(())
+        })();
+        publication.map_err(|error| {
+            Error::StorageUncertain(format!(
+                "repository creation publication requires inspection: {error}"
+            ))
+        })?;
         Ok(Self {
             db,
             project,
@@ -211,29 +236,56 @@ impl Repository {
         })
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let db =
-            NativeDatabase::from_database(Database::open(path.as_ref().join("repository.redb"))?);
-        let project;
+        let path = path.as_ref();
+        let preflight = crate::storage_status::preflight(path)?;
+        // Read-only preflight has released its native lock. Acquire mutable
+        // ownership, then reload independent evidence rather than reuse it.
+        let database = Database::open(path.join("repository.redb"))?;
         {
-            let tx = db.begin_read()?;
+            let tx = database.begin_read()?;
             let meta = tx.open_table(META)?;
-            crate::schema::read_profile(&tx)?;
-            let bytes = meta
+            if meta
                 .get("project")?
-                .ok_or_else(|| Error::Integrity("missing project identity".into()))?;
-            project = ProjectId::from_bytes(
-                bytes
-                    .value()
-                    .try_into()
-                    .map_err(|_| Error::Integrity("invalid project identity".into()))?,
-            );
+                .is_none_or(|row| row.value() != preflight.project.as_bytes())
+            {
+                return Err(Error::StorageQuarantined(
+                    "repository project changed after read-only preflight".into(),
+                ));
+            }
         }
+        let db = if preflight.floor.is_some() {
+            let (files, witness) = crate::storage_floor::GuardFiles::load(path)
+                .map_err(|error| Error::StorageQuarantined(error.to_string()))?;
+            NativeDatabase::from_guarded(database, files, witness)?
+        } else {
+            // Recheck after lock acquisition: a concurrent guarded upgrade must
+            // never be mistaken for a writable or unprotected legacy replica.
+            let tx = database.begin_read()?;
+            crate::schema::read_profile(&tx)?;
+            let meta = tx.open_table(META)?;
+            let sidecar_absent = match std::fs::symlink_metadata(path.join(".gitb-storage")) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Ok(_) => false,
+                Err(error) => return Err(Error::StorageQuarantined(error.to_string())),
+            };
+            if meta.len()? != 2 || meta.get("storage")?.is_some() || !sidecar_absent {
+                return Err(Error::StorageQuarantined(
+                    "legacy storage changed after read-only preflight".into(),
+                ));
+            }
+            drop(meta);
+            drop(tx);
+            NativeDatabase::from_legacy(database)
+        };
         Ok(Self {
             db,
-            project,
+            project: preflight.project,
             limits: Limits::default(),
             authority_cache: Default::default(),
         })
+    }
+    pub(crate) fn check_storage_health(&self) -> Result<()> {
+        self.db.check_health()
     }
     /// Validate and read the exact native profile without changing storage.
     pub fn profile(&self) -> Result<RepositoryProfile> {
@@ -513,7 +565,7 @@ mod crash_tests {
             message: "Draft".into(),
         };
         let receipt = r.commit(&q).unwrap();
-        let tx = r.db.begin_write().unwrap();
+        let tx = r.db.raw_write_for_test().unwrap();
         tx.open_table(OBJECTS)
             .unwrap()
             .insert(
@@ -566,7 +618,7 @@ mod crash_tests {
             } else {
                 b.revision.as_bytes()
             });
-            let tx = r.db.begin_write().unwrap();
+            let tx = r.db.raw_write_for_test().unwrap();
             tx.open_table(TRANSACTIONS)
                 .unwrap()
                 .insert(first.transaction.as_bytes().as_slice(), receipt.as_slice())
@@ -652,7 +704,22 @@ mod crash_tests {
         reader.join().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
-        (t, Repository::open(path).unwrap())
+        assert!(matches!(
+            Repository::open(&path),
+            Err(Error::StorageQuarantined(_))
+        ));
+        let (recovered, report) = Repository::recover_completed_storage(
+            &path,
+            t.path().join("recovered"),
+            crate::RecoveryLimits::default(),
+        )
+        .unwrap();
+        assert!(report.replayed_floors > 0);
+        assert!(matches!(
+            Repository::open(&path),
+            Err(Error::StorageQuarantined(_))
+        ));
+        (t, recovered)
     }
     #[test]
     fn killed_before_commit_retains_the_previous_head() {

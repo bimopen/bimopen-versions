@@ -268,7 +268,21 @@ fn terminated_process_preserves_migration_and_signed_realization_api_boundaries(
         drop(repo);
 
         let acknowledged_revision = terminate_at_boundary(&path, mode, baseline);
-        let reopened = Repository::open(&path).unwrap();
+        assert!(matches!(
+            Repository::open(&path),
+            Err(gitb_core::Error::StorageQuarantined(_))
+        ));
+        let (reopened, recovery) = Repository::recover_completed_storage(
+            &path,
+            directory.path().join("recovered"),
+            gitb_core::RecoveryLimits::default(),
+        )
+        .unwrap();
+        assert!(recovery.replayed_floors > 0);
+        assert!(matches!(
+            Repository::open(&path),
+            Err(gitb_core::Error::StorageQuarantined(_))
+        ));
         let applied = mode == "after-realization";
         let migrated = mode != "before-migration";
         assert_eq!(acknowledged_revision.is_some(), applied);

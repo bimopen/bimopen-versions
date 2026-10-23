@@ -74,9 +74,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     samples.sort_by(f64::total_cmp);
     let database_bytes = std::fs::metadata(dir.path().join("repo/repository.redb"))?.len();
+    let guard = dir.path().join("repo/.gitb-storage");
+    let redo_bytes = std::fs::read_dir(guard.join("redo"))?.try_fold(
+        0u64,
+        |total, entry| -> std::io::Result<u64> {
+            total
+                .checked_add(entry?.metadata()?.len())
+                .ok_or_else(|| std::io::Error::other("redo bytes overflow"))
+        },
+    )?;
+    let floor_bytes = std::fs::read_dir(guard.join("floors"))?.try_fold(
+        0u64,
+        |total, entry| -> std::io::Result<u64> {
+            total
+                .checked_add(entry?.metadata()?.len())
+                .ok_or_else(|| std::io::Error::other("floor bytes overflow"))
+        },
+    )?;
+    let witness_bytes = std::fs::metadata(guard.join("witness.json"))?.len();
     println!(
         "{}",
-        json!({"workload":"synthetic 16-byte opaque records; no geometry, network, or signature qualification","records":count,"initial_commit_ms":initial_ms,"single_edit_samples":samples.len(),"single_edit_median_ms":(samples[9]+samples[10])/2.0,"single_edit_p95_ms":samples[18],"single_edit_max_objects_read":reads,"single_edit_max_bytes_inserted":bytes,"initial_objects_inserted":initial.stats.objects_inserted,"initial_object_bytes":initial.stats.bytes_inserted,"database_bytes":database_bytes})
+        json!({"workload":"synthetic 16-byte opaque records; no geometry, network, or signature qualification","records":count,"initial_commit_ms":initial_ms,"single_edit_samples":samples.len(),"single_edit_sorted_ms":samples,"single_edit_median_ms":(samples[9]+samples[10])/2.0,"single_edit_p95_ms":samples[18],"single_edit_max_objects_read":reads,"single_edit_max_bytes_inserted":bytes,"initial_objects_inserted":initial.stats.objects_inserted,"initial_object_bytes":initial.stats.bytes_inserted,"database_bytes":database_bytes,"storage_profile":"independent-floor-v1","retained_redo_bytes":redo_bytes,"retained_floor_bytes":floor_bytes,"witness_bytes":witness_bytes})
     );
     Ok(())
 }

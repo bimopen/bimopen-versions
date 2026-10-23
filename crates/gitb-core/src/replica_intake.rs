@@ -707,7 +707,7 @@ mod tests {
                 .is_err()
         );
         let mut altered = create(dir.path().join("altered"));
-        let tx = altered.db.begin_write().unwrap();
+        let tx = altered.db.raw_write_for_test().unwrap();
         tx.open_table(META)
             .unwrap()
             .insert("project", [3_u8; 16].as_slice())
@@ -715,7 +715,7 @@ mod tests {
         tx.commit().unwrap();
         assert!(matches!(
             altered.intake_local_draft(&draft, &[], None, MaintenanceLimits::default()),
-            Err(Error::Integrity(_))
+            Err(Error::StorageQuarantined(_))
         ));
     }
 
@@ -1030,8 +1030,18 @@ mod tests {
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(86));
-            let source = Repository::open(dir.path().join("source")).unwrap();
-            let mut target = Repository::open(dir.path().join("target")).unwrap();
+            let (source, _) = Repository::recover_completed_storage(
+                dir.path().join("source"),
+                dir.path().join("recovered-source"),
+                crate::RecoveryLimits::default(),
+            )
+            .unwrap();
+            let (mut target, _) = Repository::recover_completed_storage(
+                dir.path().join("target"),
+                dir.path().join("recovered-target"),
+                crate::RecoveryLimits::default(),
+            )
+            .unwrap();
             let head = source.head("main").unwrap();
             let catalog = request("catalog", 8, None, b"catalog");
             if phase == "before" {

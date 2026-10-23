@@ -3,6 +3,7 @@
 mod bimopen;
 mod credentials;
 mod exchange;
+mod storage;
 mod trust;
 use clap::{Parser, Subcommand};
 use gitb_core::{
@@ -41,6 +42,11 @@ enum Command {
     Exchange {
         #[command(subcommand)]
         command: exchange::ExchangeCommand,
+    },
+    /// Diagnose native storage without opening a mutable database.
+    Storage {
+        #[command(subcommand)]
+        command: storage::StorageCommand,
     },
     /// Independently confirmed roots and account-local policy floors.
     Trust {
@@ -293,6 +299,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Bimopen { command } => bimopen::run(command)?,
         Command::Exchange { command } => exchange::run(command)?,
+        Command::Storage { command } => storage::run(command)?,
         Command::Credentials { command } => credentials::run(command)?,
         Command::Trust { command } => trust::run(command)?,
         Command::EnableCredentialLifecycle {
@@ -582,6 +589,12 @@ fn main() -> std::process::ExitCode {
         }
         Err(error) => {
             let mut response = json!({"api_version":1,"ok":false,"error":error.to_string()});
+            if let Some(code) = storage::error_code(error.as_ref()) {
+                response["code"] = json!(code);
+                if code == "storage_uncertain" {
+                    response["recovery_required"] = json!(true);
+                }
+            }
             if let Some(coordination) =
                 error.downcast_ref::<gitb_trust::repository::CoordinatedError>()
             {

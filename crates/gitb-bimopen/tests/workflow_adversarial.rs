@@ -21,6 +21,27 @@ const STATE: &[u8] = b"gitb/bimopen-integration/v1\0";
 const DECISION: &[u8] = b"gitb/bimopen-resolution/v1\0";
 const WORKSPACE: &str = "integration/review";
 
+// These two fixtures intentionally exercise typed validation below the native
+// guard. Construct the exact old logical profile explicitly, rather than make
+// a protected repository acknowledge coherently forged authoritative rows.
+fn open_adversarial_legacy_fixture(path: &std::path::Path) -> Repository {
+    let database = redb::Database::open(path.join("repository.redb")).unwrap();
+    let transaction = database.begin_write().unwrap();
+    transaction
+        .open_table(redb::TableDefinition::<&str, &[u8]>::new("metadata"))
+        .unwrap()
+        .remove("storage")
+        .unwrap();
+    transaction.commit().unwrap();
+    drop(database);
+    std::fs::remove_dir_all(path.join(".gitb-storage")).unwrap();
+    assert_eq!(
+        Repository::storage_status(path).unwrap().state,
+        "legacy_read_only"
+    );
+    Repository::open(path).unwrap()
+}
+
 fn element(id: u64, value: u8) -> Vec<u8> {
     let mut bytes = vec![1, 0x83, 0xa2, b'i', b'd', 0xcf];
     bytes.extend(id.to_be_bytes());
@@ -618,9 +639,12 @@ fn missing_workflow_only_source_closure_is_not_proved_by_generic_backup_verifica
         .unwrap();
     tx.commit().unwrap();
     drop(db);
-    let repo = Repository::open(path).unwrap();
+    let repo = open_adversarial_legacy_fixture(&path);
     repo.verify(MaintenanceLimits::default()).unwrap();
-    assert!(inspect_integration(&repo, WORKSPACE, IntegrationLimits::default()).is_err());
+    assert!(matches!(
+        inspect_integration(&repo, WORKSPACE, IntegrationLimits::default()),
+        Err(gitb_bimopen::Error::Core(gitb_core::Error::Missing(id))) if id == source
+    ));
 }
 
 #[test]
@@ -774,13 +798,16 @@ fn exact_start_retry_rejects_a_hash_valid_receipt_with_a_forged_result_root() {
         .unwrap();
     tx.commit().unwrap();
     drop(db);
-    let mut repo = Repository::open(path).unwrap();
+    let mut repo = open_adversarial_legacy_fixture(&path);
     // Exact receipt context alone is insufficient: the transition's actual
     // immutable result must contain the retained typed start state as well.
     let retained = repo.retained_draft_receipt(&exact).unwrap().unwrap();
     assert_eq!(retained.revision, forged);
     assert!(retained.replayed);
-    assert!(start_integration(&mut repo, &f.start, IntegrationLimits::default()).is_err());
+    assert!(matches!(
+        start_integration(&mut repo, &f.start, IntegrationLimits::default()),
+        Err(gitb_bimopen::Error::Core(gitb_core::Error::Integrity(_)))
+    ));
     assert_eq!(repo.head("main").unwrap(), Some(f.start.ours));
     assert_eq!(repo.head(WORKSPACE).unwrap(), Some(start));
 }

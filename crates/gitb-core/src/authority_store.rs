@@ -466,6 +466,7 @@ impl Repository {
         anchor: &TrustAnchor,
         remembered: Option<ContentId>,
     ) -> Result<AuthorityWrite<'a>> {
+        self.check_storage_health()?;
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -491,6 +492,7 @@ impl Repository {
     /// This is a read-only preparation step; registration still rechecks the
     /// same project reservations and absence in its eventual writer transaction.
     pub fn prepare_lifecycle_authority(&self, anchor: &TrustAnchor) -> Result<PolicyState> {
+        self.check_storage_health()?;
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -562,6 +564,7 @@ impl Repository {
         anchor: &TrustAnchor,
         remembered: Option<ContentId>,
     ) -> Result<PolicyState> {
+        self.check_storage_health()?;
         self.authority_policy_snapshot_with_checkpoints(anchor, remembered.as_slice())
     }
 
@@ -573,6 +576,7 @@ impl Repository {
         anchor: &TrustAnchor,
         remembered: &[ContentId],
     ) -> Result<PolicyState> {
+        self.check_storage_health()?;
         self.with_authority_policy(anchor, remembered, |entry| Ok(entry.current.clone()))
     }
 
@@ -585,6 +589,7 @@ impl Repository {
         pin: &TrustPin,
         remembered: &[ContentId],
     ) -> Result<VerifiedCheckpointAdvance> {
+        self.check_storage_health()?;
         self.with_authority_policy(&pin.anchor(), remembered, |entry| {
             require_checkpoint(entry, Some(pin.checkpoint().head))?;
             pin.advance_verified_policy(&entry.current).map_err(invalid)
@@ -597,6 +602,7 @@ impl Repository {
         remembered: &[ContentId],
         evaluate: impl FnOnce(&CachedAuthority) -> Result<T>,
     ) -> Result<T> {
+        self.check_storage_health()?;
         if remembered.len() > 16 {
             return Err(Error::Limit("independent remembered checkpoint count"));
         }
@@ -644,6 +650,7 @@ impl Repository {
     /// Results are untrusted data in domain order; importing these values must
     /// never establish host trust. Callers cross-check independently pinned roots.
     pub fn authority_declarations(&self) -> Result<Vec<TrustAnchor>> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         if !crate::schema::read_profile(&tx)?.has_journal() {
             return Ok(Vec::new());
@@ -673,6 +680,7 @@ impl Repository {
     /// Explicit atomic upgrade. Existing draft revisions remain byte-identical
     /// and unattributed. New authority tables initially contain no trusted root.
     pub fn enable_authority_journal(&self) -> Result<()> {
+        self.check_storage_health()?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         let format = tx
@@ -711,6 +719,7 @@ impl Repository {
     /// Register a caller-pinned public root declaration. This does not transfer
     /// trust to another caller when the repository is copied or restored.
     pub fn register_authority(&self, anchor: TrustAnchor) -> Result<ContentId> {
+        self.check_storage_health()?;
         let prepared = self.prepare_register_authority(anchor)?;
         let head = prepared.head().expect("registration has a head");
         prepared.commit()?;
@@ -723,6 +732,7 @@ impl Repository {
         &self,
         anchor: TrustAnchor,
     ) -> Result<PreparedPolicyWrite<'_>> {
+        self.check_storage_health()?;
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -749,7 +759,7 @@ impl Repository {
             )?;
             let head = entry.current.head();
             cache.store(entry);
-            return Ok(PreparedPolicyWrite::replay(Some(head)));
+            return Ok(PreparedPolicyWrite::replay(Some(head), &self.db));
         }
         if crate::schema::write_profile(&tx)?.has_credential_lifecycle() {
             return Err(Error::Invalid(
@@ -811,6 +821,7 @@ impl Repository {
         anchor: TrustAnchor,
         activation: SignedControlRecord,
     ) -> Result<ContentId> {
+        self.check_storage_health()?;
         let prepared = self.prepare_register_lifecycle_authority(anchor, activation)?;
         let head = prepared.head().expect("registration has a head");
         prepared.commit()?;
@@ -824,6 +835,7 @@ impl Repository {
         anchor: TrustAnchor,
         activation: SignedControlRecord,
     ) -> Result<PreparedPolicyWrite<'_>> {
+        self.check_storage_health()?;
         use crate::identity::policy::ControlChange;
         if anchor.project() != self.project
             || activation.record.project != self.project
@@ -872,7 +884,7 @@ impl Repository {
                 ));
             }
             cache.store(entry);
-            return Ok(PreparedPolicyWrite::replay(Some(id)));
+            return Ok(PreparedPolicyWrite::replay(Some(id), &self.db));
         }
         if anchors.len()? >= MAX_AUTHORITIES {
             return Err(Error::Limit("authority domain count"));
@@ -928,6 +940,7 @@ impl Repository {
         expected_policy: ContentId,
         record: SignedControlRecord,
     ) -> Result<ContentId> {
+        self.check_storage_health()?;
         self.append_control_with_checkpoint(anchor, None, expected_policy, record)
     }
 
@@ -941,6 +954,7 @@ impl Repository {
         expected_policy: ContentId,
         record: SignedControlRecord,
     ) -> Result<ContentId> {
+        self.check_storage_health()?;
         let prepared =
             self.prepare_control_with_checkpoint(anchor, remembered, expected_policy, record)?;
         let head = prepared.head().expect("control has a head");
@@ -959,6 +973,7 @@ impl Repository {
         expected_policy: ContentId,
         record: SignedControlRecord,
     ) -> Result<PreparedPolicyWrite<'_>> {
+        self.check_storage_health()?;
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -1004,7 +1019,7 @@ impl Repository {
             }
             crate::credential_store::validate_control_index(&tx, &record, &entry.current, true)?;
             cache.store(entry);
-            return Ok(PreparedPolicyWrite::replay(Some(head)));
+            return Ok(PreparedPolicyWrite::replay(Some(head), &self.db));
         }
         if entry.current.head() != expected_policy {
             return Err(Error::HeadChanged);
@@ -1031,6 +1046,7 @@ impl Repository {
         anchor: &TrustAnchor,
         action: SignedAction,
     ) -> Result<RetainedActionReceipt> {
+        self.check_storage_health()?;
         self.retain_action_with_checkpoint(anchor, None, action)
     }
 
@@ -1043,6 +1059,7 @@ impl Repository {
         remembered: Option<ContentId>,
         action: SignedAction,
     ) -> Result<RetainedActionReceipt> {
+        self.check_storage_health()?;
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -1160,6 +1177,7 @@ impl Repository {
         anchor: &TrustAnchor,
         actions: Vec<SignedAction>,
     ) -> Result<Vec<RetainedActionReceipt>> {
+        self.check_storage_health()?;
         self.retain_actions_with_checkpoint(anchor, None, actions)
     }
 
@@ -1172,6 +1190,7 @@ impl Repository {
         remembered: Option<ContentId>,
         actions: Vec<SignedAction>,
     ) -> Result<Vec<RetainedActionReceipt>> {
+        self.check_storage_health()?;
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -1369,6 +1388,7 @@ impl Repository {
 
     /// Read public proposal evidence without establishing trust or admission.
     pub fn retained_action(&self, domain: DomainId, id: ActionId) -> Result<RetainedAction> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         require_v2_read(&tx)?;
         let actions = tx.open_table(ACTIONS)?;
@@ -1487,6 +1507,30 @@ mod tests {
     }
     fn hash(byte: u8) -> ContentId {
         ContentId::from_bytes([byte; 32])
+    }
+
+    #[test]
+    fn uncertain_storage_blocks_warm_policy_and_exact_proposal_acknowledgments() {
+        let mut f = Fixture::new();
+        f.enroll();
+        let action = f.action(19);
+        f.repo.retain_action(&f.anchor, action.clone()).unwrap();
+        f.repo.authority_policy_snapshot(&f.anchor, None).unwrap();
+        let captures = f.repo.db.capture_count();
+        f.repo.db.force_uncertain_for_test();
+        assert!(matches!(
+            f.repo.authority_policy_snapshot(&f.anchor, None),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert!(matches!(
+            f.repo.retain_action(&f.anchor, action),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert!(matches!(
+            f.repo.retain_actions(&f.anchor, vec![]),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert_eq!(f.repo.db.capture_count(), captures);
     }
 
     #[test]
@@ -2504,14 +2548,14 @@ mod tests {
     #[test]
     fn missing_authority_table_is_not_silently_recreated() {
         let f = Fixture::new();
-        let tx = f.repo.db.begin_write().unwrap();
+        let tx = f.repo.db.raw_write_for_test().unwrap();
         tx.delete_table(ACTIONS).unwrap();
         tx.commit().unwrap();
         assert!(f.repo.register_authority(f.anchor).is_err());
         assert_eq!(
             f.repo
                 .db
-                .begin_read()
+                .raw_write_for_test()
                 .unwrap()
                 .list_tables()
                 .unwrap()
@@ -2702,14 +2746,14 @@ mod tests {
     #[test]
     fn declaration_lookup_rejects_malformed_domains_and_unknown_profiles() {
         let f = Fixture::new();
-        let tx = f.repo.db.begin_write().unwrap();
+        let tx = f.repo.db.raw_write_for_test().unwrap();
         tx.open_table(ANCHORS)
             .unwrap()
             .insert(&[9u8; 15][..], f.anchor.root().as_bytes().as_slice())
             .unwrap();
         tx.commit().unwrap();
         assert!(f.repo.authority_declarations().is_err());
-        let tx = f.repo.db.begin_write().unwrap();
+        let tx = f.repo.db.raw_write_for_test().unwrap();
         tx.open_table(META)
             .unwrap()
             .insert("format", &b"unknown-profile"[..])

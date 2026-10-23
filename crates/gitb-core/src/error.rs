@@ -10,6 +10,12 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("storage error: {0}")]
     Storage(String),
+    #[error("storage is quarantined: {0}")]
+    StorageQuarantined(String),
+    #[error("storage outcome is uncertain: {0}")]
+    StorageUncertain(String),
+    #[error("legacy storage is read-only; explicit verified adoption is required")]
+    LegacyStorageReadOnly,
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error("repository integrity error: {0}")]

@@ -11,11 +11,15 @@ description = "Incremental immutable local repository foundations for GitB"
 
 [features]
 default = ["native-store"]
-native-store = ["dep:redb", "dep:tempfile"]
+native-store = ["dep:redb", "dep:tempfile", "dep:getrandom", "dep:atomicwrites"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 redb = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+getrandom = { version = "=0.4.3", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+atomicwrites = { version = "=0.4.4", optional = true }
 
 [dependencies]
 serde_json.workspace = true

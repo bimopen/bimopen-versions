@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Non-bypassable sequential mutation capture for native repository writers.
 //!
-//! Capture is currently temporary. It is not a durable checkpoint, recovery
-//! journal, or model/history freshness witness.
+//! Guarded repositories publish immutable redo and an independent local floor
+//! before acknowledging a native commit. Pending or mismatched storage is
+//! quarantined; this module never automatically replays a pending mutation.
 use crate::{
     Error, Result,
+    repository::META,
     storage_delta::{DeltaReport, Encoder, KeyEncoding, MutationLimits},
+    storage_floor::{Floor, GuardFiles, TableCount, Witness},
 };
 use redb::{
     AccessGuard, Database, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
@@ -18,6 +21,10 @@ use std::{
     collections::BTreeSet,
     io::{BufWriter, Write},
     ops::RangeBounds,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const MAX_TABLES: usize = 64;
@@ -77,35 +84,296 @@ struct Observation {
 #[cfg(test)]
 type Observer = std::sync::Arc<std::sync::Mutex<Observation>>;
 
+struct GuardContext {
+    files: GuardFiles,
+    floor: Mutex<Floor>,
+}
+fn uncertain() -> Error {
+    Error::StorageUncertain(
+        "storage outcome is uncertain; close and inspect retained recovery evidence".into(),
+    )
+}
+fn quarantine(reason: &str) -> Error {
+    Error::StorageQuarantined(reason.into())
+}
+fn validate_witness(guard: &GuardContext, expected: &Floor) -> Result<()> {
+    let witness = guard
+        .files
+        .witness()
+        .map_err(|error| quarantine(&format!("invalid independent storage witness: {error}")))?;
+    match witness {
+        Witness::Completed { floor } if floor == *expected => Ok(()),
+        _ => Err(quarantine(
+            "independent witness is pending or differs from cached floor",
+        )),
+    }
+}
+pub(crate) fn read_counts(tx: &ReadTransaction) -> Result<Vec<TableCount>> {
+    if tx.list_multimap_tables()?.next().is_some() {
+        return Err(quarantine("unsupported multimap inventory"));
+    }
+    let mut counts = Vec::new();
+    for table in tx.list_tables()? {
+        if counts.len() == MAX_TABLES {
+            return Err(Error::Limit("native table inventory"));
+        }
+        let name = table.name().to_owned();
+        let mut rows = tx.open_untyped_table(table)?.len()?;
+        if name == "metadata" && tx.open_table(META)?.get("storage")?.is_some() {
+            rows = rows
+                .checked_sub(1)
+                .ok_or_else(|| quarantine("invalid metadata count"))?;
+        }
+        counts.push(TableCount { name, rows });
+    }
+    counts.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(counts)
+}
+pub(crate) fn write_counts(tx: &WriteTransaction) -> Result<Vec<TableCount>> {
+    if tx.list_multimap_tables()?.next().is_some() {
+        return Err(quarantine("unsupported multimap inventory"));
+    }
+    let mut counts = Vec::new();
+    for table in tx.list_tables()? {
+        if counts.len() == MAX_TABLES {
+            return Err(Error::Limit("native table inventory"));
+        }
+        let name = table.name().to_owned();
+        let rows = if name == "metadata" {
+            let table = tx.open_table(META)?;
+            table
+                .len()?
+                .checked_sub(u64::from(table.get("storage")?.is_some()))
+                .ok_or_else(|| quarantine("invalid metadata count"))?
+        } else if matches!(name.as_str(), "branches" | "branch_identities") {
+            tx.open_table(TableDefinition::<&str, &[u8]>::new(&name))?
+                .len()?
+        } else {
+            tx.open_table(TableDefinition::<&[u8], &[u8]>::new(&name))?
+                .len()?
+        };
+        counts.push(TableCount { name, rows });
+    }
+    counts.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(counts)
+}
+pub(crate) fn read_marker(tx: &ReadTransaction) -> Result<Floor> {
+    let meta = tx.open_table(META)?;
+    let value = meta
+        .get("storage")?
+        .ok_or_else(|| quarantine("missing protected storage marker"))?;
+    let floor = Floor::decode(value.value())?;
+    if meta
+        .get("project")?
+        .is_none_or(|v| v.value() != floor.project.as_bytes())
+        || meta
+            .get("format")?
+            .is_none_or(|v| v.value() != floor.logical_profile.as_bytes())
+    {
+        return Err(quarantine("storage marker and project/profile differ"));
+    }
+    Ok(floor)
+}
+pub(crate) fn validate_read(tx: &ReadTransaction, expected: &Floor, counts: bool) -> Result<()> {
+    if read_marker(tx)? != *expected {
+        return Err(quarantine("native snapshot differs from independent floor"));
+    }
+    if counts && read_counts(tx)? != expected.tables {
+        return Err(quarantine(
+            "native inventory differs from independent floor",
+        ));
+    }
+    Ok(())
+}
+fn validate_write(tx: &WriteTransaction, expected: &Floor, initializing: bool) -> Result<()> {
+    if initializing && expected.sequence == 0 && tx.list_tables()?.next().is_none() {
+        return Ok(());
+    }
+    let meta = tx.open_table(META)?;
+    let value = meta
+        .get("storage")?
+        .ok_or_else(|| quarantine("missing protected storage marker"))?;
+    if Floor::decode(value.value())? != *expected
+        || meta
+            .get("project")?
+            .is_none_or(|v| v.value() != expected.project.as_bytes())
+        || meta
+            .get("format")?
+            .is_none_or(|v| v.value() != expected.logical_profile.as_bytes())
+    {
+        return Err(quarantine("native writer differs from independent floor"));
+    }
+    Ok(())
+}
+
 /// The database has no production escape to a raw native writer.
 pub(crate) struct NativeDatabase {
-    database: Database,
+    database: Arc<Database>,
     limits: MutationLimits,
+    guard: Option<Arc<GuardContext>>,
+    healthy: Arc<AtomicBool>,
+    initializing: Arc<AtomicBool>,
+    read_only: bool,
     #[cfg(test)]
     observer: Observer,
 }
 impl NativeDatabase {
-    pub(crate) fn from_database(database: Database) -> Self {
-        Self::from_database_with_limits(database, native_limits())
-    }
-    pub(crate) fn from_database_with_limits(database: Database, limits: MutationLimits) -> Self {
+    fn new(
+        database: Database,
+        guard: Option<Arc<GuardContext>>,
+        read_only: bool,
+        initializing: bool,
+    ) -> Self {
         Self {
-            database,
-            limits,
+            database: Arc::new(database),
+            limits: native_limits(),
+            guard,
+            healthy: Arc::new(AtomicBool::new(true)),
+            initializing: Arc::new(AtomicBool::new(initializing)),
+            read_only,
             #[cfg(test)]
             observer: Default::default(),
         }
     }
+    pub(crate) fn from_guarded(
+        database: Database,
+        files: GuardFiles,
+        witness: Witness,
+    ) -> Result<Self> {
+        let Witness::Completed { floor } = witness else {
+            return Err(quarantine("prepared storage requires explicit recovery"));
+        };
+        floor.validate()?;
+        let tx = database.begin_read()?;
+        validate_read(&tx, &floor, true)?;
+        drop(tx);
+        let result = Self::new(
+            database,
+            Some(Arc::new(GuardContext {
+                files,
+                floor: Mutex::new(floor),
+            })),
+            false,
+            false,
+        );
+        result.check_health()?;
+        Ok(result)
+    }
+    pub(crate) fn initializing(
+        database: Database,
+        files: GuardFiles,
+        genesis: Floor,
+    ) -> Result<Self> {
+        genesis.validate()?;
+        if genesis.sequence != 0
+            || genesis.previous.is_some()
+            || genesis.delta.is_some()
+            || !genesis.tables.is_empty()
+        {
+            return Err(quarantine("invalid initial storage floor"));
+        }
+        let initial = database.begin_read()?;
+        if initial.list_tables()?.next().is_some()
+            || initial.list_multimap_tables()?.next().is_some()
+        {
+            return Err(quarantine("initializing storage is not empty"));
+        }
+        drop(initial);
+        let result = Self::new(
+            database,
+            Some(Arc::new(GuardContext {
+                files,
+                floor: Mutex::new(genesis),
+            })),
+            false,
+            true,
+        );
+        result.check_health()?;
+        Ok(result)
+    }
+    pub(crate) fn from_legacy(database: Database) -> Self {
+        Self::new(database, None, true, false)
+    }
+    #[cfg(test)]
+    pub(crate) fn from_database(database: Database) -> Self {
+        Self::from_database_with_limits(database, native_limits())
+    }
+    #[cfg(test)]
+    pub(crate) fn from_database_with_limits(database: Database, limits: MutationLimits) -> Self {
+        let mut result = Self::new(database, None, false, false);
+        result.limits = limits;
+        result
+    }
+    fn check_atomic(&self) -> Result<()> {
+        if !self.healthy.load(Ordering::Acquire) {
+            return Err(uncertain());
+        }
+        Ok(())
+    }
+    pub(crate) fn check_health(&self) -> Result<()> {
+        self.check_atomic()?;
+        if let Some(guard) = &self.guard {
+            let floor = guard.floor.lock().map_err(|_| uncertain())?;
+            self.check_atomic()?;
+            if let Err(error) = validate_witness(guard, &floor) {
+                self.healthy.store(false, Ordering::Release);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+    /// Deliberate corruption injection for fixtures; never available to production callers.
+    #[cfg(test)]
+    pub(crate) fn raw_write_for_test(&self) -> Result<WriteTransaction> {
+        Ok(self.database.begin_write()?)
+    }
+    #[cfg(test)]
+    pub(crate) fn force_uncertain_for_test(&self) {
+        self.healthy.store(false, Ordering::Release);
+    }
     pub(crate) fn begin_read(&self) -> Result<ReadTransaction> {
-        Ok(self.database.begin_read()?)
+        self.check_atomic()?;
+        if let Some(guard) = &self.guard {
+            let floor = guard.floor.lock().map_err(|_| uncertain())?;
+            self.check_atomic()?;
+            validate_witness(guard, &floor)
+                .inspect_err(|_| self.healthy.store(false, Ordering::Release))?;
+            let tx = self.database.begin_read()?;
+            if let Err(error) = validate_read(&tx, &floor, false) {
+                self.healthy.store(false, Ordering::Release);
+                return Err(error);
+            }
+            Ok(tx)
+        } else {
+            Ok(self.database.begin_read()?)
+        }
     }
     pub(crate) fn begin_write(&self) -> Result<NativeWrite> {
-        let write = NativeWrite::recording(self.database.begin_write()?, self.limits)?;
-        #[cfg(test)]
-        let write = NativeWrite {
-            observer: Some(self.observer.clone()),
-            ..write
+        self.check_atomic()?;
+        if self.read_only {
+            return Err(Error::LegacyStorageReadOnly);
+        }
+        let raw = self.database.begin_write()?;
+        let prior = if let Some(guard) = &self.guard {
+            let floor = guard.floor.lock().map_err(|_| uncertain())?;
+            self.check_atomic()?;
+            validate_witness(guard, &floor)
+                .inspect_err(|_| self.healthy.store(false, Ordering::Release))?;
+            validate_write(&raw, &floor, self.initializing.load(Ordering::Acquire))
+                .inspect_err(|_| self.healthy.store(false, Ordering::Release))?;
+            Some(floor.clone())
+        } else {
+            None
         };
+        let mut write = NativeWrite::recording(raw, self.limits, self.database.clone())?;
+        write.guard = self.guard.clone();
+        write.prior = prior;
+        write.healthy = self.healthy.clone();
+        write.initializing = self.initializing.clone();
+        #[cfg(test)]
+        {
+            write.observer = Some(self.observer.clone());
+        }
         Ok(write)
     }
     #[cfg(test)]
@@ -126,11 +394,20 @@ pub(crate) struct NativeWrite {
     recorder: RefCell<Recorder>,
     names: RefCell<BTreeSet<String>>,
     poisoned: Cell<bool>,
+    database: Arc<Database>,
+    guard: Option<Arc<GuardContext>>,
+    prior: Option<Floor>,
+    healthy: Arc<AtomicBool>,
+    initializing: Arc<AtomicBool>,
     #[cfg(test)]
     observer: Option<Observer>,
 }
 impl NativeWrite {
-    fn recording(transaction: WriteTransaction, limits: MutationLimits) -> Result<Self> {
+    fn recording(
+        transaction: WriteTransaction,
+        limits: MutationLimits,
+        database: Arc<Database>,
+    ) -> Result<Self> {
         let mut names = BTreeSet::new();
         for table in transaction.list_tables()? {
             if names.len() == MAX_TABLES {
@@ -143,6 +420,11 @@ impl NativeWrite {
             recorder: RefCell::new(Recorder::new(limits)?),
             names: RefCell::new(names),
             poisoned: Cell::new(false),
+            database,
+            guard: None,
+            prior: None,
+            healthy: Arc::new(AtomicBool::new(true)),
+            initializing: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             observer: None,
         })
@@ -222,11 +504,99 @@ impl NativeWrite {
         if self.poisoned.get() {
             return Err(Error::Storage("native mutation capture is poisoned".into()));
         }
+        if !self.healthy.load(Ordering::Acquire) {
+            return Err(uncertain());
+        }
         let (tape, report) = self.recorder.into_inner().finish()?;
-        self.transaction
-            .take()
-            .expect("live native transaction")
-            .commit()?;
+        let mut raw = self.transaction.take().expect("live native transaction");
+        if let Some(guard) = &self.guard {
+            let mut current = guard.floor.lock().map_err(|_| uncertain())?;
+            if !self.healthy.load(Ordering::Acquire) {
+                return Err(uncertain());
+            }
+            let prior = self
+                .prior
+                .as_ref()
+                .ok_or_else(|| quarantine("missing writer storage floor"))?;
+            if *current != *prior {
+                return Err(quarantine("writer storage floor changed"));
+            }
+            validate_witness(guard, &current)
+                .inspect_err(|_| self.healthy.store(false, Ordering::Release))?;
+            let logical_profile = {
+                let meta = raw.open_table(META)?;
+                if meta
+                    .get("project")?
+                    .is_none_or(|v| v.value() != prior.project.as_bytes())
+                {
+                    return Err(quarantine("writer project changed"));
+                }
+                if !self.initializing.load(Ordering::Acquire) {
+                    let marker = meta
+                        .get("storage")?
+                        .ok_or_else(|| quarantine("missing writer marker"))?;
+                    if Floor::decode(marker.value())? != *prior {
+                        return Err(quarantine("writer marker changed"));
+                    }
+                }
+                let profile = meta
+                    .get("format")?
+                    .ok_or_else(|| quarantine("missing writer profile"))?;
+                std::str::from_utf8(profile.value())
+                    .map_err(|_| quarantine("invalid writer profile"))?
+                    .to_owned()
+            };
+            let next = Floor {
+                version: 1,
+                project: prior.project,
+                replica: prior.replica,
+                sequence: prior
+                    .sequence
+                    .checked_add(1)
+                    .ok_or(Error::Limit("storage floor sequence"))?,
+                previous: Some(prior.id()?),
+                delta: Some(report.clone()),
+                logical_profile,
+                tables: write_counts(&raw)?,
+            };
+            next.validate()?;
+            raw.open_table(META)?
+                .insert("storage", next.canonical_bytes()?.as_slice())?;
+            raw.set_durability(redb::Durability::Immediate)?;
+            raw.set_two_phase_commit(true);
+            if let Err(error) =
+                guard
+                    .files
+                    .publish_prepared(prior, &next, tape.get_ref().path(), &report)
+            {
+                self.healthy.store(false, Ordering::Release);
+                return Err(Error::StorageUncertain(format!(
+                    "storage preparation uncertain: {error}"
+                )));
+            }
+            if let Err(error) = raw.commit() {
+                self.healthy.store(false, Ordering::Release);
+                return Err(Error::StorageUncertain(format!(
+                    "native commit uncertain: {error}"
+                )));
+            }
+            let finalized: Result<()> = (|| {
+                let tx = self.database.begin_read()?;
+                validate_read(&tx, &next, true)?;
+                guard.files.publish_completed(&next)?;
+                Ok(())
+            })();
+            if let Err(error) = finalized {
+                self.healthy.store(false, Ordering::Release);
+                return Err(Error::StorageUncertain(format!(
+                    "storage completion uncertain: {error}"
+                )));
+            }
+            *current = next;
+            self.initializing.store(false, Ordering::Release);
+        } else {
+            raw.commit()?;
+        }
         #[cfg(test)]
         if let Some(observer) = self.observer {
             let mut observation = observer.lock().expect("capture observer");
@@ -235,7 +605,6 @@ impl NativeWrite {
         }
         #[cfg(not(test))]
         let _ = report;
-        // Keep the private spool open until the native commit has completed.
         drop(tape);
         Ok(())
     }
@@ -259,6 +628,12 @@ impl<K: NativeKey> LoggedTable<'_, K> {
         // Resolve caller-controlled Borrow exactly once. Capture and mutation
         // must use the identical key even for a stateful safe implementation.
         let key = key.borrow();
+        if self.name == "metadata" && K::bytes(key) == b"storage" {
+            self.poisoned.set(true);
+            return Err(Error::Invalid(
+                "storage marker is private native bookkeeping".into(),
+            ));
+        }
         let equal = {
             let old = self
                 .table
@@ -300,6 +675,12 @@ impl<K: NativeKey> LoggedTable<'_, K> {
             return Err(Error::Storage("native mutation capture is poisoned".into()));
         }
         let key = key.borrow();
+        if self.name == "metadata" && K::bytes(key) == b"storage" {
+            self.poisoned.set(true);
+            return Err(Error::Invalid(
+                "storage marker is private native bookkeeping".into(),
+            ));
+        }
         {
             let old = self
                 .table
@@ -664,6 +1045,38 @@ mod persistence_tests {
         assert!(db.last_capture().is_none());
     }
     #[test]
+    fn guarded_native_failure_retains_prepared_evidence_and_poison_all_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let fail = Arc::new(AtomicBool::new(false));
+        let raw = Database::builder()
+            .create_with_backend(FailingSync {
+                inner: InMemoryBackend::new(),
+                fail: fail.clone(),
+            })
+            .unwrap();
+        let db = super::guarded_tests::initialize(raw, dir.path());
+        let mut bytes = crate::codec::header(crate::codec::BLOB);
+        bytes.extend_from_slice(b"guarded persistence failure");
+        let id = crate::ContentId::hash(&bytes);
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::repository::OBJECTS)
+            .unwrap()
+            .insert(id.as_bytes().as_slice(), &bytes)
+            .unwrap();
+        fail.store(true, Ordering::SeqCst);
+        let result = tx.commit();
+        fail.store(false, Ordering::SeqCst);
+        assert!(matches!(result, Err(Error::StorageUncertain(_))));
+        assert_eq!(db.capture_count(), 1);
+        assert!(matches!(db.check_health(), Err(Error::StorageUncertain(_))));
+        assert!(matches!(db.begin_read(), Err(Error::StorageUncertain(_))));
+        assert!(matches!(db.begin_write(), Err(Error::StorageUncertain(_))));
+        let (_, witness) = GuardFiles::load(dir.path()).unwrap();
+        assert!(
+            matches!(witness,Witness::Prepared{prior,next} if prior.sequence==1 && next.sequence==2)
+        );
+    }
+    #[test]
     fn oversized_table_name_poison_cannot_publish_a_schema_change() {
         let dir = tempfile::tempdir().unwrap();
         let db =
@@ -678,5 +1091,192 @@ mod persistence_tests {
         assert!(write.commit().is_err());
         assert_eq!(db.capture_count(), 0);
         assert_eq!(db.begin_read().unwrap().list_tables().unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod guarded_tests {
+    use super::*;
+    use crate::{
+        NodeId, ProjectId,
+        repository::{FORMAT, OBJECTS, REFS, TRANSACTIONS},
+    };
+    fn genesis() -> Floor {
+        Floor {
+            version: 1,
+            project: ProjectId::from_bytes([1; 16]),
+            replica: NodeId::from_bytes([2; 16]),
+            sequence: 0,
+            previous: None,
+            delta: None,
+            logical_profile: std::str::from_utf8(FORMAT).unwrap().into(),
+            tables: Vec::new(),
+        }
+    }
+    pub(super) fn initialize(raw: Database, path: &std::path::Path) -> NativeDatabase {
+        let first = genesis();
+        let files = GuardFiles::bootstrap(path, &first).unwrap();
+        let db = NativeDatabase::initializing(raw, files, first).unwrap();
+        let mut tx = db.begin_write().unwrap();
+        tx.set_durability(redb::Durability::Immediate).unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert("format", FORMAT)
+            .unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert("project", ProjectId::from_bytes([1; 16]).as_bytes())
+            .unwrap();
+        tx.open_table(OBJECTS).unwrap();
+        tx.open_table(TRANSACTIONS).unwrap();
+        tx.open_table(REFS).unwrap().insert("main", b"").unwrap();
+        tx.commit().unwrap();
+        db
+    }
+    fn fixture() -> (tempfile::TempDir, NativeDatabase) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = initialize(
+            Database::create(dir.path().join("database")).unwrap(),
+            dir.path(),
+        );
+        (dir, db)
+    }
+    fn reopen(path: &std::path::Path) -> Result<NativeDatabase> {
+        let (files, witness) = GuardFiles::load(path)?;
+        NativeDatabase::from_guarded(Database::open(path.join("database"))?, files, witness)
+    }
+    fn put_blob(db: &NativeDatabase) -> Result<()> {
+        let mut bytes = crate::codec::header(crate::codec::BLOB);
+        bytes.extend_from_slice(b"retained value");
+        let id = crate::ContentId::hash(&bytes);
+        let tx = db.begin_write()?;
+        tx.open_table(OBJECTS)?
+            .insert(id.as_bytes().as_slice(), &bytes)?;
+        tx.commit()
+    }
+    #[test]
+    fn first_initialization_and_later_write_publish_complete_floors_and_redo() {
+        let (dir, db) = fixture();
+        assert_eq!(db.capture_count(), 1);
+        let report = db.last_capture().unwrap();
+        assert_eq!((report.creates, report.sets, report.records), (4, 3, 7));
+        let (files, witness) = GuardFiles::load(dir.path()).unwrap();
+        let Witness::Completed { floor: first } = witness else {
+            panic!("completed initialization")
+        };
+        assert_eq!(first.sequence, 1);
+        assert_eq!(first.delta.as_ref(), Some(&report));
+        assert_eq!(read_marker(&db.begin_read().unwrap()).unwrap(), first);
+        let decoded = crate::storage_delta::decode(
+            files.read_redo(report.digest).unwrap(),
+            native_limits(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(decoded, report);
+        put_blob(&db).unwrap();
+        let (_, witness) = GuardFiles::load(dir.path()).unwrap();
+        let Witness::Completed { floor: next } = witness else {
+            panic!("completed model write")
+        };
+        assert_eq!(next.sequence, 2);
+        assert_eq!(next.previous, Some(first.id().unwrap()));
+        assert_eq!(db.capture_count(), 2);
+        assert!(files.read_floor(first.id().unwrap()).is_ok());
+        drop(db);
+        reopen(dir.path()).unwrap().check_health().unwrap();
+    }
+    #[test]
+    fn earlier_valid_database_with_newer_witness_cannot_open_as_working_storage() {
+        let (dir, db) = fixture();
+        drop(db);
+        let old = std::fs::read(dir.path().join("database")).unwrap();
+        let db = reopen(dir.path()).unwrap();
+        put_blob(&db).unwrap();
+        drop(db);
+        std::fs::write(dir.path().join("database"), old).unwrap();
+        assert!(matches!(
+            reopen(dir.path()),
+            Err(Error::StorageQuarantined(_))
+        ));
+    }
+    #[test]
+    fn prepared_prior_state_is_quarantined_without_automatic_replay() {
+        let (dir, db) = fixture();
+        let (files, witness) = GuardFiles::load(dir.path()).unwrap();
+        let Witness::Completed { floor: prior } = witness else {
+            panic!("completed")
+        };
+        let (tape, report) = Recorder::new(native_limits()).unwrap().finish().unwrap();
+        let next = Floor {
+            sequence: 2,
+            previous: Some(prior.id().unwrap()),
+            delta: Some(report.clone()),
+            ..prior.clone()
+        };
+        files
+            .publish_prepared(&prior, &next, tape.get_ref().path(), &report)
+            .unwrap();
+        assert!(matches!(
+            db.check_health(),
+            Err(Error::StorageQuarantined(_))
+        ));
+        assert!(matches!(db.begin_read(), Err(Error::StorageUncertain(_))));
+        drop(db);
+        assert!(matches!(
+            reopen(dir.path()),
+            Err(Error::StorageQuarantined(_))
+        ));
+        let raw = Database::open(dir.path().join("database")).unwrap();
+        assert_eq!(read_marker(&raw.begin_read().unwrap()).unwrap(), prior);
+    }
+    #[test]
+    fn missing_live_witness_poison_refuses_cached_receipts_reads_and_writes() {
+        let (dir, db) = fixture();
+        std::fs::remove_file(dir.path().join(".gitb-storage/witness.json")).unwrap();
+        assert!(matches!(
+            db.check_health(),
+            Err(Error::StorageQuarantined(_))
+        ));
+        assert!(matches!(db.check_health(), Err(Error::StorageUncertain(_))));
+        assert!(matches!(db.begin_read(), Err(Error::StorageUncertain(_))));
+        assert!(matches!(db.begin_write(), Err(Error::StorageUncertain(_))));
+    }
+    #[test]
+    fn marker_key_is_private_and_rejected_attempts_cannot_publish() {
+        let (dir, db) = fixture();
+        for remove in [false, true] {
+            let tx = db.begin_write().unwrap();
+            let mut meta = tx.open_table(META).unwrap();
+            let result = if remove {
+                meta.remove("storage").map(|_| ())
+            } else {
+                meta.insert("storage", b"forged").map(|_| ())
+            };
+            assert!(result.is_err());
+            drop(meta);
+            assert!(tx.commit().is_err());
+            db.check_health().unwrap();
+        }
+        assert_eq!(db.capture_count(), 1);
+        let (_, witness) = GuardFiles::load(dir.path()).unwrap();
+        assert!(matches!(witness,Witness::Completed{floor} if floor.sequence==1));
+    }
+    #[test]
+    fn legacy_constructor_allows_reads_but_never_native_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Database::create(dir.path().join("database")).unwrap();
+        let tx = raw.begin_write().unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert("format", FORMAT)
+            .unwrap();
+        tx.commit().unwrap();
+        let db = NativeDatabase::from_legacy(raw);
+        assert!(db.begin_read().is_ok());
+        assert!(matches!(
+            db.begin_write(),
+            Err(Error::LegacyStorageReadOnly)
+        ));
     }
 }

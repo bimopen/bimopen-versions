@@ -7,7 +7,7 @@
 //! recorder/recovery layer's responsibility, not this framing codec. Decoder callbacks receive provisional events: stage them privately
 //! and apply nothing until the complete trailer and EOF have been verified.
 use crate::{ContentId, Error, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
@@ -74,7 +74,8 @@ pub enum Event<'a> {
         after: Option<&'a [u8]>,
     },
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeltaReport {
     pub digest: ContentId,
     pub records: u64,

@@ -54,6 +54,13 @@ fn failure(output: Output, expected: &str) {
     );
     assert!(output.stdout.is_empty());
 }
+#[cfg(unix)]
+fn failure_code(output: Output, expected: &str) {
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], expected, "{error}");
+    assert!(output.stdout.is_empty());
+}
 fn write(path: &Path, value: &impl serde::Serialize) {
     std::fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
@@ -313,7 +320,7 @@ fn missing_known_registry_row_is_rejected_before_action_provider() {
     }
     tx.commit().unwrap();
     drop(database);
-    failure(
+    failure_code(
         call(&[
             "credentials",
             "sign-action",
@@ -341,7 +348,7 @@ fn missing_known_registry_row_is_rejected_before_action_provider() {
             "--output",
             output.to_str().unwrap(),
         ]),
-        "known credential lacks its permanent project reservation",
+        "storage_quarantined",
     );
     assert!(!output.exists());
 }
@@ -447,7 +454,7 @@ fn missing_delegated_challenge_issuer_reservation_prevents_new_device_unlock() {
     }
     tx.commit().unwrap();
     drop(database);
-    failure(
+    failure_code(
         call(&[
             "credentials",
             "prove-enrollment",
@@ -475,7 +482,7 @@ fn missing_delegated_challenge_issuer_reservation_prevents_new_device_unlock() {
             "--output",
             output.to_str().unwrap(),
         ]),
-        "known credential lacks its permanent project reservation",
+        "storage_quarantined",
     );
     assert!(!output.exists());
 }

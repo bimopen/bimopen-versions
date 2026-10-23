@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn changed_native_project_metadata_cannot_publish_under_cached_identity() {
         let (_dir, repo) = fixture();
-        let tx = repo.db.begin_write().unwrap();
+        let tx = repo.db.raw_write_for_test().unwrap();
         tx.open_table(crate::repository::META)
             .unwrap()
             .insert(
@@ -291,9 +291,9 @@ mod tests {
             repo.commit_pair(&request("main", 1, None, b"model"), |_| panic!(
                 "context rejection precedes callback"
             )),
-            Err(Error::Integrity(_))
+            Err(Error::StorageQuarantined(_))
         ));
-        unchanged(&repo);
+        assert!(repo.head("main").is_err());
     }
 
     #[test]
@@ -479,7 +479,17 @@ mod tests {
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(86));
-            let repo = Repository::open(dir.path().join("repo")).unwrap();
+            let source = dir.path().join("repo");
+            assert!(matches!(
+                Repository::open(&source),
+                Err(Error::StorageQuarantined(_))
+            ));
+            let (repo, _) = Repository::recover_completed_storage(
+                &source,
+                dir.path().join("recovered"),
+                crate::RecoveryLimits::default(),
+            )
+            .unwrap();
             let first = request("main", 1, None, b"model");
             if phase == "before" {
                 unchanged(&repo);

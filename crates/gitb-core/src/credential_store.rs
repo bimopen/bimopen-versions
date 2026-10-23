@@ -383,6 +383,7 @@ impl Repository {
         &self,
         activations: &[crate::identity::policy::SignedControlRecord],
     ) -> Result<()> {
+        self.check_storage_health()?;
         self.prepare_credential_lifecycle(activations)?.commit()
     }
 
@@ -393,6 +394,7 @@ impl Repository {
         &self,
         activations: &[crate::identity::policy::SignedControlRecord],
     ) -> Result<PreparedPolicyWrite<'_>> {
+        self.check_storage_health()?;
         if activations.len() > 1024 {
             return Err(Error::Limit("credential activation count"));
         }
@@ -426,7 +428,7 @@ impl Repository {
                         ));
                     }
                 }
-                return Ok(PreparedPolicyWrite::replay(None));
+                return Ok(PreparedPolicyWrite::replay(None, &self.db));
             }
             Profile::Realization => {}
             _ => {
@@ -557,6 +559,7 @@ impl Repository {
         &self,
         credential: CredentialId,
     ) -> Result<Option<ProjectCredential>> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         if !schema::read_profile(&tx)?.has_credential_lifecycle() {
             return Ok(None);
@@ -575,6 +578,7 @@ impl Repository {
     }
 
     pub fn project_credential(&self, credential: CredentialId) -> Result<ProjectCredential> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         require_lifecycle_read(&tx)?;
         let table = tx.open_table(PROJECT_CREDENTIALS)?;
@@ -595,6 +599,7 @@ impl Repository {
         domain: DomainId,
         enrollment: EnrollmentId,
     ) -> Result<ContentId> {
+        self.check_storage_health()?;
         let tx = self.db.begin_read()?;
         require_lifecycle_read(&tx)?;
         let table = tx.open_table(ENROLLMENT_CHALLENGES)?;
@@ -748,6 +753,31 @@ mod tests {
             f.repo.register_authority(anchor.clone()).unwrap();
         }
         (anchor, policy, root)
+    }
+
+    #[test]
+    fn uncertain_storage_cannot_acknowledge_lifecycle_activation_retry() {
+        let mut f = Fixture::new();
+        let activation = signed(
+            &f.policy,
+            &mut f.root,
+            ControlChange::RequireCredentialProofs,
+        );
+        f.repo
+            .enable_credential_lifecycle(std::slice::from_ref(&activation))
+            .unwrap();
+        let captures = f.repo.db.capture_count();
+        f.repo.db.force_uncertain_for_test();
+        assert!(matches!(
+            f.repo.enable_credential_lifecycle(&[activation]),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert!(matches!(
+            f.repo
+                .find_project_credential(f.anchor.root().credential_id()),
+            Err(Error::StorageUncertain(_))
+        ));
+        assert_eq!(f.repo.db.capture_count(), captures);
     }
 
     #[test]
@@ -1786,14 +1816,14 @@ mod tests {
         let missing = MemorySigner::from_seed([109; 32])
             .public_key()
             .credential_id();
-        let tx = f.repo.db.begin_write().unwrap();
+        let tx = f.repo.db.raw_write_for_test().unwrap();
         tx.open_table(META)
             .unwrap()
             .insert("format", b"unknown-future-profile".as_slice())
             .unwrap();
         tx.commit().unwrap();
         assert!(f.repo.find_project_credential(missing).is_err());
-        let tx = f.repo.db.begin_write().unwrap();
+        let tx = f.repo.db.raw_write_for_test().unwrap();
         tx.open_table(META)
             .unwrap()
             .insert("format", FORMAT_V4)
@@ -1801,7 +1831,10 @@ mod tests {
         tx.delete_table(PROJECT_CREDENTIALS).unwrap();
         tx.commit().unwrap();
         assert!(f.repo.find_project_credential(missing).is_err());
-        let tx = f.repo.db.begin_read().unwrap();
-        assert!(tx.open_table(PROJECT_CREDENTIALS).is_err());
+        let tx = f.repo.db.raw_write_for_test().unwrap();
+        assert!(tx.list_tables().unwrap().all(|table| {
+            use redb::TableHandle;
+            table.name() != "project_credentials"
+        }));
     }
 }

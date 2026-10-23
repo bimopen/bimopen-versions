@@ -5,7 +5,7 @@
 //! Preparing holds the native writer through the host's short durable pending
 //! barrier. Never retain a prepared write across a provider prompt, network
 //! operation, or unrelated repository access. Dropping it aborts its changes.
-use crate::native_write::NativeWrite;
+use crate::native_write::{NativeDatabase, NativeWrite};
 use crate::{ContentId, Result};
 
 /// Opaque native write prepared after all policy/profile/reservation checks.
@@ -14,6 +14,7 @@ use crate::{ContentId, Result};
 #[must_use = "commit the validated write or drop it to abort"]
 pub struct PreparedPolicyWrite<'a> {
     transaction: Option<NativeWrite>,
+    replay_health: Option<&'a NativeDatabase>,
     after_commit: Option<Box<dyn FnOnce() + 'a>>,
     head: Option<ContentId>,
     replayed: bool,
@@ -27,27 +28,32 @@ impl<'a> PreparedPolicyWrite<'a> {
     ) -> Self {
         Self {
             transaction: Some(transaction),
+            replay_health: None,
             after_commit,
             head,
             replayed: false,
         }
     }
 
-    pub(crate) fn replay(head: Option<ContentId>) -> Self {
+    pub(crate) fn replay(head: Option<ContentId>, database: &'a NativeDatabase) -> Self {
         Self {
             transaction: None,
+            replay_health: Some(database),
             after_commit: None,
             head,
             replayed: true,
         }
     }
 
+    /// Describes the prepared result; it is not an acknowledgment of health or durability.
+    /// Call `commit` to validate storage health and complete the operation.
     pub const fn replayed(&self) -> bool {
         self.replayed
     }
 
     /// Original control identity, or registration's existing current head.
-    /// Project-wide lifecycle migration has no single domain head.
+    /// Project-wide lifecycle migration has no single domain head. This metadata
+    /// is provisional until `commit` successfully acknowledges the operation.
     pub const fn head(&self) -> Option<ContentId> {
         self.head
     }
@@ -55,6 +61,9 @@ impl<'a> PreparedPolicyWrite<'a> {
     /// Commit using the transaction's configured immediate durability, then
     /// publish its disposable verified cache. A storage failure publishes none.
     pub fn commit(mut self) -> Result<()> {
+        if let Some(database) = self.replay_health {
+            database.check_health()?;
+        }
         if let Some(transaction) = self.transaction.take() {
             transaction.commit()?;
         }
@@ -141,6 +150,20 @@ mod tests {
             permissions: vec![Permission::Edit],
         }
     }
+    #[test]
+    fn prepared_exact_replay_rechecks_storage_health_before_acknowledgment() {
+        let f = Fixture::new();
+        let replay = f.repo.prepare_register_authority(f.anchor.clone()).unwrap();
+        assert!(replay.replayed());
+        let captures = f.repo.db.capture_count();
+        f.repo.db.force_uncertain_for_test();
+        assert!(matches!(
+            replay.commit(),
+            Err(crate::Error::StorageUncertain(_))
+        ));
+        assert_eq!(f.repo.db.capture_count(), captures);
+    }
+
     #[test]
     fn dropped_control_never_publishes_rows_or_cache_and_commit_publishes_once() {
         let mut f = Fixture::new();

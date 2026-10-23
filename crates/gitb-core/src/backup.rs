@@ -614,19 +614,7 @@ impl Repository {
             ..limits
         })?;
         drop(repo);
-        // The destination parent must be a trusted local directory. Reserving a
-        // new directory protects all existing targets; the final file rename
-        // publishes a fully verified closed database on the same filesystem.
-        fs::create_dir(destination)?;
-        if let Err(error) = fs::rename(
-            staging.path().join("repository").join("repository.redb"),
-            destination.join("repository.redb"),
-        ) {
-            let _ = fs::remove_dir(destination);
-            return Err(Error::Io(error));
-        }
-        sync_directory(destination)?;
-        sync_directory(parent)?;
+        publish_closed_repository(&staging.path().join("repository"), destination)?;
         Ok((
             Repository::open(destination)?,
             BackupReport {
@@ -637,4 +625,30 @@ impl Repository {
             },
         ))
     }
+}
+
+/// Publish a closed, complete container without replacing any destination.
+/// Guard evidence arrives first; the database is the final visible component.
+/// A failed publication is uncertain and leaves destination
+/// evidence rather than claiming no state could have become visible.
+pub(crate) fn publish_closed_repository(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir(destination)?;
+    let publish: Result<()> = (|| {
+        fs::rename(
+            source.join(".gitb-storage"),
+            destination.join(".gitb-storage"),
+        )?;
+        fs::rename(
+            source.join("repository.redb"),
+            destination.join("repository.redb"),
+        )?;
+        sync_directory(destination)?;
+        sync_directory(parent_of(destination))?;
+        Ok(())
+    })();
+    publish.map_err(|error| {
+        Error::StorageUncertain(format!(
+            "repository publication requires inspection: {error}"
+        ))
+    })
 }

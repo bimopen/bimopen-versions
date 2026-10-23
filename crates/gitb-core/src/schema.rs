@@ -72,7 +72,7 @@ impl Profile {
 macro_rules! profile_check {
     ($tx:expr) => {{
         let metadata = $tx.open_table(META)?;
-        if metadata.len()? != 2
+        if !matches!(metadata.len()?, 2 | 3)
             || metadata
                 .get("project")?
                 .is_none_or(|v| v.value().len() != 16)
@@ -82,6 +82,26 @@ macro_rules! profile_check {
         let marker = metadata
             .get("format")?
             .ok_or_else(|| Error::Integrity("missing repository format".into()))?;
+        match metadata.get("storage")? {
+            Some(value) if metadata.len()? == 3 => {
+                let floor = crate::storage_floor::Floor::decode(value.value())?;
+                if metadata
+                    .get("project")?
+                    .is_none_or(|project| project.value() != floor.project.as_bytes())
+                    || marker.value() != floor.logical_profile.as_bytes()
+                {
+                    return Err(Error::Integrity(
+                        "protected storage metadata mismatch".into(),
+                    ));
+                }
+            }
+            None if metadata.len()? == 2 => {}
+            _ => {
+                return Err(Error::Integrity(
+                    "invalid storage metadata inventory".into(),
+                ));
+            }
+        }
         let profile = match marker.value() {
             f if f == FORMAT => Profile::Draft,
             f if f == FORMAT_V2 => Profile::Journal,
