@@ -133,6 +133,50 @@ The 10-million-element run uses explicitly raised benchmark quotas: 10 million i
 
 These are one-run storage/API workloads on one workstation, with only 100 signed revisions per size and a synthetic declared graph. They do not establish heterogeneous BIM capacity, long-history latency, semantic dependency completeness, editor/view performance, or shared collaboration capacity.
 
+## Signed model application with independent host trust
+
+Source: [host-trust JSON](benchmarks/host-trust-2026-10-23.json), native model profile 3 plus independent host-trust profile 1. Both **100,000** and **10,000,000** logical elements completed sequentially on one frozen release executable. Its SHA-256 is `244acdb07db3454289711271ba39b0074b802504c0863f461691f74ce4eb6f0e`; the report retains 35 source-input hashes, capacity preflight, full-precision values and measurement boundaries. This is a separately measured implementation snapshot, so it does not isolate host-trust overhead from other source, cache or background-load differences.
+
+The workload retains the earlier signed-realization harness's 100 individually durable one-element edits, 100 distinct changed records, one enrollment control, shared 1 MiB blob plus manifest, twenty historical retries, full inspection, and source-deleted independent restoration. Every authority registration, control append, realization and retry uses the host coordinator. An explicitly confirmed public fixture root is independently known in memory before the project declares it. Its dedicated sibling store remains outside the model backup and survives source deletion; restoration checks and preserves its saved policy floor.
+
+The native fixture deliberately uses **profile 3 legacy enrollment**, in-memory Ed25519 signing, and one unchanged policy checkpoint during the edits. It does not measure profile 4 ceremonies, native vaults, human root verification, large policy histories, new revocation traffic or contended account ownership. The timed realization includes global host-store ownership/opening, witness validation and saved-floor observations around the native signed write, plus supplied-resource revalidation and local model durability. Unchanged floor observations do not create a new host witness commit per edit. Independent host-store creation/bootstrap and the two coordinated policy operations are timed in setup, separately from the edit samples. Preparation and signing remain outside the realization timer.
+
+| Elements | Initial input preparation, ms | Initial draft commit, s | Independent host setup, ms | Authority/binding setup, ms |
+|---:|---:|---:|---:|---:|
+| 100,000 | 4.611 | 0.599 | 13.832 | 19.093 |
+| 10,000,000 | 439.661 | 113.048 | 12.606 | 18.771 |
+
+| Elements | Preparation median / p95, ms | Signing median / p95, ms | Coordinated realization median, ms | Coordinated realization p95, ms |
+|---:|---:|---:|---:|---:|
+| 100,000 | 4.345 / 5.041 | 0.087 / 0.149 | 20.737 | 23.207 |
+| 10,000,000 | 4.620 / 6.720 | 0.092 / 0.149 | 22.573 | 29.044 |
+
+| Elements | Coordinated exact retry median, ms | Coordinated exact retry p95, ms | First restored retry with cold authority-policy cache, ms |
+|---:|---:|---:|---:|
+| 100,000 | 19.197 | 20.977 | 19.548 |
+| 10,000,000 | 21.659 | 23.969 | 20.780 |
+
+The first restored retry has an empty **native authority-policy cache**. Restoration and correctness reads already exercised OS/native caches; this does not measure a cold filesystem or device. Exact retries preserve the original realization and the later branch head. The same separately retained host store is used after model recovery.
+
+| Elements | Full model/history verification, s | Backup including verification, s | Restore including verification, s | Canonical backup, MiB |
+|---:|---:|---:|---:|---:|
+| 100,000 | 1.271 | 1.387 | 1.743 | 19.35 |
+| 10,000,000 | 291.618 | 302.766 | 335.073 | 1,775.58 |
+
+| Elements | Native CAS objects | Model database file length, MiB | Restored model file length, MiB | Whole-process peak, MiB | Whole-process elapsed, s |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 202,358 | 32.13 | 32.13 | 68.28 | 8.07 |
+| 10,000,000 | 20,003,216 | 4,096.00 | 2,056.00 | 4,155.27 | 1,047.73 |
+
+| Elements | Host database file length, KiB | Host witness file length, bytes | Final host generation | Saved pins | Pending operations |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 68.00 | 2,597 | 6 | 1 | 0 |
+| 10,000,000 | 68.00 | 2,597 | 6 | 1 | 0 |
+
+Each run verifies 101 model revisions, 100 signed realizations/descriptors, exactly two retained resources, the original values and all 100 edited values. The model source is closed and removed before restoration; all signed-history, resource, descriptor and retry checks pass afterward. Host file lengths are reported independently and are excluded from the canonical model backup. They are apparent file lengths, not allocated blocks or a complete account-backup measurement. Whole-process peak RSS includes initial construction and maintenance; it is not incremental host-trust memory.
+
+The ten-million-element process uses the disclosed benchmark-only limits of 256 MiB initial replacement data, 25 million maintenance objects, 16 GiB authoritative logical bytes and 3,600 seconds per maintenance operation. Both sizes retain the 64 MiB per-transition scratch allowance and fixed signed-package limits. These are measured opaque storage/API workloads on one Linux workstation, with one run per size and ordinary OS cache state. They do not qualify semantic BIM capacity, view calculation, shared collaboration, account-state disaster recovery, endpoint compromise resistance or physical power-loss behavior.
+
 ## Reproduction and budgets
 
 ```sh
@@ -141,6 +185,8 @@ cargo run --release -p gitb-core --example local_scale -- 1000000
 cargo run --release -p gitb-core --example maintenance_scale -- 1000000
 cargo run --release -p gitb-core --example authority_scale -- 1000000
 cargo run --release -p gitb-core --example signed_scale -- 10000000
+cargo build --release -p gitb-trust --example host_trust_scale --offline --locked
+target/release/examples/host_trust_scale 10000000
 ```
 
 These commands run the current checkout. Reproducing an older measurement also requires its recorded implementation snapshot; the older files do not all capture a complete executable/source-file map.

@@ -130,11 +130,11 @@ pub fn run(command: TrustCommand) -> Result<Value> {
 /// Selection is explicit and must resolve outside the supplied model repository.
 pub fn independent_store(path: &Path, repository: &Path) -> Result<TrustStore> {
     let repository = repository.canonicalize()?;
-    let store = path.canonicalize()?;
-    if store.starts_with(&repository) {
+    let store = TrustStore::open_existing(path)?;
+    if store.path().starts_with(&repository) {
         return Err("independent trust store must be outside the model repository".into());
     }
-    Ok(TrustStore::open_existing(store)?)
+    Ok(store)
 }
 pub fn check_root(authority: &AuthorityArgs, guard: &StoreGuard) -> Result<()> {
     let pin = guard.pin(authority.project, authority.domain)?;

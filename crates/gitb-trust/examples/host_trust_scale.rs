@@ -74,10 +74,20 @@ fn check_values(
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let count: usize = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "100000".into())
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let count: usize = arguments
+        .first()
+        .map(String::as_str)
+        .unwrap_or("100000")
         .parse()?;
+    let edits_only = match arguments.get(1).map(String::as_str) {
+        None => false,
+        Some("--edits-only") => true,
+        _ => return Err("expected optional --edits-only after record count".into()),
+    };
+    if arguments.len() > 2 {
+        return Err("unexpected benchmark arguments".into());
+    }
     if !(100..=10_000_000).contains(&count) {
         return Err("record count must be between 100 and 10000000".into());
     }
@@ -315,91 +325,121 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         MaintenanceLimits::default()
     };
-    let started = Instant::now();
-    eprintln!("phase=full_verification records={count}");
-    let verification = repository.verify(limits)?;
-    let verification_ms = elapsed_ms(started);
-    assert_eq!(
-        (
-            verification.revisions,
-            verification.transactions,
-            verification.branches
-        ),
-        (EDITS as u64 + 1, EDITS as u64 + 1, 1)
-    );
-    assert_eq!(
-        (
-            verification.edit_descriptors,
-            verification.edit_resources,
-            verification.edit_realizations,
-            verification.realization_transactions
-        ),
-        (EDITS as u64, 2, EDITS as u64, EDITS as u64)
-    );
-    assert_eq!(
-        (
-            verification.authorities,
-            verification.authority_controls,
-            verification.retained_actions
-        ),
-        (1, 1, EDITS as u64)
-    );
     let descriptor_canonical_bytes = records.iter().try_fold(0usize, |total, (_, _, id)| {
         Ok::<_, gitb_core::Error>(total + repository.edit_descriptor(*id)?.canonical_bytes()?.len())
     })?;
     for (id, resource) in &resource_map {
         assert_eq!(repository.edit_resource(*id)?, *resource);
     }
-    let final_database_bytes = database_bytes(&repository_path)?;
-    let backup_path = directory.path().join("signed.backup");
-    let started = Instant::now();
-    eprintln!("phase=backup_export records={count}");
-    let backup = repository.export_backup(&backup_path, limits)?;
-    let backup_ms = elapsed_ms(started);
-    assert_eq!(backup.verification.edit_resources, 2);
-    drop(repository);
-    std::fs::remove_dir_all(&repository_path)?;
-    assert!(!repository_path.exists());
-    assert!(store.path().exists());
-    eprintln!("phase=source_removed_independent_restore records={count}");
-    let restored_path = directory.path().join("restored");
-    let started = Instant::now();
-    let (restored, restoration) =
-        Repository::restore_backup(&backup_path, &restored_path, Some(backup.snapshot), limits)?;
-    let restore_ms = elapsed_ms(started);
-    assert_eq!(restored.profile()?, RepositoryProfile::SignedRealization);
-    assert_eq!(
-        (
-            restoration.verification.edit_resources,
-            restoration.verification.edit_descriptors,
-            restoration.verification.edit_realizations
-        ),
-        (2, EDITS as u64, EDITS as u64)
-    );
-    check_values(&restored, initial.revision, head, &expected)?;
+
+    let mut previous = initial.revision;
     for (action, revision, descriptor) in &records {
-        let realization = restored.realization(anchor.domain(), *action)?;
-        assert_eq!(realization.revision, *revision);
-        assert_eq!(realization.descriptor_id, *descriptor);
+        let realized = repository.realization(anchor.domain(), *action)?;
         assert_eq!(
-            restored.edit_descriptor(*descriptor)?.content_id()?,
-            *descriptor
+            (realized.revision, realized.descriptor_id),
+            (*revision, *descriptor)
         );
+        let revision_record = repository.revision(*revision)?;
+        assert_eq!(revision_record.project, repository.project());
+        assert_eq!(
+            revision_record.transaction,
+            TransactionId::from_bytes(*action.as_bytes())
+        );
+        assert_eq!(revision_record.parent, Some(previous));
+        previous = *revision;
     }
-    for (id, resource) in &resource_map {
-        assert_eq!(restored.edit_resource(*id)?, *resource);
+    assert_eq!(previous, head);
+    let final_database_bytes = database_bytes(&repository_path)?;
+    let mut verification = None;
+    let (mut verification_ms, mut backup_ms, mut restore_ms, mut restored_retry_ms) =
+        (None, None, None, None);
+    let (mut backup_bytes, mut backup_snapshot, mut restored_database_bytes) = (None, None, None);
+    if !edits_only {
+        let started = Instant::now();
+        eprintln!("phase=full_verification records={count}");
+        let verified = repository.verify(limits)?;
+        verification_ms = Some(elapsed_ms(started));
+        assert_eq!(
+            (verified.revisions, verified.transactions, verified.branches),
+            (EDITS as u64 + 1, EDITS as u64 + 1, 1)
+        );
+        assert_eq!(
+            (
+                verified.edit_descriptors,
+                verified.edit_resources,
+                verified.edit_realizations,
+                verified.realization_transactions
+            ),
+            (EDITS as u64, 2, EDITS as u64, EDITS as u64)
+        );
+        assert_eq!(
+            (
+                verified.authorities,
+                verified.authority_controls,
+                verified.retained_actions
+            ),
+            (1, 1, EDITS as u64)
+        );
+        let backup_path = directory.path().join("signed.backup");
+        let started = Instant::now();
+        eprintln!("phase=backup_export records={count}");
+        let backup = repository.export_backup(&backup_path, limits)?;
+        backup_ms = Some(elapsed_ms(started));
+        assert_eq!(backup.verification.edit_resources, 2);
+        drop(repository);
+        std::fs::remove_dir_all(&repository_path)?;
+        assert!(!repository_path.exists());
+        assert!(store.path().exists());
+        eprintln!("phase=source_removed_independent_restore records={count}");
+        let restored_path = directory.path().join("restored");
+        let started = Instant::now();
+        let (restored, restoration) = Repository::restore_backup(
+            &backup_path,
+            &restored_path,
+            Some(backup.snapshot),
+            limits,
+        )?;
+        restore_ms = Some(elapsed_ms(started));
+        assert_eq!(restored.profile()?, RepositoryProfile::SignedRealization);
+        assert_eq!(
+            (
+                restoration.verification.edit_resources,
+                restoration.verification.edit_descriptors,
+                restoration.verification.edit_realizations
+            ),
+            (2, EDITS as u64, EDITS as u64)
+        );
+        check_values(&restored, initial.revision, head, &expected)?;
+        for (action, revision, descriptor) in &records {
+            let realization = restored.realization(anchor.domain(), *action)?;
+            assert_eq!(realization.revision, *revision);
+            assert_eq!(realization.descriptor_id, *descriptor);
+            assert_eq!(
+                restored.edit_descriptor(*descriptor)?.content_id()?,
+                *descriptor
+            );
+        }
+        for (id, resource) in &resource_map {
+            assert_eq!(restored.edit_resource(*id)?, *resource);
+        }
+        let started = Instant::now();
+        let replay = coordinated::realize_edit(
+            &store,
+            &restored,
+            context(&anchor, policy.head()),
+            &first_request,
+        )?;
+        restored_retry_ms = Some(elapsed_ms(started));
+        assert!(replay.replayed);
+        assert_eq!(replay.revision, records[0].1);
+        assert_eq!(restored.head("main")?, Some(head));
+        verification = Some(verified);
+        backup_bytes = Some(backup.bytes);
+        backup_snapshot = Some(backup.snapshot);
+        restored_database_bytes = Some(database_bytes(&restored_path)?);
+    } else {
+        eprintln!("phase=full_maintenance_explicitly_skipped records={count}");
     }
-    let started = Instant::now();
-    let replay = coordinated::realize_edit(
-        &store,
-        &restored,
-        context(&anchor, policy.head()),
-        &first_request,
-    )?;
-    let restored_retry_ms = elapsed_ms(started);
-    assert!(replay.replayed);
-    assert_eq!(replay.revision, records[0].1);
-    assert_eq!(restored.head("main")?, Some(head));
     let host_status = store.status()?;
     assert!(host_status.pending.is_empty());
     let saved = store.pin(anchor.project(), anchor.domain())?;
@@ -409,17 +449,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{}",
         json!({"records":count,"opaque_record_payload_bytes":16,"signed_edits":EDITS,"retries":RETRIES,
+        "mode":if edits_only{"edits-only"}else{"full"},"full_maintenance_executed":!edits_only,
         "native_model_profile":"gitb-signed-realization-v3","host_trust_profile":"gitb-independent-host-trust-v1",
         "independent_host_setup_ms":independent_host_setup_ms,
         "host_trust_database_file_length_bytes":std::fs::metadata(store.path().join("trust.redb"))?.len(),
         "host_witness_file_length_bytes":std::fs::metadata(store.path().join("head-witness.json"))?.len(),
         "host_store_generation":host_status.generation,"host_pins":host_status.pins.len(),"host_pending_operations":host_status.pending.len(),
-        "host_policy_floor_preserved_across_model_restore":true,"host_store_excluded_from_model_backup":true,
+        "host_policy_floor_preserved_across_model_restore":(!edits_only).then_some(true),"host_store_excluded_from_model_backup":(!edits_only).then_some(true),
+        "host_store_outside_model_repository":true,"point_and_signed_history_checks_passed":true,"checked_realizations":records.len(),"checked_resource_ids":resource_map.len(),
         "authority_registration_control_and_all_realizations_use_host_coordinator":true,
         "initial_load_budgets":{"max_changes":initial_limits.max_changes,"max_commit_bytes":initial_limits.max_commit_bytes,"max_value_bytes":initial_limits.max_value_bytes},
-        "maintenance_budgets":{"max_objects":limits.max_objects,"max_bytes":limits.max_bytes,"max_duration_seconds":limits.max_duration.as_secs(),"max_scratch_bytes":limits.max_scratch_bytes,
+        "maintenance_budgets":if edits_only{Value::Null}else{json!({"max_objects":limits.max_objects,"max_bytes":limits.max_bytes,"max_duration_seconds":limits.max_duration.as_secs(),"max_scratch_bytes":limits.max_scratch_bytes,
             "max_pending_work":limits.max_pending_work,"max_object_bytes":limits.max_object_bytes,"max_resource_bytes":limits.max_resource_bytes,"max_descriptor_bytes":limits.max_descriptor_bytes,
-            "max_transactions":limits.max_transactions,"max_branches":limits.max_branches},
+            "max_transactions":limits.max_transactions,"max_branches":limits.max_branches})},
         "initial_input_generation_ms":initial_input_ms,"initial_commit_ms":initial_commit_ms,"authority_and_binding_setup_ms":authority_and_binding_setup_ms,
         "shared_resource_fixture_setup_ms":shared_resource_fixture_setup_ms,"initial_revision_attribution":"unattributed-draft",
         "input_and_preimage_preparation":summary(&preparation_ms),"signing_including_canonicalization_and_provider_verification":summary(&signing_ms),
@@ -427,15 +469,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "unique_shared_resource_payload_bytes":SHARED_PAYLOAD_BYTES,"unique_resource_canonical_bytes":unique_resource_canonical_bytes,
         "package_resource_canonical_bytes_supplied_across_new_edits":unique_resource_canonical_bytes*EDITS,
         "package_resource_canonical_bytes_supplied_across_retries":unique_resource_canonical_bytes*RETRIES,
-        "descriptor_canonical_bytes":descriptor_canonical_bytes,"verified_realization_logical_bytes":verification.realization_bytes,"verified_authority_logical_bytes":verification.authority_bytes,
-        "verified_unique_resources":verification.edit_resources,"verified_descriptors":verification.edit_descriptors,"verified_realizations":verification.edit_realizations,
-        "verified_native_revisions":verification.revisions,"verified_native_objects":verification.objects,"verified_native_object_bytes":verification.object_bytes,
+        "descriptor_canonical_bytes":descriptor_canonical_bytes,"verified_realization_logical_bytes":verification.as_ref().map(|report|report.realization_bytes),"verified_authority_logical_bytes":verification.as_ref().map(|report|report.authority_bytes),
+        "verified_unique_resources":verification.as_ref().map(|report|report.edit_resources),"verified_descriptors":verification.as_ref().map(|report|report.edit_descriptors),"verified_realizations":verification.as_ref().map(|report|report.edit_realizations),
+        "verified_native_revisions":verification.as_ref().map(|report|report.revisions),"verified_native_objects":verification.as_ref().map(|report|report.objects),"verified_native_object_bytes":verification.as_ref().map(|report|report.object_bytes),
         "verify_full_native_authority_and_realizations_ms":verification_ms,"backup_including_full_verification_ms":backup_ms,"restore_including_full_verification_ms":restore_ms,
-        "restored_first_retry_with_cold_authority_cache_ms":restored_retry_ms,"backup_bytes":backup.bytes,"backup_snapshot":backup.snapshot,"initial_database_bytes":initial_database_bytes,"final_database_bytes":final_database_bytes,
-        "restored_database_bytes":database_bytes(&restored_path)?,"initial_values_preserved":true,"all_100_current_values_match_signed_edits":true,
-        "retry_head_and_revision_preserved":true,"source_removed_before_restore":true,"restored_signed_history_and_resources_match":true,
+        "restored_first_retry_with_cold_authority_cache_ms":restored_retry_ms,"backup_bytes":backup_bytes,"backup_snapshot":backup_snapshot,"initial_database_bytes":initial_database_bytes,"final_database_bytes":final_database_bytes,
+        "restored_database_bytes":restored_database_bytes,"initial_values_preserved":true,"all_100_current_values_match_signed_edits":true,
+        "retry_head_and_revision_preserved":true,"source_removed_before_restore":(!edits_only).then_some(true),"restored_signed_history_and_resources_match":(!edits_only).then_some(true),
         "linux_current_resident_kib":{"after_initial_load":rss_after_initial_kib,"after_signed_edits":rss_after_edits_kib},
-        "scope":"synthetic local signed opaque edits through independent host-trust coordination and source-deleted model backup/restore; profile3 uses legacy enrollment plus known in-memory public fixture key, not V4 credential lifecycle or native vault; no semantic BIM/CAD, network, shared quorum, protected credential-provider or physical power-loss qualification"})
+        "scope":if edits_only{"synthetic signed local edits and point/history checks only; full verification, backup, restore and restored retry explicitly skipped; no V4 provider, semantic BIM/CAD, network, shared admission, or physical power-loss qualification"}else{"synthetic local signed opaque edits through independent host-trust coordination and source-deleted model backup/restore; profile3 uses legacy enrollment plus known in-memory public fixture key, not V4 credential lifecycle or native vault; no semantic BIM/CAD, network, shared quorum, protected credential-provider or physical power-loss qualification"}})
     );
     Ok(())
 }
