@@ -49,6 +49,14 @@ pub struct ChangeReport {
     pub peak_pending_work: usize,
     /// Subtree comparisons skipped; no count of their unseen entries is claimed.
     pub equal_subtrees_skipped: u64,
+    /// Greatest physical depth of an accepted loaded node in the AFTER tree.
+    /// Identity-skipped nodes are not loaded and do not contribute.
+    pub max_loaded_after_depth: Option<usize>,
+    /// Greatest positive AFTER-minus-BEFORE physical root-depth shift among
+    /// nonempty equal-context identity skips, including logically clipped ones.
+    /// Together with a separately trusted baseline bound this is conservative
+    /// shape evidence, not a closure, validity or adoption certificate.
+    pub max_positive_skipped_depth_shift: usize,
     pub changes: usize,
     pub added: usize,
     pub removed: usize,
@@ -109,6 +117,11 @@ impl View {
         self.root == other.root && self.physical == other.physical && self.parent == other.parent
     }
 }
+#[derive(Clone, Copy)]
+enum Side {
+    Before,
+    After,
+}
 struct Exposed {
     view: View,
     node: Node,
@@ -150,7 +163,7 @@ impl<O: Objects, F: FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Re
         self.report.peak_pending_work = self.report.peak_pending_work.max(next);
         Ok(())
     }
-    fn load(&mut self, view: View, id: ContentId) -> Result<Node> {
+    fn load(&mut self, view: View, id: ContentId, side: Side) -> Result<Node> {
         if view.depth > tree::MAX_DEPTH {
             return Err(Error::Limit("persistent tree depth"));
         }
@@ -192,11 +205,18 @@ impl<O: Objects, F: FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Re
         {
             return Err(Error::Integrity("invalid persistent tree order".into()));
         }
+        if matches!(side, Side::After) {
+            self.report.max_loaded_after_depth = Some(
+                self.report
+                    .max_loaded_after_depth
+                    .map_or(view.depth, |maximum| maximum.max(view.depth)),
+            );
+        }
         Ok(node)
     }
-    fn expose(&mut self, mut view: View, interval: Bounds) -> Result<Option<Exposed>> {
+    fn expose(&mut self, mut view: View, interval: Bounds, side: Side) -> Result<Option<Exposed>> {
         while let Some(id) = view.root {
-            let node = self.load(view, id)?;
+            let node = self.load(view, id, side)?;
             if interval.lower.is_some_and(|bound| node.key <= bound) {
                 view = view.child(&node, false);
             } else if interval.upper.is_some_and(|bound| node.key >= bound) {
@@ -219,10 +239,14 @@ impl<O: Objects, F: FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Re
                 return Err(Error::Limit("persistent tree depth"));
             }
             self.report.equal_subtrees_skipped += 1;
+            self.report.max_positive_skipped_depth_shift = self
+                .report
+                .max_positive_skipped_depth_shift
+                .max(after.depth.saturating_sub(before.depth));
             return Ok(());
         }
-        let a = self.expose(before, interval)?;
-        let b = self.expose(after, interval)?;
+        let a = self.expose(before, interval, Side::Before)?;
+        let b = self.expose(after, interval, Side::After)?;
         match (a, b) {
             (None, None) => Ok(()),
             (Some(a), Some(b)) if a.node.key == b.node.key => {
@@ -465,7 +489,17 @@ mod tests {
             let (actual, report) = run(&mut store, a, b);
             assert_eq!(actual, reference(&before, &after), "round {round}");
             assert_eq!(report.changes, actual.len());
-            let (reverse, _) = run(&mut store, b, a);
+            let before_depth =
+                tree::visit_in_order_report(&mut store, a, usize::MAX, |_, _, _| Ok(()))
+                    .unwrap()
+                    .max_depth;
+            let after_depth =
+                tree::visit_in_order_report(&mut store, b, usize::MAX, |_, _, _| Ok(()))
+                    .unwrap()
+                    .max_depth;
+            assert!(after_depth <= observed_bound(before_depth, report));
+            let (reverse, reverse_report) = run(&mut store, b, a);
+            assert!(before_depth <= observed_bound(after_depth, reverse_report));
             assert_eq!(
                 reverse,
                 actual
@@ -698,7 +732,8 @@ mod tests {
                     depth: tree::MAX_DEPTH + 1,
                     ..View::default()
                 },
-                Bounds::default()
+                Bounds::default(),
+                Side::After,
             ),
             Err(Error::Limit(_))
         ));
@@ -734,5 +769,205 @@ mod tests {
             calls > 0,
             "valid early callbacks are not rolled back on a later failure"
         );
+    }
+
+    fn observation_chain(wanted: usize) -> Vec<ElementId> {
+        use sha2::{Digest, Sha256};
+        let mut keys = Vec::new();
+        let mut priorities = Vec::new();
+        let mut predecessors = Vec::new();
+        let mut tails: Vec<usize> = Vec::new();
+        for n in 0..100_000u128 {
+            let k = key(n);
+            let mut hash = Sha256::new();
+            hash.update(b"gitb/treap-priority/v1\0");
+            hash.update(k.as_bytes());
+            let priority: [u8; 32] = hash.finalize().into();
+            let position = tails.partition_point(|index| priorities[*index] < priority);
+            let index = keys.len();
+            keys.push(k);
+            priorities.push(priority);
+            predecessors.push(position.checked_sub(1).map(|previous| tails[previous]));
+            if position == tails.len() {
+                tails.push(index);
+            } else {
+                tails[position] = index;
+            }
+            if tails.len() == wanted {
+                break;
+            }
+        }
+        assert_eq!(tails.len(), wanted, "deterministic bounded priority search");
+        let mut chain = Vec::new();
+        let mut cursor = tails.last().copied();
+        while let Some(index) = cursor {
+            chain.push(keys[index]);
+            cursor = predecessors[index];
+        }
+        chain.reverse();
+        assert!(
+            chain
+                .windows(2)
+                .all(|pair| pair[0] < pair[1] && tree::above(pair[0], pair[1]))
+        );
+        chain
+    }
+    fn observed_bound(before: Option<usize>, report: ChangeReport) -> Option<usize> {
+        let skipped = (report.equal_subtrees_skipped > 0).then(|| {
+            before
+                .expect("a nonempty shared subtree requires nonempty baseline")
+                .checked_add(report.max_positive_skipped_depth_shift)
+                .expect("test depth arithmetic")
+        });
+        report
+            .max_loaded_after_depth
+            .into_iter()
+            .chain(skipped)
+            .max()
+    }
+    #[test]
+    fn depth_observations_distinguish_empty_skipped_and_completely_loaded_targets() {
+        let mut store = Memory::default();
+        let map: BTreeMap<_, _> = (0..16u128).map(|n| (key(n), value(n))).collect();
+        let full = root(&mut store, &map);
+        let actual = tree::visit_in_order_report(&mut store, full, 16, |_, _, _| Ok(())).unwrap();
+        let (_, empty) = run(&mut store, None, None);
+        assert_eq!(empty.max_loaded_after_depth, None);
+        assert_eq!(empty.max_positive_skipped_depth_shift, 0);
+        assert_eq!(empty.equal_subtrees_skipped, 0);
+        let (_, equal) = run(&mut store, full, full);
+        assert_eq!(equal.max_loaded_after_depth, None);
+        assert_eq!(equal.max_positive_skipped_depth_shift, 0);
+        assert_eq!(equal.equal_subtrees_skipped, 1);
+        assert_eq!(equal.nodes_read, 0);
+        assert_eq!(observed_bound(actual.max_depth, equal), actual.max_depth);
+        let (_, added) = run(&mut store, None, full);
+        assert_eq!(added.equal_subtrees_skipped, 0);
+        assert_eq!(added.max_loaded_after_depth, actual.max_depth);
+        assert_eq!(observed_bound(None, added), actual.max_depth);
+        let (_, removed) = run(&mut store, full, None);
+        assert_eq!(removed.max_loaded_after_depth, None);
+        assert_eq!(removed.equal_subtrees_skipped, 0);
+        assert_eq!(observed_bound(actual.max_depth, removed), None);
+    }
+    #[test]
+    fn virtual_partitions_do_not_redepth_a_deepest_leaf_target() {
+        let mut store = Memory::default();
+        let chain = observation_chain(tree::MAX_DEPTH + 1);
+        let entries: Vec<_> = chain.iter().map(|k| (*k, value(1))).collect();
+        let before = tree::build(&mut store, &entries).unwrap();
+        let after = tree::build(&mut store, &entries[entries.len() - 1..]).unwrap();
+        let initial =
+            tree::visit_in_order_report(&mut store, before, entries.len(), |_, _, _| Ok(()))
+                .unwrap();
+        assert_eq!(initial.max_depth, Some(tree::MAX_DEPTH));
+        let (changes, report) = run(&mut store, before, after);
+        assert_eq!(changes.len(), tree::MAX_DEPTH);
+        assert_eq!(report.max_loaded_after_depth, Some(0));
+        assert_eq!(report.equal_subtrees_skipped, 0);
+        assert_eq!(observed_bound(initial.max_depth, report), Some(0));
+        let (_, reverse) = run(&mut store, after, before);
+        assert_eq!(reverse.max_loaded_after_depth, Some(tree::MAX_DEPTH));
+        assert_eq!(observed_bound(Some(0), reverse), Some(tree::MAX_DEPTH));
+    }
+    #[test]
+    fn hidden_overdepth_tail_is_observed_as_a_positive_physical_shift() {
+        let mut store = Memory::default();
+        let chain = observation_chain(tree::MAX_DEPTH + 2);
+        let entries: Vec<_> = chain[1..].iter().map(|k| (*k, value(1))).collect();
+        let before = tree::build(&mut store, &entries).unwrap();
+        let initial =
+            tree::visit_in_order_report(&mut store, before, entries.len(), |_, _, _| Ok(()))
+                .unwrap();
+        assert_eq!(initial.max_depth, Some(tree::MAX_DEPTH));
+        // Deliberately untrusted target; bypass the now-checked writer without
+        // altering the valid inherited baseline or any canonical encoding.
+        let after = Some(
+            store
+                .put(
+                    &Node {
+                        key: chain[0],
+                        value: value(1),
+                        left: None,
+                        right: before,
+                    }
+                    .encode(),
+                )
+                .unwrap(),
+        );
+        let (changes, report) = run(&mut store, before, after);
+        assert_eq!(changes, vec![(chain[0], None, Some(value(1)))]);
+        assert!(report.equal_subtrees_skipped > 0);
+        assert_eq!(report.max_positive_skipped_depth_shift, 1);
+        assert_eq!(
+            observed_bound(initial.max_depth, report),
+            Some(tree::MAX_DEPTH + 1)
+        );
+        assert!(matches!(
+            tree::visit_in_order_report(&mut store, after, usize::MAX, |_, _, _| Ok(())),
+            Err(Error::Limit("persistent tree depth"))
+        ));
+        assert_eq!(
+            tree::visit_in_order_report(&mut store, before, entries.len(), |_, _, _| Ok(()))
+                .unwrap(),
+            initial
+        );
+    }
+    #[test]
+    fn clipped_equal_views_measure_real_depth_and_not_virtual_interval_nesting() {
+        let mut store = Memory::default();
+        let subtree = root(
+            &mut store,
+            &[
+                (key(10), value(1)),
+                (key(20), value(2)),
+                (key(30), value(3)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let mut walk = Walk {
+            store: &mut store,
+            visitor: |_, _, _| Ok(()),
+            limits: ChangeLimits::default(),
+            report: ChangeReport::default(),
+            pending: Vec::new(),
+            previous: None,
+        };
+        let before = View {
+            root: subtree,
+            depth: 2,
+            ..View::default()
+        };
+        let after = View {
+            root: subtree,
+            depth: 5,
+            ..View::default()
+        };
+        walk.compare(
+            before,
+            after,
+            Bounds {
+                lower: Some(key(15)),
+                upper: Some(key(25)),
+            },
+        )
+        .unwrap();
+        assert_eq!(walk.report.equal_subtrees_skipped, 1);
+        assert_eq!(walk.report.max_positive_skipped_depth_shift, 3);
+        assert_eq!(walk.report.max_loaded_after_depth, None);
+        assert_eq!(walk.report.nodes_read, 0);
+        walk.report = ChangeReport::default();
+        walk.compare(
+            after,
+            before,
+            Bounds {
+                lower: Some(key(15)),
+                upper: Some(key(25)),
+            },
+        )
+        .unwrap();
+        assert_eq!(walk.report.max_positive_skipped_depth_shift, 0);
+        assert_eq!(walk.report.max_loaded_after_depth, None);
     }
 }

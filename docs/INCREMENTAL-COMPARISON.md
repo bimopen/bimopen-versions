@@ -66,13 +66,30 @@ There is no fixed small-change complexity or latency guarantee. Reshaping, chang
 | `max_pending_work` | 2,048 | Maximum simultaneous comparison/emission tasks |
 | `max_work` | 4,000,000 | Popped comparison/emission tasks, including empty/equal comparisons |
 
-`ChangeReport` returns `nodes_read`, `node_bytes`, `work`, `peak_pending_work`, `equal_subtrees_skipped`, `changes`, `added`, `removed` and `modified`. The final three change categories sum to `changes`. A skipped-subtree counter counts comparison skips, not the unseen number of records below them. Identical nonempty roots still consume a comparison task; setting every work allowance to zero is not an equal-root success shortcut.
+`ChangeReport` returns `nodes_read`, `node_bytes`, `work`, `peak_pending_work`, `equal_subtrees_skipped`, `max_loaded_after_depth`, `max_positive_skipped_depth_shift`, `changes`, `added`, `removed` and `modified`. The final three change categories sum to `changes`. A skipped-subtree counter counts comparison skips, not the unseen number of records below them. Identical nonempty roots still consume a comparison task; setting every work allowance to zero is not an equal-root success shortcut.
 
 The native report/limits exclude the two bounded revision reads, native cache memory and callback work. Native structural reads cap encoded revisions at 4,338 bytes and nodes at 118 bytes before copying their stored bytes. These ceilings do not turn traversal counters into physical disk-I/O or total memory limits.
 
 The byte budget has an important failed-fetch boundary. Before a node fetch the traversal checks that at least the minimum canonical node length remains. Its exact encoded length is known only after the provider returns. One final bounded node can therefore be returned before a byte-limit failure even though its full size would exceed the remaining allowance. An unbounded custom provider could allocate more before returning; the portable caller must supply a suitably bounded provider. A failed operation returns an error, not a completed report of physical bytes read.
 
 Caps do not bound filesystem reads performed by the storage health gate, provider caches, callback allocations, blocked I/O or elapsed time. A synchronous callback can run arbitrarily long while the native read transaction remains pinned. Callers needing short ownership periods should stage a bounded owned result, release the read view, and then invoke editor/plugin code. Cancellation is cooperative through callback errors and traversal checks, not a hard deadline.
+
+## Physical-depth observations
+
+Two comparison fields describe physical positions without loading skipped closure:
+
+| Field | Meaning on successful comparison |
+|---|---|
+| `max_loaded_after_depth: Option<usize>` | Maximum physical depth of accepted loaded nodes on the after side, including boundary nodes exposed outside the logical comparison interval. Unread identity-skipped nodes contribute nothing. `None` means no after-side node was loaded, not necessarily an empty after tree. |
+| `max_positive_skipped_depth_shift: usize` | Maximum positive after-minus-before physical root-depth shift among nonempty compatible identity skips, including logically clipped skips. Upward or unchanged positions contribute zero; zero does not prove unchanged shape or readable descendants. |
+
+Roots are at depth zero, a leaf's depth is zero, and the last permitted nonempty node depth is 256. An empty tree has no maximum node depth. Equal nonempty roots can therefore return `max_loaded_after_depth = None` and shift zero while loading no nodes at all. Comparing a nonempty tree to empty loads no after-side nodes; comparing empty to a nonempty tree loads its after-side structure within the configured bounds.
+
+With a privately retained, trusted maximum-depth bound `H` associated with the exact before revision, a caller can conservatively bound the after tree by taking the maximum of the loaded after depth and `H + max_positive_skipped_depth_shift` when nonempty skips occurred. Use checked addition and treat absent terms separately; do not apply the inherited term if no subtree was skipped. This can overestimate the actual result: `H` may come from an unrelated subtree that was removed, and maximum shift may come from a different retained subtree. A bound above 256 therefore requires further validation; it is not proof that the result is actually too deep. A missing trusted baseline cannot be replaced by arbitrary public report fields. Neither field permits silently carrying an old depth observation across a changed root.
+
+Complete walkers provide a different observation. Portable `tree::visit_in_order_report` returns `TreeReadReport { records, max_depth }` after the entire structural walk succeeds. The existing `visit_in_order` count-only API delegates to that same walker; it does not perform a second traversal. Portable and native `visit_records` return `RecordReadReport { records, bytes, max_depth }`, deriving the depth in that same complete tree walk while also checking every delivered value under their provider/size contracts. Empty reports have `max_depth = None`, a single leaf has `Some(0)`, and an actual depth-256 tree has `Some(256)`. Any deeper required node, missing/corrupt content, limit or callback failure returns an error without a completed report; earlier callbacks remain provisional.
+
+These are completed observations, not private baseline tokens, intrinsic subtree-height cache entries, authorization proofs or a revision-adoption operation. No cache, session-following or adoption protocol is implemented by adding these public fields. Full structural/value inspection still has its own scope; complete retained-history closure, native adapter validity and lineage remain separate requirements.
 
 ## Partial delivery and caller publication
 

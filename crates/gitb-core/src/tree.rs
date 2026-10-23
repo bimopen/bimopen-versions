@@ -293,25 +293,50 @@ fn set_at(
     Ok(Some(node.save(store)?))
 }
 
+/// Completed structural observations from a complete successful tree walk.
+/// This report is not a retained-closure, authorization or adoption certificate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeReadReport {
+    pub records: usize,
+    /// Actual maximum physical node depth; empty is None and a leaf is Some(0).
+    pub max_depth: Option<usize>,
+}
+
+/// Visit entries using the same complete walker, returning only their count.
+/// See [`visit_in_order_report`] for validation and provisional callback rules.
+pub fn visit_in_order<O: Objects>(
+    store: &mut O,
+    root: Option<ContentId>,
+    max_records: usize,
+    visitor: impl FnMut(&mut O, ElementId, ContentId) -> Result<()>,
+) -> Result<usize> {
+    visit_in_order_report(store, root, max_records, visitor).map(|report| report.records)
+}
+
 /// Visit immutable tree entries in strictly increasing key order.
 ///
-/// Traversal uses at most [`MAX_DEPTH`] nested frames and checks ancestor key
+/// Traversal uses O([`MAX_DEPTH`]) frames and checks ancestor key
 /// bounds, treap priorities and total entry count. The bounds and increasing
 /// order also reject repeated subtrees and cycles without an O(n) visited set.
 /// `Objects` must enforce its content-hash read contract. The callback can use
 /// the same store to read the value object; it must not mutate the traversed
 /// tree. Earlier callbacks are not rolled back if a later entry fails.
-pub fn visit_in_order<O: Objects>(
+///
+/// The completed report additionally observes physical maximum depth without
+/// another traversal. On failure no report is returned; prior callbacks remain
+/// provisional. It cannot establish an independently trusted baseline token.
+pub fn visit_in_order_report<O: Objects>(
     store: &mut O,
     root: Option<ContentId>,
     max_records: usize,
     mut visitor: impl FnMut(&mut O, ElementId, ContentId) -> Result<()>,
-) -> Result<usize> {
+) -> Result<TreeReadReport> {
     struct Walk<'a, O, F> {
         store: &'a mut O,
         visitor: &'a mut F,
         max_records: usize,
         count: usize,
+        max_depth: Option<usize>,
         previous: Option<ElementId>,
     }
     impl<O: Objects, F: FnMut(&mut O, ElementId, ContentId) -> Result<()>> Walk<'_, O, F> {
@@ -332,6 +357,7 @@ pub fn visit_in_order<O: Objects>(
             {
                 return Err(Error::Integrity("invalid persistent tree order".into()));
             }
+            self.max_depth = Some(self.max_depth.map_or(depth, |maximum| maximum.max(depth)));
             self.visit(node.left, lower, Some(node.key), Some(node.key), depth + 1)?;
             if self.previous.is_some_and(|key| node.key <= key) {
                 return Err(Error::Integrity("duplicate or unordered tree key".into()));
@@ -350,10 +376,14 @@ pub fn visit_in_order<O: Objects>(
         visitor: &mut visitor,
         max_records,
         count: 0,
+        max_depth: None,
         previous: None,
     };
     walk.visit(root, None, None, None, 0)?;
-    Ok(walk.count)
+    Ok(TreeReadReport {
+        records: walk.count,
+        max_depth: walk.max_depth,
+    })
 }
 
 /// Build an empty model from strictly sorted keys without storing intermediate
@@ -694,6 +724,91 @@ mod tests {
         assert!(matches!(
             visit_in_order(&mut store, root, usize::MAX, |_, _, _| Ok(())),
             Err(Error::Limit("persistent tree depth"))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod depth_observation_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct Memory {
+        bytes: BTreeMap<ContentId, Vec<u8>>,
+        reads: usize,
+    }
+    impl Objects for Memory {
+        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+            self.reads += 1;
+            let bytes = self.bytes.get(&id).ok_or(Error::Missing(id))?;
+            if ContentId::hash(bytes) != id {
+                return Err(Error::Integrity("test object hash".into()));
+            }
+            Ok(bytes.clone())
+        }
+        fn put(&mut self, bytes: &[u8]) -> Result<ContentId> {
+            let id = ContentId::hash(bytes);
+            self.bytes.insert(id, bytes.to_vec());
+            Ok(id)
+        }
+    }
+    fn key(n: u128) -> ElementId {
+        ElementId::from_bytes(n.to_be_bytes())
+    }
+    #[test]
+    fn complete_depth_report_preserves_the_single_count_walker() {
+        let mut memory = Memory::default();
+        assert_eq!(
+            visit_in_order_report(&mut memory, None, 0, |_, _, _| Ok(())).unwrap(),
+            TreeReadReport::default()
+        );
+        let value = ContentId::hash(b"opaque identifier");
+        let leaf = build(&mut memory, &[(key(1), value)]).unwrap();
+        assert_eq!(
+            visit_in_order_report(&mut memory, leaf, 1, |_, _, _| Ok(())).unwrap(),
+            TreeReadReport {
+                records: 1,
+                max_depth: Some(0)
+            }
+        );
+        let root = build(
+            &mut memory,
+            &[(key(1), value), (key(2), value), (key(3), value)],
+        )
+        .unwrap();
+        memory.reads = 0;
+        let report = visit_in_order_report(&mut memory, root, 3, |_, _, _| Ok(())).unwrap();
+        assert_eq!(
+            report,
+            TreeReadReport {
+                records: 3,
+                max_depth: Some(2)
+            }
+        );
+        assert_eq!(
+            memory.reads, 3,
+            "observing depth must not trigger a second walk"
+        );
+        memory.reads = 0;
+        assert_eq!(
+            visit_in_order(&mut memory, root, 3, |_, _, _| Ok(())).unwrap(),
+            report.records
+        );
+        assert_eq!(
+            memory.reads, 3,
+            "count-only compatibility wrapper must share one walker"
+        );
+        assert!(matches!(
+            visit_in_order_report(&mut memory, root, 2, |_, _, _| Ok(())),
+            Err(Error::Limit("record count"))
+        ));
+        assert!(
+            matches!(visit_in_order_report(&mut memory, root, 3, |_, _, _| Err(Error::Invalid("cancelled".into()))), Err(Error::Invalid(message)) if message == "cancelled")
+        );
+        memory.bytes.remove(&root.unwrap());
+        assert!(matches!(
+            visit_in_order_report(&mut memory, root, 3, |_, _, _| Ok(())),
+            Err(Error::Missing(_))
         ));
     }
 }

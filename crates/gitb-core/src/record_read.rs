@@ -30,6 +30,9 @@ impl Default for RecordReadLimits {
 pub struct RecordReadReport {
     pub records: usize,
     pub bytes: usize,
+    /// Observed physical model-tree depth from the same completed traversal.
+    /// Empty trees are None; reports cannot construct trusted baseline tokens.
+    pub max_depth: Option<usize>,
 }
 
 /// Visit the values of a tree through a portable immutable object provider.
@@ -51,10 +54,12 @@ pub fn visit_records<O: tree::Objects>(
     mut visitor: impl FnMut(ElementId, &[u8]) -> Result<()>,
 ) -> Result<RecordReadReport> {
     let mut report = RecordReadReport::default();
-    tree::visit_in_order(store, root, limits.max_records, |store, element, value| {
-        let bytes = store.get(value)?;
-        deliver(&mut report, limits, element, &bytes, &mut visitor)
-    })?;
+    let tree_report =
+        tree::visit_in_order_report(store, root, limits.max_records, |store, element, value| {
+            let bytes = store.get(value)?;
+            deliver(&mut report, limits, element, &bytes, &mut visitor)
+        })?;
+    report.max_depth = tree_report.max_depth;
     Ok(report)
 }
 
@@ -223,7 +228,7 @@ mod native {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
             let mut report = RecordReadReport::default();
-            tree::visit_in_order(
+            let tree_report = tree::visit_in_order_report(
                 &mut store,
                 revision.root,
                 limits.max_records,
@@ -242,6 +247,7 @@ mod native {
                     deliver(&mut report, limits, element, bytes, &mut visitor)
                 },
             )?;
+            report.max_depth = tree_report.max_depth;
             Ok(report)
         }
 
@@ -884,7 +890,8 @@ mod tests {
             report,
             RecordReadReport {
                 records: 3,
-                bytes: 6
+                bytes: 6,
+                max_depth: Some(2),
             }
         );
         assert_eq!(
@@ -1126,7 +1133,8 @@ mod tests {
                 report,
                 RecordReadReport {
                     records: 3,
-                    bytes: 6
+                    bytes: 6,
+                    max_depth: Some(2),
                 }
             );
             assert_eq!(values[2], (key(3), b"abc".to_vec()));
