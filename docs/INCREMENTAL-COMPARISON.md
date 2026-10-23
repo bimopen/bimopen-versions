@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Bounded incremental identity comparison
 
-GitB exposes a portable immutable-tree comparison and a native revision wrapper. They enumerate added, removed and modified opaque record identities while skipping compatible unchanged subtrees. They read structural nodes, not model value payloads. This is a library primitive; the BIMopen importer, comparison planner and integration workflow still process complete native snapshots. An incremental native-record session, editor feed and semantic identity mapping remain unfinished.
+GitB exposes a portable immutable-tree comparison and a native revision wrapper. They enumerate added, removed and modified opaque record identities while skipping compatible unchanged subtrees. They read structural nodes, not model value payloads. This is a library primitive; the BIMopen importer, comparison planner and integration workflow still process complete native snapshots. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) now applies bounded declared record batches after complete baseline validation. Editor feeds and semantic identity mapping remain unfinished.
 
 ## Library entry points
 
@@ -82,8 +82,8 @@ For atomic consumer updates, privately stage a bounded batch and publish it only
 
 Native MVCC keeps the chosen revision/tree reads coherent even if a concurrent writer commits newer work. This does not authorize mutating either compared input through a portable provider callback, nor does it make a callback's external effects transactional. The comparison is read-only and supplies no write receipt.
 
-## Remaining native-record integration
+## Native-record sessions and remaining editor integration
 
-Projection-v1 native records retain namespaced original keys and opaque bytes. A future incremental adapter must decode and validate changed envelopes, preserve metadata/resources/journal records, enforce mandatory codec markers and check final cross-table element placement. A manifest alone cannot prove that an otherwise generic core revision is a valid native model.
+Projection-v1 native records retain namespaced original keys and opaque bytes. The separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) now validates changed envelopes and final cross-table placement for declared batches, preserves untouched metadata/resources/journal bytes, and enforces mandatory codec markers. It starts from a completely validated private baseline; equal-subtree skipping or a manifest alone cannot establish that an otherwise generic core revision is a valid native model.
 
-The current BIMopen import, native diff and persistent integration planner still validate/materialize complete snapshots. This primitive does not replace that work, implement validated session baselines, provide a native editor event feed, establish permanent identity, resolve dependencies or validate geometry. It also does not add missing-content network transport or shared review. See the [native adapter](BIMOPEN-ADAPTER.md), [local delivery plan](LOCAL-FIRST-DELIVERY.md) and [implementation status](IMPLEMENTATION.md) for their delivered and pending boundaries. Executed qualification and historical benchmark scope remain recorded separately from this API description.
+The current BIMopen import, native diff and persistent integration planner still validate/materialize complete snapshots. The ID-only comparison primitive does not replace that work or itself establish a validated session baseline. The separate batch API also does not provide a native editor event feed, establish permanent identity, resolve dependencies or validate geometry. It also does not add missing-content network transport or shared review. See the [native adapter](BIMOPEN-ADAPTER.md), [local delivery plan](LOCAL-FIRST-DELIVERY.md) and [implementation status](IMPLEMENTATION.md) for their delivered and pending boundaries. Executed qualification and historical benchmark scope remain recorded separately from this API description.

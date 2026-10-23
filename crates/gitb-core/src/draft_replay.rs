@@ -58,7 +58,9 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T
             _ => return Err(Error::Integrity("unexpected structural object kind".into())),
         };
         if bytes.len() > limit {
-            return Err(Error::Limit("draft structural object bytes"));
+            return Err(Error::Integrity(
+                "stored structural object exceeds its fixed encoded size".into(),
+            ));
         }
         if ContentId::hash(bytes) != id {
             return Err(Error::Integrity(format!("content hash mismatch: {id}")));
@@ -566,12 +568,60 @@ mod tests {
         tx.commit().unwrap();
         assert!(matches!(
             repository.bounded_revision(id),
-            Err(Error::Limit(_))
+            Err(Error::Integrity(_))
         ));
         assert!(matches!(
             repository.verify_draft_revision(id, &first, Limits::default()),
-            Err(Error::Limit(_))
+            Err(Error::Integrity(_))
         ));
+    }
+    #[test]
+    fn oversized_retained_structures_are_integrity_failures_not_caller_limits() {
+        for revision_object in [false, true] {
+            let (_directory, repository, first, revision) = fixture();
+            // A caller's smaller payload allowance does not imply corruption;
+            // the same immutable value remains readable with sufficient room.
+            assert!(matches!(
+                repository.value_bounded(revision, key(2), 2),
+                Err(Error::Limit("bounded value bytes"))
+            ));
+            assert_eq!(
+                repository.value_bounded(revision, key(2), 3).unwrap(),
+                Some(b"two".to_vec())
+            );
+            let root = repository.bounded_revision(revision).unwrap().root.unwrap();
+            let (id, kind, cap) = if revision_object {
+                (revision, codec::REVISION, MAX_REVISION_BYTES)
+            } else {
+                (root, codec::NODE, MAX_NODE_BYTES)
+            };
+            let mut oversized = codec::header(kind);
+            oversized.resize(cap + 1, 0);
+            assert_ne!(ContentId::hash(&oversized), id);
+            // Replace an actual previously valid immutable object under its old
+            // identity. Fixed structural bounds reject it before hashing or
+            // copying, but this is stored corruption, not a caller work quota.
+            let tx = repository.db.begin_write().unwrap();
+            tx.open_table(OBJECTS)
+                .unwrap()
+                .insert(id.as_bytes().as_slice(), oversized.as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+            assert!(matches!(
+                repository.value_bounded(revision, key(2), 64),
+                Err(Error::Integrity(_))
+            ));
+            assert!(matches!(
+                repository.verify_draft_revision(revision, &first, Limits::default()),
+                Err(Error::Integrity(_))
+            ));
+            if revision_object {
+                assert!(matches!(
+                    repository.bounded_revision(revision),
+                    Err(Error::Integrity(_))
+                ));
+            }
+        }
     }
     #[test]
     fn missing_corrupt_and_wrong_kind_content_fail_without_model_changes() {

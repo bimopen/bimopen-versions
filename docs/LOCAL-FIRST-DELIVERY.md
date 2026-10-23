@@ -14,6 +14,8 @@ Archive import/export preserves both saved rows and the working journal; saved/r
 
 New protected replicas retain exact redo and independently synced model/history floors. Normal opening quarantines native state inconsistent with surviving floor evidence, including an older database or unresolved Prepared outcome, rather than silently selecting an earlier model version. Completed-history recovery and explicit, confirmed Prepared recovery publish a new replica while preserving the original source; Prepared recovery requires an existing independent host store and respects its known policy floors and exact retained pending operations. Incompatible known policy is not reset or overridden. See [model/history durability](MODEL-HISTORY-DURABILITY.md) for commands, budgets and remaining qualification.
 
+The experimental [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) now accepts bounded record batches after one complete baseline validation. It preserves all existing native namespaces, checks exact preimages and final placement, and retains original successful retries without rewinding its cached revision. Opening, full native import/export, comparison and integration planning remain whole-snapshot operations. The session is a local library boundary, not a live editor feed or a restartable editor event log.
+
 Stable lineage/identity mapping, complete recovered-state materialization, qualified semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
 
 ## Roadmap and current boundary
@@ -24,6 +26,7 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 | Native archival import, comparison and export | Implemented for the advertised native version-2 codec | Qualify further codec/migration pairs explicitly as the format evolves |
 | Persistent record-level integration | Implemented experimental subset | Permanent identity, dependency/reference rules and qualified semantic validation |
 | Offline full-history exchange | Implemented; local end-to-end tests executed, final qualification tracked separately | Broader interrupted-transfer/platform/capacity qualification; no implicit merge |
+| Incremental native-record batches | Experimental library sessions with complete baseline opening | Connect a complete editor event source, following and restartable operation handling |
 | Incremental editor workflow and visible comparison | Planned next integration work | Change feed, overlays, latency, undo grouping and cancellation in the editor |
 | Multiple-parent history and rebase | Not implemented | Retained integration DAG semantics, replay/rebase rules and conflict provenance |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |

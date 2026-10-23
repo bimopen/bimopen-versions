@@ -16,7 +16,7 @@ GitB is developed with the assistance of artificial intelligence. AI-assisted co
 - Exchange complete local-draft history with `exchange init/publish/export/import/list`; received model heads require explicit integration.
 - Verify, back up and restore complete retained repository history with `verify`, `backup` and `restore`.
 
-**Status:** experimental implementation. The Rust libraries and CLI provide a first BIMopen native-record adapter, local history, branches, exact record comparisons and new-file exports. Persistent local conflict drafts, explicit record integration and bounded offline history exchange are available. Editor integration, qualified semantic merging and shared collaboration remain unfinished; integrated results are explicitly unvalidated. The current adapter processes complete snapshots; it is not an incremental editor feed. See the implementation status for measured evidence and unresolved reliability limits.
+**Status:** experimental implementation. The Rust libraries and CLI provide a first BIMopen native-record adapter, local history, branches, exact record comparisons and new-file exports. Persistent local conflict drafts, explicit record integration and bounded offline history exchange are available. Editor integration, qualified semantic merging and shared collaboration remain unfinished; integrated results are explicitly unvalidated. A separate Rust API supports bounded native-record batch sessions after complete baseline validation. File import/export, native diff and the integration planner still process complete snapshots; live editor feeds remain unfinished. See the implementation status for measured evidence and unresolved reliability limits.
 
 **Implementation language: Rust.** All maintained project content, including comments, documentation, CLI messages, and commit messages, is written in English.
 
@@ -27,6 +27,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Offline exchange](docs/OFFLINE-EXCHANGE.md): complete history, stable received references, exact guards and experimental limits.
 - [Local integration](docs/LOCAL-INTEGRATION.md): three-way alternatives, persistent conflicts, retry and atomic finalization.
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
+- [Incremental native sessions](docs/INCREMENTAL-NATIVE-SESSIONS.md): validated local record batches, exact preimages/retries and bounded outstanding operations.
 - [Incremental identity comparison](docs/INCREMENTAL-COMPARISON.md): bounded library traversal, unchanged-subtree skips and integrity limits; editor feeds remain pending.
 - [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.
 - [Specification](docs/SPECIFICATION.md): inherited requirements and invariants with stable IDs.

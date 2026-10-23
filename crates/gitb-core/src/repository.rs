@@ -284,7 +284,13 @@ impl Repository {
             authority_cache: Default::default(),
         })
     }
-    pub(crate) fn check_storage_health(&self) -> Result<()> {
+    /// Recheck this handle's native storage gate before using cached results.
+    ///
+    /// Protected replicas require consistent live floor/witness evidence and an
+    /// unpoisoned handle. This does not scan complete logical content, establish
+    /// freshness beyond retained evidence, authenticate users, or grant writes.
+    /// Legacy read-only handles keep their documented weaker storage boundary.
+    pub fn check_storage_health(&self) -> Result<()> {
         self.db.check_health()
     }
     /// Validate and read the exact native profile without changing storage.

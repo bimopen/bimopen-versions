@@ -3,6 +3,8 @@
 //! Native-record adapter profile for local draft repositories.
 //! All imported copies must belong to the repository's caller-established
 //! document lineage. Native files currently provide no global lineage UUID.
+pub mod session;
+
 use crate::{AdapterLimits, Error, NativeSnapshot, RecordKey, Result};
 use gitb_core::{
     Change, CommitRequest, ContentId, ElementId, Limits, ProjectId, Receipt, RecordReadLimits,
