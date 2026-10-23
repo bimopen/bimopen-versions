@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod common;
 use gitb_core::{
     ActionId, ContentId, DomainId, NodeId, ProjectId, SessionId, UserId,
     identity::{
@@ -22,6 +23,8 @@ fn call(
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitb"));
     cmd.arg("inspect-action")
         .arg(path)
+        .arg("--trust-store")
+        .arg(path.parent().unwrap().join("account-trust"))
         .arg("--project")
         .arg(project.to_string())
         .arg("--domain")
@@ -60,7 +63,12 @@ fn public_inspection_reports_revocation_without_erasing_historical_authorship() 
         .as_str()
         .unwrap()
         .to_owned();
-    let mut policy = PolicyState::new(TrustAnchor::new(project, domain, root.public_key()));
+    let anchor = TrustAnchor::new(project, domain, root.public_key());
+    common::pin(
+        &temp.path().join("account-trust"),
+        std::slice::from_ref(&anchor),
+    );
+    let mut policy = PolicyState::new(anchor);
     let enroll = confirm_control(
         &policy,
         ControlChange::Enroll {
@@ -161,6 +169,14 @@ fn oversized_dossier_is_rejected_before_json_parsing() {
     drop(file);
     let root = MemorySigner::from_seed([1; 32]);
     let root_hex = serde_json::to_value(root.public_key()).unwrap();
+    common::pin(
+        &temp.path().join("account-trust"),
+        &[TrustAnchor::new(
+            ProjectId::from_bytes([1; 16]),
+            DomainId::from_bytes([1; 16]),
+            root.public_key(),
+        )],
+    );
     let output = call(
         &path,
         ProjectId::from_bytes([1; 16]),
@@ -170,5 +186,5 @@ fn oversized_dossier_is_rejected_before_json_parsing() {
     );
     assert!(!output.status.success());
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert!(error.to_string().contains("16 MiB"));
+    assert!(error.to_string().contains("byte limit"));
 }

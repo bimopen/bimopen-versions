@@ -7,3 +7,4 @@ pub mod crypto;
 pub mod dossier;
 pub mod enrollment;
 pub mod policy;
+pub mod trust;

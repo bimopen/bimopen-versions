@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod common;
 use gitb_core::{
     ActionId, BranchBinding, BranchId, Change, CommitRequest, ContentId, DomainId, ElementId,
     NodeId, ProjectId, Repository, SessionId, SignedEditRequest, TransactionId, UserId,
@@ -39,6 +40,8 @@ fn cli_applies_exact_signed_bytes_and_restores_their_complete_history() {
     let domain = DomainId::from_bytes([4; 16]);
     let branch = BranchId::from_bytes([5; 16]);
     let anchor = TrustAnchor::new(project, domain, root.public_key());
+    let trust = temp.path().join("account-trust");
+    common::pin(&trust, std::slice::from_ref(&anchor));
     repo.register_authority(anchor.clone()).unwrap();
     let mut policy = PolicyState::new(anchor.clone());
     let change = ControlChange::Enroll {
@@ -130,6 +133,8 @@ fn cli_applies_exact_signed_bytes_and_restores_their_complete_history() {
         &project_text,
         "--domain",
         &domain_text,
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--remembered-policy",
@@ -159,6 +164,8 @@ fn cli_applies_exact_signed_bytes_and_restores_their_complete_history() {
         &project_text,
         "--domain",
         &domain_text,
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--expected-policy",
@@ -185,6 +192,8 @@ fn cli_applies_exact_signed_bytes_and_restores_their_complete_history() {
         &project_text,
         "--domain",
         &domain_text,
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--expected-policy",

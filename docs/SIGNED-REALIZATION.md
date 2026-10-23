@@ -117,16 +117,16 @@ The native writer, verifier, integration, and CLI tests cover successful atomic 
 
 ## CLI
 
-After journal setup and authorized credential controls:
+After independent [host root enrollment](HOST-TRUST.md), journal setup and authorized credential controls:
 
 ```sh
 gitb enable-signed-realization project-repository --project <project-id> --bindings branches.json
 gitb branch-with-identity project-repository --project <project-id> --binding new-branch.json
 gitb realize-edit project-repository --project <project-id> --domain <domain-id> \
-  --trusted-root <trusted-public-key> --remembered-policy <known-policy-head> \
+  --trust-store account-trust --trusted-root <trusted-public-key> --remembered-policy <known-policy-head> \
   --expected-policy <current-local-policy-head> --edit signed-edit.json
 ```
 
 The CLI consumes public signed evidence; it does not generate, unlock, or persist private keys. Ordinary draft preservation remains available without manufacturing authenticated authorship.
 
-Shared control authority, native credential qualification and protected host trust/checkpoints, untrusted intake, importer provenance, typed adapters, semantic merging, live networking, consensus, delivery/review workflows, browser persistence, and production qualification remain in the [implementation sequence](IMPLEMENTATION.md) and [open contracts](OPEN-QUESTIONS.md).
+Shared control authority, native credential qualification, account trust migration and broader audit/model checkpoints beyond the implemented local policy floor, untrusted intake, importer provenance, typed adapters, semantic merging, live networking, consensus, delivery/review workflows, browser persistence, and production qualification remain in the [implementation sequence](IMPLEMENTATION.md) and [open contracts](OPEN-QUESTIONS.md).

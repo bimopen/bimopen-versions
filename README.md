@@ -26,6 +26,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Signed local realization](docs/SIGNED-REALIZATION.md): atomic application, stable branch identities, retained payloads, retries, and profile-3 recovery.
 - [Exact edit packages](docs/EDIT-PACKAGES.md): commitments to changes, reads, resources, and empty branch bases.
 - [Credential lifecycle](docs/CREDENTIAL-LIFECYCLE.md): signed enrollment, device linking, rotation/recovery, profile-4 history, and protected software-provider boundaries.
+- [Independent host trust](docs/HOST-TRUST.md): confirmed roots, automatic policy floors, offline checkpoint evidence, and interrupted policy-write recovery.
 - [Identity and actions](docs/IDENTITY-AND-ACTIONS.md): explicit trust, signed controls, historical attribution, and evidence inspection.
 - [Integrity and backups](docs/BACKUP-AND-INTEGRITY.md): full inspection, pinned snapshots, staged restore, and resource limits.
 - [Local storage profile](docs/LOCAL-STORE-PROFILE.md): experimental canonical encoding and durability boundary.
@@ -39,7 +40,7 @@ cargo test --workspace --locked
 cargo run -p gitb-cli -- capabilities
 ```
 
-The CLI supports local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
+The CLI supports local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Authenticated commands require an independently enrolled `--trust-store`; see [host trust](docs/HOST-TRUST.md). Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
 

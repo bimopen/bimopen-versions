@@ -8,9 +8,10 @@ use crate::identity::{
     action::{SignedAction, check_admission, verify_action},
     dossier::PresentedPolicyDecision,
     policy::{MAX_CONTROL_RECORDS, PolicyState, SignedControlRecord, TrustAnchor},
+    trust::{TrustPin, VerifiedCheckpointAdvance},
 };
 use crate::repository::{FORMAT, FORMAT_V2, META};
-use crate::{ActionId, ContentId, DomainId, Error, Repository, Result};
+use crate::{ActionId, ContentId, DomainId, Error, PreparedPolicyWrite, Repository, Result};
 use redb::{
     Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
     TableDefinition, TableHandle, WriteTransaction,
@@ -565,6 +566,44 @@ impl Repository {
         anchor: &TrustAnchor,
         remembered: Option<ContentId>,
     ) -> Result<PolicyState> {
+        self.authority_policy_snapshot_with_checkpoints(anchor, remembered.as_slice())
+    }
+
+    /// Enforce independent host and caller floors in the same verified lineage.
+    /// All checkpoints must occur; hashes cannot be compared by numeric order.
+    /// The current policy is reconstructed at most once and cloned once.
+    pub fn authority_policy_snapshot_with_checkpoints(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: &[ContentId],
+    ) -> Result<PolicyState> {
+        self.with_authority_policy(anchor, remembered, |entry| Ok(entry.current.clone()))
+    }
+
+    /// Verify a host pin and additional independently known floors against the
+    /// actual retained lineage without cloning the full policy. Warm-cache
+    /// checkpoint advancement borrows the current verified state directly;
+    /// untrusted or changed histories still receive normal native validation.
+    pub fn authority_checkpoint_advance(
+        &self,
+        pin: &TrustPin,
+        remembered: &[ContentId],
+    ) -> Result<VerifiedCheckpointAdvance> {
+        self.with_authority_policy(&pin.anchor(), remembered, |entry| {
+            require_checkpoint(entry, Some(pin.checkpoint().head))?;
+            pin.advance_verified_policy(&entry.current).map_err(invalid)
+        })
+    }
+
+    fn with_authority_policy<T>(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: &[ContentId],
+        evaluate: impl FnOnce(&CachedAuthority) -> Result<T>,
+    ) -> Result<T> {
+        if remembered.len() > 16 {
+            return Err(Error::Limit("independent remembered checkpoint count"));
+        }
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -597,10 +636,42 @@ impl Repository {
             .lock()
             .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
         let entry = load(&controls, anchor, &mut cache, lifecycle)?;
-        require_checkpoint(&entry, remembered)?;
-        let snapshot = entry.current.clone();
+        for checkpoint in remembered {
+            require_checkpoint(&entry, Some(*checkpoint))?;
+        }
+        let result = evaluate(&entry);
         cache.store(entry);
-        Ok(snapshot)
+        result
+    }
+
+    /// Enumerate public declarations from one validated local snapshot.
+    /// Results are untrusted data in domain order; importing these values must
+    /// never establish host trust. Callers cross-check independently pinned roots.
+    pub fn authority_declarations(&self) -> Result<Vec<TrustAnchor>> {
+        let tx = self.db.begin_read()?;
+        if !crate::schema::read_profile(&tx)?.has_journal() {
+            return Ok(Vec::new());
+        }
+        let anchors = tx.open_table(ANCHORS)?;
+        if anchors.len()? > MAX_AUTHORITIES {
+            return Err(Error::Limit("authority domain count"));
+        }
+        let mut result = Vec::with_capacity(anchors.len()? as usize);
+        for row in anchors.iter()? {
+            let (key, value) = row?;
+            let domain = DomainId::from_bytes(
+                key.value()
+                    .try_into()
+                    .map_err(|_| Error::Integrity("invalid declared authority domain".into()))?,
+            );
+            let public =
+                crate::identity::crypto::PublicKey::from_bytes(value.value().try_into().map_err(
+                    |_| Error::Integrity("invalid declared authority key length".into()),
+                )?)
+                .map_err(integrity)?;
+            result.push(TrustAnchor::new(self.project, domain, public));
+        }
+        Ok(result)
     }
 
     /// Explicit atomic upgrade. Existing draft revisions remain byte-identical
@@ -644,6 +715,18 @@ impl Repository {
     /// Register a caller-pinned public root declaration. This does not transfer
     /// trust to another caller when the repository is copied or restored.
     pub fn register_authority(&self, anchor: TrustAnchor) -> Result<ContentId> {
+        let prepared = self.prepare_register_authority(anchor)?;
+        let head = prepared.head().expect("registration has a head");
+        prepared.commit()?;
+        Ok(head)
+    }
+
+    /// Validate and stage registration in a native writer without committing.
+    /// Drop to abort; commit only after a short host-local pending barrier.
+    pub fn prepare_register_authority(
+        &self,
+        anchor: TrustAnchor,
+    ) -> Result<PreparedPolicyWrite<'_>> {
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -670,7 +753,7 @@ impl Repository {
             )?;
             let head = entry.current.head();
             cache.store(entry);
-            return Ok(head);
+            return Ok(PreparedPolicyWrite::replay(Some(head)));
         }
         if crate::schema::write_profile(&tx)?.has_credential_lifecycle() {
             return Err(Error::Invalid(
@@ -709,16 +792,19 @@ impl Repository {
         drop(controls);
         drop(anchors);
         let lifecycle = crate::schema::write_profile(&tx)?.has_credential_lifecycle();
-        tx.commit()?;
         let head = anchor.head();
-        cache.store(CachedAuthority {
+        let entry = CachedAuthority {
             current: PolicyState::new(anchor.clone()),
             anchor,
             checkpoints: BTreeMap::from([(head, 0)]),
             historical: None,
             lifecycle,
-        });
-        Ok(head)
+        };
+        Ok(PreparedPolicyWrite::pending(
+            tx,
+            Some(head),
+            Some(Box::new(move || cache.store(entry))),
+        ))
     }
 
     /// Atomically register a new V4 domain and its signed proof requirement.
@@ -729,6 +815,19 @@ impl Repository {
         anchor: TrustAnchor,
         activation: SignedControlRecord,
     ) -> Result<ContentId> {
+        let prepared = self.prepare_register_lifecycle_authority(anchor, activation)?;
+        let head = prepared.head().expect("registration has a head");
+        prepared.commit()?;
+        Ok(head)
+    }
+
+    /// Fully validate a V4 registration while retaining its uncommitted writer.
+    /// No root, activation, or new cache entry is published until commit.
+    pub fn prepare_register_lifecycle_authority(
+        &self,
+        anchor: TrustAnchor,
+        activation: SignedControlRecord,
+    ) -> Result<PreparedPolicyWrite<'_>> {
         use crate::identity::policy::ControlChange;
         if anchor.project() != self.project
             || activation.record.project != self.project
@@ -777,7 +876,7 @@ impl Repository {
                 ));
             }
             cache.store(entry);
-            return Ok(id);
+            return Ok(PreparedPolicyWrite::replay(Some(id)));
         }
         if anchors.len()? >= MAX_AUTHORITIES {
             return Err(Error::Limit("authority domain count"));
@@ -811,15 +910,18 @@ impl Repository {
         drop(actions);
         drop(controls);
         drop(anchors);
-        tx.commit()?;
-        cache.store(CachedAuthority {
+        let entry = CachedAuthority {
             checkpoints: BTreeMap::from([(anchor.head(), 0), (id, 1)]),
             anchor,
             current: policy,
             historical: None,
             lifecycle: true,
-        });
-        Ok(id)
+        };
+        Ok(PreparedPolicyWrite::pending(
+            tx,
+            Some(id),
+            Some(Box::new(move || cache.store(entry))),
+        ))
     }
 
     /// Retain one strictly chained control record. An exact replay retrieves
@@ -843,6 +945,24 @@ impl Repository {
         expected_policy: ContentId,
         record: SignedControlRecord,
     ) -> Result<ContentId> {
+        let prepared =
+            self.prepare_control_with_checkpoint(anchor, remembered, expected_policy, record)?;
+        let head = prepared.head().expect("control has a head");
+        prepared.commit()?;
+        Ok(head)
+    }
+
+    /// Execute every native control/profile/reservation check in the actual
+    /// writer, but defer commit and cache publication. Dropping aborts all rows.
+    /// The writer may span a short host-local pending fsync, never a prompt or
+    /// network operation; do not call another repository method while holding it.
+    pub fn prepare_control_with_checkpoint(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        expected_policy: ContentId,
+        record: SignedControlRecord,
+    ) -> Result<PreparedPolicyWrite<'_>> {
         if anchor.project() != self.project {
             return Err(Error::Invalid("foreign authority project".into()));
         }
@@ -888,7 +1008,7 @@ impl Repository {
             }
             crate::credential_store::validate_control_index(&tx, &record, &entry.current, true)?;
             cache.store(entry);
-            return Ok(head);
+            return Ok(PreparedPolicyWrite::replay(Some(head)));
         }
         if entry.current.head() != expected_policy {
             return Err(Error::HeadChanged);
@@ -901,9 +1021,11 @@ impl Repository {
             .insert(head, entry.current.records().len() as u64);
         controls.insert(key.as_slice(), bytes.as_slice())?;
         drop(controls);
-        tx.commit()?;
-        cache.store(entry);
-        Ok(head)
+        Ok(PreparedPolicyWrite::pending(
+            tx,
+            Some(head),
+            Some(Box::new(move || cache.store(entry))),
+        ))
     }
 
     /// Save historically verified signed evidence as a proposal. Permission at
@@ -2339,5 +2461,204 @@ mod tests {
                 .count(),
             6
         );
+    }
+
+    #[test]
+    fn independent_checkpoint_set_requires_every_floor_in_one_verified_lineage() {
+        let mut f = Fixture::new();
+        f.enroll();
+        let first = f.policy.head();
+        f.apply(ControlChange::SetPermissions {
+            credential: f.user.public_key().credential_id(),
+            permissions: vec![Permission::Edit, Permission::Comment],
+        });
+        let second = f.policy.head();
+        f.apply(ControlChange::SetPermissions {
+            credential: f.user.public_key().credential_id(),
+            permissions: vec![Permission::Edit],
+        });
+        let snapshot = f
+            .repo
+            .authority_policy_snapshot_with_checkpoints(
+                &f.anchor,
+                &[first, f.anchor.head(), second],
+            )
+            .unwrap();
+        assert_eq!(snapshot.head(), f.policy.head());
+        assert!(
+            f.repo
+                .authority_policy_snapshot_with_checkpoints(&f.anchor, &[first, hash(254)])
+                .is_err()
+        );
+        assert!(
+            f.repo
+                .authority_policy_snapshot_with_checkpoints(&f.anchor, &[first; 17])
+                .is_err()
+        );
+        assert_eq!(
+            f.repo
+                .authority_policy_snapshot(&f.anchor, Some(first))
+                .unwrap()
+                .head(),
+            snapshot.head()
+        );
+    }
+
+    #[test]
+    fn checkpoint_advance_matches_snapshot_without_replaying_warm_history() {
+        use crate::identity::trust::{TRUST_PROFILE, TrustEnrollment};
+        let mut f = Fixture::new();
+        let enrollment = TrustEnrollment {
+            profile: TRUST_PROFILE,
+            project: f.anchor.project(),
+            domain: f.anchor.domain(),
+            root: *f.anchor.root(),
+        };
+        let pin = enrollment
+            .confirm(enrollment.fingerprint(), enrollment.digest().unwrap())
+            .unwrap();
+        let first = f.enroll();
+        let first_head = first.id().unwrap();
+        let before = f.repo.authority_policy_snapshot(&f.anchor, None).unwrap();
+        let expected = pin.advance_verified_policy(&before).unwrap();
+        assert_eq!(
+            f.repo
+                .authority_checkpoint_advance(&pin, &[f.anchor.head(), first_head])
+                .unwrap(),
+            expected
+        );
+        let replays = f.repo.authority_cache.lock().unwrap().current_replays;
+        for _ in 0..100 {
+            assert_eq!(
+                f.repo.authority_checkpoint_advance(&pin, &[]).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            f.repo.authority_cache.lock().unwrap().current_replays,
+            replays
+        );
+        f.apply(ControlChange::SetPermissions {
+            credential: f.user.public_key().credential_id(),
+            permissions: vec![Permission::Comment],
+        });
+        let advanced = f
+            .repo
+            .authority_checkpoint_advance(expected.next(), &[first_head])
+            .unwrap();
+        assert_eq!(advanced.next().checkpoint().head, f.policy.head());
+        assert_eq!(advanced.next().checkpoint().sequence, 2);
+        assert_eq!(
+            advanced,
+            expected
+                .next()
+                .advance_verified_policy(
+                    &f.repo.authority_policy_snapshot(&f.anchor, None).unwrap()
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn checkpoint_advance_rejects_missing_floors_foreign_roots_and_wrong_sequence() {
+        use crate::identity::trust::{TRUST_PROFILE, TrustEnrollment, TrustPin};
+        let mut f = Fixture::new();
+        let enrollment = TrustEnrollment {
+            profile: TRUST_PROFILE,
+            project: f.anchor.project(),
+            domain: f.anchor.domain(),
+            root: *f.anchor.root(),
+        };
+        let pin = enrollment
+            .confirm(enrollment.fingerprint(), enrollment.digest().unwrap())
+            .unwrap();
+        f.enroll();
+        assert!(
+            f.repo
+                .authority_checkpoint_advance(&pin, &[hash(99)])
+                .is_err()
+        );
+        assert!(matches!(
+            f.repo.authority_checkpoint_advance(&pin, &[hash(99); 17]),
+            Err(Error::Limit(_))
+        ));
+        let mut record = f
+            .repo
+            .authority_checkpoint_advance(&pin, &[])
+            .unwrap()
+            .next()
+            .record()
+            .clone();
+        record.checkpoint.sequence = 2;
+        let invalid = TrustPin::restore_trusted_local_record(record).unwrap();
+        assert!(f.repo.authority_checkpoint_advance(&invalid, &[]).is_err());
+        for proposed in [
+            TrustEnrollment {
+                root: MemorySigner::from_seed([88; 32]).public_key(),
+                ..enrollment.clone()
+            },
+            TrustEnrollment {
+                project: ProjectId::from_bytes([88; 16]),
+                ..enrollment.clone()
+            },
+            TrustEnrollment {
+                domain: DomainId::from_bytes([88; 16]),
+                ..enrollment
+            },
+        ] {
+            let invalid = proposed
+                .confirm(proposed.fingerprint(), proposed.digest().unwrap())
+                .unwrap();
+            assert!(f.repo.authority_checkpoint_advance(&invalid, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn declaration_inventory_is_bounded_untrusted_and_does_not_change_backup() {
+        let f = Fixture::new();
+        let mut before = Vec::new();
+        f.repo
+            .write_backup(&mut before, crate::MaintenanceLimits::default())
+            .unwrap();
+        assert_eq!(
+            f.repo.profile().unwrap(),
+            crate::RepositoryProfile::AuthorityJournal
+        );
+        assert_eq!(
+            f.repo.authority_declarations().unwrap(),
+            vec![f.anchor.clone()]
+        );
+        let mut after = Vec::new();
+        f.repo
+            .write_backup(&mut after, crate::MaintenanceLimits::default())
+            .unwrap();
+        assert_eq!(before, after);
+        let tx = f.repo.db.begin_write().unwrap();
+        tx.open_table(ANCHORS)
+            .unwrap()
+            .insert(f.anchor.domain().as_bytes().as_slice(), &[0u8; 32][..])
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(f.repo.authority_declarations().is_err());
+    }
+
+    #[test]
+    fn declaration_lookup_rejects_malformed_domains_and_unknown_profiles() {
+        let f = Fixture::new();
+        let tx = f.repo.db.begin_write().unwrap();
+        tx.open_table(ANCHORS)
+            .unwrap()
+            .insert(&[9u8; 15][..], f.anchor.root().as_bytes().as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(f.repo.authority_declarations().is_err());
+        let tx = f.repo.db.begin_write().unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert("format", &b"unknown-profile"[..])
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(f.repo.profile().is_err());
+        assert!(f.repo.authority_declarations().is_err());
     }
 }

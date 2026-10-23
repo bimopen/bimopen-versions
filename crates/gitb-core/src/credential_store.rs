@@ -5,7 +5,8 @@
 //! Reservations are derived from retained authority evidence. They do not
 //! authenticate an imported root or provide a protected host trust store.
 use crate::{
-    ContentId, CredentialId, DomainId, EnrollmentId, Error, NodeId, Repository, Result,
+    ContentId, CredentialId, DomainId, EnrollmentId, Error, NodeId, PreparedPolicyWrite,
+    Repository, Result,
     authority_store::{ANCHORS, CONTROLS, decode_control},
     identity::{
         crypto::PublicKey,
@@ -384,6 +385,16 @@ impl Repository {
         &self,
         activations: &[crate::identity::policy::SignedControlRecord],
     ) -> Result<()> {
+        self.prepare_credential_lifecycle(activations)?.commit()
+    }
+
+    /// Validate the complete upgrade and stage every native row before a host
+    /// pending barrier. Domains are replayed sequentially; no policy snapshot
+    /// collection is retained. Dropping aborts the profile and all derived rows.
+    pub fn prepare_credential_lifecycle(
+        &self,
+        activations: &[crate::identity::policy::SignedControlRecord],
+    ) -> Result<PreparedPolicyWrite<'_>> {
         if activations.len() > 1024 {
             return Err(Error::Limit("credential activation count"));
         }
@@ -417,7 +428,7 @@ impl Repository {
                         ));
                     }
                 }
-                return Ok(());
+                return Ok(PreparedPolicyWrite::replay(None));
             }
             Profile::Realization => {}
             _ => {
@@ -538,8 +549,7 @@ impl Repository {
         drop(controls);
         drop(anchors);
         tx.open_table(META)?.insert("format", FORMAT_V4)?;
-        tx.commit()?;
-        Ok(())
+        Ok(PreparedPolicyWrite::pending(tx, None, None))
     }
 
     /// Look up a permanent public reservation without treating absence as an

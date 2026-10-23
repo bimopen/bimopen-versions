@@ -22,6 +22,17 @@ pub(crate) const FORMAT_V2: &[u8] = b"gitb-authority-journal-v2";
 pub(crate) const FORMAT_V3: &[u8] = b"gitb-signed-realization-v3";
 pub(crate) const FORMAT_V4: &[u8] = b"gitb-credential-lifecycle-v4";
 
+/// Declared native format family. This is storage metadata, not trust or shared
+/// admission. Reading a supported profile never authenticates its roots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryProfile {
+    LocalDraft,
+    AuthorityJournal,
+    SignedRealization,
+    CredentialLifecycle,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct WriteStats {
     pub objects_read: u64,
@@ -220,6 +231,16 @@ impl Repository {
             project,
             limits: Limits::default(),
             authority_cache: Default::default(),
+        })
+    }
+    /// Validate and read the exact native profile without changing storage.
+    pub fn profile(&self) -> Result<RepositoryProfile> {
+        let tx = self.db.begin_read()?;
+        Ok(match crate::schema::read_profile(&tx)? {
+            crate::schema::Profile::Draft => RepositoryProfile::LocalDraft,
+            crate::schema::Profile::Journal => RepositoryProfile::AuthorityJournal,
+            crate::schema::Profile::Realization => RepositoryProfile::SignedRealization,
+            crate::schema::Profile::CredentialLifecycle => RepositoryProfile::CredentialLifecycle,
         })
     }
     pub fn project(&self) -> ProjectId {

@@ -48,6 +48,8 @@ pub enum DossierError {
     Profile,
     #[error("authority dossier exceeds the control record bound")]
     Limit,
+    #[error("authority dossier exceeds the independent checkpoint bound")]
+    CheckpointLimit,
     #[error("the remembered checkpoint does not occur in the presented policy chain")]
     RememberedCheckpoint,
     #[error("the signing policy checkpoint does not occur in the presented policy chain")]
@@ -58,50 +60,96 @@ pub enum DossierError {
     Action(#[from] ActionError),
 }
 
+/// Independently verified public policy evidence, separate from action validity.
+/// No deserializer or action assertion can create this context. A host can
+/// durably remember a valid revocation even when its accompanying action fails.
+pub struct VerifiedDossierPolicy {
+    policy: PolicyState,
+    signing_policy: Option<PolicyState>,
+    remembered_checkpoint_verified: bool,
+}
+impl VerifiedDossierPolicy {
+    pub fn policy(&self) -> &PolicyState {
+        &self.policy
+    }
+
+    /// Evaluate the immutable action after the host has persisted observed
+    /// policy evidence. This is neither a latest-state nor shared-admission claim.
+    pub fn evaluate_action(
+        &self,
+        action: &SignedAction,
+    ) -> Result<DossierEvaluation, DossierError> {
+        let signing_policy = self
+            .signing_policy
+            .as_ref()
+            .ok_or(DossierError::SigningCheckpoint)?;
+        let historical = verify_action(action, signing_policy)?;
+        let presented_policy_decision = match check_admission(action, signing_policy, &self.policy)
+        {
+            Ok(evidence) => PresentedPolicyDecision::Eligible { evidence },
+            Err(error) => PresentedPolicyDecision::Denied {
+                reason: error.to_string(),
+            },
+        };
+        Ok(DossierEvaluation {
+            signed_content: action.content_id()?,
+            historical,
+            presented_policy: self.policy.head(),
+            remembered_checkpoint_verified: self.remembered_checkpoint_verified,
+            presented_policy_decision,
+        })
+    }
+}
+
 impl AuthorityDossier {
-    /// Reconstruct permissions only from verified records rooted in caller trust.
-    /// A remembered checkpoint prevents truncation behind that point, but cannot
-    /// detect a newer revocation that the caller has never received.
-    pub fn evaluate(
+    /// Verify the complete public control history independently of action
+    /// validity. All independently remembered floors must occur in the chain.
+    /// At most one signing snapshot is retained; controls are replayed once.
+    pub fn verify_policy(
         &self,
         anchor: TrustAnchor,
-        remembered_checkpoint: Option<ContentId>,
-    ) -> Result<DossierEvaluation, DossierError> {
+        remembered: &[ContentId],
+    ) -> Result<VerifiedDossierPolicy, DossierError> {
         if self.profile != DOSSIER_PROFILE {
             return Err(DossierError::Profile);
         }
         if self.controls.len() > MAX_CONTROL_RECORDS {
             return Err(DossierError::Limit);
         }
+        if remembered.len() > 16 {
+            return Err(DossierError::CheckpointLimit);
+        }
         let mut policy = PolicyState::new(anchor);
-        let mut remembered_seen = remembered_checkpoint.is_some_and(|id| id == policy.head());
+        let mut seen: Vec<bool> = remembered.iter().map(|id| *id == policy.head()).collect();
         let mut signing_policy = (self.action.body.policy == policy.head()).then(|| policy.clone());
         for control in &self.controls {
             policy.apply(control.clone())?;
-            remembered_seen |= remembered_checkpoint.is_some_and(|id| id == policy.head());
+            for (index, checkpoint) in remembered.iter().enumerate() {
+                seen[index] |= *checkpoint == policy.head();
+            }
             if self.action.body.policy == policy.head() {
                 signing_policy = Some(policy.clone());
             }
         }
-        if remembered_checkpoint.is_some() && !remembered_seen {
+        if seen.iter().any(|seen| !seen) {
             return Err(DossierError::RememberedCheckpoint);
         }
-        let signing_policy = signing_policy.ok_or(DossierError::SigningCheckpoint)?;
-        let historical = verify_action(&self.action, &signing_policy)?;
-        let presented_policy_decision =
-            match check_admission(&self.action, &signing_policy, &policy) {
-                Ok(evidence) => PresentedPolicyDecision::Eligible { evidence },
-                Err(error) => PresentedPolicyDecision::Denied {
-                    reason: error.to_string(),
-                },
-            };
-        Ok(DossierEvaluation {
-            signed_content: self.action.content_id()?,
-            historical,
-            presented_policy: policy.head(),
-            remembered_checkpoint_verified: remembered_seen,
-            presented_policy_decision,
+        Ok(VerifiedDossierPolicy {
+            policy,
+            signing_policy,
+            remembered_checkpoint_verified: !remembered.is_empty(),
         })
+    }
+
+    /// Reconstruct permissions only from verified records rooted in caller trust.
+    /// Known floors detect rollback to that point, not unseen later revocations.
+    pub fn evaluate(
+        &self,
+        anchor: TrustAnchor,
+        remembered_checkpoint: Option<ContentId>,
+    ) -> Result<DossierEvaluation, DossierError> {
+        self.verify_policy(anchor, remembered_checkpoint.as_slice())?
+            .evaluate_action(&self.action)
     }
 }
 

@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 gitb-core = { path = "../gitb-core" }
 gitb-credentials = { path = "../gitb-credentials" }
+gitb-trust = { path = "../gitb-trust" }
 tempfile.workspace = true
 clap.workspace = true
 serde.workspace = true

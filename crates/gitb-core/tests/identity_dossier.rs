@@ -172,3 +172,50 @@ fn malformed_transport_cannot_add_trust_or_ignore_unknown_fields() {
         Err(DossierError::Profile)
     ));
 }
+
+#[test]
+fn independent_policy_verification_keeps_new_revocation_despite_an_invalid_action() {
+    let (mut dossier, anchor, mut policy, mut root) = fixture();
+    let known = policy.head();
+    let record = confirm_control(
+        &policy,
+        ControlChange::Revoke {
+            credential: dossier.action.body.credential,
+        },
+        &mut root,
+    );
+    policy.apply(record).unwrap();
+    dossier.controls = policy.records().to_vec();
+    dossier.action.signature = gitb_core::identity::crypto::Signature::from_bytes([0; 64]);
+    let evidence = dossier
+        .verify_policy(anchor.clone(), &[anchor.head(), known])
+        .unwrap();
+    assert_eq!(evidence.policy().head(), policy.head());
+    assert!(evidence.evaluate_action(&dossier.action).is_err());
+    assert!(dossier.evaluate(anchor, Some(known)).is_err());
+}
+
+#[test]
+fn missing_action_checkpoint_does_not_hide_valid_policy_but_every_trusted_floor_is_required() {
+    let (mut dossier, anchor, policy, _) = fixture();
+    dossier.action.body.policy = ContentId::hash(b"not a signing checkpoint");
+    let evidence = dossier
+        .verify_policy(anchor.clone(), &[anchor.head(), policy.head()])
+        .unwrap();
+    assert_eq!(evidence.policy().head(), policy.head());
+    assert!(matches!(
+        evidence.evaluate_action(&dossier.action),
+        Err(DossierError::SigningCheckpoint)
+    ));
+    assert!(matches!(
+        dossier.verify_policy(
+            anchor.clone(),
+            &[policy.head(), ContentId::hash(b"unseen floor")]
+        ),
+        Err(DossierError::RememberedCheckpoint)
+    ));
+    assert!(matches!(
+        dossier.verify_policy(anchor, &[policy.head(); 17]),
+        Err(DossierError::CheckpointLimit)
+    ));
+}

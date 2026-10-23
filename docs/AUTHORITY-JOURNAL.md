@@ -20,11 +20,11 @@ Stored JSON must round-trip to the exact implementation serialization; reordered
 
 ## Caller trust and authority updates
 
-Every registering or writing caller explicitly provides the project/domain/root `TrustAnchor`. CLI writes require an independently expected `--project`, and reject a repository with a different project identity. A root declaration read from a restored or copied database does not establish trusted enrollment. Registering a domain cannot replace an existing root. Profiles 2/3 enforce credential-to-subject binding per domain. The explicit [credential lifecycle profile](CREDENTIAL-LIFECYCLE.md) adds permanent project-wide role/subject/device reservations, signed activation and public enrollment/rotation/recovery ceremonies. Organization-wide federation, root rotation and protected host trust/checkpoint storage remain future protocols.
+Every registering or writing caller explicitly provides the project/domain/root `TrustAnchor`. CLI writes require an independently expected `--project`, and reject a repository with a different project identity. A root declaration read from a restored or copied database does not establish trusted enrollment. Registering a domain cannot replace an existing root. Profiles 2/3 enforce credential-to-subject binding per domain. The explicit [credential lifecycle profile](CREDENTIAL-LIFECYCLE.md) adds permanent project-wide role/subject/device reservations, signed activation and public enrollment/rotation/recovery ceremonies. The CLI additionally requires the independent [host trust store](HOST-TRUST.md); it never trusts these repository declarations automatically. Organization-wide federation and root rotation remain future protocols.
 
 `append_control` checks the expected predecessor, project, domain, sequence, issuer authority, signature, and content confirmation. The control and format changes use immediate native transactions. Exact replay retrieves an existing verified control identity even if later records revoke the issuer; changed content at the same sequence is rejected. Retrieving historical evidence does not perform new administration.
 
-Policy caches are disposable and bounded. The actual database head is checked inside the writer transaction before cache reuse; failed writes cannot publish a cache advance. Ordinary new proposals at the current checkpoint do not replay all retained controls. The `*_with_checkpoint` write APIs additionally accept an independently remembered policy checkpoint and require that it occur in the verified chain inside the same writer transaction. Missing, truncated, or competing remembered checkpoints fail before any insertion or replay acknowledgment; newer extensions are accepted. The CLI exposes this as `--remembered-policy` for control and proposal writes. Protected host storage of that checkpoint remains separate integration work. A trusted root alone cannot prove global freshness, and calls without a remembered checkpoint cannot detect removal of an otherwise valid tail.
+Policy caches are disposable and bounded. The actual database head is checked inside the writer transaction before cache reuse; failed writes cannot publish a cache advance. Ordinary new proposals at the current checkpoint do not replay all retained controls. The `*_with_checkpoint` write APIs additionally accept an independently remembered policy checkpoint and require that it occur in the verified chain inside the same writer transaction. Missing, truncated, or competing remembered checkpoints fail before any insertion or replay acknowledgment; newer extensions are accepted. The CLI always supplies its independently persisted policy floor through [host trust coordination](HOST-TRUST.md); `--remembered-policy` adds a second caller constraint. Policy-changing writes have durable pending recovery across the two stores. Direct core calls without a protected remembered checkpoint still cannot detect removal of an otherwise valid tail. A trusted root alone cannot prove global freshness.
 
 ## Proposal retention and receipts
 
@@ -65,13 +65,15 @@ Process-termination tests check before/after upgrade and around acknowledged con
 
 ## CLI
 
+First independently enroll the root using the [host trust workflow](HOST-TRUST.md). The account directory must be outside `project-repository`.
+
 ```sh
 gitb enable-journal project-repository
-gitb register-authority project-repository --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key>
-gitb append-control project-repository --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> \
+gitb register-authority project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key>
+gitb append-control project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> \
   --expected-policy <predecessor> --record control.json
-gitb retain-action project-repository --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --action action.json
-gitb retain-actions project-repository --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --actions actions.json
+gitb retain-action project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --action action.json
+gitb retain-actions project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --actions actions.json
 gitb retained-action project-repository --domain <domain-id> --action <action-id>
 ```
 

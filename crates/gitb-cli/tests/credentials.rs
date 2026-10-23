@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public-file and known-invalid-context CLI tests. No native store is touched.
 #[cfg(target_os = "linux")]
+mod common;
+#[cfg(target_os = "linux")]
 use gitb_core::{
     ActionId, BranchBinding, BranchId, ContentId, DomainId, EnrollmentId, Repository, SessionId,
     UserId,
@@ -148,6 +150,13 @@ fn fixture() -> Fixture {
     repository
         .enable_credential_lifecycle(&[activate_a, activate_b])
         .unwrap();
+    common::pin(
+        &directory.path().join("account-trust"),
+        &[
+            TrustAnchor::new(project, domain_a, root_a.public_key()),
+            TrustAnchor::new(project, domain_b, root_b.public_key()),
+        ],
+    );
     drop(repository);
     Fixture {
         directory,
@@ -234,6 +243,8 @@ fn cross_domain_reserved_challenge_key_is_rejected_before_authority_provider() {
             &f.project.to_string(),
             "--domain",
             &f.b.domain().to_string(),
+            "--trust-store",
+            f.directory.path().join("account-trust").to_str().unwrap(),
             "--trusted-root",
             &f.root_b.public_key().to_string(),
             "--expected-policy",
@@ -311,6 +322,8 @@ fn missing_known_registry_row_is_rejected_before_action_provider() {
             &f.project.to_string(),
             "--domain",
             &f.a.domain().to_string(),
+            "--trust-store",
+            f.directory.path().join("account-trust").to_str().unwrap(),
             "--trusted-root",
             &MemorySigner::from_seed([1; 32]).public_key().to_string(),
             "--expected-policy",
@@ -358,6 +371,8 @@ fn existing_domain_bootstrap_is_rejected_before_any_handle_or_provider_lookup() 
             &f.project.to_string(),
             "--domain",
             &f.b.domain().to_string(),
+            "--trust-store",
+            f.directory.path().join("account-trust").to_str().unwrap(),
             "--trusted-root",
             &f.root_b.public_key().to_string(),
             "--expected-policy",
@@ -441,6 +456,8 @@ fn missing_delegated_challenge_issuer_reservation_prevents_new_device_unlock() {
             &f.project.to_string(),
             "--domain",
             &f.a.domain().to_string(),
+            "--trust-store",
+            f.directory.path().join("account-trust").to_str().unwrap(),
             "--trusted-root",
             &MemorySigner::from_seed([1; 32]).public_key().to_string(),
             "--expected-policy",

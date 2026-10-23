@@ -187,15 +187,76 @@ pub struct PolicyArgs {
     #[arg(long)]
     expected_policy: ContentId,
 }
+struct LoadedPolicy<'a> {
+    state: PolicyState,
+    args: &'a PolicyArgs,
+    store: gitb_trust::TrustStore,
+    path: PathBuf,
+    new_authority: bool,
+}
+impl std::ops::Deref for LoadedPolicy<'_> {
+    type Target = PolicyState;
+    fn deref(&self) -> &PolicyState {
+        &self.state
+    }
+}
+impl LoadedPolicy<'_> {
+    fn verify_current(&self, guard: &gitb_trust::StoreGuard) -> Result<()> {
+        super::trust::check_root(&self.args.authority, guard)?;
+        let pin = guard.pin(self.args.authority.project, self.args.authority.domain)?;
+        let mut floors = vec![pin.checkpoint().head];
+        if let Some(extra) = self.args.remembered_policy {
+            floors.push(extra);
+        }
+        let repository = Repository::open(&self.path)?;
+        let anchor = self.args.authority.anchor(&repository)?;
+        let current = if self.new_authority {
+            repository.prepare_lifecycle_authority(&anchor)?
+        } else {
+            repository.authority_policy_snapshot_with_checkpoints(&anchor, &floors)?
+        };
+        super::trust::observe_policy(
+            guard,
+            &self.args.authority,
+            &current,
+            self.args.remembered_policy,
+        )?;
+        if current.head() != self.state.head() {
+            return Err(
+                "presented policy changed after signing preparation; no artifact exported".into(),
+            );
+        }
+        Ok(())
+    }
+    fn recheck(&self) -> Result<()> {
+        let guard = self.store.guard()?;
+        self.verify_current(&guard)
+    }
+    fn publish(&self, output: PublicOutput, value: &impl Serialize) -> Result<()> {
+        let guard = self.store.guard()?;
+        self.verify_current(&guard)?;
+        // No provider call occurs while account-store ownership is held. Keep
+        // this short final guard through durable no-overwrite artifact export.
+        output.publish(value)
+    }
+}
 impl PolicyArgs {
-    fn load(&self, path: &Path, new_authority: bool) -> Result<PolicyState> {
+    fn load(&self, path: &Path, new_authority: bool) -> Result<LoadedPolicy<'_>> {
+        let store = super::trust::independent_store(&self.authority.trust_store, path)?;
         let repository = Repository::open(path)?;
         let anchor = self.authority.anchor(&repository)?;
+        let guard = store.guard()?;
+        super::trust::check_root(&self.authority, &guard)?;
+        let floor = guard
+            .pin(self.authority.project, self.authority.domain)?
+            .checkpoint()
+            .head;
+        let mut checkpoints = vec![floor];
+        if let Some(extra) = self.remembered_policy {
+            checkpoints.push(extra);
+        }
         let policy = if new_authority {
-            if self
-                .remembered_policy
-                .is_some_and(|known| known != anchor.head())
-            {
+            if checkpoints.iter().any(|known| *known != anchor.head()) {
                 return Err(
                     "new authority does not match the independently remembered initial checkpoint"
                         .into(),
@@ -203,14 +264,22 @@ impl PolicyArgs {
             }
             repository.prepare_lifecycle_authority(&anchor)?
         } else {
-            repository.authority_policy_snapshot(&anchor, self.remembered_policy)?
+            repository.authority_policy_snapshot_with_checkpoints(&anchor, &checkpoints)?
         };
+        super::trust::observe_policy(&guard, &self.authority, &policy, self.remembered_policy)?;
         if policy.head() != self.expected_policy {
             return Err(
                 "presented policy does not match the independently expected checkpoint".into(),
             );
         }
-        Ok(policy)
+        drop(guard);
+        Ok(LoadedPolicy {
+            state: policy,
+            args: self,
+            store,
+            path: path.to_path_buf(),
+            new_authority,
+        })
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -719,6 +788,7 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             validate_action(&body, &handle, key.node, &policy, confirm)?;
             check_handle_reservation(&path, &handle, &policy)?;
             let target = PublicOutput::new(output)?;
+            policy.recheck()?;
             let signed = with_native(&handle, |signer| {
                 Ok(sign_action(
                     body,
@@ -730,7 +800,7 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             })?;
             check_admission(&signed, &policy, &policy)?;
             let id = signed.content_id()?;
-            target.publish(&signed)?;
+            policy.publish(target, &signed)?;
             artifact_result("signed-action", id)
         }
         CredentialCommand::PrepareControl {
@@ -748,7 +818,7 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             let digest = record.digest()?;
             validate_control(&record, &handle, key.node, &policy, digest, new_authority)?;
             check_control_reservations(&path, &record, &handle, &policy)?;
-            PublicOutput::new(output)?.publish(&record)?;
+            policy.publish(PublicOutput::new(output)?, &record)?;
             json!({"confirmation":digest,"signature_created":false})
         }
         CredentialCommand::SignControl {
@@ -766,13 +836,14 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             validate_control(&record, &handle, key.node, &policy, confirm, new_authority)?;
             check_control_reservations(&path, &record, &handle, &policy)?;
             let target = PublicOutput::new(output)?;
+            policy.recheck()?;
             let signed = with_native(&handle, |signer| {
                 Ok(SignedControlRecord::sign_record(record, signer, confirm)?)
             })?;
             let mut checked = policy.clone();
             checked.apply(signed.clone())?;
             let id = signed.id()?;
-            target.publish(&signed)?;
+            policy.publish(target, &signed)?;
             artifact_result("signed-control", id)
         }
         CredentialCommand::PrepareChallenge {
@@ -806,7 +877,7 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             body.validate_at(&policy)?;
             check_challenge_reservation(&path, &body, &policy)?;
             let digest = body.digest()?;
-            PublicOutput::new(output)?.publish(&body)?;
+            policy.publish(PublicOutput::new(output)?, &body)?;
             json!({"confirmation":digest,"signature_created":false})
         }
         CredentialCommand::SignChallenge {
@@ -826,12 +897,13 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             check_handle_reservation(&path, &handle, &policy)?;
             check_challenge_reservation(&path, &body, &policy)?;
             let target = PublicOutput::new(output)?;
+            policy.recheck()?;
             let signed = with_native(&handle, |signer| {
                 Ok(SignedEnrollmentChallenge::sign(body, signer, confirm)?)
             })?;
             signed.verify_at(&policy)?;
             let id = signed.id()?;
-            target.publish(&signed)?;
+            policy.publish(target, &signed)?;
             artifact_result("signed-enrollment-challenge", id)
         }
         CredentialCommand::ProveEnrollment {
@@ -848,12 +920,13 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             validate_new_key(&challenge, &handle, key.node, &policy, confirm)?;
             check_challenge_reservation(&path, &challenge.body, &policy)?;
             let target = PublicOutput::new(output)?;
+            policy.recheck()?;
             let proof = with_native(&handle, |signer| {
                 Ok(EnrollmentProof::sign(challenge, signer)?)
             })?;
             proof.verify_at(&policy)?;
             let id = proof.id()?;
-            target.publish(&proof)?;
+            policy.publish(target, &proof)?;
             artifact_result("new-key-public-proof", id)
         }
         CredentialCommand::EndorseEnrollment {
@@ -871,10 +944,11 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             check_handle_reservation(&path, &handle, &policy)?;
             check_challenge_reservation(&path, &proof.challenge.body, &policy)?;
             let target = PublicOutput::new(output)?;
+            policy.recheck()?;
             let ceremony = with_native(&handle, |signer| Ok(proof.endorse(&policy, signer)?))?;
             ceremony.verify_at(&policy)?;
             let id = ceremony.id()?;
-            target.publish(&ceremony)?;
+            policy.publish(target, &ceremony)?;
             artifact_result("complete-enrollment-ceremony", id)
         }
         CredentialCommand::CompleteEnrollment {
@@ -888,7 +962,7 @@ pub fn run(command: CredentialCommand) -> Result<Value> {
             check_challenge_reservation(&path, &proof.challenge.body, &policy)?;
             let ceremony = proof.into_ceremony(&policy)?;
             let id = ceremony.id()?;
-            PublicOutput::new(output)?.publish(&ceremony)?;
+            policy.publish(PublicOutput::new(output)?, &ceremony)?;
             artifact_result("complete-enrollment-ceremony", id)
         }
     })
@@ -1123,6 +1197,101 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(data.lock().unwrap().reads, reads);
         }
+    }
+    #[test]
+    fn concurrent_policy_learning_during_fake_unlock_blocks_stale_export() {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let repository_path = directory.path().join("repository");
+        let store_path = directory.path().join("account");
+        let (manager, data, handle, policy, mut root) = fixture();
+        let anchor = gitb_core::identity::policy::TrustAnchor::new(
+            policy.project(),
+            policy.domain(),
+            root.public_key(),
+        );
+        let repository = Repository::create(&repository_path, policy.project()).unwrap();
+        repository.enable_authority_journal().unwrap();
+        repository.register_authority(anchor.clone()).unwrap();
+        for record in policy.records() {
+            repository
+                .append_control(&anchor, record.record.previous, record.clone())
+                .unwrap();
+        }
+        drop(repository);
+        let store = gitb_trust::TrustStore::create_new(&store_path).unwrap();
+        let enrollment = gitb_core::identity::trust::TrustEnrollment {
+            profile: 1,
+            project: policy.project(),
+            domain: policy.domain(),
+            root: root.public_key(),
+        };
+        store
+            .bootstrap(
+                &enrollment,
+                enrollment.fingerprint(),
+                enrollment.digest().unwrap(),
+            )
+            .unwrap();
+        let args = PolicyArgs {
+            authority: AuthorityArgs {
+                trust_store: store_path,
+                project: policy.project(),
+                domain: policy.domain(),
+                trusted_root: root.public_key(),
+            },
+            remembered_policy: None,
+            expected_policy: policy.head(),
+        };
+        let loaded = args.load(&repository_path, false).unwrap();
+        loaded.recheck().unwrap();
+        let body = action(&policy, &handle);
+        let digest = body.digest().unwrap();
+        let before_unlock = data.lock().unwrap().reads;
+        let signed = with_manager(&manager, &handle, |signer| {
+            // Acquiring this guard proves no account-store lock survives into
+            // the fake provider operation. Another host can learn a revocation.
+            let guard = store.guard()?;
+            let mut newer = policy.clone();
+            let record = newer.prepare_control(
+                ControlChange::Revoke {
+                    credential: handle.credential_id(),
+                },
+                root.public_key().credential_id(),
+            );
+            let confirmation = record.digest()?;
+            newer.apply(SignedControlRecord::sign_record(
+                record,
+                &mut root,
+                confirmation,
+            )?)?;
+            let pin = guard.pin(policy.project(), policy.domain())?;
+            guard.advance(&pin.advance_verified_policy(&newer)?)?;
+            Ok(sign_action(
+                body,
+                signer,
+                SigningIntent::ExplicitConfirmation {
+                    body_digest: digest,
+                },
+            )?)
+        })
+        .unwrap();
+        let reads = data.lock().unwrap().reads;
+        assert_eq!(reads, before_unlock + 1);
+        let output = directory.path().join("stale-action.json");
+        assert!(
+            loaded
+                .publish(PublicOutput::new(output.clone()).unwrap(), &signed)
+                .is_err()
+        );
+        assert!(!output.exists());
+        assert!(loaded.recheck().is_err());
+        assert_eq!(data.lock().unwrap().reads, reads);
     }
     #[test]
     fn strict_edit_device_preflight_rejects_legacy_unknown_device_without_unlock() {

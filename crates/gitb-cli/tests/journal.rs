@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod common;
 use gitb_core::{
     ActionId, ContentId, DomainId, NodeId, ProjectId, SessionId, UserId,
     identity::{
@@ -36,6 +37,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
     let mut root = MemorySigner::from_seed([3; 32]);
     let mut user = MemorySigner::from_seed([4; 32]);
     let anchor = TrustAnchor::new(project, domain, root.public_key());
+    let trust = temp.path().join("account-trust");
+    common::pin(&trust, std::slice::from_ref(&anchor));
     let domain_text = domain.to_string();
     let root_text = root.public_key().to_string();
     result(call(&["init", path, "--project", &project.to_string()]));
@@ -47,6 +50,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
             &domain_text,
             "--project",
             &project.to_string(),
+            "--trust-store",
+            trust.to_str().unwrap(),
             "--trusted-root",
             &root_text
         ])
@@ -61,6 +66,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &domain_text,
         "--project",
         &project.to_string(),
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
     ]));
@@ -85,6 +92,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &domain_text,
         "--project",
         &project.to_string(),
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--expected-policy",
@@ -93,6 +102,23 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         record.to_str().unwrap(),
     ]));
     policy.apply(signed).unwrap();
+    let registered_again = result(call(&[
+        "register-authority",
+        path,
+        "--domain",
+        &domain_text,
+        "--project",
+        &project.to_string(),
+        "--trust-store",
+        trust.to_str().unwrap(),
+        "--trusted-root",
+        &root_text,
+    ]));
+    assert_eq!(
+        registered_again["declared_policy"],
+        policy.head().to_string()
+    );
+    assert_eq!(registered_again["receipt"], registered["receipt"]);
     let action = sign_action(
         ActionBody {
             version: 1,
@@ -125,6 +151,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &domain_text,
         "--project",
         &project.to_string(),
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--action",
@@ -148,6 +176,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &domain_text,
         "--project",
         &project.to_string(),
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--expected-policy",
@@ -162,6 +192,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &domain_text,
         "--project",
         &project.to_string(),
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--action",
@@ -178,6 +210,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &wrong_project,
         "--domain",
         &domain_text,
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
     ]);
@@ -191,6 +225,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &project.to_string(),
         "--domain",
         &domain_text,
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--remembered-policy",
@@ -213,6 +249,8 @@ fn journal_cli_preserves_revoked_intent_and_full_backup_without_moving_model_hea
         &project.to_string(),
         "--domain",
         &domain_text,
+        "--trust-store",
+        trust.to_str().unwrap(),
         "--trusted-root",
         &root_text,
         "--remembered-policy",

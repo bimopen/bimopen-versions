@@ -21,6 +21,8 @@ pub mod edit;
 mod error;
 mod id;
 pub mod identity;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod policy_write;
 pub mod realization_data;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod realization_store;
@@ -44,11 +46,13 @@ pub use id::{
     ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, EnrollmentId, NodeId,
     ProjectId, ServiceId, SessionId, TransactionId, UserId,
 };
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use policy_write::PreparedPolicyWrite;
 pub use realization_data::BranchBinding;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use repository::{Receipt, Repository, Revision, WriteStats};
+pub use repository::{Receipt, Repository, RepositoryProfile, Revision, WriteStats};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use backup::BackupReport;

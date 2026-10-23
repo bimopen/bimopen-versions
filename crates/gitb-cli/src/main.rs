@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 mod credentials;
+mod trust;
 use clap::{Parser, Subcommand};
 use gitb_core::{
     ActionId, DomainId,
@@ -29,6 +30,11 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
+    /// Independently confirmed roots and account-local policy floors.
+    Trust {
+        #[command(subcommand)]
+        command: trust::TrustCommand,
+    },
     /// Local protected software keys and public enrollment/signing artifacts.
     Credentials {
         #[command(subcommand)]
@@ -37,6 +43,8 @@ enum Command {
     /// Atomically activate proof-based credentials for every current domain.
     EnableCredentialLifecycle {
         path: PathBuf,
+        #[arg(long)]
+        trust_store: PathBuf,
         #[arg(long)]
         project: ProjectId,
         #[arg(long)]
@@ -133,12 +141,8 @@ enum Command {
     /// Verify public action evidence against an independently trusted root.
     InspectAction {
         dossier: PathBuf,
-        #[arg(long)]
-        project: ProjectId,
-        #[arg(long)]
-        domain: DomainId,
-        #[arg(long)]
-        trusted_root: String,
+        #[command(flatten)]
+        authority: AuthorityArgs,
         #[arg(long)]
         remembered_policy: Option<ContentId>,
     },
@@ -199,7 +203,10 @@ enum Command {
     },
 }
 #[derive(clap::Args)]
-struct AuthorityArgs {
+pub(crate) struct AuthorityArgs {
+    /// Independent account-local store selected by this host, outside the repository.
+    #[arg(long)]
+    trust_store: PathBuf,
     #[arg(long)]
     project: ProjectId,
     #[arg(long)]
@@ -273,18 +280,25 @@ impl MaintenanceArgs {
 fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Credentials { command } => credentials::run(command)?,
+        Command::Trust { command } => trust::run(command)?,
         Command::EnableCredentialLifecycle {
             path,
+            trust_store,
             project,
             activations,
         } => {
             let activations: Vec<SignedControlRecord> = public_json(activations, 16 << 20)?;
+            let store = trust::independent_store(&trust_store, &path)?;
             let repository = Repository::open(path)?;
             if repository.project() != project {
                 return Err("repository does not match the independently expected project".into());
             }
-            repository.enable_credential_lifecycle(&activations)?;
-            json!({"profile":"gitb-credential-lifecycle-v4","shared_admission":false})
+            let receipt = gitb_trust::repository::enable_credential_lifecycle(
+                &store,
+                &repository,
+                &activations,
+            )?;
+            json!({"profile":"gitb-credential-lifecycle-v4","receipt":receipt,"shared_admission":false})
         }
         Command::RegisterLifecycleAuthority {
             path,
@@ -292,14 +306,21 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             activation,
         } => {
             let activation: SignedControlRecord = public_json(activation, 16 << 10)?;
+            let store = trust::independent_store(&authority.trust_store, &path)?;
             let repository = Repository::open(path)?;
             let anchor = authority.anchor(&repository)?;
-            let head = repository.register_lifecycle_authority(anchor, activation)?;
-            json!({"declared_policy":head,"shared_admission":false})
+            let head = activation.id()?;
+            let receipt = gitb_trust::repository::register_lifecycle_authority(
+                &store,
+                &repository,
+                &anchor,
+                activation,
+            )?;
+            json!({"declared_policy":head,"receipt":receipt,"shared_admission":false})
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination"],
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4"],
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
@@ -339,9 +360,12 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             edit,
         } => {
             let request: gitb_core::SignedEditRequest = public_json(edit, 128 << 20)?;
+            let store = trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
             let anchor = authority.anchor(&repo)?;
-            serde_json::to_value(repo.realize_edit(
+            serde_json::to_value(gitb_trust::repository::realize_edit(
+                &store,
+                &repo,
                 gitb_core::RealizationContext {
                     anchor: &anchor,
                     remembered_policy,
@@ -361,9 +385,27 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             json!({"profile":"gitb-authority-journal-v2","shared_admission":false})
         }
         Command::RegisterAuthority { path, authority } => {
+            let store = trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
-            let head = repo.register_authority(authority.anchor(&repo)?)?;
-            json!({"declared_policy":head,"shared_admission":false})
+            let anchor = authority.anchor(&repo)?;
+            let receipt = gitb_trust::repository::register_authority(&store, &repo, &anchor)?;
+            let current = (|| -> Result<ContentId, Box<dyn std::error::Error>> {
+                let guard = store.guard()?;
+                trust::check_root(&authority, &guard)?;
+                let pin = guard.pin(authority.project, authority.domain)?;
+                let advance = repo.authority_checkpoint_advance(&pin, &[])?;
+                Ok(guard.advance(&advance)?.checkpoint().head)
+            })();
+            let head = current.map_err(|error| gitb_trust::repository::CoordinatedError {
+                operation: Some(receipt.id),
+                repository_write: gitb_trust::repository::RepositoryWriteStatus::ReturnedSuccess,
+                pending_recovery: false,
+                retained_result: serde_json::to_value(&receipt).ok(),
+                message: format!(
+                    "authority registration completed; current policy observation failed: {error}"
+                ),
+            })?;
+            json!({"declared_policy":head,"receipt":receipt,"shared_admission":false})
         }
         Command::AppendControl {
             path,
@@ -373,14 +415,18 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             record,
         } => {
             let record: SignedControlRecord = public_json(record, 16 << 10)?;
+            let head = record.id()?;
+            let store = trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
-            let head = repo.append_control_with_checkpoint(
+            let receipt = gitb_trust::repository::append_control(
+                &store,
+                &repo,
                 &authority.anchor(&repo)?,
                 remembered_policy,
                 expected_policy,
                 record,
             )?;
-            json!({"retained_control":head,"shared_admission":false})
+            json!({"retained_control":head,"receipt":receipt,"shared_admission":false})
         }
         Command::RetainAction {
             path,
@@ -389,8 +435,11 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             action,
         } => {
             let action: SignedAction = public_json(action, 16 << 20)?;
+            let store = trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
-            serde_json::to_value(repo.retain_action_with_checkpoint(
+            serde_json::to_value(gitb_trust::repository::retain_action(
+                &store,
+                &repo,
                 &authority.anchor(&repo)?,
                 remembered_policy,
                 action,
@@ -403,11 +452,14 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             actions,
         } => {
             let actions: Vec<SignedAction> = public_json(actions, 16 << 20)?;
+            let store = trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
-            serde_json::to_value(repo.retain_actions_with_checkpoint(
+            serde_json::to_value(gitb_trust::repository::retain_actions(
+                &store,
+                &repo,
                 &authority.anchor(&repo)?,
                 remembered_policy,
-                actions,
+                &actions,
             )?)?
         }
         Command::RetainedAction {
@@ -420,25 +472,23 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::InspectAction {
             dossier,
-            project,
-            domain,
-            trusted_root,
+            authority,
             remembered_policy,
         } => {
-            let public_key: PublicKey = serde_json::from_value(Value::String(trusted_root))?;
-            let mut bytes = Vec::new();
-            File::open(dossier)?
-                .take((16 << 20) + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > 16 << 20 {
-                return Err("authority dossier exceeds 16 MiB".into());
+            let store = gitb_trust::TrustStore::open_existing(&authority.trust_store)?;
+            let guard = store.guard()?;
+            trust::check_root(&authority, &guard)?;
+            let dossier: AuthorityDossier = public_json(dossier, 16 << 20)?;
+            let pin = guard.pin(authority.project, authority.domain)?;
+            let mut floors = vec![pin.checkpoint().head];
+            if let Some(extra) = remembered_policy {
+                floors.push(extra);
             }
-            let dossier: AuthorityDossier = serde_json::from_slice(&bytes)?;
-            let evaluation = dossier.evaluate(
-                TrustAnchor::new(project, domain, public_key),
-                remembered_policy,
-            )?;
-            json!({"evaluation":evaluation,"freshness_scope":"presented-policy-only","shared_admission":false})
+            // Keep verified policy learning independent from action validity.
+            let verified = dossier.verify_policy(pin.anchor(), &floors)?;
+            trust::observe_policy(&guard, &authority, verified.policy(), remembered_policy)?;
+            let evaluation = verified.evaluate_action(&dossier.action)?;
+            json!({"evaluation":evaluation,"freshness_scope":"presented-policy-only","independent_policy_floor_enforced":true,"shared_admission":false})
         }
         Command::Verify { path, limits } => {
             serde_json::to_value(Repository::open(path)?.verify(limits.limits())?)?
@@ -515,10 +565,14 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!(
-                "{}",
-                json!({"api_version":1,"ok":false,"error":error.to_string()})
-            );
+            let mut response = json!({"api_version":1,"ok":false,"error":error.to_string()});
+            if let Some(coordination) =
+                error.downcast_ref::<gitb_trust::repository::CoordinatedError>()
+            {
+                response["coordination"] = serde_json::to_value(coordination)
+                    .expect("public coordinated-error serialization cannot fail");
+            }
+            eprintln!("{response}");
             std::process::ExitCode::FAILURE
         }
     }
