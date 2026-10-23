@@ -2,11 +2,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # GitB specification
 
-**Date:** 2026-10-23. **Status:** English working specification; implementation and qualification are pending.
+**Date:** 2026-10-23. **Status:** English working specification; implementation is in progress and product qualification is pending.
 
 GitB is an independent version-control and collaboration engine for structured models and assets. BIMopen is its first intended client. GitB-owned core, CLI, local service, and format adapters will be implemented in **Rust**. Maintained code, comments, documentation, tests, CLI messages, and commit messages are in **English**. Original GitB work is licensed under **AGPL-3.0-or-later**, matching BIMopen; third-party sources retain their own terms.
 
-This English edition preserves every numbered requirement of the previous v0.2 baseline. Supplementary proposals are recorded separately in [Design notes](DESIGN-NOTES.md). No ambiguity is declared resolved by translation. [Open questions](OPEN-QUESTIONS.md) remains part of the implementation brief. Acceptance scenarios are specified in [ACCEPTANCE.md](ACCEPTANCE.md); they have not been executed.
+This English edition preserves every numbered requirement of the previous v0.2 baseline. Supplementary proposals are recorded separately in [Design notes](DESIGN-NOTES.md). No ambiguity is declared resolved by translation. [Open questions](OPEN-QUESTIONS.md) remains part of the implementation brief. Acceptance scenarios are specified in [ACCEPTANCE.md](ACCEPTANCE.md). Partial implementation evidence is recorded in [Implementation status](IMPLEMENTATION.md); the complete acceptance suite has not yet been executed.
 
 ## Goals and invariants
 

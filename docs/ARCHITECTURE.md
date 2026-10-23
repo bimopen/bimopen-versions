@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # GitB architecture
 
-Status: design, not an implemented engine. Rust is selected for GitB-owned implementation. Storage, transport, consensus dependencies, and adapter fidelity profiles are still subject to qualification. See [open contracts](OPEN-QUESTIONS.md).
+Status: target architecture; implementation is in progress. Initial storage evidence is recorded in [Implementation status](IMPLEMENTATION.md). Rust is selected for GitB-owned implementation. Storage, transport, consensus dependencies, and adapter fidelity profiles are still subject to qualification. See [open contracts](OPEN-QUESTIONS.md).
 
 ## Independent engine and clients
 

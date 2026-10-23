@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use crate::{ContentId, Error, Result};
+
+pub(crate) const MAGIC: &[u8; 3] = b"GB\x01";
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) const BLOB: u8 = 0;
+pub(crate) const NODE: u8 = 1;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) const REVISION: u8 = 2;
+
+pub(crate) fn header(kind: u8) -> Vec<u8> {
+    [MAGIC.as_slice(), &[kind]].concat()
+}
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+pub(crate) fn put_option(out: &mut Vec<u8>, value: Option<ContentId>) {
+    out.push(u8::from(value.is_some()));
+    if let Some(value) = value {
+        out.extend_from_slice(value.as_bytes());
+    }
+}
+
+pub(crate) struct Reader<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+impl<'a> Reader<'a> {
+    pub(crate) fn new(bytes: &'a [u8], kind: u8) -> Result<Self> {
+        if bytes.get(..4) != Some(header(kind).as_slice()) {
+            return Err(Error::Integrity(
+                "unsupported object profile or kind".into(),
+            ));
+        }
+        Ok(Self { bytes, position: 4 })
+    }
+    pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8]> {
+        let end = self
+            .position
+            .checked_add(count)
+            .ok_or_else(|| Error::Integrity("length overflow".into()))?;
+        let value = self
+            .bytes
+            .get(self.position..end)
+            .ok_or_else(|| Error::Integrity("truncated object".into()))?;
+        self.position = end;
+        Ok(value)
+    }
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        Ok(self.take(N)?.try_into().expect("slice length was checked"))
+    }
+    pub(crate) fn option(&mut self) -> Result<Option<ContentId>> {
+        match self.take(1)?[0] {
+            0 => Ok(None),
+            1 => Ok(Some(ContentId::from_bytes(self.array()?))),
+            _ => Err(Error::Integrity("non-canonical optional value".into())),
+        }
+    }
+    #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+    pub(crate) fn bytes(&mut self, max: usize) -> Result<&'a [u8]> {
+        let count = u64::from_be_bytes(self.array()?);
+        if count > max as u64 {
+            return Err(Error::Limit("encoded field length"));
+        }
+        self.take(count as usize)
+    }
+    pub(crate) fn finish(self) -> Result<()> {
+        if self.position != self.bytes.len() {
+            return Err(Error::Integrity("trailing object data".into()));
+        }
+        Ok(())
+    }
+}

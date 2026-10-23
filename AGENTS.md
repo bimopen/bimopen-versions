@@ -11,3 +11,4 @@
 - Keep original third-party evidence separate from maintained project content. Preserve applicable notices and do not relicense external code.
 - License GitB-owned implementation and maintained documentation under `AGPL-3.0-or-later`. Rust packages must declare or inherit this SPDX expression.
 - AI-assisted contributions require the same review, testing, and qualification as other contributions.
+- Target all operating systems and as many BIMopen-supported platforms as practical. Keep portable logic separate from storage, transport, credential, and editor integration backends; record cross-checks separately from runtime qualification.

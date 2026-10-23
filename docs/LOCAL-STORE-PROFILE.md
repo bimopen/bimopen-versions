@@ -1,0 +1,39 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Experimental local draft profile v1
+
+This is the implemented local-storage foundation, not the finalized shared event, signature, admission, or network protocol. It does not resolve the open identity and authority contracts. Compatibility changes require a new explicit profile; signed public protocols must not be inferred from this draft format.
+
+## Canonical content
+
+Every immutable object begins with bytes `47 42 01` followed by a one-byte kind. IDs are SHA-256 over all object bytes, represented by exactly 64 lowercase hexadecimal digits. Project, transaction, and element IDs contain 16 raw bytes and use exactly 32 lowercase hexadecimal digits in JSON. They never pass through floating-point numbers.
+
+- Kind 0: blob; the remaining bytes are the exact opaque value. Present empty bytes differ from an absent element.
+- Kind 1: tree node; 16-byte element ID, 32-byte blob ID, optional left node, optional right node. An optional ID is tag 0 for absence or tag 1 followed by 32 bytes. Reject other tags and trailing bytes.
+- Kind 2: local revision; 16-byte project ID, 16-byte transaction ID, optional parent revision, optional model root, 32-byte request fingerprint, then a UTF-8 message prefixed by its unsigned 64-bit big-endian byte length (maximum 4096 bytes).
+
+Trees are deterministic persistent treaps ordered by element ID. Node priority is SHA-256 of `gitb/treap-priority/v1` followed by one NUL byte and the raw element ID; ties use element ID. The smaller tuple is above the larger tuple. Bound traversal depth to 256. Reject excessive depth rather than overflowing the stack or losing previous state.
+
+Initial bulk construction writes final nodes once; an ordinary update copies only affected paths. Immutable prior roots and content are retained. Expected logarithmic behavior follows the hash priorities; this is not a proof of a worst-case logarithmic bound against adversarially chosen keys.
+
+## Request identity
+
+The fingerprint starts with `gitb/local-draft-request/v1` and one NUL byte, then project ID, transaction ID, length-prefixed branch UTF-8 bytes, optional expected head, length-prefixed message, unsigned 64-bit change count, and changes sorted by element ID. Each change contains element ID, optional expected blob ID, and tag 0 for deletion or tag 1 followed by length-prefixed replacement bytes. All variable byte lengths and counts are unsigned 64-bit big-endian integers. Duplicate element IDs are rejected.
+
+Transaction IDs are scoped to a project and must be independently collision-resistant in future offline editing clients. This initial low-level API accepts caller-supplied IDs. An identical retry returns the original receipt even if the branch has since advanced. Reusing an ID for changed content fails. No timestamp decides conflict resolution.
+
+## Atomicity and durability
+
+One native database transaction contains new blobs, new immutable nodes, the revision, branch-reference movement, and the request-to-receipt index. All change preconditions are checked against the original root before any replacement is applied. A stale expected head or failed element precondition aborts publication. Initial repository creation refuses an existing path.
+
+The backend requests [`redb::Durability::Immediate`](https://docs.rs/redb/4.3.0/redb/enum.Durability.html); the local receipt is returned only after commit succeeds. See the backend's [transaction API](https://docs.rs/redb/4.3.0/redb/struct.WriteTransaction.html). Content hashes use the [RustCrypto SHA-2 implementation](https://docs.rs/sha2/0.10.9/sha2/).
+
+Objects are packed into database tables rather than mapped to one filesystem file per element. Point reads verify object hashes. The database enforces one open native owner; its in-process write transactions serialize reference movement. Multi-process service delegation is future work. This layer does not yet include a working-file materializer, native format adapter, backup protocol, or comprehensive integrity-repair command.
+
+## Limits and attribution
+
+Default API limits are 10,000 changes, 1 MiB per value, 16 MiB total replacement bytes, and a 4096-byte message. A caller may set declared limits within the profile's message maximum. The CLI additionally bounds its input JSON file to 32 MiB. This is not the qualified streaming parser required for untrusted network/USB imports.
+
+Every receipt states `local-durable` and `unattributed-draft`. No supplied display name, local path, project ID, or node address is treated as verified human identity. Enrollment, cryptographic action signatures, authorization, revocation, shared quorum, and protected integration are not implemented by this profile.
+
+The backend is selected for an initial measurable implementation, not a claim that every future shared storage contract is closed. No garbage collection is implemented; historical content must not be silently removed.

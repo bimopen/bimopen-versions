@@ -8,6 +8,6 @@ project documentation use the same license as BIMopen (AGPL-3.0-or-later).
 Third-party materials retain their original copyright and license notices.
 They are not relicensed by this notice.
 
-This repository currently contains design documentation, not an implemented
-collaboration engine. BIMopen runtime dependencies, fonts, icons, and test
-fixtures are not implied dependencies or assets of GitB.
+The initial implementation provides experimental local draft storage.
+A production collaboration engine is still under development. BIMopen
+runtime dependencies, fonts, icons, and fixtures are not implied assets of GitB.

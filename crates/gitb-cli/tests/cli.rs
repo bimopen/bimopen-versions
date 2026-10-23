@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use serde_json::{Value, json};
+use std::process::{Command, Output};
+fn call(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gitb"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn result(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn capabilities_are_honest_and_require_no_repository() {
+    let o = call(&["capabilities"]);
+    let v = result(&o);
+    assert_eq!(v["api_version"], 1);
+    assert_eq!(v["result"]["verified_user_identity"], false);
+    assert_eq!(v["result"]["shared_admission"], false);
+    assert_eq!(v["result"]["production_qualified"], false);
+}
+#[test]
+fn cli_end_to_end_draft_retry_and_error_channels() {
+    let t = tempfile::TempDir::new().unwrap();
+    let repo = t.path().join("repo");
+    let path = repo.to_str().unwrap();
+    result(&call(&[
+        "init",
+        path,
+        "--project",
+        "ffffffffffffffffffffffffffffffff",
+    ]));
+    let request = t.path().join("request.json");
+    std::fs::write(&request,serde_json::to_vec(&json!({"branch":"main","transaction":"ffffffffffffffffffffffffffffffff","expected_head":null,"message":"Draft","changes":[{"element":"ffffffffffffffffffffffffffffffff","expected":null,"value":[0,128,255]}]})).unwrap()).unwrap();
+    let a = result(&call(&[
+        "commit",
+        path,
+        "--request",
+        request.to_str().unwrap(),
+    ]));
+    assert_eq!(a["result"]["attribution"], "unattributed-draft");
+    assert_eq!(a["result"]["durability"], "local-durable");
+    let revision = a["result"]["revision"].as_str().unwrap();
+    let value = result(&call(&[
+        "get",
+        path,
+        revision,
+        "ffffffffffffffffffffffffffffffff",
+    ]));
+    assert_eq!(value["result"]["value"], json!([0, 128, 255]));
+    let retry = result(&call(&[
+        "commit",
+        path,
+        "--request",
+        request.to_str().unwrap(),
+    ]));
+    assert_eq!(retry["result"]["replayed"], true);
+    let error = call(&["head", path, "--branch", "missing"]);
+    assert!(!error.status.success());
+    assert!(error.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&error.stderr).unwrap()["ok"],
+        false
+    );
+}
+#[test]
+fn malformed_or_unknown_request_fields_do_not_advance_a_branch() {
+    let t = tempfile::TempDir::new().unwrap();
+    let repo = t.path().join("repo");
+    let path = repo.to_str().unwrap();
+    result(&call(&[
+        "init",
+        path,
+        "--project",
+        "00000000000000000000000000000001",
+    ]));
+    let q = t.path().join("bad.json");
+    for bytes in [b"{broken".as_slice(),b"{\"branch\":\"main\",\"transaction\":\"00000000000000000000000000000001\",\"expected_head\":null,\"message\":\"x\",\"changes\":[],\"unexpected\":true}".as_slice()] {
+        std::fs::write(&q,bytes).unwrap(); assert!(!call(&["commit",path,"--request",q.to_str().unwrap()]).status.success());
+    }
+    assert!(result(&call(&["head", path]))["result"]["head"].is_null());
+}
+
+#[test]
+fn invalid_arguments_are_structured_errors() {
+    let output = call(&["init", "unused", "--project", "not-an-id"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "invalid_arguments");
+}

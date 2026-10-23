@@ -6,11 +6,11 @@ GitB began as a collaboration and version-control system for BIMopen. Its goal i
 
 GitB is developed with the assistance of artificial intelligence. AI-assisted contributions are subject to the same review, testing, and qualification requirements as other contributions.
 
-**Status:** design and documentation only. The engine has not been implemented or qualified.
+**Status:** experimental implementation. The Rust library and CLI provide an incremental local draft repository. Shared collaboration and production qualification are still in progress.
 
 **Implementation language: Rust.** All maintained project content, including comments, documentation, CLI messages, and commit messages, is written in English.
 
-GitB is intended to provide an independent core library, a CLI, and an optional persistent local service. Format-specific adapters handle BIMopen, IFC, OBJ, glTF/GLB, DWG, and DXF at explicitly qualified support levels. The design preserves complete local repositories, retained history, offline work, USB transfer, and controlled integration.
+GitB is intended to provide an independent core library, a CLI, and an optional persistent local service. Planned format-specific adapters will handle BIMopen, IFC, OBJ, glTF/GLB, DWG, and DXF at explicitly qualified support levels. The design preserves complete local repositories, retained history, offline work, USB transfer, and controlled integration.
 
 ## Documentation
 
@@ -19,7 +19,20 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Open questions](docs/OPEN-QUESTIONS.md): four important ambiguities and ten unfinished implementation contracts.
 - [Design supplements](docs/DESIGN-NOTES.md): Git workflows, collaboration workflow requirements, and ifc-git findings; proposals remain identified as proposals.
 - [Acceptance scenarios](docs/ACCEPTANCE.md): specified checks, not executed test results.
+- [Portability](docs/PORTABILITY.md): target platforms and verification boundaries.
+- [Implementation status](docs/IMPLEMENTATION.md): delivered components, test evidence, and remaining work.
+- [Local storage profile](docs/LOCAL-STORE-PROFILE.md): experimental canonical encoding and durability boundary.
 - [Reference material and provenance](docs/REFERENCES.md).
+
+## Build and try
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo run -p gitb-cli -- capabilities
+```
+
+The initial CLI supports `init`, `head`, `branch`, `commit`, `revision`, and `get`. Run `gitb --help` for arguments. Commits currently save **unattributed local drafts**, not authenticated shared project revisions. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
 

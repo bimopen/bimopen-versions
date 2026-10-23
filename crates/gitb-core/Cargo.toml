@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "gitb-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Incremental immutable local repository foundations for GitB"
+
+[features]
+default = ["native-store"]
+native-store = ["dep:redb"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+redb = { workspace = true, optional = true }
+
+[dependencies]
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "local_scale"
+required-features = ["native-store"]

@@ -1,0 +1,53 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Implementation status
+
+Updated 2026-10-23. The implementation goal is a stable, reliable, performant collaboration and version-control engine. This document records delivered behavior and remaining work; the initial storage foundation is not completion of the product.
+
+## Implemented foundation
+
+- Rust workspace with an independent `gitb-core` library and `gitb` CLI, licensed AGPL-3.0-or-later.
+- Portable 128-bit identifiers, strict lowercase textual encoding, canonical binary content and SHA-256 identities, known-answer vectors.
+- Deterministic immutable model trees with incremental path copying and linear initial bulk construction. Model versions share unchanged content.
+- Native packed transactional storage with immutable local revisions, parent history, local branches, and historical point reads.
+- Conditional branch updates, whole-changeset atomicity, exact element preconditions, and project-scoped idempotent transaction retries.
+- Immediate local database durability; exclusive native repository ownership; directory relocation without absolute-path dependencies.
+- Configurable changeset limits, CLI input byte bound, content hash checks, explicit unattributed-draft receipts, and capability reporting.
+
+No supplied name, email, machine address, or local path is accepted as verified authorship. This layer preserves drafts while the credential and admission systems are being built.
+
+## Executed checks
+
+Local Linux x86-64 checks use Rust 1.99.0:
+
+- Workspace unit and integration tests for history, branch isolation, canonical identity, deterministic tree shape, randomized edits against an ordered-map reference, empty-versus-absent values, retries, conflicts, rollback, limits, and concurrent conditional writers.
+- Subprocess termination before commit and after a durable commit; reopened data and idempotent retry identity verified. The ignored subprocess-worker function is invoked by these parent tests, not an omitted acceptance scenario.
+- Stored payload corruption detected by content hashing.
+- CLI end-to-end draft creation/read/retry, error-channel behavior, malformed requests, and explicit unimplemented capabilities.
+- Formatting and Clippy with warnings denied.
+- Cross-checks of the portable core for WebAssembly and of the workspace for Android ARM64 and Windows GNU. These are compilation checks, not device/runtime qualification.
+
+The workflow schedules native Linux, Windows, and macOS tests plus additional target checks. Consult actual CI runs before reporting them as passed. Platform-specific filesystem, credential, suspend/resume, and power-loss behavior still require qualification.
+
+## Scale evidence
+
+The [synthetic measurement report](benchmarks/local-store-2026-10-23.json) records 100k, 500k, and 1M opaque 16-byte records, initial load, twenty single-record edits per size, peak process memory, and database footprint. Each edit verifies the edited value and the retained initial value. The benchmark is reproducible with:
+
+```sh
+cargo run -p gitb-core --release --example local_scale -- 1000000
+```
+
+This measures the local repository's incremental costs. It does not qualify heterogeneous BIM geometry, editor integration, view calculation, full history growth, network replication, signatures, or concurrent collaboration. Numeric production budgets and reference hardware remain D-10 work.
+
+## Remaining implementation sequence
+
+1. Harden storage further: integrity traversal, independent backup/restore, fault and capacity tests, versioned materialization, and bounded portable persistence interfaces.
+2. Implement attested identities, platform-protected keys, canonical signed actions, policy/revocation history, exact-context approvals, and audit anchors. Preserve unsigned drafts without inventing attribution.
+3. Implement qualified typed adapters, coherent changesets, dependency closure, persistent conflicts, semantic three-way integration, rebase provenance, staging, revert, workspaces, and property history.
+4. Implement bounded streaming bundles, incremental synchronization, authenticated encrypted transport, replay protection, resumable transfer, and explicit complete-replica checkpoints.
+5. Implement persistent local service/IPC and live branch following with the C-01/C-02 state and signature contracts.
+6. Integrate qualified consensus for stable 3/5-voter domains, safe reserve promotion, autonomous continuation, bootstrap transitions, and permanent-majority-loss recovery.
+7. Implement review/comments, immutable deliveries, publication/consumption, visual comparison, distributed job fencing and verification, and native application integration.
+8. Complete the platform, heterogeneous-model, long-history, security, disaster-recovery, and performance qualification matrix. Execute acceptance requirements rather than inferring success from storage benchmarks.
+
+The four C ambiguities and ten D contracts remain tracked in [Open questions](OPEN-QUESTIONS.md). The experimental [local draft profile](LOCAL-STORE-PROFILE.md) specifies only a subset of local foundations and must not silently become a public shared protocol.

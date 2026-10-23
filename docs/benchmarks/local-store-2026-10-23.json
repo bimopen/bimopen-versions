@@ -1,0 +1,55 @@
+{
+  "date": "2026-10-23",
+  "profile": "gitb-local-draft-v1",
+  "build": "Rust 1.99.0, release profile, Linux x86_64, local storage, default native database configuration",
+  "benchmark_source_sha256": "e737b8e3833b35780cc13338a8714bde19ae498ec0a076dd7df1c63f1c57300a",
+  "scope": "Exploratory single-machine synthetic storage measurements. Not heterogeneous BIM, geometry, signing, network, mobile, browser, or production qualification. No capacity certificate.",
+  "samples_per_size": 20,
+  "results": [
+    {
+      "database_bytes": 33689600,
+      "initial_commit_ms": 561.210558,
+      "initial_object_bytes": 10600101,
+      "initial_objects_inserted": 200001,
+      "records": 100000,
+      "single_edit_max_bytes_inserted": 4162,
+      "single_edit_max_objects_read": 71,
+      "single_edit_median_ms": 0.7641899999999999,
+      "single_edit_p95_ms": 1.3472270000000002,
+      "single_edit_samples": 20,
+      "workload": "synthetic 16-byte opaque records; no geometry, network, or signature qualification",
+      "max_rss_kib": 68268,
+      "elapsed_seconds": 0.6
+    },
+    {
+      "database_bytes": 269488128,
+      "initial_commit_ms": 3206.3330250000004,
+      "initial_object_bytes": 53000101,
+      "initial_objects_inserted": 1000001,
+      "records": 500000,
+      "single_edit_max_bytes_inserted": 4076,
+      "single_edit_max_objects_read": 69,
+      "single_edit_median_ms": 0.9252340000000001,
+      "single_edit_p95_ms": 14.999731,
+      "single_edit_samples": 20,
+      "workload": "synthetic 16-byte opaque records; no geometry, network, or signature qualification",
+      "max_rss_kib": 327408,
+      "elapsed_seconds": 3.32
+    },
+    {
+      "database_bytes": 538972160,
+      "initial_commit_ms": 6746.886607,
+      "initial_object_bytes": 106000101,
+      "initial_objects_inserted": 2000001,
+      "records": 1000000,
+      "single_edit_max_bytes_inserted": 3990,
+      "single_edit_max_objects_read": 67,
+      "single_edit_median_ms": 1.0110895,
+      "single_edit_p95_ms": 1.678175,
+      "single_edit_samples": 20,
+      "workload": "synthetic 16-byte opaque records; no geometry, network, or signature qualification",
+      "max_rss_kib": 650924,
+      "elapsed_seconds": 6.89
+    }
+  ]
+}
