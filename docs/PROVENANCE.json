@@ -1,0 +1,30 @@
+{
+  "date": "2026-10-23",
+  "purpose": "English specification consolidation and requirement identifier coverage.",
+  "implementation_language": "Rust",
+  "project_language": "English",
+  "license": {
+    "spdx": "AGPL-3.0-or-later",
+    "third_party_material_relicensed": false
+  },
+  "coverage": {
+    "kind": "English consolidation with preserved requirement identifiers; not a line-for-line translation of all reference sources",
+    "maintained_documents": [
+      "SPECIFICATION.md",
+      "ARCHITECTURE.md",
+      "OPEN-QUESTIONS.md",
+      "DESIGN-NOTES.md",
+      "ACCEPTANCE.md",
+      "REFERENCES.md"
+    ],
+    "baseline_requirement_count": 127,
+    "invariant_count": 10,
+    "baseline_acceptance_scenario_count": 45,
+    "ifc_git_proposal_count": 7,
+    "important_open_ambiguity_count": 4,
+    "open_implementation_contract_count": 10,
+    "engine_tests_executed": false,
+    "workflow_acceptance_scenario_count": 14,
+    "workflow_proposal_count": 12
+  }
+}

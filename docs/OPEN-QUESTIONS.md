@@ -1,0 +1,50 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Open questions and implementation contracts
+
+Status: open. The English consolidation does not invent resolutions. A coherent architecture can support a prototype while the public protocol and product qualification remain unfinished. No percentage-complete claim is made.
+
+## Important ambiguities
+
+### C-01. Live following versus synchronization without implicit merge
+
+SYN-01 separates synchronization from integration, while COL-01 and COL-02 require confirmed shared operations to reach collaborators. Proposed clarification: fetching content and following a branch are separate actions. An editor following a compatible confirmed linear sequence may apply that sequence according to explicit preconditions. Receiving bytes must not silently merge divergent histories.
+
+Preserve pending local work, check its dependencies, and expose any reapplication or conflict. Define a state machine for preview, locally durable, pending, admitted/confirmed, conflict, and autonomous work. This must explain when the editor advances a working view and when integration requires a decision. The state sketch in the specification is not that completed contract.
+
+### C-02. Signed intent, admission result, and reapplication
+
+A signature cannot remain valid after changing signed base, data, or references. Proposed clarification: keep the original envelope immutable, separate admission and revision-container receipts, and create a new signed action when reapplication changes signed content or requires resolution. Automatic operations require explicit delegation and source provenance.
+
+Define observed base separately from read/write preconditions. Requiring the entire model head to remain unchanged for every edit would unnecessarily serialize independent work. The final shared reference update must still be ordered and conditional. Specify exactly what can be admitted without a changed user signature and what requires a newly signed action. Relevant requirements include VER-01 through VER-03, AUT-08, AUT-09, AUT-16 through AUT-18, and PER-07.
+
+### C-03. Bootstrap with one or two devices
+
+The stable shared profile specifies 3 or 5 voters; a single workstation may work locally and the prototype may start with two clients. Proposed clarification: define a local profile without distributed availability guarantees and a shared profile with the specified quorum. Define the transition without losing repository identity, history, or authorization evidence.
+
+Do not imply that three people are needed to start modeling. If a smaller shared voter configuration is desired, adopting it is an additional explicit decision with reduced guarantees, not an implicit change to CON-01.
+
+### C-04. Permanent loss of the original majority
+
+Temporary loss is handled by autonomous work and later integration. The case where the old majority never returns needs an administrative recovery protocol.
+
+Proposed clarification: use prearranged recovery authority, document the recoverable state selected, and create a new authority domain/epoch. This is not an ordinary election by the old quorum, and it does not prove that the selected snapshot includes every update ever confirmed elsewhere. Preserve original history and evidence. Returning old nodes cannot automatically govern the new domain. An isolated old partition cannot learn a revocation or recovery decision it has never received; the procedure cannot promise to stop it remotely.
+
+## Unfinished contracts
+
+| ID | Contract | Evidence required before closure |
+|---|---|---|
+| D-01 | Events, revisions, blobs, refs, identities | Versioned schemas, canonical encoding, hashes, signatures, compatibility and cross-platform vectors. |
+| D-02 | Cross-file persistence and recovery | Write ordering, acknowledgement levels, resource durability, root/materialization recovery, crash evidence. |
+| D-03 | Synchronization and completeness | Wire messages, bounded transfer, dependency closure, idempotency, restart/resume, verified completion criteria. |
+| D-04 | Consensus and control plane | Selected library, membership transitions, policy ordering, admission receipts, and linkage to durable blob quorums. |
+| D-05 | Library, CLI, service | Writer ownership, IPC authentication, sessions, structured errors/output, concurrency, cancellation. |
+| D-06 | Initial adapter profiles | Supported entities and versions, identity mapping, unknown-data preservation, merge limits, round-trip qualification. |
+| D-07 | Semantic merge and coordination | Ordered aggregates, types, hosts, units, coordinate systems, discipline references, validation rules. |
+| D-08 | Daily workflows | Drafts, staging, revert, workspaces, interrupted operations, review state, property history, recovery. |
+| D-09 | LAN/WAN operations | Enrollment, discovery, peer contacts, supported relay deployment, reconnect, diagnostics. |
+| D-10 | Capacity and performance | Corpus, hardware, users, history/resource growth, measured end-to-end budgets and failure workloads. |
+
+A potential relay is not a deployed relay. A limited qualified adapter is an acceptable first scope; opaque file preservation is not object-level collaboration. A successful data merge, a shared revision, a consumed discipline model, and an approved delivery remain distinct states.
+
+Rust, English maintained content, and AGPL-3.0-or-later are selected project decisions. They do not close these technical contracts. See [architecture](ARCHITECTURE.md) and [acceptance scenarios](ACCEPTANCE.md).

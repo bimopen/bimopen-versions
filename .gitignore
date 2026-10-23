@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserved original drafts and third-party reference evidence
+/reference-material/
+
+# Build and temporary artifacts
+/target/
+*.tmp
+
+# Local dependency cache, execution evidence, and unpublished historical backup
+/.local/

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Keep maintained text files consistent across platforms
+* text=auto eol=lf
+# Markdown hard line breaks may use trailing spaces
+*.md whitespace=-blank-at-eol
+# Preserve binary resources if added later
+*.png -text
+*.jpg -text
+*.pdf -text
