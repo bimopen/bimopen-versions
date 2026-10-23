@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental identity and signed-action foundation
 
-This portable Rust layer verifies public signatures, credential attestations, historical permissions, and exact signed intent. It is separate from the native local-draft repository. Local commits remain unattributed drafts; inspecting an action does not publish it or attach it to a stored revision. The [native journal](AUTHORITY-JOURNAL.md) now retains public control chains and signed proposal evidence independently of model application.
+This portable Rust layer verifies public signatures, credential attestations, historical permissions, and exact signed intent. Native `commit` operations remain unattributed drafts; inspecting an action does not publish it or attach it to a stored revision. The [native journal](AUTHORITY-JOURNAL.md) retains public control chains and signed proposal evidence independently of model application. The separate [signed local realization](SIGNED-REALIZATION.md) workflow atomically applies exact signed opaque edits and retains their evidence.
 
 ## Trust and attribution
 
@@ -10,7 +10,7 @@ The application explicitly supplies a `TrustAnchor`: project ID, authority domai
 
 A signed, sequenced control chain enrolls credentials, changes permissions, and revokes credentials. Each record binds its project, domain, predecessor, sequence, issuer, and complete change. Only the pinned root or an active enrolled user administrator can issue controls. Applying a failed record leaves the state unchanged. All controls require explicit confirmation of the exact canonical body digest; the confirmation is signed and checked when importing records.
 
-Credentials bind a public key permanently to one typed subject: user, node, or service. A key cannot be reassigned, reused after revocation, or enrolled as both the root and an action credential. Multiple separately enrolled keys may belong to one user. Machine keys cannot authorize human edits or approvals. Node permissions are limited to computation and connection; services cannot receive approval, delivery, or administrative permissions in this profile. Explicit delegation profiles remain future work.
+Within one authority domain, credentials bind a public key permanently to one typed subject: user, node, or service. Within that domain, a key cannot be reassigned, reused after revocation, or enrolled as both the root and an action credential. [Project- and organization-wide AUT-03 enforcement across domains remains pending](SIGNED-REALIZATION.md#fixed-limits-and-trust-boundaries). Multiple separately enrolled keys may belong to one user. Machine keys cannot authorize human edits or approvals. Node permissions are limited to computation and connection; services cannot receive approval, delivery, or administrative permissions in this profile. Explicit delegation profiles remain future work.
 
 The binding proves that the trusted control authority attested a subject identifier. It does not establish a person's civil identity, physical presence, or freedom from credential theft. Names, email addresses, operating-system accounts, and network addresses are not identity proofs.
 
@@ -32,7 +32,7 @@ Approvals bind both branch IDs, both revision IDs, merge base, exact candidate r
 
 Historical verification uses the exact retained policy checkpoint. Eligibility at a later presented policy additionally requires the same anchor and an extending control history, active credential, same subject, and sufficient permission. An old claimed timestamp cannot bypass a received revocation. A revoked action can remain valid historical evidence while being ineligible for new integration. Verification reports are diagnostic data, not transferable authorization capabilities.
 
-Signed node and session fields record origin claims. Authenticating the actual transport endpoint requires the future authenticated channel. Valid signatures alone do not deduplicate logical action IDs, enforce branch preconditions, verify resource closure, execute model validation, admit a transaction, or establish quorum order.
+Signed node and session fields record origin claims. Authenticating the actual transport endpoint requires the future authenticated channel. Valid signatures alone do not deduplicate logical action IDs, enforce branch preconditions, verify resource closure, execute model validation, admit a transaction, or establish quorum order. The native `realize_edit` integration supplies action/transaction uniqueness, actual read and branch preconditions, declared resource-graph verification, and atomic local opaque-model application. Its [local realization guarantees](SIGNED-REALIZATION.md) do not establish semantic validity, shared admission, merge behavior, or quorum order.
 
 ## Public evidence inspection
 
@@ -49,10 +49,10 @@ The optional remembered checkpoint must occur in the verified chain; newer exten
 
 Output separately reports historical attribution and eligibility under the presented control head. A valid historical action with a later revocation produces a successful inspection with a `denied` policy decision. A malformed chain, invalid signature, substituted trust root, or missing remembered checkpoint fails inspection. Output explicitly states `freshness_scope: presented-policy-only` and `shared_admission: false`.
 
-This command replays the supplied control history for each inspection. It is bounded diagnostic tooling, not the future high-throughput synchronization path. Batch admission needs persistent authenticated checkpoints, policy-state caching, verified event indexes, resource budgets, and rejection of conflicting action-ID reuse. Policy forks can be detected when known histories are compared; this layer cannot choose an authoritative fork without consensus or recovery rules.
+This command replays the supplied control history for each inspection. It is bounded diagnostic tooling, not the future high-throughput synchronization path. The [native journal](AUTHORITY-JOURNAL.md) provides bounded proposal batches, verified control-state caching, remembered-checkpoint guards, and conflicting action-ID rejection. Shared admission still requires authenticated checkpoint persistence and shared ordering beyond these local transactions. Policy forks can be detected when known histories are compared; this layer cannot choose an authoritative fork without consensus or recovery rules.
 
 ## Qualification still required
 
 The portable test suite covers known signature vectors, strict encoding, signature malleability, faulty providers, wrong keys and contexts, role separation, atomic rejected controls, revocation, historical evidence, control ancestry, checkpoint truncation, exact approval binding, provenance bounds, and signing-session lifecycle. These checks do not complete the authentication acceptance scenarios.
 
-Remaining work includes protected platform providers and enrollment/recovery UX, root rotation, administrative recovery, authenticated shared admission and revocation ordering, persistent signed audit/history and backup integration, event replay indexes, complete dependency closure, transport identity, multi-device lifecycle, and platform/security qualification. The experimental encodings are not a stable public collaboration protocol.
+Remaining work includes protected platform providers and enrollment/recovery UX, root rotation, administrative recovery, authenticated shared admission and revocation ordering, shared signed audit and admission anchors beyond the implemented local journal/realization history and backups, remote event replay indexes, dependency closure outside declared opaque-edit graphs, transport identity, multi-device lifecycle, and platform/security qualification. The experimental encodings are not a stable public collaboration protocol.

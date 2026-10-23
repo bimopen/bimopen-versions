@@ -19,13 +19,17 @@ Updated 2026-10-23. The implementation goal is a stable, reliable, performant co
 
 - Explicit atomic upgrade to a persistent public authority journal, preserving existing draft identities; immutable controls/proposals, exact retries, and separate current-policy decisions.
 - Transactional remembered-checkpoint guards, independently pinned CLI project identity, bounded atomic batches with one historical policy pass, and full profile-2 journal backup/restore.
-- Portable exact opaque-edit preimages, declared read/resource closure, scoped empty-branch commitment, and fixed conformance vectors. These packages are not yet applied as authenticated model transactions.
+- Portable exact opaque-edit preimages, declared read/resource closure, scoped empty-branch commitment, and fixed conformance vectors.
+- Atomic signed local realization with stable branch/domain bindings, fixed signed-profile limits, actual read preconditions, strict whole-head/policy comparisons, deduplicated typed resources, normalized descriptors, and revocation-aware exact successful retries.
+- Explicit native profile-3 upgrade preserving old revision and signature identities; complete profile-3 inspection, pinned backup, and staged restore. See [signed realization](SIGNED-REALIZATION.md) for its local authority and declared-closure scope.
 
 No supplied name, email, machine address, or local path is accepted as verified authorship. This layer preserves drafts while the credential and admission systems are being built.
 
 ## Executed checks
 
-Local Linux x86-64 checks use Rust 1.99.0. After integrating persistent evidence, the complete workspace suite passes 146 tests, with 2 subprocess helpers intentionally ignored and invoked by their parent crash tests. The portable no-native-storage suite passes 65 library tests plus six dossier integration tests:
+Local Linux x86-64 checks use Rust 1.99.0. The integrated signed-realization workspace suite passes 196 tests with no failures; three subprocess workers are intentionally ignored as standalone tests and invoked by their parent process-termination tests. The portable no-native-storage suite passes 74 library tests and six dossier integration tests. Workspace formatting and Clippy across all targets pass with warnings denied. Local WebAssembly, Android ARM64, and Windows GNU compilation checks pass. These are local checks, not a new native-platform CI result or device/runtime qualification.
+
+The previous persistent-evidence milestone passed 146 workspace tests and 65 portable library tests; those counts are historical context. Current executed coverage includes:
 
 - Workspace unit and integration tests for history, branch isolation, canonical identity, deterministic tree shape, randomized edits against an ordered-map reference, empty-versus-absent values, retries, conflicts, rollback, limits, and concurrent conditional writers.
 - Subprocess termination before commit and after a durable commit; reopened data and idempotent retry identity verified. The ignored subprocess-worker function is invoked by these parent tests, not an omitted acceptance scenario.
@@ -38,6 +42,11 @@ Local Linux x86-64 checks use Rust 1.99.0. After integrating persistent evidence
 - Journal upgrade/reopen and independent restore preserve unattributed history and exact signed envelopes; hostile archive checkpoints, table omissions, combined quotas, and a concurrent authority update during backup are checked.
 - Journal controls and proposals retain original identities after revocation; wrong project/root, conflicting action IDs, known rollback/forks, malformed batch items and duplicate batch IDs fail. Atomic historical batches have instrumented linear control-replay coverage.
 - Process-kill boundaries and synthetic capacity/flush errors cover journal upgrade, registration, controls and proposal/batch persistence, without claiming physical power-loss qualification.
+- Signed-realization process-termination checks exercise before migration, after successful migration, and after acknowledged realization; reopening verifies retained history and retrieves the original successful receipt. Seven signed-storage failure modes cover write/flush errors without a false durable acknowledgment. These do not simulate physical power loss at every storage instruction.
+- Native signed-realization tests for exact request/resource binding, independent action/transaction IDs, read-only preconditions, atomic failed writes, stable branch identities, competing branch heads, known-checkpoint guards, fixed signed limits, and retries after revocation.
+- Forged result trees with coherently changed receipt links are rejected; complete retained declared resource graphs are checked, including unused resource entries. Shared payload verification avoids hashing the same stored resource for every historical descriptor.
+- Nine cross-layer signed-edit integration checks, plus CLI coverage, exercise real local model updates, resource deduplication, proposal-versus-realization distinctions, source-deleted independent profile-3 restore/re-export, and all twelve tables under concurrent pinned backup. A checksum-recomputed reverse-index forgery and a restrictive resource cap fail restore without publishing a destination or retaining staging output.
+- A regression check verifies that an exact authoritative-byte quota does not incorrectly consume the separate transition-overlay scratch allowance; a restrictive scratch quota still rejects bounded work explicitly.
 - Formatting and Clippy with warnings denied.
 - Independent backup/restore, retained resources and branches, byte-identical re-export, and a save accepted concurrently with a pinned backup.
 - Recomputed-checksum hostile archives, unsupported content, duplicate rows, missing dependencies, malformed branch names, and partial-output cleanup.
@@ -47,7 +56,7 @@ The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) p
 
 ## Scale evidence
 
-The [synthetic measurement report](benchmarks/local-store-2026-10-23.json) records 100k, 500k, and 1M opaque 16-byte records, initial load, twenty single-record edits per size, peak process memory, and database footprint. Each edit verifies the edited value and the retained initial value. The benchmark is reproducible with:
+The [synthetic measurement report](benchmarks/local-store-2026-10-23.json) records 100k, 500k, and 1M opaque 16-byte records, initial load, twenty single-record edits per size, peak process memory, and apparent database file length. Each edit verifies the edited value and the retained initial value. The benchmark is reproducible with:
 
 ```sh
 cargo run -p gitb-core --release --example local_scale -- 1000000
@@ -59,27 +68,31 @@ The [maintenance measurement report](benchmarks/maintenance-2026-10-23.json) mea
 
 The [authority journal measurement report](benchmarks/authority-journal-2026-10-23.json) records exact-edit preimage preparation, in-memory signing, individual durable proposal retention, a 1,000-action batch spanning 63 historical plus one current policy checkpoint, and complete storage/journal verification over 100k/500k/1M opaque model records. These are retained intent proposals; model heads remain unchanged and referenced payload closure is not admitted. Preparation and signing are outside retention timers. Peak memory includes initial model loading and native caches. The report preserves binary/source hashes and explicit qualification limits; its numbers do not qualify applied edits or network collaboration.
 
+The [signed-realization measurement report](benchmarks/signed-realization-2026-10-23.json) measures 100 actually applied signed single-record edits over 100k, 500k, 1M, and 10M initial opaque records on one final executable. Each input resupplies a shared 1 MiB blob/manifest graph; full resource revalidation and immediate durability remain inside realization timings. At 10M elements, median/p95 realization is 19.265/21.112 ms; full verification, backup including verification, and independent restore including verification take 284.083/299.228/330.466 seconds. The process peaks at 4,254,376 KiB resident memory across initial construction and all phases. It verifies 20,003,216 native CAS objects, 101 revisions, 100 realized descriptors, and two resources; source deletion precedes independent restore and all value/history/retry checks pass. Larger benchmark-only load/maintenance quotas are recorded explicitly; the fixed signed profile remains unchanged. One run per size, sixteen-byte values, a short signed history, and ordinary OS cache state do not qualify real BIM capacity. The [consolidated benchmark report](BENCHMARKS.md) provides all four workloads, timing boundaries, resource/memory definitions, and reproduction details.
+
 ## Acceptance evidence boundaries
 
 | Requirement area | Current evidence | Remaining scope |
 |---|---|---|
-| AUT-01 through AUT-20, AUD-01/AUD-03 (partial foundation) | Signed attestations and typed intent, separate subject roles, exact confirmations, durable journal evidence/retries, transactional known-checkpoint guards, and revocation-aware historical batches. | Protected credentials/trust storage, enrollment/recovery, untrusted intake, importer evidence, authenticated model realization, quorum ordering, transport identity, full audit/authentication qualification. |
+| AUT-01 through AUT-20, AUD-01/AUD-03 (partial foundation) | Signed attestations and typed intent, separate subject roles, exact confirmations, durable journal evidence/retries, transactional known-checkpoint guards, revocation-aware historical batches, and atomic local signed-edit realization with retained declared payloads. | Protected credentials/trust storage, enrollment/recovery, project-wide AUT-03 key/role separation, untrusted intake and importer evidence, shared admission/ordering, transport identity, and full audit/authentication qualification. |
 | DUR-05, AT-35 | Concurrent draft and authority updates are accepted while backups retain their pinned older views. | Future external pack retention, application materialization, and physical power-loss qualification. |
 | DUR-06, AT-36 | Bounded regular-file parser; checksum, checkpoint, ordering and complete graph checks; staging before publication; hostile and truncated archives rejected. | Authenticated transfer, resumable/import workflows, and future profile data. |
 | DUR-07, AT-45 | Restore after deleting the source test repository; historical resource and receipt retention; canonical re-export match. | Browser persistence, full application assets/adapters, recovery administration, and long-history/platform qualification. |
-| DAT-05, SYN-03 | Full closure of the implemented local-profile snapshot, including history outside branch heads. | Verified remote synchronization boundaries and future authenticated realization/admission records and complete action payload/resource closure. |
+| DAT-05, SYN-03 | Full closure of the implemented local-profile snapshot, including history outside branch heads. | Verified remote synchronization boundaries, shared admission records, and closure of action kinds/payloads outside the implemented opaque-edit realization profile. |
 
 No complete shared-collaboration acceptance scenario is certified by these local-profile checks.
 
 ## Remaining implementation sequence
 
-1. Complete storage hardening: interrupted-staging recovery, physical power-loss and filesystem capacity qualification, versioned materialization, further fault tests, and bounded portable persistence interfaces. Integrity inspection and independent snapshot backup/restore are implemented for local draft and authority journal profiles.
-2. Integrate the implemented portable identity/action foundation with protected platform providers, durable signed history, admission, enrollment/recovery, and audit anchors. Existing tests cover local attestation, retained control/proposal history, known-checkpoint guards, exact-context approval signatures and bounded batches; they do not qualify the complete authentication workflow. Preserve unsigned drafts without inventing attribution.
+1. Complete storage hardening: interrupted-staging recovery, physical power-loss and filesystem capacity qualification, versioned materialization, further fault tests, and bounded portable persistence interfaces. Integrity inspection and independent snapshot backup/restore are implemented for local draft, authority journal, and signed local-realization profiles.
+2. Complete protected platform providers and host trust/checkpoint storage, project-wide credential-role enforcement, enrollment/recovery and root lifecycle, untrusted intake, signed importer evidence, and shared admission/audit anchors. Existing tests cover local attestation, retained control/proposal history, known-checkpoint guards, exact-context approval signatures, bounded batches, and atomic signed local edits; they do not qualify the complete authentication workflow. Preserve unsigned drafts without inventing attribution.
 3. Implement qualified typed adapters, coherent changesets, dependency closure, persistent conflicts, semantic three-way integration, rebase provenance, staging, revert, workspaces, and property history.
 4. Implement bounded streaming bundles, incremental synchronization, authenticated encrypted transport, replay protection, resumable transfer, and explicit complete-replica checkpoints.
 5. Implement persistent local service/IPC and live branch following with the C-01/C-02 state and signature contracts.
 6. Integrate qualified consensus for stable 3/5-voter domains, safe reserve promotion, autonomous continuation, bootstrap transitions, and permanent-majority-loss recovery.
 7. Implement review/comments, immutable deliveries, publication/consumption, visual comparison, distributed job fencing and verification, and native application integration.
 8. Complete the platform, heterogeneous-model, long-history, security, disaster-recovery, and performance qualification matrix. Execute acceptance requirements rather than inferring success from storage benchmarks.
+
+Current key-to-subject binding is enforced per authority domain. AUT-03 still requires project/organization-wide protection against conflicting key roles across domains; domain-separated signatures alone do not fulfill that lifecycle requirement.
 
 The four C ambiguities and ten D contracts remain tracked in [Open questions](OPEN-QUESTIONS.md). The experimental [local draft profile](LOCAL-STORE-PROFILE.md) specifies only a subset of local foundations and must not silently become a public shared protocol.

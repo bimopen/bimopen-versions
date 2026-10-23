@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Immutable local drafts and portable signed-identity evidence for GitB.
+//! Incremental drafts, public authority evidence, and exact signed local edits.
 //!
-//! Local draft storage is not yet integrated with identity evidence or shared
-//! authority. A durable draft receipt is never an authenticated quorum receipt.
+//! Signed local realization binds exact opaque intent and retained content.
+//! Neither local durability nor a valid signature is shared quorum admission.
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod authority_store;
@@ -17,8 +17,15 @@ pub mod edit;
 mod error;
 mod id;
 pub mod identity;
+pub mod realization_data;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod realization_store;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod realization_verification;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod schema;
 pub mod tree;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod verification;
@@ -31,6 +38,9 @@ pub use id::{
     ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, NodeId, ProjectId, ServiceId,
     SessionId, TransactionId, UserId,
 };
+pub use realization_data::BranchBinding;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use repository::{Receipt, Repository, Revision, WriteStats};
 

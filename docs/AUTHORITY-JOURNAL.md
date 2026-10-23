@@ -2,11 +2,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Persistent authority evidence and signed proposals
 
-The native repository can retain signed controls and action evidence durably. This is a step toward authenticated collaboration. It does not apply signed actions to model branches, establish shared admission, or fetch the content referenced by an action. Existing draft commits remain explicitly unattributed.
+The native repository can retain signed controls and action evidence durably. This is a step toward authenticated collaboration. It does not apply signed actions to model branches, establish shared admission, or fetch the content referenced by an action. Existing draft commits remain explicitly unattributed. The separate [signed realization profile](SIGNED-REALIZATION.md) can apply exact signed opaque edits; retaining a proposal here is not that operation.
 
 ## Explicit repository upgrade
 
-`Repository::enable_authority_journal` atomically changes the repository marker from `gitb-local-draft-v1` to `gitb-authority-journal-v2` and creates three authoritative tables. Existing objects, revisions, branch heads, request fingerprints, and transaction receipts keep their exact bytes and identities. Repeating the upgrade is safe. Older binaries reject the new marker, preventing them from silently ignoring the journal.
+`Repository::enable_authority_journal` atomically changes the repository marker from `gitb-local-draft-v1` to `gitb-authority-journal-v2` and creates three authoritative tables. Existing objects, revisions, branch heads, request fingerprints, and transaction receipts keep their exact bytes and identities. Repeating the upgrade is safe. On profile 3, enabling the journal validates the complete signed-realization inventory and preserves its format instead of downgrading it. Older binaries reject the new marker, preventing them from silently ignoring the journal.
 
 `Repository::open` requires the exact table inventory associated with the declared format. A missing journal table causes an error; a write must not silently recreate an empty table and lose the earlier evidence. Unknown tables are also rejected. Profile 1 remains readable and its backups remain restorable.
 
@@ -20,7 +20,7 @@ Stored JSON must round-trip to the exact implementation serialization; reordered
 
 ## Caller trust and authority updates
 
-Every registering or writing caller explicitly provides the project/domain/root `TrustAnchor`. CLI writes require an independently expected `--project`, and reject a repository with a different project identity. A root declaration read from a restored or copied database does not establish trusted enrollment. Registering a domain cannot replace an existing root. Root rotation, protected host trust storage, and recovery need explicit future protocols.
+Every registering or writing caller explicitly provides the project/domain/root `TrustAnchor`. CLI writes require an independently expected `--project`, and reject a repository with a different project identity. A root declaration read from a restored or copied database does not establish trusted enrollment. Registering a domain cannot replace an existing root. Credential-to-subject binding is enforced per domain; project/organization-wide prevention of conflicting key roles across domains remains AUT-03 integration work. Root rotation, protected host trust storage, and recovery need explicit future protocols.
 
 `append_control` checks the expected predecessor, project, domain, sequence, issuer authority, signature, and content confirmation. The control and format changes use immediate native transactions. Exact replay retrieves an existing verified control identity even if later records revoke the issuer; changed content at the same sequence is rejected. Retrieving historical evidence does not perform new administration.
 
@@ -37,7 +37,7 @@ Receipts separately expose:
 - `presented_policy` and its eligibility decision: policy known to this repository during this call.
 - `durability: local-durable-proposal`, `content_closure_verified: false`, and `shared_admission: false`.
 
-A receipt confirms durable **signed-intent evidence**. It does not confirm availability of an edit changeset, comment text, external resources, provenance sources, or worker output referenced only by hash. It does not claim the action has changed a model, passed semantic validation, been approved, or reached a quorum. Authenticated signed model realization must additionally bind verified payloads, resources, stable branch identities, preconditions, policy ordering, and replay receipts in one atomic transaction.
+A receipt confirms durable **signed-intent evidence**. It does not confirm availability of an edit changeset, comment text, external resources, provenance sources, or worker output referenced only by hash. It does not claim the action has changed a model, passed semantic validation, been approved, or reached a quorum. The separate native signed-realization API binds verified declared payloads, resources, stable branch identities, preconditions, local policy ordering, and replay receipts in one atomic transaction. It leaves these proposal-retention semantics intact and does not establish shared admission.
 
 An exact retry returns the original retained identity without inserting again, even after revocation. Eligibility is evaluated against the presently supplied repository state and may differ from an earlier call. A corrupted original retention checkpoint that is missing or precedes the signing checkpoint cannot be acknowledged. Model heads remain unchanged by all journal operations.
 

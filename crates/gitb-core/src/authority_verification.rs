@@ -21,7 +21,7 @@ use serde::Serialize;
 use std::time::Instant;
 
 const PENDING: TableDefinition<&[u8], u8> = TableDefinition::new("authority_pending");
-const VERIFIED: TableDefinition<&[u8], u64> = TableDefinition::new("authority_verified");
+const VERIFIED: TableDefinition<&[u8], &[u8]> = TableDefinition::new("authority_verified");
 
 /// Internal consistency relative to stored declarations; never a trust receipt.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -38,6 +38,7 @@ struct WorkCounts {
     controls: u64,
     signatures: u64,
     retained: u64,
+    realized: u64,
 }
 
 fn integrity(message: impl Into<String>) -> Error {
@@ -99,7 +100,8 @@ fn pending_key(
 struct Checkpoints<'a> {
     actions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     pending: redb::Table<'a, &'static [u8], u8>,
-    verified: redb::Table<'a, &'static [u8], u64>,
+    verified: redb::Table<'a, &'static [u8], &'static [u8]>,
+    realizations: Option<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
     limits: MaintenanceLimits,
     start: Instant,
     work: WorkCounts,
@@ -137,25 +139,83 @@ impl Checkpoints<'_> {
                     verify_action(&retained.action, policy).map_err(|error| {
                         integrity(format!("invalid retained action attribution: {error}"))
                     })?;
+                    let mut marker = vec![0];
+                    marker.extend_from_slice(&(policy.records().len() as u64).to_be_bytes());
                     self.verified
-                        .insert(action_key.as_slice(), policy.records().len() as u64)?;
+                        .insert(action_key.as_slice(), marker.as_slice())?;
                     self.work.signatures += 1;
                 }
                 1 => {
-                    let sequence = self
-                        .verified
-                        .get(action_key.as_slice())?
-                        .ok_or_else(|| {
-                            integrity("retained policy precedes the action signing checkpoint")
-                        })?
-                        .value();
-                    if sequence > policy.records().len() as u64 {
+                    let row = self.verified.get(action_key.as_slice())?.ok_or_else(|| {
+                        integrity("retained policy precedes the action signing checkpoint")
+                    })?;
+                    let marker = row.value();
+                    if marker.len() != 9
+                        || marker[0] != 0
+                        || u64::from_be_bytes(marker[1..].try_into().expect("length checked"))
+                            > policy.records().len() as u64
+                    {
                         return Err(integrity(
                             "retained policy precedes the action signing checkpoint",
                         ));
                     }
-                    self.verified.remove(action_key.as_slice())?;
+                    drop(row);
+                    let realized = self
+                        .realizations
+                        .as_ref()
+                        .map(|table| table.get(action_key.as_slice()))
+                        .transpose()?
+                        .flatten()
+                        .is_some();
+                    if realized {
+                        let mut marker = vec![1];
+                        marker.extend_from_slice(&(policy.records().len() as u64).to_be_bytes());
+                        self.verified
+                            .insert(action_key.as_slice(), marker.as_slice())?;
+                    } else {
+                        self.verified.remove(action_key.as_slice())?;
+                    }
                     self.work.retained += 1;
+                }
+                2 => {
+                    let row = self.verified.get(action_key.as_slice())?.ok_or_else(|| {
+                        integrity("realization policy precedes retention or signing checkpoint")
+                    })?;
+                    let marker = row.value();
+                    if marker.len() != 9
+                        || marker[0] != 1
+                        || u64::from_be_bytes(marker[1..].try_into().expect("length checked"))
+                            > policy.records().len() as u64
+                    {
+                        return Err(integrity(
+                            "realization policy precedes retention or signing checkpoint",
+                        ));
+                    }
+                    drop(row);
+                    let row = self
+                        .actions
+                        .get(action_key.as_slice())?
+                        .ok_or_else(|| integrity("realization has no retained action"))?;
+                    let retained = decode_retained(row.value())?;
+                    if !matches!(
+                        retained.action.body.operation,
+                        crate::identity::action::Operation::Edit(_)
+                    ) {
+                        return Err(integrity("realization requires an edit action"));
+                    }
+                    policy
+                        .authorize(
+                            retained.action.body.credential,
+                            retained.action.body.actor,
+                            retained.action.body.operation.permission(),
+                        )
+                        .map_err(|error| {
+                            integrity(format!(
+                                "realization was not authorized at its policy checkpoint: {error}"
+                            ))
+                        })?;
+                    self.verified.remove(action_key.as_slice())?;
+                    self.work.realized += 1;
                 }
                 _ => return Err(integrity("invalid scratch checkpoint kind")),
             }
@@ -172,6 +232,17 @@ pub(crate) fn verify_authority_journal(
     start: Instant,
 ) -> Result<AuthorityVerificationReport> {
     verify_inner(tx, project, limits, start).map(|(report, _)| report)
+}
+
+#[cfg(test)]
+pub(crate) fn verification_work_counts(
+    tx: &ReadTransaction,
+    project: ProjectId,
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<(u64, u64, u64, u64)> {
+    verify_inner(tx, project, limits, start)
+        .map(|(_, work)| (work.controls, work.signatures, work.retained, work.realized))
 }
 
 fn verify_inner(
@@ -248,6 +319,14 @@ fn verify_inner(
         actions,
         pending: scratch_tx.open_table(PENDING)?,
         verified: scratch_tx.open_table(VERIFIED)?,
+        realizations: if tx
+            .list_tables()?
+            .any(|table| table.name() == crate::realization_store::EDIT_REALIZATIONS.name())
+        {
+            Some(tx.open_table(crate::realization_store::EDIT_REALIZATIONS)?)
+        } else {
+            None
+        },
         limits,
         start,
         work: WorkCounts::default(),
@@ -284,6 +363,26 @@ fn verify_inner(
         let retained_at = pending_key(domain, retained.retained_policy, retained.action.body.id, 1);
         checkpoints.pending.insert(signing.as_slice(), 0)?;
         checkpoints.pending.insert(retained_at.as_slice(), 0)?;
+    }
+    let mut realized_count = 0u64;
+    if let Some(table) = &checkpoints.realizations {
+        if table.len()? > report.actions {
+            return Err(integrity("more realizations than retained actions"));
+        }
+        for entry in table.iter()? {
+            limits.deadline(start)?;
+            let (key, value) = entry?;
+            let domain = domain_from_key(key.value(), 32)?;
+            if anchors.get(domain.as_bytes().as_slice())?.is_none() {
+                return Err(integrity("orphan realization authority domain"));
+            }
+            let realization = crate::realization_verification::decode_realization(value.value())?;
+            let action =
+                crate::ActionId::from_bytes(key.value()[16..].try_into().expect("length checked"));
+            let queued = pending_key(domain, realization.realized_policy, action, 2);
+            checkpoints.pending.insert(queued.as_slice(), 0)?;
+            realized_count += 1;
+        }
     }
     for entry in anchors.iter()? {
         limits.deadline(start)?;
@@ -328,6 +427,7 @@ fn verify_inner(
     if checkpoints.work.controls != report.controls
         || checkpoints.work.signatures != report.actions
         || checkpoints.work.retained != report.actions
+        || checkpoints.work.realized != realized_count
     {
         return Err(integrity(
             "authority inspection did not process every retained event",

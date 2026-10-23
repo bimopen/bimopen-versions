@@ -6,7 +6,7 @@ use crate::codec::{self, Reader};
 pub(crate) use crate::draft::branch_name;
 use crate::tree::{self, Objects};
 use crate::{CommitRequest, ContentId, ElementId, Error, Limits, ProjectId, Result, TransactionId};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -19,6 +19,7 @@ pub(crate) const REFS: TableDefinition<&str, &[u8]> = TableDefinition::new("bran
 pub(crate) const TRANSACTIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("transactions");
 pub(crate) const FORMAT: &[u8] = b"gitb-local-draft-v1";
 pub(crate) const FORMAT_V2: &[u8] = b"gitb-authority-journal-v2";
+pub(crate) const FORMAT_V3: &[u8] = b"gitb-signed-realization-v3";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct WriteStats {
@@ -136,7 +137,7 @@ impl Objects for WriteObjects<'_> {
 pub struct Repository {
     pub(crate) db: Database,
     pub(crate) project: ProjectId,
-    limits: Limits,
+    pub(crate) limits: Limits,
     pub(crate) authority_cache: std::sync::Mutex<crate::authority_store::AuthorityCache>,
 }
 
@@ -202,37 +203,7 @@ impl Repository {
         {
             let tx = db.begin_read()?;
             let meta = tx.open_table(META)?;
-            let format = meta
-                .get("format")?
-                .ok_or_else(|| Error::Integrity("missing repository format".into()))?
-                .value()
-                .to_vec();
-            if format != FORMAT && format != FORMAT_V2 {
-                return Err(Error::Integrity("unsupported repository format".into()));
-            }
-            let mut tables = tx
-                .list_tables()?
-                .map(|t| t.name().to_owned())
-                .collect::<Vec<_>>();
-            tables.sort();
-            let expected: &[&str] = if format == FORMAT_V2 {
-                &[
-                    "authority_actions",
-                    "authority_anchors",
-                    "authority_controls",
-                    "branches",
-                    "metadata",
-                    "objects",
-                    "transactions",
-                ]
-            } else {
-                &["branches", "metadata", "objects", "transactions"]
-            };
-            if tables != expected || tx.list_multimap_tables()?.next().is_some() {
-                return Err(Error::Integrity(
-                    "repository table inventory does not match its format".into(),
-                ));
-            }
+            crate::schema::read_profile(&tx)?;
             let bytes = meta
                 .get("project")?
                 .ok_or_else(|| Error::Integrity("missing project identity".into()))?;
@@ -275,6 +246,11 @@ impl Repository {
         branch_name(branch)?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
+        if crate::schema::write_profile(&tx)?.has_realizations() {
+            return Err(Error::Invalid(
+                "signed realization repositories require create_branch_with_identity".into(),
+            ));
+        }
         if let Some(id) = from {
             let mut store = ReadObjects {
                 table: tx.open_table(OBJECTS)?,
@@ -345,6 +321,32 @@ impl Repository {
         let fingerprint = self.fingerprint(request)?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
+        if crate::schema::write_profile(&tx)?.has_realizations()
+            && tx
+                .open_table(crate::realization_store::REALIZATION_TX)?
+                .get(request.transaction.as_bytes().as_slice())?
+                .is_some()
+        {
+            return Err(Error::Invalid(
+                "transaction belongs to a signed realization; use realize_edit for its receipt"
+                    .into(),
+            ));
+        }
+        let receipt = self.draft_in_transaction(&tx, request, fingerprint)?;
+        if !receipt.replayed {
+            tx.commit()?;
+        }
+        Ok(receipt)
+    }
+
+    /// Internal model writer: callers own policy checks, atomic audit effects,
+    /// transaction durability, and commit. Never returns a published receipt.
+    pub(crate) fn draft_in_transaction(
+        &self,
+        tx: &redb::WriteTransaction,
+        request: &CommitRequest,
+        fingerprint: ContentId,
+    ) -> Result<Receipt> {
         {
             let transactions = tx.open_table(TRANSACTIONS)?;
             if let Some(old) = transactions.get(request.transaction.as_bytes().as_slice())? {
@@ -452,7 +454,6 @@ impl Repository {
             request.transaction.as_bytes().as_slice(),
             receipt.as_slice(),
         )?;
-        tx.commit()?;
         Ok(Receipt {
             revision: revision_id,
             durability: "local-durable",
@@ -871,5 +872,174 @@ mod io_failure_tests {
     #[test]
     fn journal_sync_failures_never_acknowledge_durable_evidence() {
         journal_fails_without_acknowledgment(2);
+    }
+    fn signed_fixture() -> (
+        Repository,
+        Arc<AtomicU8>,
+        Arc<AtomicUsize>,
+        crate::identity::policy::TrustAnchor,
+        crate::identity::policy::PolicyState,
+        crate::SignedEditRequest,
+        crate::BranchBinding,
+    ) {
+        use crate::identity::{
+            action::{ActionBody, Operation, SigningIntent, sign_action},
+            crypto::{MemorySigner, Signer},
+            policy::{ControlChange, Permission, PolicyState, Subject, TrustAnchor},
+        };
+        use crate::{ActionId, BranchBinding, BranchId, DomainId, NodeId, SessionId, UserId};
+        let (repo, control, failures) = injected_repository();
+        repo.enable_authority_journal().unwrap();
+        let mut root = MemorySigner::from_seed([2; 32]);
+        let mut user = MemorySigner::from_seed([3; 32]);
+        let anchor = TrustAnchor::new(
+            repo.project(),
+            DomainId::from_bytes([4; 16]),
+            root.public_key(),
+        );
+        repo.register_authority(anchor.clone()).unwrap();
+        let mut policy = PolicyState::new(anchor.clone());
+        let change = ControlChange::Enroll {
+            subject: Subject::User(UserId::from_bytes([5; 16])),
+            public_key: user.public_key(),
+            permissions: vec![Permission::Edit],
+        };
+        let digest = policy
+            .prepare_control(change.clone(), root.public_key().credential_id())
+            .digest()
+            .unwrap();
+        let record = policy.create_control(change, &mut root, digest).unwrap();
+        repo.append_control(&anchor, policy.head(), record.clone())
+            .unwrap();
+        policy.apply(record).unwrap();
+        let binding = BranchBinding {
+            name: "main".into(),
+            branch: BranchId::from_bytes([6; 16]),
+            domain: anchor.domain(),
+        };
+        let package = crate::edit::EditPackage {
+            project: repo.project(),
+            branch: binding.branch,
+            request: CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([7; 16]),
+                expected_head: None,
+                message: "Signed durability probe".into(),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([8; 16]),
+                    expected: None,
+                    value: Some(b"wall".to_vec()),
+                }],
+            },
+            reads: vec![crate::edit::ReadExpectation {
+                element: ElementId::from_bytes([8; 16]),
+                expected: None,
+            }],
+            resources: vec![crate::edit::Resource {
+                kind: crate::edit::ResourceKind::Blob,
+                bytes: b"retained fixture resource".to_vec(),
+                dependencies: vec![],
+            }],
+        };
+        let action = sign_action(
+            ActionBody {
+                version: 1,
+                profile: 1,
+                project: repo.project(),
+                domain: anchor.domain(),
+                id: ActionId::from_bytes([9; 16]),
+                actor: Subject::User(UserId::from_bytes([5; 16])),
+                credential: user.public_key().credential_id(),
+                node: NodeId::from_bytes([10; 16]),
+                session: SessionId::from_bytes([11; 16]),
+                policy: policy.head(),
+                claimed_timestamp: None,
+                sources: vec![],
+                operation: Operation::Edit(package.edit_intent(Limits::default()).unwrap()),
+            },
+            &mut user,
+            SigningIntent::Routine,
+        )
+        .unwrap();
+        (
+            repo,
+            control,
+            failures,
+            anchor,
+            policy,
+            crate::SignedEditRequest { action, package },
+            binding,
+        )
+    }
+    fn signed_failure(mode: u8) {
+        for operation in ["upgrade", "branch", "realize"] {
+            let (repo, control, failures, anchor, policy, request, binding) = signed_fixture();
+            if operation != "upgrade" {
+                repo.enable_signed_realization(std::slice::from_ref(&binding))
+                    .unwrap();
+            }
+            control.store(mode, Ordering::SeqCst);
+            let acknowledged = match operation {
+                "upgrade" => repo.enable_signed_realization(&[binding]).is_ok(),
+                "branch" => repo
+                    .create_branch_with_identity(
+                        crate::BranchBinding {
+                            name: "variant".into(),
+                            branch: crate::BranchId::from_bytes([90; 16]),
+                            domain: anchor.domain(),
+                        },
+                        None,
+                    )
+                    .is_ok(),
+                "realize" => repo
+                    .realize_edit(
+                        crate::RealizationContext {
+                            anchor: &anchor,
+                            remembered_policy: Some(policy.head()),
+                            expected_policy: policy.head(),
+                        },
+                        &request,
+                    )
+                    .is_ok(),
+                _ => unreachable!(),
+            };
+            control.store(0, Ordering::SeqCst);
+            assert!(
+                !acknowledged,
+                "{operation} acknowledged injected failure mode {mode}"
+            );
+            assert!(
+                failures.load(Ordering::SeqCst) > 0,
+                "{operation} never reached its intended persistence fault"
+            );
+        }
+    }
+    #[test]
+    fn signed_capacity_failure_never_acknowledges_realization_or_migration() {
+        signed_failure(1);
+    }
+    #[test]
+    fn signed_sync_failure_never_acknowledges_realization_or_migration() {
+        signed_failure(2);
+    }
+    #[test]
+    fn signed_exact_retry_does_not_require_another_write_or_flush() {
+        for mode in [1, 2] {
+            let (repo, control, failures, anchor, policy, request, binding) = signed_fixture();
+            repo.enable_signed_realization(&[binding]).unwrap();
+            let context = || crate::RealizationContext {
+                anchor: &anchor,
+                remembered_policy: Some(policy.head()),
+                expected_policy: policy.head(),
+            };
+            let first = repo.realize_edit(context(), &request).unwrap();
+            control.store(mode, Ordering::SeqCst);
+            let retry = repo.realize_edit(context(), &request);
+            control.store(0, Ordering::SeqCst);
+            let retry = retry.unwrap();
+            assert!(retry.replayed);
+            assert_eq!(retry.revision, first.revision);
+            assert_eq!(failures.load(Ordering::SeqCst), 0);
+        }
     }
 }

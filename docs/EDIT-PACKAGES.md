@@ -30,8 +30,10 @@ gitb inspect-edit edit-package.json
 
 Inspection returns exact package identity and derived intent. It explicitly reports `model_applied: false` and `semantic_dependencies_inferred: false`.
 
-## Required realization integration
+## Native realization integration
 
-Before authenticated application, the repository must derive these roots again from retained immutable inputs, compare the entire signed intent, verify the author's attestation and permissions, resolve the stable branch ID, check real read/write values and resource closure, and atomically retain payloads, signature evidence, revision, reference update, and replay receipt. An unrelated valid signature must never be attached to a draft revision as its original author.
+The native [signed realization profile](SIGNED-REALIZATION.md) now derives these roots from the supplied immutable inputs, compares the entire signed intent, verifies historical attestation and presented-policy permission, resolves the stable branch ID, checks real read/write expectations and declared resource closure, and atomically retains payloads, signature evidence, revision, reference update, and replay receipt. An unrelated valid signature cannot relabel a draft revision as its original author. Only ordinary signed edits are applied by this profile; shared admission and semantic integration remain unfinished.
 
-Packages currently own resource bytes. Reusing already verified immutable resources without repeatedly copying them needs a qualified object/staging interface. The [journal](AUTHORITY-JOURNAL.md) retains signed intent only; storing an envelope there does not automatically retain this package or referenced content. C-02 shared realization and independent-edit admission remain unfinished.
+Its persistent `EditDescriptor` normalizes replacement blobs and resources into content references. The descriptor ID hashes a separate domain and canonical descriptor JSON; it differs from the full transport package identity. This preserves exact request/intent reconstruction while deduplicating shared resource bodies. Signed realization uses fixed `Limits::default()` caps regardless of configurable native draft-import limits.
+
+Input packages currently own resource bytes. Native realization deduplicates retained resources on disk; avoiding repeated input/preimage copies still needs a qualified object/staging interface. The [journal](AUTHORITY-JOURNAL.md) retains signed intent only; storing an envelope there does not automatically retain this package or referenced content. C-02 shared realization and independent-edit admission remain unfinished.

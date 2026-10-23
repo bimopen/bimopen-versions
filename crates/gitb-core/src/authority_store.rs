@@ -131,35 +131,8 @@ fn action_key(domain: DomainId, action: ActionId) -> [u8; 32] {
     key[16..].copy_from_slice(action.as_bytes());
     key
 }
-fn expected_tables() -> [&'static str; 7] {
-    [
-        "authority_actions",
-        "authority_anchors",
-        "authority_controls",
-        "branches",
-        "metadata",
-        "objects",
-        "transactions",
-    ]
-}
 fn require_v2(tx: &WriteTransaction) -> Result<()> {
-    let mut tables = tx
-        .list_tables()?
-        .map(|table| table.name().to_owned())
-        .collect::<Vec<_>>();
-    tables.sort();
-    if tables != expected_tables() || tx.list_multimap_tables()?.next().is_some() {
-        return Err(Error::Integrity(
-            "authority journal tables are absent or unsupported".into(),
-        ));
-    }
-    if tx
-        .open_table(META)?
-        .get("format")?
-        .as_ref()
-        .map(|value| value.value())
-        != Some(FORMAT_V2)
-    {
+    if !crate::schema::write_profile(tx)?.has_journal() {
         return Err(Error::Invalid(
             "authority journal requires an explicit format upgrade".into(),
         ));
@@ -167,23 +140,7 @@ fn require_v2(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 fn require_v2_read(tx: &ReadTransaction) -> Result<()> {
-    let mut tables = tx
-        .list_tables()?
-        .map(|table| table.name().to_owned())
-        .collect::<Vec<_>>();
-    tables.sort();
-    if tables != expected_tables() || tx.list_multimap_tables()?.next().is_some() {
-        return Err(Error::Integrity(
-            "authority journal tables are absent or unsupported".into(),
-        ));
-    }
-    if tx
-        .open_table(META)?
-        .get("format")?
-        .as_ref()
-        .map(|value| value.value())
-        != Some(FORMAT_V2)
-    {
+    if !crate::schema::read_profile(tx)?.has_journal() {
         return Err(Error::Invalid(
             "authority journal requires an explicit format upgrade".into(),
         ));
@@ -342,7 +299,138 @@ fn proposal_decision(
     }
 }
 
+pub(crate) struct AuthorityWrite<'a> {
+    cache: std::sync::MutexGuard<'a, AuthorityCache>,
+    entry: CachedAuthority,
+}
+impl AuthorityWrite<'_> {
+    pub(crate) fn head(&self) -> ContentId {
+        self.entry.current.head()
+    }
+    pub(crate) fn sequence(&self, checkpoint: ContentId) -> Result<u64> {
+        self.entry
+            .checkpoints
+            .get(&checkpoint)
+            .copied()
+            .ok_or_else(|| Error::Integrity("authority checkpoint is not retained".into()))
+    }
+    pub(crate) fn decision(
+        &mut self,
+        tx: &WriteTransaction,
+        action: &SignedAction,
+    ) -> Result<PresentedPolicyDecision> {
+        let controls = tx.open_table(CONTROLS)?;
+        signing_policy(&mut self.entry, &controls, action.body.policy)?;
+        let historical = if action.body.policy == self.entry.current.head() {
+            &self.entry.current
+        } else {
+            self.entry
+                .historical
+                .as_ref()
+                .expect("signing checkpoint loaded")
+        };
+        proposal_decision(action, historical, &self.entry.current)
+    }
+    pub(crate) fn verify_realized(
+        &mut self,
+        tx: &WriteTransaction,
+        action: &SignedAction,
+        checkpoint: ContentId,
+    ) -> Result<()> {
+        let sequence = self.sequence(checkpoint)?;
+        let controls = tx.open_table(CONTROLS)?;
+        signing_policy(&mut self.entry, &controls, action.body.policy)?;
+        let historical = if action.body.policy == self.entry.current.head() {
+            &self.entry.current
+        } else {
+            self.entry
+                .historical
+                .as_ref()
+                .expect("signing checkpoint loaded")
+        };
+        if checkpoint == self.entry.current.head() {
+            check_admission(action, historical, &self.entry.current).map_err(integrity)?;
+        } else if checkpoint == historical.head() {
+            verify_action(action, historical).map_err(integrity)?;
+        } else {
+            let realized = replay(&controls, &self.entry.anchor, Some(sequence))?.0;
+            check_admission(action, historical, &realized).map_err(integrity)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn retained(
+        &self,
+        tx: &WriteTransaction,
+        action: &SignedAction,
+    ) -> Result<Option<RetainedAction>> {
+        let table = tx.open_table(ACTIONS)?;
+        let key = action_key(action.body.domain, action.body.id);
+        let Some(row) = table.get(key.as_slice())? else {
+            return Ok(None);
+        };
+        let retained = decode_retained(row.value())?;
+        if retained.action != *action {
+            return Err(Error::Invalid(
+                "action identifier was reused for different signed content".into(),
+            ));
+        }
+        if self.sequence(retained.retained_policy)? < self.sequence(action.body.policy)? {
+            return Err(Error::Integrity(
+                "retention checkpoint precedes signing policy".into(),
+            ));
+        }
+        Ok(Some(retained))
+    }
+    pub(crate) fn retain(
+        &self,
+        tx: &WriteTransaction,
+        action: &SignedAction,
+    ) -> Result<RetainedAction> {
+        if let Some(retained) = self.retained(tx, action)? {
+            return Ok(retained);
+        }
+        let mut table = tx.open_table(ACTIONS)?;
+        if table.len()? >= MAX_RETAINED_ACTIONS {
+            return Err(Error::Limit("retained proposal count"));
+        }
+        let retained = RetainedAction {
+            action: action.clone(),
+            retained_policy: self.head(),
+        };
+        let bytes = canonical_json(&retained, MAX_ACTION_JSON_BYTES)?;
+        table.insert(
+            action_key(action.body.domain, action.body.id).as_slice(),
+            bytes.as_slice(),
+        )?;
+        Ok(retained)
+    }
+    pub(crate) fn finish(mut self) {
+        self.cache.store(self.entry);
+    }
+}
+
 impl Repository {
+    pub(crate) fn authority_in_transaction<'a>(
+        &'a self,
+        tx: &WriteTransaction,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+    ) -> Result<AuthorityWrite<'a>> {
+        if anchor.project() != self.project {
+            return Err(Error::Invalid("foreign authority project".into()));
+        }
+        require_v2(tx)?;
+        check_anchor(&tx.open_table(ANCHORS)?, anchor)?;
+        let controls = tx.open_table(CONTROLS)?;
+        let mut cache = self
+            .authority_cache
+            .lock()
+            .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
+        let entry = load(&controls, anchor, &mut cache)?;
+        require_checkpoint(&entry, remembered)?;
+        Ok(AuthorityWrite { cache, entry })
+    }
+
     /// Explicit atomic upgrade. Existing draft revisions remain byte-identical
     /// and unattributed. New authority tables initially contain no trusted root.
     pub fn enable_authority_journal(&self) -> Result<()> {
@@ -352,7 +440,9 @@ impl Repository {
             .open_table(META)?
             .get("format")?
             .map(|value| value.value().to_vec());
-        if format.as_deref() == Some(FORMAT_V2) {
+        if format.as_deref() == Some(FORMAT_V2)
+            || format.as_deref() == Some(crate::repository::FORMAT_V3)
+        {
             return require_v2(&tx);
         }
         if format.as_deref() != Some(FORMAT) {

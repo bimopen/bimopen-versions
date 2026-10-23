@@ -3,12 +3,12 @@
 use crate::{ContentId, ElementId, Error, ProjectId, Repository, Result, Revision, TransactionId};
 use crate::{
     codec,
-    repository::{FORMAT, FORMAT_V2, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
+    repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
     tree::{self, Node},
 };
 use redb::{
     Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition, TableHandle,
+    TableDefinition,
 };
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -21,6 +21,10 @@ pub struct MaintenanceLimits {
     pub max_branches: u64,
     pub max_transactions: u64,
     pub max_object_bytes: u64,
+    pub max_resource_bytes: u64,
+    pub max_descriptor_bytes: u64,
+    /// Temporary keys and canonical content per realization replay, independent of retained bytes.
+    pub max_scratch_bytes: u64,
     pub max_bytes: u64,
     pub max_pending_work: usize,
     pub max_duration: Duration,
@@ -32,6 +36,9 @@ impl Default for MaintenanceLimits {
             max_branches: 100_000,
             max_transactions: 2_000_000,
             max_object_bytes: 16 * 1024 * 1024 + 4,
+            max_resource_bytes: 16 * 1024 * 1024 + 128,
+            max_descriptor_bytes: 32 * 1024 * 1024,
+            max_scratch_bytes: 64 * 1024 * 1024,
             max_bytes: 4 * 1024 * 1024 * 1024,
             max_pending_work: 100_000,
             max_duration: Duration::from_secs(600),
@@ -52,6 +59,12 @@ pub struct VerificationReport {
     pub authority_controls: u64,
     pub retained_actions: u64,
     pub authority_bytes: u64,
+    pub realization_branches: u64,
+    pub edit_descriptors: u64,
+    pub edit_resources: u64,
+    pub edit_realizations: u64,
+    pub realization_transactions: u64,
+    pub realization_bytes: u64,
 }
 impl MaintenanceLimits {
     pub(crate) fn deadline(&self, start: Instant) -> Result<()> {
@@ -316,42 +329,10 @@ pub(crate) fn verify_snapshot(
     start: Instant,
 ) -> Result<VerificationReport> {
     limits.deadline(start)?;
-    let mut tables = tx
-        .list_tables()?
-        .map(|t| t.name().to_owned())
-        .collect::<Vec<_>>();
-    tables.sort();
+    let profile = crate::schema::read_profile(tx)?;
     let metadata = tx.open_table(META)?;
-    let format = metadata
-        .get("format")?
-        .ok_or_else(|| Error::Integrity("missing repository format".into()))?
-        .value()
-        .to_vec();
-    let journal = format == FORMAT_V2;
-    let expected: &[&str] = if journal {
-        &[
-            "authority_actions",
-            "authority_anchors",
-            "authority_controls",
-            "branches",
-            "metadata",
-            "objects",
-            "transactions",
-        ]
-    } else {
-        &["branches", "metadata", "objects", "transactions"]
-    };
-    if tables != expected || tx.list_multimap_tables()?.next().is_some() {
-        return Err(Error::Integrity(
-            "unsupported repository tables; refusing incomplete inspection".into(),
-        ));
-    }
-    if metadata.len()? != 2
-        || (format != FORMAT && !journal)
-        || metadata.get("project")?.as_ref().map(|v| v.value())
-            != Some(project.as_bytes().as_slice())
-    {
-        return Err(Error::Integrity("invalid repository metadata".into()));
+    if metadata.get("project")?.as_ref().map(|v| v.value()) != Some(project.as_bytes().as_slice()) {
+        return Err(Error::Integrity("invalid repository project".into()));
     }
     let objects = tx.open_table(OBJECTS)?;
     let transactions = tx.open_table(TRANSACTIONS)?;
@@ -384,6 +365,12 @@ pub(crate) fn verify_snapshot(
             authority_controls: 0,
             retained_actions: 0,
             authority_bytes: 0,
+            realization_branches: 0,
+            edit_descriptors: 0,
+            edit_resources: 0,
+            edit_realizations: 0,
+            realization_transactions: 0,
+            realization_bytes: 0,
         },
     };
     let all_objects = tx.open_table(OBJECTS)?;
@@ -432,27 +419,66 @@ pub(crate) fn verify_snapshot(
             ));
         }
     }
-    if journal {
-        let report = &mut inspector.report;
-        let remaining = MaintenanceLimits {
-            max_objects: limits
-                .max_objects
-                .checked_sub(report.objects)
-                .ok_or(Error::Limit("maintenance object count"))?,
-            max_branches: limits
-                .max_branches
-                .checked_sub(report.branches)
-                .ok_or(Error::Limit("maintenance branch count"))?,
-            max_transactions: limits
-                .max_transactions
-                .checked_sub(report.transactions)
-                .ok_or(Error::Limit("maintenance transaction count"))?,
-            max_bytes: limits
-                .max_bytes
-                .checked_sub(report.object_bytes)
-                .ok_or(Error::Limit("maintenance bytes"))?,
-            ..limits
-        };
+    let mut report = inspector.report.clone();
+    // Release native summary storage before allocating other verification caches.
+    drop(inspector);
+    drop(scratch_tx);
+    drop(scratch);
+    let mut remaining = MaintenanceLimits {
+        max_objects: limits
+            .max_objects
+            .checked_sub(report.objects)
+            .ok_or(Error::Limit("maintenance object count"))?,
+        max_branches: limits
+            .max_branches
+            .checked_sub(report.branches)
+            .ok_or(Error::Limit("maintenance branch count"))?,
+        max_transactions: limits
+            .max_transactions
+            .checked_sub(report.transactions)
+            .ok_or(Error::Limit("maintenance transaction count"))?,
+        max_bytes: limits
+            .max_bytes
+            .checked_sub(report.object_bytes)
+            .ok_or(Error::Limit("maintenance bytes"))?,
+        ..limits
+    };
+    if profile.has_realizations() {
+        let realized =
+            crate::realization_verification::verify_realizations(tx, project, remaining, start)?;
+        report.realization_branches = realized.branches;
+        report.edit_descriptors = realized.descriptors;
+        report.edit_resources = realized.resources;
+        report.edit_realizations = realized.realizations;
+        report.realization_transactions = realized.reverse_transactions;
+        report.realization_bytes = realized.bytes;
+        let objects = realized
+            .descriptors
+            .checked_add(realized.resources)
+            .and_then(|n| n.checked_add(realized.realizations))
+            .ok_or(Error::Limit("realization object records"))?;
+        let transaction_rows = realized
+            .realizations
+            .checked_add(realized.reverse_transactions)
+            .ok_or(Error::Limit("realization transaction rows"))?;
+        remaining.max_objects = remaining
+            .max_objects
+            .checked_sub(objects)
+            .ok_or(Error::Limit("maintenance object count"))?;
+        remaining.max_branches = remaining
+            .max_branches
+            .checked_sub(realized.branches)
+            .ok_or(Error::Limit("maintenance branch count"))?;
+        remaining.max_transactions = remaining
+            .max_transactions
+            .checked_sub(transaction_rows)
+            .ok_or(Error::Limit("maintenance transaction count"))?;
+        remaining.max_bytes = remaining
+            .max_bytes
+            .checked_sub(realized.bytes)
+            .ok_or(Error::Limit("maintenance bytes"))?;
+    }
+    if profile.has_journal() {
         let audit =
             crate::authority_verification::verify_authority_journal(tx, project, remaining, start)?;
         report.authorities = audit.authorities;
@@ -460,7 +486,8 @@ pub(crate) fn verify_snapshot(
         report.retained_actions = audit.actions;
         report.authority_bytes = audit.bytes;
     }
-    Ok(inspector.report)
+
+    Ok(report)
 }
 impl Repository {
     /// Inspect all retained content and references without modifying project data.
@@ -576,7 +603,7 @@ mod tests {
         tx.open_table(TableDefinition::<&str, &[u8]>::new("future-data"))
             .unwrap();
         tx.commit().unwrap();
-        assert!(error(&r).contains("unsupported repository tables"));
+        assert!(error(&r).contains("repository table inventory does not match its format"));
         let (_t, r) = repo();
         let request = CommitRequest {
             branch: "main".into(),

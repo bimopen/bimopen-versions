@@ -19,6 +19,7 @@ pub const MAX_RESOURCE_EDGES: usize = 1_000_000;
 /// Applies to each resource and to all resource payloads together. The existing
 /// `Limits::max_commit_bytes` additionally bounds replacements plus resources.
 pub const MAX_RESOURCE_BYTES: usize = 16 << 20;
+pub const MAX_CANONICAL_RESOURCE_BYTES: usize = MAX_RESOURCE_BYTES + 128;
 const PACKAGE_DOMAIN: &[u8] = b"gitb/edit-package/opaque-v1\0";
 const READ_DOMAIN: &[u8] = b"gitb/edit-read-set/opaque-v1\0";
 const RESOURCE_DOMAIN: &[u8] = b"gitb/edit-resource/opaque-v1\0";
@@ -70,30 +71,7 @@ pub struct Resource {
 }
 impl Resource {
     pub fn validate(&self) -> Result<()> {
-        if self.bytes.len() > MAX_RESOURCE_BYTES {
-            return Err(Error::Limit("resource payload bytes"));
-        }
-        if self.dependencies.len() > MAX_RESOURCES {
-            return Err(Error::Limit("dependencies per resource"));
-        }
-        if self
-            .dependencies
-            .windows(2)
-            .any(|pair| pair[0].id >= pair[1].id)
-        {
-            return Err(Error::Invalid(
-                "resource dependencies must be unique and ascending".into(),
-            ));
-        }
-        match self.kind {
-            ResourceKind::Blob if !self.dependencies.is_empty() => Err(Error::Invalid(
-                "blob resources cannot declare dependencies".into(),
-            )),
-            ResourceKind::Manifest if !self.bytes.is_empty() => Err(Error::Invalid(
-                "manifest resources cannot carry opaque bytes".into(),
-            )),
-            _ => Ok(()),
-        }
+        validate_resource_shape(self.kind, self.bytes.len() as u64, &self.dependencies)
     }
 
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
@@ -101,6 +79,59 @@ impl Resource {
         let mut bytes = Vec::new();
         self.append_canonical(&mut bytes);
         Ok(bytes)
+    }
+
+    /// Strict decoding of this resource profile. Callers loading a CAS leaf
+    /// must additionally compare its content hash with the requested identity.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_CANONICAL_RESOURCE_BYTES {
+            return Err(Error::Limit("canonical resource bytes"));
+        }
+        let mut input = ResourceReader { bytes, at: 0 };
+        if input.take(RESOURCE_DOMAIN.len())? != RESOURCE_DOMAIN {
+            return Err(Error::Integrity("unsupported resource profile".into()));
+        }
+        let kind = decode_resource_kind(input.take(1)?[0])?;
+        let length = input.count(MAX_RESOURCE_BYTES)?;
+        if kind == ResourceKind::Manifest && length != 0 {
+            return Err(Error::Integrity(
+                "manifest resource has an opaque payload".into(),
+            ));
+        }
+        let payload = input.take(length)?;
+        let count = input.count(MAX_RESOURCES)?;
+        if kind == ResourceKind::Blob && count != 0 {
+            return Err(Error::Integrity("blob resource has dependencies".into()));
+        }
+        if input.bytes.len() - input.at
+            != count
+                .checked_mul(33)
+                .ok_or(Error::Limit("resource dependency bytes"))?
+        {
+            return Err(Error::Integrity(
+                "truncated or trailing resource bytes".into(),
+            ));
+        }
+        let mut dependencies = Vec::with_capacity(count);
+        for _ in 0..count {
+            let dependency_kind = decode_resource_kind(input.take(1)?[0])?;
+            let id =
+                ContentId::from_bytes(input.take(32)?.try_into().expect("fixed resource identity"));
+            dependencies.push(ResourceDependency {
+                kind: dependency_kind,
+                id,
+            });
+        }
+        let value = Self {
+            kind,
+            bytes: payload.to_vec(),
+            dependencies,
+        };
+        value.validate()?;
+        if value.canonical_bytes()? != bytes {
+            return Err(Error::Integrity("noncanonical resource encoding".into()));
+        }
+        Ok(value)
     }
 
     pub fn content_id(&self) -> Result<ContentId> {
@@ -116,6 +147,68 @@ impl Resource {
             bytes.push(dependency.kind.tag());
             bytes.extend_from_slice(dependency.id.as_bytes());
         }
+    }
+}
+
+pub(crate) fn validate_resource_shape(
+    kind: ResourceKind,
+    payload_bytes: u64,
+    dependencies: &[ResourceDependency],
+) -> Result<()> {
+    if payload_bytes > MAX_RESOURCE_BYTES as u64 {
+        return Err(Error::Limit("resource payload bytes"));
+    }
+    if dependencies.len() > MAX_RESOURCES {
+        return Err(Error::Limit("dependencies per resource"));
+    }
+    if dependencies.windows(2).any(|pair| pair[0].id >= pair[1].id) {
+        return Err(Error::Invalid(
+            "resource dependencies must be unique and ascending".into(),
+        ));
+    }
+    match kind {
+        ResourceKind::Blob if !dependencies.is_empty() => Err(Error::Invalid(
+            "blob resources cannot declare dependencies".into(),
+        )),
+        ResourceKind::Manifest if payload_bytes != 0 => Err(Error::Invalid(
+            "manifest resources cannot carry opaque bytes".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+struct ResourceReader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+impl<'a> ResourceReader<'a> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
+        let end = self
+            .at
+            .checked_add(length)
+            .ok_or(Error::Limit("resource field bytes"))?;
+        let result = self
+            .bytes
+            .get(self.at..end)
+            .ok_or_else(|| Error::Integrity("truncated resource field".into()))?;
+        self.at = end;
+        Ok(result)
+    }
+    fn count(&mut self, max: usize) -> Result<usize> {
+        let value = u64::from_be_bytes(self.take(8)?.try_into().expect("fixed resource length"));
+        let value =
+            usize::try_from(value).map_err(|_| Error::Limit("resource field address space"))?;
+        if value > max {
+            return Err(Error::Limit("resource field count"));
+        }
+        Ok(value)
+    }
+}
+fn decode_resource_kind(tag: u8) -> Result<ResourceKind> {
+    match tag {
+        1 => Ok(ResourceKind::Blob),
+        2 => Ok(ResourceKind::Manifest),
+        _ => Err(Error::Integrity("unknown resource kind".into())),
     }
 }
 
@@ -276,30 +369,43 @@ impl EditPackage {
     }
 
     fn read_set_bytes(&self) -> Vec<u8> {
-        let mut bytes = READ_DOMAIN.to_vec();
-        put_count(&mut bytes, self.reads.len());
-        for read in &self.reads {
-            bytes.extend_from_slice(read.element.as_bytes());
-            match read.expected {
-                Some(id) => {
-                    bytes.push(1);
-                    bytes.extend_from_slice(id.as_bytes());
-                }
-                None => bytes.push(0),
-            }
-        }
-        bytes
+        read_expectations_bytes(&self.reads)
     }
-
     fn resource_set_bytes(&self, ids: &[ContentId]) -> Vec<u8> {
-        let mut bytes = MANIFEST_DOMAIN.to_vec();
-        put_count(&mut bytes, ids.len());
-        for (resource, id) in self.resources.iter().zip(ids) {
-            bytes.push(resource.kind.tag());
-            bytes.extend_from_slice(id.as_bytes());
-        }
-        bytes
+        resource_reference_bytes(
+            self.resources
+                .iter()
+                .zip(ids)
+                .map(|(resource, id)| (resource.kind, *id)),
+        )
     }
+}
+
+pub(crate) fn read_expectations_bytes(reads: &[ReadExpectation]) -> Vec<u8> {
+    let mut bytes = READ_DOMAIN.to_vec();
+    put_count(&mut bytes, reads.len());
+    for read in reads {
+        bytes.extend_from_slice(read.element.as_bytes());
+        match read.expected {
+            Some(id) => {
+                bytes.push(1);
+                bytes.extend_from_slice(id.as_bytes());
+            }
+            None => bytes.push(0),
+        }
+    }
+    bytes
+}
+pub(crate) fn resource_reference_bytes(
+    resources: impl ExactSizeIterator<Item = (ResourceKind, ContentId)>,
+) -> Vec<u8> {
+    let mut bytes = MANIFEST_DOMAIN.to_vec();
+    put_count(&mut bytes, resources.len());
+    for (kind, id) in resources {
+        bytes.push(kind.tag());
+        bytes.extend_from_slice(id.as_bytes());
+    }
+    bytes
 }
 
 /// Explicit commitment for a branch with no revision; never an arbitrary zero
@@ -314,26 +420,37 @@ pub fn empty_base(project: ProjectId, branch: BranchId) -> ContentId {
 /// Iterative color traversal visits each edge once with binary-search lookups:
 /// O((V + E) log V) time, O(V) traversal memory, no recursion or quadratic scan.
 fn check_graph(resources: &[Resource], ids: &[ContentId]) -> Result<()> {
-    let mut colors = vec![0u8; resources.len()];
+    check_dependency_graph(
+        ids,
+        |index| resources[index].kind,
+        |index| &resources[index].dependencies,
+    )
+}
+pub(crate) fn check_dependency_graph<'a>(
+    ids: &[ContentId],
+    kind: impl Fn(usize) -> ResourceKind,
+    dependencies: impl Fn(usize) -> &'a [ResourceDependency],
+) -> Result<()> {
+    let mut colors = vec![0u8; ids.len()];
     let mut stack = Vec::<(usize, usize)>::new();
-    for start in 0..resources.len() {
+    for start in 0..ids.len() {
         if colors[start] != 0 {
             continue;
         }
         colors[start] = 1;
         stack.push((start, 0));
         while let Some(&(index, next)) = stack.last() {
-            if next == resources[index].dependencies.len() {
+            if next == dependencies(index).len() {
                 colors[index] = 2;
                 stack.pop();
                 continue;
             }
             stack.last_mut().expect("checked nonempty stack").1 += 1;
-            let dependency = &resources[index].dependencies[next];
+            let dependency = &dependencies(index)[next];
             let child = ids
                 .binary_search(&dependency.id)
                 .map_err(|_| Error::Missing(dependency.id))?;
-            if resources[child].kind != dependency.kind {
+            if kind(child) != dependency.kind {
                 return Err(Error::Invalid("resource dependency type mismatch".into()));
             }
             match colors[child] {
@@ -357,7 +474,7 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn bounded_sequence<'de, D, T, const MAX: usize>(
+pub(crate) fn bounded_sequence<'de, D, T, const MAX: usize>(
     deserializer: D,
 ) -> std::result::Result<Vec<T>, D::Error>
 where
@@ -938,5 +1055,46 @@ mod tests {
             blob(b"asset").content_id().unwrap().to_string(),
             "532be39b7ceb641926ec8c5dceaa75e9c764f42556e134e5e4e266cd299c2fa0"
         );
+    }
+    #[test]
+    fn resource_binary_roundtrip_rejects_malformed_fields_and_trailing_bytes() {
+        let leaf = blob(b"asset");
+        let graph = manifest(vec![dependency(&leaf)]);
+        for resource in [&leaf, &graph, &blob(b""), &manifest(vec![])] {
+            let canonical = resource.canonical_bytes().unwrap();
+            let decoded = Resource::from_canonical_bytes(&canonical).unwrap();
+            assert_eq!(&decoded, resource);
+            assert_eq!(decoded.content_id().unwrap(), ContentId::hash(&canonical));
+            for length in [0, RESOURCE_DOMAIN.len(), canonical.len() - 1] {
+                assert!(Resource::from_canonical_bytes(&canonical[..length]).is_err());
+            }
+            let mut trailing = canonical.clone();
+            trailing.push(0);
+            assert!(Resource::from_canonical_bytes(&trailing).is_err());
+        }
+        let canonical = leaf.canonical_bytes().unwrap();
+        let mut unknown = canonical.clone();
+        unknown[RESOURCE_DOMAIN.len()] = 3;
+        assert!(Resource::from_canonical_bytes(&unknown).is_err());
+        let mut huge = canonical.clone();
+        huge[RESOURCE_DOMAIN.len() + 1..RESOURCE_DOMAIN.len() + 9].fill(255);
+        assert!(Resource::from_canonical_bytes(&huge).is_err());
+        let mut wrong_shape = canonical.clone();
+        wrong_shape[RESOURCE_DOMAIN.len()] = 2;
+        assert!(Resource::from_canonical_bytes(&wrong_shape).is_err());
+        let mut changed = canonical;
+        changed[RESOURCE_DOMAIN.len() + 9] ^= 1;
+        let decoded = Resource::from_canonical_bytes(&changed).unwrap();
+        // Valid different content must not be accepted under the original CAS key.
+        assert_ne!(decoded.content_id().unwrap(), leaf.content_id().unwrap());
+        let mut unsorted = graph.canonical_bytes().unwrap();
+        let count_at = RESOURCE_DOMAIN.len() + 9;
+        unsorted[count_at..count_at + 8].copy_from_slice(&2u64.to_be_bytes());
+        unsorted.extend_from_within(unsorted.len() - 33..);
+        assert!(Resource::from_canonical_bytes(&unsorted).is_err());
+        assert!(matches!(
+            Resource::from_canonical_bytes(&vec![0; MAX_CANONICAL_RESOURCE_BYTES + 1]),
+            Err(Error::Limit("canonical resource bytes"))
+        ));
     }
 }

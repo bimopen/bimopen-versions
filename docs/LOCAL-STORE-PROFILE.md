@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental local draft profile v1
 
-This is the implemented local-storage foundation, not the finalized shared event, signature, admission, or network protocol. It does not resolve the open identity and authority contracts. Compatibility changes require a new explicit profile; signed public protocols must not be inferred from this draft format.
+This document specifies the original draft object and request encodings, which remain unchanged in the later native profiles. The [authority journal](AUTHORITY-JOURNAL.md) and [signed local realization](SIGNED-REALIZATION.md) add explicitly versioned tables and behavior. This draft encoding is not the finalized shared event, signature, admission, or network protocol and does not resolve the open identity and authority contracts. Compatibility changes require a new explicit profile; signed public protocols must not be inferred from this draft format.
 
 ## Canonical content
 
@@ -32,8 +32,8 @@ Objects are packed into database tables rather than mapped to one filesystem fil
 
 ## Limits and attribution
 
-Default API limits are 10,000 changes, 1 MiB per value, 16 MiB total replacement bytes, and a 4096-byte message. A caller may set declared limits within the profile's message maximum. The CLI additionally bounds its input JSON file to 32 MiB. This is not the qualified streaming parser required for untrusted network/USB imports.
+Default API limits are 10,000 changes, 1 MiB per value, 16 MiB total replacement bytes, and a 4096-byte message. A caller may set declared limits within the profile's message maximum. The draft commit command additionally bounds its input JSON file to 32 MiB. Signed realization uses its own fixed limits and input bound, described in its profile. This is not the qualified streaming parser required for untrusted network/USB imports.
 
-Every receipt states `local-durable` and `unattributed-draft`. No supplied display name, local path, project ID, or node address is treated as verified human identity. Enrollment, cryptographic action signatures, authorization, revocation, shared quorum, and protected integration are not implemented by this profile.
+Every unsigned draft receipt states `local-durable` and `unattributed-draft`, including unsigned drafts created in a later native profile. No supplied display name, local path, project ID, or node address is treated as verified human identity. Enrollment, cryptographic action signatures, authorization, revocation, shared quorum, and protected integration are not implemented by this profile.
 
 The backend is selected for an initial measurable implementation, not a claim that every future shared storage contract is closed. No garbage collection is implemented; historical content must not be silently removed.

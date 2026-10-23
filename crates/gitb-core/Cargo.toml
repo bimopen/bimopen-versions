@@ -42,3 +42,7 @@ required-features = ["native-store"]
 [[example]]
 name = "authority_scale"
 required-features = ["native-store"]
+
+[[example]]
+name = "signed_scale"
+required-features = ["native-store"]

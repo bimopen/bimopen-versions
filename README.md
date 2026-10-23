@@ -6,7 +6,7 @@ GitB began as a collaboration and version-control system for BIMopen. Its goal i
 
 GitB is developed with the assistance of artificial intelligence. AI-assisted contributions are subject to the same review, testing, and qualification requirements as other contributions.
 
-**Status:** experimental implementation. The Rust library and CLI provide incremental local drafts, retained public authority evidence, signed-proposal journals, and exact opaque-edit preimages. Shared collaboration and production qualification are still in progress.
+**Status:** experimental implementation. The Rust library and CLI provide incremental local drafts, retained public authority evidence, signed-proposal journals, and atomic local realization of exact signed opaque edits with deduplicated resources. Shared collaboration and production qualification are still in progress.
 
 **Implementation language: Rust.** All maintained project content, including comments, documentation, CLI messages, and commit messages, is written in English.
 
@@ -20,8 +20,10 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Design supplements](docs/DESIGN-NOTES.md): Git workflows, collaboration workflow requirements, and ifc-git findings; proposals remain identified as proposals.
 - [Acceptance scenarios](docs/ACCEPTANCE.md): specified checks, not executed test results.
 - [Portability](docs/PORTABILITY.md): target platforms and verification boundaries.
+- [Benchmark results](docs/BENCHMARKS.md): consolidated measured workloads, timing boundaries, memory, and qualification limits.
 - [Implementation status](docs/IMPLEMENTATION.md): delivered components, test evidence, and remaining work.
 - [Persistent authority journal](docs/AUTHORITY-JOURNAL.md): versioned evidence storage, revoked proposals, transactional checkpoint guards, and batch retention.
+- [Signed local realization](docs/SIGNED-REALIZATION.md): atomic application, stable branch identities, retained payloads, retries, and profile-3 recovery.
 - [Exact edit packages](docs/EDIT-PACKAGES.md): commitments to changes, reads, resources, and empty branch bases.
 - [Identity and actions](docs/IDENTITY-AND-ACTIONS.md): explicit trust, signed controls, historical attribution, and evidence inspection.
 - [Integrity and backups](docs/BACKUP-AND-INTEGRITY.md): full inspection, pinned snapshots, staged restore, and resource limits.
@@ -36,7 +38,7 @@ cargo test --workspace --locked
 cargo run -p gitb-cli -- capabilities
 ```
 
-The CLI supports local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, and exact edit inspection. Run `gitb --help` for arguments. Commits currently save **unattributed local drafts**, not authenticated shared project revisions. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
+The CLI supports local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, and signed local realization. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
 

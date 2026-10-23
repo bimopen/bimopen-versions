@@ -4,8 +4,11 @@
 use crate::authority_store::{
     ACTIONS, ANCHORS, CONTROLS, MAX_ACTION_JSON_BYTES, MAX_CONTROL_JSON_BYTES,
 };
+use crate::realization_store::{
+    BRANCH_IDENTITIES, EDIT_DESCRIPTORS, EDIT_REALIZATIONS, EDIT_RESOURCES, REALIZATION_TX,
+};
 use crate::repository::{
-    FORMAT_V2, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory,
+    FORMAT_V2, FORMAT_V3, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory,
 };
 use crate::verification::verify_snapshot;
 use crate::{
@@ -23,6 +26,7 @@ use std::{
 
 const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
 const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
+const MAGIC_V3: &[u8; 8] = b"GBBACK\x03\0";
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupReport {
     pub project: ProjectId,
@@ -157,17 +161,33 @@ impl Repository {
             limits,
             start,
         };
-        let journal = tx
-            .open_table(META)?
-            .get("format")?
-            .is_some_and(|v| v.value() == FORMAT_V2);
-        encoder.write(if journal { MAGIC_V2 } else { MAGIC })?;
+        let profile = crate::schema::read_profile(&tx)?;
+        let journal = profile.has_journal();
+        let realization = profile.has_realizations();
+        encoder.write(if realization {
+            MAGIC_V3
+        } else if journal {
+            MAGIC_V2
+        } else {
+            MAGIC
+        })?;
         encoder.write(self.project.as_bytes())?;
         for count in [objects.len()?, refs.len()?, transactions.len()?] {
             encoder.write(&count.to_be_bytes())?;
         }
         if journal {
             for definition in [ANCHORS, CONTROLS, ACTIONS] {
+                encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
+            }
+        }
+        if realization {
+            encoder.write(&tx.open_table(BRANCH_IDENTITIES)?.len()?.to_be_bytes())?;
+            for definition in [
+                EDIT_DESCRIPTORS,
+                EDIT_RESOURCES,
+                EDIT_REALIZATIONS,
+                REALIZATION_TX,
+            ] {
                 encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
             }
         }
@@ -198,6 +218,29 @@ impl Repository {
             for definition in [ANCHORS, CONTROLS, ACTIONS] {
                 let table = tx.open_table(definition)?;
                 for row in table.iter()? {
+                    let (key, value) = row?;
+                    encoder.write(&(key.value().len() as u64).to_be_bytes())?;
+                    encoder.write(key.value())?;
+                    encoder.write(&(value.value().len() as u64).to_be_bytes())?;
+                    encoder.write(value.value())?;
+                }
+            }
+        }
+        if realization {
+            for row in tx.open_table(BRANCH_IDENTITIES)?.iter()? {
+                let (key, value) = row?;
+                encoder.write(&(key.value().len() as u64).to_be_bytes())?;
+                encoder.write(key.value().as_bytes())?;
+                encoder.write(&(value.value().len() as u64).to_be_bytes())?;
+                encoder.write(value.value())?;
+            }
+            for definition in [
+                EDIT_DESCRIPTORS,
+                EDIT_RESOURCES,
+                EDIT_REALIZATIONS,
+                REALIZATION_TX,
+            ] {
+                for row in tx.open_table(definition)?.iter()? {
                     let (key, value) = row?;
                     encoder.write(&(key.value().len() as u64).to_be_bytes())?;
                     encoder.write(key.value())?;
@@ -272,7 +315,8 @@ impl Repository {
             start,
         };
         let magic = decoder.array::<8>()?;
-        let journal = magic == *MAGIC_V2;
+        let realization = magic == *MAGIC_V3;
+        let journal = magic == *MAGIC_V2 || realization;
         if magic != *MAGIC && !journal {
             return Err(Error::Integrity("unsupported backup profile".into()));
         }
@@ -284,18 +328,46 @@ impl Repository {
         } else {
             [0; 3]
         };
-        limits.counts(
-            objects
-                .checked_add(audit_counts[1])
-                .and_then(|n| n.checked_add(audit_counts[2]))
-                .ok_or(Error::Limit("backup combined objects"))?,
-            branches
-                .checked_add(audit_counts[0])
-                .ok_or(Error::Limit("backup combined branches"))?,
-            transactions
-                .checked_add(audit_counts[2])
-                .ok_or(Error::Limit("backup combined transactions"))?,
-        )?;
+        let realized_counts = if realization {
+            [
+                decoder.integer()?,
+                decoder.integer()?,
+                decoder.integer()?,
+                decoder.integer()?,
+                decoder.integer()?,
+            ]
+        } else {
+            [0; 5]
+        };
+        let object_records = [
+            objects,
+            audit_counts[1],
+            audit_counts[2],
+            realized_counts[1],
+            realized_counts[2],
+            realized_counts[3],
+        ]
+        .into_iter()
+        .try_fold(0u64, |n, k| {
+            n.checked_add(k)
+                .ok_or(Error::Limit("backup combined objects"))
+        })?;
+        let branch_records = branches
+            .checked_add(audit_counts[0])
+            .and_then(|n| n.checked_add(realized_counts[0]))
+            .ok_or(Error::Limit("backup combined branches"))?;
+        let transaction_rows = [
+            transactions,
+            audit_counts[2],
+            realized_counts[3],
+            realized_counts[4],
+        ]
+        .into_iter()
+        .try_fold(0u64, |n, k| {
+            n.checked_add(k)
+                .ok_or(Error::Limit("backup combined transactions"))
+        })?;
+        limits.counts(object_records, branch_records, transaction_rows)?;
         let staging = tempfile::Builder::new()
             .prefix(".gitb-restore-")
             .tempdir_in(parent)?;
@@ -359,7 +431,8 @@ impl Repository {
             }
         }
         if journal {
-            tx.open_table(META)?.insert("format", FORMAT_V2)?;
+            tx.open_table(META)?
+                .insert("format", if realization { FORMAT_V3 } else { FORMAT_V2 })?;
             for (definition, count, key_len) in [
                 (ANCHORS, audit_counts[0], 16),
                 (CONTROLS, audit_counts[1], 24),
@@ -382,6 +455,66 @@ impl Repository {
                     let value = decoder.field(value_bound)?;
                     if key_len == 16 && value.len() != 32 {
                         return Err(Error::Integrity("invalid authority anchor bytes".into()));
+                    }
+                    table.insert(key.as_slice(), value.as_slice())?;
+                    previous = Some(key);
+                }
+            }
+        }
+        if realization {
+            let mut bindings = tx.open_table(BRANCH_IDENTITIES)?;
+            let mut previous: Option<String> = None;
+            for _ in 0..realized_counts[0] {
+                let name = String::from_utf8(decoder.field(128)?)
+                    .map_err(|_| Error::Integrity("invalid branch identity text".into()))?;
+                branch_name(&name)
+                    .map_err(|_| Error::Integrity("invalid branch identity name".into()))?;
+                if previous.as_ref().is_some_and(|p| p >= &name) {
+                    return Err(Error::Integrity("unordered branch identity rows".into()));
+                }
+                let value = decoder.field(32)?;
+                if value.len() != 32 {
+                    return Err(Error::Integrity("invalid branch identity value".into()));
+                }
+                bindings.insert(name.as_str(), value.as_slice())?;
+                previous = Some(name);
+            }
+            drop(bindings);
+            for (definition, count, key_len, value_cap) in [
+                (
+                    EDIT_DESCRIPTORS,
+                    realized_counts[1],
+                    32,
+                    limits.max_descriptor_bytes.min(32 * 1024 * 1024),
+                ),
+                (
+                    EDIT_RESOURCES,
+                    realized_counts[2],
+                    32,
+                    limits.max_resource_bytes.min(16 * 1024 * 1024 + 128),
+                ),
+                (
+                    EDIT_REALIZATIONS,
+                    realized_counts[3],
+                    32,
+                    limits.max_object_bytes.min(4096),
+                ),
+                (REALIZATION_TX, realized_counts[4], 16, 32),
+            ] {
+                let mut table = tx.open_table(definition)?;
+                let mut previous: Option<Vec<u8>> = None;
+                for _ in 0..count {
+                    let key = decoder.field(key_len)?;
+                    if key.len() as u64 != key_len || previous.as_ref().is_some_and(|p| p >= &key) {
+                        return Err(Error::Integrity(
+                            "invalid signed realization key or row order".into(),
+                        ));
+                    }
+                    let value = decoder.field(value_cap)?;
+                    if key_len == 16 && value.len() != 32 {
+                        return Err(Error::Integrity(
+                            "invalid realization transaction binding".into(),
+                        ));
                     }
                     table.insert(key.as_slice(), value.as_slice())?;
                     previous = Some(key);

@@ -28,6 +28,36 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
+    /// Atomically add signed-edit storage and explicit identities for every branch.
+    EnableSignedRealization {
+        path: PathBuf,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        bindings: PathBuf,
+    },
+    /// Create a new local branch with an explicit stable identity and authority domain.
+    BranchWithIdentity {
+        path: PathBuf,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        binding: PathBuf,
+        #[arg(long)]
+        from: Option<ContentId>,
+    },
+    /// Atomically apply exact signed opaque-edit intent under the known local policy.
+    RealizeEdit {
+        path: PathBuf,
+        #[command(flatten)]
+        authority: AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        expected_policy: ContentId,
+        #[arg(long)]
+        edit: PathBuf,
+    },
     /// Derive exact opaque-edit intent from bounded, complete declared preimages.
     InspectEdit { package: PathBuf },
     /// Atomically upgrade a draft repository to retain authority evidence.
@@ -190,6 +220,13 @@ struct MaintenanceArgs {
     max_transactions: u64,
     #[arg(long, default_value_t = 16_u64 * 1024 * 1024 + 4)]
     max_object_bytes: u64,
+    #[arg(long, default_value_t = 16_u64 * 1024 * 1024 + 128)]
+    max_resource_bytes: u64,
+    #[arg(long, default_value_t = 32_u64 * 1024 * 1024)]
+    max_descriptor_bytes: u64,
+    /// Bound key and canonical content bytes in one verification replay overlay.
+    #[arg(long, default_value_t = 64_u64 * 1024 * 1024)]
+    max_scratch_bytes: u64,
     #[arg(long, default_value_t = 100_000)]
     max_pending_work: usize,
     #[arg(long, default_value_t = 600)]
@@ -203,6 +240,9 @@ impl MaintenanceArgs {
             max_branches: self.max_branches,
             max_transactions: self.max_transactions,
             max_object_bytes: self.max_object_bytes,
+            max_resource_bytes: self.max_resource_bytes,
+            max_descriptor_bytes: self.max_descriptor_bytes,
+            max_scratch_bytes: self.max_scratch_bytes,
             max_pending_work: self.max_pending_work,
             max_duration: std::time::Duration::from_secs(self.max_seconds),
         }
@@ -212,11 +252,57 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals"],
-            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2"],
-            "signed_model_application":false,"journal_content_closure":false,
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources"],
+            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3"],
+            "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),
+        Command::EnableSignedRealization {
+            path,
+            project,
+            bindings,
+        } => {
+            let bindings: Vec<gitb_core::BranchBinding> = public_json(bindings, 32 << 20)?;
+            let repo = Repository::open(path)?;
+            if repo.project() != project {
+                return Err("repository does not match the independently expected project".into());
+            }
+            repo.enable_signed_realization(&bindings)?;
+            json!({"profile":"gitb-signed-realization-v3","shared_admission":false})
+        }
+        Command::BranchWithIdentity {
+            path,
+            project,
+            binding,
+            from,
+        } => {
+            let binding: gitb_core::BranchBinding = public_json(binding, 4096)?;
+            let repo = Repository::open(path)?;
+            if repo.project() != project {
+                return Err("repository does not match the independently expected project".into());
+            }
+            repo.create_branch_with_identity(binding, from)?;
+            json!({"created":true,"shared_admission":false})
+        }
+        Command::RealizeEdit {
+            path,
+            authority,
+            remembered_policy,
+            expected_policy,
+            edit,
+        } => {
+            let request: gitb_core::SignedEditRequest = public_json(edit, 128 << 20)?;
+            let repo = Repository::open(path)?;
+            let anchor = authority.anchor(&repo)?;
+            serde_json::to_value(repo.realize_edit(
+                gitb_core::RealizationContext {
+                    anchor: &anchor,
+                    remembered_policy,
+                    expected_policy,
+                },
+                &request,
+            )?)?
+        }
         Command::InspectEdit { package } => {
             let package: gitb_core::edit::EditPackage = public_json(package, 32 << 20)?;
             json!({"profile":"opaque-local-edit-v1","package":package.content_id(gitb_core::Limits::default())?,

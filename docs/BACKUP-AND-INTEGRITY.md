@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Integrity inspection and independent backups
 
-Status: implemented for experimental local draft profile 1 and authority journal profile 2. This provides an independent recoverable copy of that profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
+Status: implemented for experimental local draft profile 1, authority journal profile 2, and signed local-realization profile 3. This provides an independent recoverable copy of each implemented profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
 
 ## Commands
 
@@ -25,15 +25,16 @@ Inspection pins one database read view and checks:
 - Tree search ordering over full descendant ranges, deterministic heap priorities, value kinds, and bounded height.
 - Revision project identity, parent and model-root kinds, and the complete retained dependency closure.
 - Branch names and heads, transaction receipts, and their reverse correspondence to revision transaction IDs and request fingerprints.
-- In profile 2, canonical authority declarations/controls/proposals, control signatures, historical action signatures and checkpoint chronology, with no implicit trust in restored roots.
+- In profiles 2 and 3, canonical authority declarations/controls/proposals, control signatures, historical action signatures and checkpoint chronology, with no implicit trust in restored roots.
+- In profile 3, stable branch/domain bindings, normalized descriptor identities, typed resource hashes/graphs, exact signed edit commitments, actual base reads, deterministic model transitions, reverse transaction indexes, and historical first-realization eligibility.
 
-Disk-backed verification summaries avoid rehashing a shared immutable subtree for every historical root. Each scratch database cache is configured to 16 MiB; profile 2 can retain both native-tree and journal scratch databases concurrently, for up to 32 MiB of configured scratch caches, in addition to policy state and native repository memory. Traversal uses an explicit bounded work stack rather than recursively following an unbounded revision chain. Scratch summaries are disposable and are never authoritative project data. The native database's own cache and source-model loading have separate memory costs.
+Disk-backed verification summaries avoid rehashing a shared immutable subtree for every historical root. Each stage configures its scratch database cache to 16 MiB. Native-tree summaries are released before realization verification; that stage returns before authority verification allocates its scratch state. These sequential scratch-cache budgets are not an overall process-memory cap: native repository caches, policy snapshots, resource metadata, parsed inputs, and bounded transition overlays have separate costs. Traversal uses an explicit bounded work stack rather than recursively following an unbounded revision chain. Scratch summaries are disposable and are never authoritative project data. Resource hashes/typed closure metadata are reused across retained descriptors rather than hashing a shared body for every edit.
 
 This validates the implemented storage structure and opaque values. It does not validate building geometry, design constraints, externally trusted enrollment, complete payloads referenced only by signed action hashes, or knowledge of unseen shared updates. Journal signatures are checked relative to declared roots; this is not independent trust or shared admission. It cannot prove a locally valid snapshot is newer than a checkpoint that was never received.
 
 ## Snapshot consistency and retention
 
-A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, transaction receipts, and, in profile 2, all three public authority journal tables. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
+A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, transaction receipts, the three public authority journal tables in profiles 2/3, and all five additional realization tables in profile 3. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
 
 Only authoritative database content is serialized. Adjacent operating-system files, caches, session credentials, and unrelated files are not copied. Future authoritative tables must be incorporated by a declared profile upgrade; the current exporter refuses an unknown table set.
 
@@ -49,7 +50,9 @@ A crash before publication may leave an unpublished staging directory or an empt
 
 ## Resource controls
 
-The CLI exposes `--max-bytes`, `--max-objects`, `--max-branches`, `--max-transactions`, `--max-object-bytes`, `--max-pending-work`, and `--max-seconds`. Defaults are 4 GiB, 10 million objects, 100,000 branches, 2 million transactions, 16 MiB plus an object header per object, 100,000 pending traversal items, and 600 seconds. Larger valid projects need explicit budgets, not silent omission.
+The CLI exposes `--max-bytes`, `--max-objects`, `--max-branches`, `--max-transactions`, `--max-object-bytes`, `--max-resource-bytes`, `--max-descriptor-bytes`, `--max-scratch-bytes`, `--max-pending-work`, and `--max-seconds`. Defaults are 4 GiB total, 10 million object records, 100,000 branch records, 2 million transaction rows, 16 MiB plus four bytes per model object, 16 MiB plus 128 bytes per typed resource, 32 MiB per descriptor, 64 MiB of generated keys and canonical object bytes per realization-verification overlay, 100,000 pending traversal items, and 600 seconds. Native, authority, and realization tables share aggregate count/byte budgets; table-specific counts do not each receive a fresh full allowance. Larger valid projects need explicit budgets, not silent omission.
+
+`max_scratch_bytes` is independent of the aggregate authoritative `max_bytes` quota. It bounds generated key plus canonical object bytes in each temporary model-transition overlay, not retained repository data or all process memory. A valid repository at its exact authoritative byte allowance must not fail merely because deterministic verification also needs scratch space. Allocator/map overhead, fetched values, descriptor decoding, policy state, and the sequential 16 MiB scratch database caches remain separate. `max_pending_work` also bounds the number of overlay entries; this does not turn the scratch-byte quota into a total RSS cap.
 
 Deadlines are cooperative checks between operations, not cancellation of a blocked kernel call. The format uses no compression, archive paths, symbolic links, or executable hooks. Lengths and counts are checked before allocating or inserting records; duplicate or unordered records are rejected. No part of a failed archive is published to an existing project.
 
@@ -74,3 +77,22 @@ See [Implementation status](IMPLEMENTATION.md) for evidence and [maintenance mea
 Profile 2 uses header bytes `47 42 42 41 43 4b 02 00`. After project ID and the three profile-1 counts it adds authority-anchor, control, and retained-action counts. The original objects/branches/transactions sections remain unchanged. Three further sections serialize `authority_anchors`, `authority_controls`, and `authority_actions` in that order. Each row contains key length, key bytes, value length, and exact stored value bytes; rows are strictly increasing by key. Key lengths are exactly 16, 24, and 32 bytes respectively. Anchor values are 32 bytes; control and action allocations are additionally capped to their 4 KiB and 64 KiB stored-record limits before reading.
 
 The same SHA-256 trailer covers the complete body. Combined counts and bytes share maintenance budgets with native model content. Restoration creates all journal tables and the new repository marker in staging, then verifies historical signatures and checkpoint chronology before publication. It does not establish that a stored declaration is trusted by the receiving user or that referenced action payloads are available. See [authority journal](AUTHORITY-JOURNAL.md).
+
+
+## Canonical backup profile v3
+
+Profile 3 uses header bytes `47 42 42 41 43 4b 03 00`. Its header includes the three native counts, three authority counts, and five further counts for branch identities, descriptors, resources, realizations, and reverse transaction bindings. The native and authority sections preserve their existing encodings. The additional sections occur in this order:
+
+| Section | Key | Stored value |
+|---|---|---|
+| `branch_identities` | Length-prefixed portable name | Length-prefixed 32-byte branch/domain binding |
+| `edit_descriptors` | Length-prefixed 32-byte descriptor ID | Length-prefixed normalized canonical JSON |
+| `edit_resources` | Length-prefixed 32-byte resource ID | Length-prefixed typed canonical resource bytes |
+| `edit_realizations` | Length-prefixed 32-byte domain/action key | Length-prefixed canonical local realization record |
+| `realization_transactions` | Length-prefixed 16-byte transaction ID | Length-prefixed 32-byte domain/action binding |
+
+Rows are strictly increasing by key. Resource and descriptor allocations respect their separate configured limits and structural caps; realization records are capped to 4 KiB, and reverse bindings must be exactly 32 bytes. Combined counts use checked arithmetic before staging allocations. The SHA-256 trailer covers all sections, and no trailing bytes are accepted. Profile-1 and profile-2 backup encodings remain unchanged.
+
+The pinned snapshot retains all twelve authoritative tables, including old resources and realization evidence outside current heads. Restore constructs the declared complete profile in staging and validates descriptors, resource closure, exact signed intent, deterministic model results, historical policy eligibility, and receipt/index relationships before publication. Unrelated journal proposals can still reference payloads that have never been supplied; these are not converted into complete model data by backup.
+
+Source-deletion restore/re-export, hostile reverse-link changes with recomputed archive checksums, concurrent signed updates during pinned backup, and per-kind restore budgets have dedicated integration coverage. See [signed realization](SIGNED-REALIZATION.md) for the implemented local scope. Independently pinned roots, remembered policy checkpoints, and known snapshot IDs remain caller trust inputs; restoring a declaration does not establish authenticated enrollment or global freshness.
