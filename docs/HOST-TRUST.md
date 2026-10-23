@@ -4,7 +4,7 @@
 
 GitB separates a project's public authority declarations from the host's decision to trust them. The experimental `gitb-trust` crate stores explicitly confirmed roots and the minimum verified policy checkpoint already known to that host. Authenticated CLI inspection, administration, proposal retention, signed realization and credential signing require this independent store. A copied or restored model repository cannot select its own trusted root or erase a remembered revocation.
 
-This milestone protects **root and policy history**. It does not establish a shared latest head, a model-history or signed-audit floor, quorum admission, endpoint identity, or unseen revocation detection. Core `Repository` APIs remain low-level interfaces whose callers supply and protect their trust context; using them directly does not implicitly use this host store.
+This store protects **root and policy history**. Model/history floors are implemented separately; the prepared-storage recovery coordinator consults this store before publishing a proposed model replica. Neither layer establishes a shared latest head, a shared signed-audit floor, quorum admission, endpoint identity, or unseen revocation detection. Core `Repository` APIs remain low-level interfaces whose callers supply and protect their trust context; using them directly does not implicitly use this host store.
 
 ## Explicit enrollment
 
@@ -31,7 +31,7 @@ Stored pins are public account state, not private signing keys. No trust command
 
 ## Automatic floors
 
-Every authenticated command requires the store and independently expected project/domain/root. `--trusted-root` cross-checks the saved pin; it cannot override it. Optional `--remembered-policy` adds another checkpoint that must occur in the same verified chain. It never replaces or lowers the stored floor, and unrelated checkpoint hashes are never compared numerically to choose a winner.
+Single-domain authenticated commands require the store and independently expected project/domain/root. Prepared-storage recovery instead checks every candidate declaration against its independently saved pin and binds the project through exact recovery confirmation. `--trusted-root` cross-checks the saved pin; it cannot override it. Optional `--remembered-policy` adds another checkpoint that must occur in the same verified chain. It never replaces or lowers the stored floor, and unrelated checkpoint hashes are never compared numerically to choose a winner.
 
 ```sh
 gitb inspect-action evidence.json --trust-store account-trust \
@@ -76,6 +76,31 @@ gitb trust recover project-repository --trust-store account-trust \
 Recovery retries only the retained operation and verifies the actual resulting policy before finalizing the floor. It cannot force-clear a barrier, substitute inputs or guess that an older repository means the original write never committed. Restore the necessary retained repository history or provide an extending verified repository when recovery needs it. Recovery also remembers a valid competing policy, including a received revocation, while preserving the unresolved barrier. A later older repository cannot erase that knowledge or make the pending conflicting operation admissible. Choosing between conflicting policy histories requires an explicit future recovery procedure; no branch is guessed, silently selected or reset.
 
 Success is acknowledged after repository processing and durable trust finalization. On failure, the coordinator exposes `coordination.repository_write` as `not_attempted`, `returned_success` or `uncertain`, preserving the operation ID and any original public result in `coordination.retained_result`. A finalization error after a successful repository call must not be interpreted as an unapplied or rolled-back change. Keep the pending intent and use exact recovery. The two stores are not one filesystem transaction.
+
+## Prepared model-storage recovery
+
+A model with an unresolved prepared storage witness cannot be opened normally, so ordinary `trust recover` cannot repair that original container. First inspect its exact retained candidates without mutably opening it:
+
+```sh
+gitb storage inspect-pending quarantined-repository
+gitb storage recover-pending quarantined-repository new-repository \
+  --trust-store account-trust --confirm <displayed-confirmation>
+```
+
+The account store must already exist and remain outside both model containers. This requirement also applies to pure unsigned local drafts; there is no implicit empty-store fallback. A new host must explicitly establish its trust context rather than adopt project-supplied roots or discard saved floors. Preparation reconstructs and verifies prior/proposed snapshots through write-denying handles. Publication chooses only the exactly confirmed proposal into a new physical replica. The original stays quarantined and unchanged.
+
+The coordinator requires every declared root to match its independent pin and preserves every known nonzero project-domain floor. An omitted known domain, incompatible policy or mismatched pending operation blocks publication. It nevertheless examines other candidate domains and retains compatible extending policy evidence before reporting refusal. An already known revocation cannot be replaced by a stale proposal.
+
+When a project has a host pending intent, its original exact records and target checkpoints must already be retained in the proposed candidate. No missing control, registration or activation is applied during this recovery. The coordinator learns and validates policy in an initial account-guard pass, releases ownership while privately staging the complete destination, then reacquires a guard to recheck the latest source/policy context, publish the new replica and finalize that same pending ID. There is no force-clear or automatic policy-fork selection. The receipt's `independent_policy_verified` flag concerns pinned roots and known floors, not fresh human authentication or shared admission.
+
+If the new replica was published but host finalization failed, keep the structured `returned_success` result and original operation ID, then continue through the healthy new replica:
+
+```sh
+gitb trust recover new-repository --trust-store account-trust \
+  --operation <original-pending-operation-id>
+```
+
+Do not overwrite an existing destination or infer rollback from an `uncertain` error. Inspect it and preserve both the source evidence and host barrier. General administrative reconciliation of incompatible histories, account disaster recovery and platform/power-loss qualification remain open. See [model/history durability](MODEL-HISTORY-DURABILITY.md) for classification, source fingerprints, budgets and temporary-directory requirements.
 
 ## Account storage and durability boundary
 

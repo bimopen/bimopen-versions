@@ -131,7 +131,7 @@ fn apply(tx: &WriteTransaction, event: Event<'_>) -> Result<()> {
     }
     Ok(())
 }
-fn replay(
+pub(crate) fn replay(
     database: &Database,
     files: &GuardFiles,
     prior: &Floor,
@@ -147,11 +147,19 @@ fn replay(
         .delta
         .as_ref()
         .ok_or_else(|| integrity("missing recovery delta"))?;
+    let redo = files.read_redo(report.digest)?;
+    if redo.metadata()?.len() != report.bytes {
+        return Err(integrity(
+            "recovery redo length differs from retained floor",
+        ));
+    }
     // Decoder callbacks are provisional: the transaction remains uncommitted
     // until the complete digest, counters, EOF and resulting state are checked.
     let actual = storage_delta::decode(
-        BufReader::new(files.read_redo(report.digest)?),
+        BufReader::new(redo),
         MutationLimits {
+            max_records: report.records.min(50_000_000),
+            max_bytes: report.bytes.min(8 << 30),
             max_value_bytes: 1 << 30,
             ..MutationLimits::default()
         },
@@ -192,6 +200,69 @@ fn replay(
     crate::schema::read_profile(&read)?;
     Ok(())
 }
+/// Reconstruct one exact retained floor in private staging only. It may be a
+/// Prepared candidate, but is never a working publication or permission grant.
+pub(crate) fn reconstruct_at(
+    files: &GuardFiles,
+    target: &Floor,
+    destination: &Path,
+    limits: RecoveryLimits,
+    start: Instant,
+) -> Result<(Database, usize, u64)> {
+    target.validate()?;
+    if files.read_floor(target.id()?)? != *target {
+        return Err(integrity(
+            "reconstruction target differs from retained floor",
+        ));
+    }
+    let mut chain = Vec::new();
+    let mut cursor = target.clone();
+    let mut redo_bytes = 0u64;
+    while cursor.sequence != 0 {
+        limits.maintenance.deadline(start)?;
+        if chain.len() >= limits.max_floors {
+            return Err(Error::Limit("recovery floor count"));
+        }
+        redo_bytes = redo_bytes
+            .checked_add(
+                cursor
+                    .delta
+                    .as_ref()
+                    .ok_or_else(|| integrity("missing delta report"))?
+                    .bytes,
+            )
+            .filter(|total| *total <= limits.max_redo_bytes)
+            .ok_or(Error::Limit("recovery redo bytes"))?;
+        let prior = files.read_floor(
+            cursor
+                .previous
+                .ok_or_else(|| integrity("missing previous floor"))?,
+        )?;
+        if prior.sequence.checked_add(1) != Some(cursor.sequence)
+            || prior.project != target.project
+            || prior.replica != target.replica
+        {
+            return Err(integrity("noncontiguous or foreign recovery floor"));
+        }
+        chain.push(cursor);
+        cursor = prior;
+    }
+    if !cursor.tables.is_empty() {
+        return Err(integrity("recovery requires the retained empty genesis"));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let database = Database::builder().create_file(file)?;
+    for next in chain.iter().rev() {
+        replay(&database, files, &cursor, next, start, limits)?;
+        cursor = next.clone();
+    }
+    Ok((database, chain.len(), redo_bytes))
+}
+
 impl Repository {
     /// Rebuild the captured completed floor using retained exact deltas, verify
     /// all logical history, and publish a fresh physical replica. This is an
@@ -216,6 +287,18 @@ impl Repository {
             .unwrap_or(Path::new("."));
         let start = Instant::now();
         let (files, witness) = GuardFiles::load(source)?;
+        let canonical_source = fs::canonicalize(source)?;
+        let canonical_target =
+            fs::canonicalize(parent)?.join(destination.file_name().ok_or_else(|| {
+                Error::Invalid("recovery destination requires a directory name".into())
+            })?);
+        if canonical_source.starts_with(&canonical_target)
+            || canonical_target.starts_with(&canonical_source)
+        {
+            return Err(Error::Invalid(
+                "recovery source and destination must be disjoint".into(),
+            ));
+        }
         let Witness::Completed { floor: target } = &witness else {
             return Err(integrity(
                 "pending storage requires explicit coordinated resolution",
@@ -224,49 +307,14 @@ impl Repository {
         if target.sequence == 0 {
             return Err(integrity("repository initialization was not completed"));
         }
-        let mut chain = Vec::new();
-        let mut cursor = target.clone();
-        let mut redo_bytes = 0u64;
-        while cursor.sequence != 0 {
-            limits.maintenance.deadline(start)?;
-            if chain.len() >= limits.max_floors {
-                return Err(Error::Limit("recovery floor count"));
-            }
-            redo_bytes = redo_bytes
-                .checked_add(
-                    cursor
-                        .delta
-                        .as_ref()
-                        .ok_or_else(|| integrity("missing delta report"))?
-                        .bytes,
-                )
-                .filter(|total| *total <= limits.max_redo_bytes)
-                .ok_or(Error::Limit("recovery redo bytes"))?;
-            let prior = files.read_floor(
-                cursor
-                    .previous
-                    .ok_or_else(|| integrity("missing previous floor"))?,
-            )?;
-            if prior.sequence.checked_add(1) != Some(cursor.sequence)
-                || prior.project != target.project
-                || prior.replica != target.replica
-            {
-                return Err(integrity("noncontiguous or foreign recovery floor"));
-            }
-            chain.push(cursor);
-            cursor = prior;
-        }
-        if !cursor.tables.is_empty() {
-            return Err(integrity("recovery requires the retained empty genesis"));
-        }
-        let staging = tempfile::Builder::new()
-            .prefix(".gitb-recovery-")
-            .tempdir_in(parent)?;
-        let database = Database::create(staging.path().join("reconstructed.redb"))?;
-        for next in chain.iter().rev() {
-            replay(&database, &files, &cursor, next, start, limits)?;
-            cursor = next.clone();
-        }
+        let staging = crate::private_temp::directory(".gitb-recovery-", Some(parent))?;
+        let (database, replayed_floors, redo_bytes) = reconstruct_at(
+            &files,
+            target,
+            &staging.path().join("reconstructed.redb"),
+            limits,
+            start,
+        )?;
         if files.witness()? != witness {
             return Err(integrity("source witness changed during recovery"));
         }
@@ -315,7 +363,7 @@ impl Repository {
             source_sequence: target.sequence,
             destination_replica: destination_floor.replica,
             snapshot: restored.snapshot,
-            replayed_floors: chain.len(),
+            replayed_floors,
             redo_bytes,
         };
         let mut evidence = tempfile::NamedTempFile::new_in(recovered_path.join(".gitb-storage"))?;
@@ -717,5 +765,52 @@ mod recovery_tests {
             assert!(!output.exists());
         }
         assert_eq!(snapshot(&fixture.source), original);
+    }
+    #[test]
+    fn completed_recovery_refuses_nested_destination_without_source_artifacts() {
+        let fixture = fixture();
+        let before = snapshot(&fixture.source);
+        let target = fixture.source.join("nested-recovery");
+        assert!(
+            Repository::recover_completed_storage(
+                &fixture.source,
+                &target,
+                RecoveryLimits::default()
+            )
+            .is_err()
+        );
+        assert!(!target.exists());
+        assert_eq!(snapshot(&fixture.source), before);
+    }
+
+    #[test]
+    fn expanded_historical_redo_is_refused_at_its_recorded_byte_bound() {
+        let fixture = fixture();
+        let (files, _) = GuardFiles::load(&fixture.source).unwrap();
+        let prior = files.read_floor(fixture.floor.previous.unwrap()).unwrap();
+        let report = prior.delta.as_ref().unwrap();
+        let path = fixture
+            .source
+            .join(".gitb-storage/redo")
+            .join(format!("{}.delta", report.digest));
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(report.bytes + 1).unwrap();
+        drop(file);
+        let before = snapshot(&fixture.source);
+        let target = destination(&fixture.source, "expanded-redo");
+        let error = Repository::recover_completed_storage(
+            &fixture.source,
+            &target,
+            RecoveryLimits::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("redo length differs from retained floor")
+        );
+        assert!(!target.exists());
+        assert_eq!(snapshot(&fixture.source), before);
     }
 }

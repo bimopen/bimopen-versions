@@ -10,6 +10,23 @@ use std::path::PathBuf;
 pub(crate) enum StorageCommand {
     /// Inspect storage evidence without repairing or changing repository files.
     Status { path: PathBuf },
+    /// Privately verify an interrupted write and display its exact recovery context.
+    InspectPending {
+        source: PathBuf,
+        #[command(flatten)]
+        limits: PendingBudget,
+    },
+    /// Recover an exactly confirmed interrupted write under independent policy floors.
+    RecoverPending {
+        source: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        trust_store: PathBuf,
+        #[arg(long)]
+        confirm: gitb_core::ContentId,
+        #[command(flatten)]
+        limits: PendingBudget,
+    },
     /// Rebuild completed acknowledged history into a new physical replica.
     Recover {
         source: PathBuf,
@@ -38,11 +55,89 @@ impl RecoveryBudget {
     }
 }
 
+#[derive(Args)]
+pub(crate) struct PendingBudget {
+    #[arg(long, default_value_t = 8_u64 << 30)]
+    max_database_bytes: u64,
+    #[command(flatten)]
+    recovery: RecoveryBudget,
+}
+impl PendingBudget {
+    fn limits(&self) -> gitb_core::PreparedRecoveryLimits {
+        gitb_core::PreparedRecoveryLimits {
+            recovery: self.recovery.limits(),
+            max_database_bytes: self.max_database_bytes,
+        }
+    }
+}
+fn recovery_store(
+    path: &std::path::Path,
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<gitb_trust::TrustStore, Box<dyn std::error::Error>> {
+    let source = source.canonicalize()?;
+    match std::fs::symlink_metadata(destination) {
+        Ok(_) => return Err("recovery destination already exists".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let name = destination
+        .file_name()
+        .ok_or("invalid recovery destination")?;
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let destination = parent.canonicalize()?.join(name);
+    let store = gitb_trust::TrustStore::open_existing(path)?;
+    // Keep account and model containers disjoint, including a model placed
+    // inside the account directory. No pending recovery creates a trust store.
+    if store.path().starts_with(&source)
+        || source.starts_with(store.path())
+        || store.path().starts_with(&destination)
+        || destination.starts_with(store.path())
+    {
+        return Err("independent trust store must be separate from source and destination".into());
+    }
+    Ok(store)
+}
+
 pub(crate) fn run(command: StorageCommand) -> Result<Value, Box<dyn std::error::Error>> {
     match command {
         StorageCommand::Status { path } => {
             let status = Repository::storage_status(path)?;
             Ok(json!({"storage":status,"read_only":true}))
+        }
+        StorageCommand::InspectPending { source, limits } => {
+            let prepared = Repository::prepare_storage_recovery(source, limits.limits())?;
+            Ok(json!({"prepared_recovery":prepared.summary(),"source_read_only":true}))
+        }
+        StorageCommand::RecoverPending {
+            source,
+            destination,
+            trust_store,
+            confirm,
+            limits,
+        } => {
+            let prepared = Repository::prepare_storage_recovery(&source, limits.limits())?;
+            if prepared.summary().confirmation != confirm {
+                return Err(gitb_core::Error::Invalid(
+                    "prepared storage recovery exact confirmation differs".into(),
+                )
+                .into());
+            }
+            let store = recovery_store(&trust_store, &source, &destination)?;
+            let receipt = gitb_trust::storage_recovery::recover_prepared(
+                &store,
+                prepared,
+                &destination,
+                confirm,
+            )?;
+            Ok(
+                json!({"recovery":receipt.recovery,"policy_operation":receipt.policy_operation,
+                "original_unchanged":true,"independent_policy_verified":receipt.independent_policy_verified,
+                "shared_admission":receipt.shared_admission}),
+            )
         }
         StorageCommand::Recover {
             source,

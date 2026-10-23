@@ -8,6 +8,7 @@
 
 mod protection;
 pub mod repository;
+pub mod storage_recovery;
 pub(crate) mod witness;
 
 use gitb_core::identity::{

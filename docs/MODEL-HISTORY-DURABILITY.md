@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Model and retained-history durability
 
-Status: experimental persistent implementation. New repositories have an independent completed/prepared floor, immutable exact redo, guarded opening and explicit completed-history recovery. Pending-intent coordination and platform/power-loss qualification remain release blockers; this is not a stable-storage claim.
+Status: experimental persistent implementation. New repositories have independent completed/prepared floors, immutable exact redo, guarded opening, completed-history recovery and an explicitly confirmed, policy-checked recovery of a retained proposed state. Broader administrative recovery, platform and power-loss qualification remain unfinished; this is not a stable-storage claim.
 
 ## Observed failure and required outcome
 
@@ -28,13 +28,13 @@ Native capture has separate implementation ceilings: 50 million events, 4,096 by
 
 `storage_delta` is a version-1 canonical stream with typed table/key framing, before/after value presence, terminal counters, a domain-separated SHA-256 identity and strict EOF. Limits precede payload allocations and writes where possible. Failed/partial encoders cannot finish successfully. No archive path or executable instruction is accepted.
 
-Decoder callbacks receive provisional events before the final checksum and EOF have been verified. Consumers must stage them privately and publish nothing from those callbacks. A valid stream proves exact bytes and framing; it proves neither preimage applicability, authorization, a committed operation, storage durability nor a complete repository. The implemented completed-history coordinator independently checks those properties for retained completed effects; pending-intent policy coordination remains future work.
+Decoder callbacks receive provisional events before the final checksum and EOF have been verified. Consumers must stage them privately and publish nothing from those callbacks. A valid stream proves exact bytes and framing; it proves neither preimage applicability, authorization, a committed operation, storage durability nor a complete repository. Completed-history reconstruction separately verifies preimages and full logical closure. Prepared-state recovery additionally checks exact content confirmation and the independent host-policy context described below; the stream itself supplies no authorization.
 
 ## Implemented guarded storage envelope and witness
 
 The independent version-1 floor adds one canonical `metadata.storage` row over all four logical profiles. It binds the logical project/profile, a random physical replica identifier, sequence, previous floor identity, exact delta report and sorted table counts. Counts exclude the storage row itself. The independent `.gitb-storage` container retains checksummed prepared/completed `witness.json`, immutable `floors/<id>.json` and `redo/<digest>.delta`. Old binaries reject the three-row metadata inventory; old two-row repositories remain logically read-only. A legacy verified backup can be restored into a new protected replica; no automatic in-place adoption is performed.
 
-An independently retained generation plus unique commit token can detect selection of an older atomic database transaction. It does not independently prove arbitrary row membership under selective coherent rewriting. Complete-state membership commitments and incremental scrubbing require a separately qualified inventory design; a generation marker must not be described as such a proof. A verified full baseline plus retained, hash-linked exact deltas supplies reconstruction evidence only when every required segment remains available and is checked.
+An independently retained sequence and content-derived floor identity can detect selection of an older atomic database transaction. It does not independently prove arbitrary row membership under selective coherent rewriting. Complete-state membership commitments and incremental scrubbing require a separately qualified inventory design; a generation marker must not be described as such a proof. A verified full baseline plus retained, hash-linked exact deltas supplies reconstruction evidence only when every required segment remains available and is checked.
 
 Every mutation, including metadata/profile upgrades and object/transaction-only intake, must participate. Normal reads, exact retained replays and cached policy results must be blocked on a quarantined or uncertain handle. Protecting only the CLI or only ordinary model commits is insufficient.
 
@@ -53,13 +53,38 @@ Any uncertain error after prepared-witness publication must retain evidence and 
 ```text
 gitb storage status REPOSITORY
 gitb storage recover SOURCE NEW_DESTINATION
+gitb storage inspect-pending SOURCE
+gitb storage recover-pending SOURCE NEW_DESTINATION \
+  --trust-store ACCOUNT_TRUST --confirm CONFIRMATION
 ```
 
 Status uses the read-only backend, performs no repair, and never creates missing evidence. Existing damaged/pending repositories produce a structured quarantine summary. Normal opening also inspects read-only before permitting mutable backend ownership. Missing/corrupt independent evidence on an open handle blocks working reads, writes, cached policy and exact replay acknowledgments; uncertainty poisons the handle until it is closed and inspected.
 
 Completed recovery reconstructs every retained exact delta from empty genesis in isolated staging. Each sequential before-image must match. Decode callbacks remain uncommitted until checksum/counters/EOF, resulting project/profile, marker and counts validate. Full logical-history verification precedes canonical backup/restore into a new physical replica. A source-bound `recovery.json` is synced before the destination database becomes visible. Existing destinations are refused. The original database is never opened mutably; an unreadable or missing source database can be reconstructed if all required floor and redo evidence survives. Bounds are explicit and configurable.
 
-All prepared witnesses currently remain quarantined, including a database already showing the proposed marker. `storage recover` deliberately refuses these unresolved intentions. A future policy-aware coordinator must decide how to complete them without bypassing independently learned revocations. Do not treat this refusal as completed availability qualification.
+Normal opening still refuses every prepared witness, including a native database already showing the proposed marker. Completed `storage recover` does not select an unresolved intention. Use the separate explicit workflow below; it leaves the original quarantined and publishes only into a new destination.
+
+## Explicit prepared-state recovery
+
+`Repository::prepare_storage_recovery` reconstructs the retained prior and proposed states in isolated staging and verifies their complete logical snapshots. Its opaque handle exposes write-denying repository references for inspection; interior-mutable writer APIs are denied too. An empty genesis has no prior repository. The source database is copied within a physical-file budget before any potentially repairing backend opens that private copy. No repairing backend opens the original.
+
+The summary distinguishes `prior`, `proposed`, `ancestor`, `empty_genesis`, `unavailable` and `unexpected`. A known marker alone is insufficient: the complete logical snapshot must equal its reconstructed counterpart. Missing or unreadable native data can be classified `unavailable` when the retained evidence still reconstructs the proposal. A valid older native snapshot is accepted as `ancestor` only if its exact floor belongs to the retained prior chain, the original suffix deltas apply with matching preimages within the shared work budgets, and the resulting full snapshot equals the independently reconstructed proposal. An unrelated or mixed readable logical state is `unexpected` and cannot be published by this workflow. Limits abort rather than being treated as successful classification.
+
+`storage inspect-pending` prints only the bounded summary. It includes project/physical replica, prior/proposed floor IDs and sequences, full snapshot IDs, actual-state classification and an exact confirmation digest. That digest binds the selected project, floors, snapshots, classification, and the complete raw source-file fingerprint or its absence. It is not a signature, secure display, human-presence proof or authorization grant. Reconstructing and inspecting is substantial bounded work, not a constant-time status query.
+
+`storage recover-pending` requires that exact digest and an existing, independently managed `--trust-store`, including for an unsigned local draft. It never creates an empty replacement store or trusts roots from the copied repository. The source, new destination and account store must be disjoint. Each declared authority must match an independently pinned root, and every already known nonzero project-policy floor must occur in the candidate. Omitting such a domain is rejected. Compatible policy evidence from other domains is still durably learned when one domain or a pending-operation check fails, so a rejected recovery cannot erase a valid observed revocation.
+
+If the account store has a pending policy operation for the project, recovery selects that exact retained operation automatically. Its original declaration/control/activation targets and exact records must already occur in the proposed repository. The coordinator does not project, re-sign or apply a missing policy operation. A different operation or incompatible remembered revocation leaves the barrier and evidence intact; there is no force-clear, implicit rebase or automatic choice between policy forks.
+
+The coordinator first acquires an account guard to learn and validate policy evidence, then releases it before building the verified new replica and its `prepared-recovery.json` in private staging on the destination filesystem. It reacquires a guard and rechecks the latest independent floors, exact pending evidence and unchanged source before publishing the closed protected container and finalizing only the matching host operation. This phase can still perform bounded full source-fingerprint reads while holding the account guard; contention and end-to-end performance remain qualification work. No provider prompt or network operation occurs under that guard.
+
+The original source remains byte-preserved and quarantined after success. Only the proposed state can be selected; inspection of the prior state is not a prior-state publication command. The destination has a new physical replica identity and preserves original logical revisions, signatures and receipts. The host receipt reports independent policy verification separately from shared admission, which remains false. Low-level core `publish_proposed` verifies content confirmation and source stability only: it is not fresh business authorization, organization identity, or shared admission. Hosts using that API directly must enforce their independent policy context.
+
+A publication or later host-finalization error is not proof that nothing happened. The structured coordination result distinguishes `not_attempted`, `returned_success` and `uncertain`. If publication returned success but host finalization failed, preserve the reported operation and continue with `gitb trust recover NEW_DESTINATION --trust-store ACCOUNT_TRUST --operation OPERATION_ID`. Do not overwrite the destination or clear the original barrier. For an uncertain publication, inspect any reserved destination before choosing a fresh destination for an exact retry. See [host trust](HOST-TRUST.md).
+
+Recovery exposes `--max-floors` (10,000), `--max-redo-bytes` (8 GiB), all maintenance limits, and `--max-database-bytes` (8 GiB) for prepared inspection/recovery. The floor and redo-work budgets charge the reconstructed prior chain, the proposed transition and any additional ancestor-suffix replay; physical snapshot copying and full snapshot inspections have separate bounds. Maintenance snapshot budgets remain separate; ten million model records can exceed the default ten-million-object allowance because immutable nodes and blobs are additional objects. Cooperative duration limits apply to individual preparation, staging and revalidation phases; they are not one hard end-to-end timeout and cannot cancel blocked OS I/O.
+
+Native reconstruction and destination staging directories are created with mode `0700` atomically on Unix before model bytes are written. On Windows the caller must supply account-private temporary and destination-parent locations; this helper is not the account store's qualified ACL adapter. The selected source and destination parents remain trusted-directory preconditions on every platform.
 
 ## Recovery boundaries
 
@@ -67,9 +92,9 @@ Read the independent witness before accepting a backend-repaired view. Diagnosti
 
 A completed acknowledged floor paired with its exact preceding database state can be rolled forward only using retained, verified original deltas and matching preimages. This restores historical effects and original revision/signature/transaction bytes; it must not re-sign or re-run a business operation under new assumptions.
 
-A merely prepared intention whose database still matches its prior state is different. Automatically applying that intention could bypass current host-policy recovery checks after a competing revocation. It requires explicit coordinated recovery or quarantine; the recorder does not resolve that open cross-store contract.
+A merely prepared intention whose database still matches its prior state is different. Automatically applying that intention could bypass current host-policy recovery checks after a competing revocation. The explicit proposed-state workflow checks the independent policy floors and any exact retained host operation before new-replica publication. Incompatible contexts remain quarantined; this does not supply a general administrative fork-resolution procedure.
 
-A database matching the proposed next marker needs exact postimage/closure checks before witness finalization. Mixed data, unrelated identities, deeper rollback without contiguous retained evidence, missing/corrupt redo or a missing required witness must fail closed. Never silently rebaseline a guarded database or choose an older witness because it parses successfully.
+A database matching the proposed next marker still needs complete snapshot/closure checks. Prepared recovery publishes a separate new replica rather than finalizing the original witness in place. Mixed data, unrelated identities, deeper rollback without contiguous retained evidence, missing/corrupt redo or a missing required witness must fail closed. Never silently rebaseline a guarded database or choose an older witness because it parses successfully.
 
 A latest-delta-only log cannot recover arbitrary older corruption. Define retained redo and independently verified checkpoint policy before claiming broader recovery. Pruning requires verified durable coverage; it cannot silently remove the only evidence needed to restore acknowledged history.
 
@@ -87,7 +112,7 @@ Rollback of the database together with every independent newer floor cannot be d
 - Exercise every native writer/profile, deferred prepare/drop/commit, exact replay, paired publication and object/transaction-only intake.
 - Inject faults and abrupt process termination at redo sync, prepared publication, database commit, completed-floor sync and acknowledgement boundaries. Do not execute cleanup before preserving crash images.
 - Cover missing/torn/corrupt witnesses and chunks, unrelated replica identity, mixed preimages, deeper rollback, capacity exhaustion and I/O failures.
-- Retain competing-policy recovery checks; distinguish acknowledged effects from unresolved intentions.
+- Extend the implemented prior/proposed classification and exact host-operation checks across all operation/profile combinations, concurrent policy changes and publication/finalization failure boundaries. Preserve competing revocations and distinguish acknowledged effects from unresolved intentions.
 - Qualify explicit legacy adoption, old archive compatibility, new-replica restore, no-overwrite publication and concurrent pinned backup while later writes advance.
 - Extend the measured 100k/1M/10M opaque-record guarded commits to repeated, heterogeneous native-model and long-history workloads; no full-model scan per ordinary edit. Qualify actual persistence and recovery independently on each supported platform. See the source-bound [protected-storage measurements](benchmarks/guarded-storage-2026-10-23.json).
 

@@ -27,6 +27,26 @@ use std::{
     },
 };
 
+#[cfg(test)]
+pub(crate) mod recovery_fault {
+    use std::cell::Cell;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Boundary {
+        Prepared,
+        NativeCommitted,
+        Completed,
+    }
+    thread_local! { static ARMED: Cell<Option<Boundary>> = const { Cell::new(None) }; }
+    pub(crate) fn arm(boundary: Boundary) {
+        ARMED.with(|value| value.set(Some(boundary)));
+    }
+    pub(crate) fn hit(boundary: Boundary) {
+        if ARMED.with(|value| value.get() == Some(boundary)) {
+            std::process::exit(87);
+        }
+    }
+}
+
 const MAX_TABLES: usize = 64;
 fn native_limits() -> MutationLimits {
     MutationLimits {
@@ -574,16 +594,22 @@ impl NativeWrite {
                     "storage preparation uncertain: {error}"
                 )));
             }
+            #[cfg(test)]
+            recovery_fault::hit(recovery_fault::Boundary::Prepared);
             if let Err(error) = raw.commit() {
                 self.healthy.store(false, Ordering::Release);
                 return Err(Error::StorageUncertain(format!(
                     "native commit uncertain: {error}"
                 )));
             }
+            #[cfg(test)]
+            recovery_fault::hit(recovery_fault::Boundary::NativeCommitted);
             let finalized: Result<()> = (|| {
                 let tx = self.database.begin_read()?;
                 validate_read(&tx, &next, true)?;
                 guard.files.publish_completed(&next)?;
+                #[cfg(test)]
+                recovery_fault::hit(recovery_fault::Boundary::Completed);
                 Ok(())
             })();
             if let Err(error) = finalized {

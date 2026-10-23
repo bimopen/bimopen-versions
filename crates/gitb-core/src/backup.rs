@@ -400,9 +400,7 @@ impl Repository {
                 .ok_or(Error::Limit("backup combined transactions"))
         })?;
         limits.counts(object_records, branch_records, transaction_rows)?;
-        let staging = tempfile::Builder::new()
-            .prefix(".gitb-restore-")
-            .tempdir_in(parent)?;
+        let staging = crate::private_temp::directory(".gitb-restore-", Some(parent))?;
         let repo = Repository::create(staging.path().join("repository"), project)?;
         let mut tx = repo.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;

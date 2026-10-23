@@ -29,6 +29,8 @@ pub mod identity;
 mod native_write;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod policy_write;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod private_temp;
 pub mod realization_data;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod realization_store;
@@ -45,7 +47,16 @@ pub mod storage_delta;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod storage_floor;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod storage_pending;
+#[cfg(all(test, feature = "native-store", not(target_family = "wasm")))]
+mod storage_pending_crash;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod storage_recovery;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use storage_pending::{
+    PreparedActualState, PreparedRecoveryLimits, PreparedRecoveryReport, PreparedRecoverySummary,
+    PreparedStorageRecovery,
+};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod storage_status;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

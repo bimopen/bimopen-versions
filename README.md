@@ -43,7 +43,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Independent host trust](docs/HOST-TRUST.md): confirmed roots, automatic policy floors, offline checkpoint evidence, and interrupted policy-write recovery.
 - [Identity and actions](docs/IDENTITY-AND-ACTIONS.md): explicit trust, signed controls, historical attribution, and evidence inspection.
 - [Integrity and backups](docs/BACKUP-AND-INTEGRITY.md): full inspection, pinned snapshots, staged restore, and resource limits.
-- [Model/history durability](docs/MODEL-HISTORY-DURABILITY.md): independent storage floors, read-only quarantine diagnostics, explicit completed-history recovery and remaining release blockers.
+- [Model/history durability](docs/MODEL-HISTORY-DURABILITY.md): independent storage floors, read-only diagnostics, explicit completed/proposed-state recovery and remaining qualification limits.
 - [Local storage profile](docs/LOCAL-STORE-PROFILE.md): experimental canonical encoding and durability boundary.
 - [Reference material and provenance](docs/REFERENCES.md).
 
