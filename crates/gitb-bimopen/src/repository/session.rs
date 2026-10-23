@@ -6,6 +6,8 @@
 //! then check declared record deltas and final native placement. This unsigned
 //! profile provides no semantic identity or validation, editor feed/following,
 //! authentication, shared admission, or automatic native codec conversion.
+pub mod comparison;
+
 use super::{encoded, import_limits, read_limits, validate_snapshot};
 use crate::{AdapterLimits, Error, RecordKey, Result, check_element, msgpack};
 use gitb_core::{
@@ -158,6 +160,54 @@ impl Drop for PendingLease {
     }
 }
 
+/// Private observations bound to the session's actual current revision. Native
+/// baselines include a manifest, so Unknown is distinct from an empty-tree depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DepthEvidence {
+    ObservedExact(usize),
+    PreservedUpperBound(usize),
+    // No active baseline currently originates without a bound: complete open
+    // observes it and every fresh checked writer ACK preserves a bound. This
+    // seam proves refusal for a future unproven internal origin in unit tests.
+    #[cfg(test)]
+    Unknown,
+}
+impl DepthEvidence {
+    fn bound(self) -> Option<usize> {
+        match self {
+            Self::ObservedExact(depth) | Self::PreservedUpperBound(depth) => Some(depth),
+            #[cfg(test)]
+            Self::Unknown => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShapeEffect {
+    PreserveDepth,
+    DeriveWriterBound,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RevisionEvidence {
+    revision: ContentId,
+    /// Populated by complete validation or a completed private native delta
+    /// proof for this exact immutable revision.
+    /// A fresh ACK clears it: current core Receipt does not contain the new root.
+    root: Option<ContentId>,
+    depth: DepthEvidence,
+}
+impl RevisionEvidence {
+    fn advance(&mut self, revision: ContentId, effect: ShapeEffect) {
+        let _old_root = self.root.take();
+        self.revision = revision;
+        if matches!(effect, ShapeEffect::DeriveWriterBound) {
+            // This is derived only after a genuinely fresh guarded ACK of a
+            // checked request against this exact valid private baseline. The
+            // writer preserves MAX_DEPTH; the actual new root stays unobserved.
+            self.depth = DepthEvidence::PreservedUpperBound(gitb_core::tree::MAX_DEPTH);
+        }
+    }
+}
+
 /// Opaque in-process operation: no Clone, Deserialize or public constructor.
 /// Its RAII reservation remains charged across every borrowed retry.
 pub struct PreparedNativeBatch {
@@ -166,6 +216,7 @@ pub struct PreparedNativeBatch {
     request: CommitRequest,
     base: BaselineSummary,
     next: BaselineSummary,
+    shape_effect: ShapeEffect,
     work: BatchWork,
     changed_records: usize,
 }
@@ -197,9 +248,10 @@ impl PreparedNativeBatch {
 /// Borrows one selected repository handle; no generic accessor is exposed.
 /// No native read transaction survives an individual method call.
 pub struct NativeEditSession<'repo> {
-    repository: &'repo mut Repository,
+    repository: &'repo Repository,
     branch: String,
     current: BaselineSummary,
+    evidence: RevisionEvidence,
     association: Arc<Association>,
     ledger: Arc<PendingLedger>,
     limits: SessionLimits,
@@ -275,27 +327,34 @@ fn validate_replacement(
     }
     Ok(())
 }
-fn core_limits(limits: SessionLimits) -> Result<gitb_core::Limits> {
+fn core_limits(limits: SessionLimits, configured: gitb_core::Limits) -> Result<gitb_core::Limits> {
     // Use the existing adapter cap for one projected envelope. The whole-batch
     // allowance includes projection framing without widening raw input quotas.
+    // Existing handle configuration remains unchanged and can further restrict
+    // admission; the live shared borrow prevents mutable reconfiguration.
     let existing = import_limits(limits.adapter)?;
     let overhead = limits
         .max_batch_changes
         .checked_mul(10)
         .ok_or(Error::Limit("native batch framing"))?;
     Ok(gitb_core::Limits {
-        max_changes: limits.max_batch_changes,
-        max_value_bytes: existing.max_value_bytes,
-        max_commit_bytes: add(limits.max_batch_bytes, overhead, "native batch framing")?,
-        max_message_bytes: 4096,
+        max_changes: limits.max_batch_changes.min(configured.max_changes),
+        max_value_bytes: existing.max_value_bytes.min(configured.max_value_bytes),
+        max_commit_bytes: add(limits.max_batch_bytes, overhead, "native batch framing")?
+            .min(configured.max_commit_bytes),
+        max_message_bytes: 4096.min(configured.max_message_bytes),
     })
 }
 
 impl<'repo> NativeEditSession<'repo> {
     /// Full bounded baseline validation happens once here. Historical baselines
     /// are permitted for exact retry; their current branch head may be newer.
+    /// Shared repository ownership permits explicit external publication and
+    /// multiple sessions. Existing writer limits are intersected, never widened.
+    /// A storage-profile upgrade retires the session; fresh writes also guard
+    /// LocalDraft atomically inside the core writer transaction.
     pub fn open(
-        repository: &'repo mut Repository,
+        repository: &'repo Repository,
         branch: String,
         revision: ContentId,
         limits: SessionLimits,
@@ -313,21 +372,26 @@ impl<'repo> NativeEditSession<'repo> {
         {
             return Err(Error::Invalid("zero native session work limit"));
         }
-        let counts = validate_snapshot(repository, revision, limits.adapter)?;
+        let validated = validate_snapshot(repository, revision, limits.adapter)?;
+        let counts = validated.counts;
         let current = BaselineSummary {
-            project: repository.project(),
-            revision,
+            project: validated.project,
+            revision: validated.revision,
             records: counts.records,
             bytes: counts.bytes,
             max_key_bytes_upper_bound: counts.max_key_bytes,
             max_record_bytes_upper_bound: counts.max_record_bytes,
         };
-        let core_limits = core_limits(limits)?;
-        repository.set_limits(core_limits)?;
+        let core_limits = core_limits(limits, repository.draft_limits())?;
         Ok(Self {
             repository,
             branch,
             current,
+            evidence: RevisionEvidence {
+                revision: validated.revision,
+                root: Some(validated.root),
+                depth: DepthEvidence::ObservedExact(validated.max_depth),
+            },
             association: Arc::new(Association),
             ledger: Arc::new(PendingLedger {
                 usage: Mutex::new(PendingUsage::default()),
@@ -359,6 +423,29 @@ impl<'repo> NativeEditSession<'repo> {
         }
         if self.invalidated.get() {
             return Err(Error::Invalid("native session requires verified reopening"));
+        }
+        match self.repository.profile() {
+            Ok(RepositoryProfile::LocalDraft) => {}
+            Ok(_) => {
+                self.invalidated.set(true);
+                return Err(Error::Invalid(
+                    "native session profile changed; reopening required",
+                ));
+            }
+            Err(error) => {
+                self.invalidated.set(true);
+                return Err(error.into());
+            }
+        }
+        if self.evidence.revision != self.current.revision
+            || self
+                .evidence
+                .depth
+                .bound()
+                .is_some_and(|depth| depth > gitb_core::tree::MAX_DEPTH)
+        {
+            self.invalidated.set(true);
+            return Err(Error::Invalid("native session evidence context mismatch"));
         }
         Ok(())
     }
@@ -524,10 +611,16 @@ impl<'repo> NativeEditSession<'repo> {
         let mut next = self.current;
         let mut request_changes = Vec::with_capacity(batch.changes.len());
         let mut changed_records = 0usize;
+        let mut shape_effect = ShapeEffect::PreserveDepth;
         for change in &batch.changes {
             let prior = self.cached(&mut cache, &change.key, &mut work)?;
             if prior.as_ref().map(|record| record.commitment) != change.expected_record {
                 return Err(gitb_core::Error::Precondition("native record preimage".into()).into());
+            }
+            // The prior was actually read and its exact caller precondition
+            // checked above. Public Some expectations alone are not evidence.
+            if prior.is_some() != change.replacement.is_some() {
+                shape_effect = ShapeEffect::DeriveWriterBound;
             }
             if let Some(prior) = prior {
                 next.records = next
@@ -616,6 +709,7 @@ impl<'repo> NativeEditSession<'repo> {
             request,
             base: self.current,
             next,
+            shape_effect,
             work,
             changed_records,
         })
@@ -657,7 +751,10 @@ impl<'repo> NativeEditSession<'repo> {
         if prepared.base != self.current {
             return Err(gitb_core::Error::HeadChanged.into());
         }
-        let receipt = match self.repository.commit(&prepared.request) {
+        let receipt = match self
+            .repository
+            .commit_in_local_draft_profile(&prepared.request)
+        {
             Ok(receipt) => receipt,
             Err(error) => {
                 if fatal_core_error(&error) {
@@ -683,6 +780,8 @@ impl<'repo> NativeEditSession<'repo> {
         if !receipt.replayed {
             self.current = prepared.next;
             self.current.revision = receipt.revision;
+            self.evidence
+                .advance(receipt.revision, prepared.shape_effect);
         }
         Ok(BatchReceipt {
             receipt,
@@ -691,5 +790,446 @@ impl<'repo> NativeEditSession<'repo> {
             changed_records: prepared.changed_records,
             work: prepared.work,
         })
+    }
+}
+
+#[cfg(test)]
+mod depth_evidence_tests {
+    use super::*;
+    use crate::{
+        NativeSnapshot,
+        repository::{ImportRequest, import_snapshot, load_snapshot},
+    };
+
+    fn element(id: u8, marker: u8) -> Vec<u8> {
+        vec![1, 0x82, 0xa2, b'i', b'd', id, 0xa1, b'x', marker]
+    }
+    fn snapshot() -> NativeSnapshot {
+        NativeSnapshot {
+            records: [
+                (RecordKey::Meta("format".into()), b"bimopen".to_vec()),
+                (
+                    RecordKey::Meta("version".into()),
+                    2u32.to_le_bytes().to_vec(),
+                ),
+                (RecordKey::Meta("header".into()), vec![0x80]),
+                (RecordKey::Meta("extension".into()), vec![0, 255]),
+                (RecordKey::Element(7), element(7, 1)),
+                (RecordKey::Type(8), element(8, 2)),
+                (RecordKey::View(9), element(9, 3)),
+                (RecordKey::Blob(vec![0, 255]), vec![0xff, 0, 0xc1]),
+                (RecordKey::Family(10), vec![0xc1, 128]),
+                (RecordKey::Journal(7), vec![]),
+            ]
+            .into(),
+        }
+    }
+    fn fixture() -> (tempfile::TempDir, Repository, ContentId, NativeSnapshot) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut repository = Repository::create(
+            directory.path().join("repo"),
+            ProjectId::from_bytes([83; 16]),
+        )
+        .unwrap();
+        let snapshot = snapshot();
+        let revision = import_snapshot(
+            &mut repository,
+            &snapshot,
+            &ImportRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([1; 16]),
+                expected_head: None,
+                message: "Complete evidence fixture".into(),
+            },
+            AdapterLimits::default(),
+        )
+        .unwrap()
+        .revision
+        .unwrap();
+        (directory, repository, revision, snapshot)
+    }
+    fn batch(
+        session: &NativeEditSession<'_>,
+        transaction: u8,
+        changes: Vec<NativeRecordChange>,
+    ) -> NativeBatch {
+        NativeBatch {
+            projection: PROJECTION,
+            native_version: NATIVE_VERSION,
+            project: session.baseline().project,
+            branch: "main".into(),
+            expected_head: session.baseline().revision,
+            transaction: TransactionId::from_bytes([transaction; 16]),
+            message: format!("Depth evidence batch {transaction}"),
+            changes,
+        }
+    }
+    fn change(
+        session: &NativeEditSession<'_>,
+        key: RecordKey,
+        replacement: Option<Vec<u8>>,
+    ) -> NativeRecordChange {
+        NativeRecordChange {
+            expected_record: session
+                .read_record(&key, 1 << 20)
+                .unwrap()
+                .map(|value| value.expected_record),
+            key,
+            replacement,
+        }
+    }
+    #[test]
+    fn complete_native_validation_binds_counts_root_and_observed_depth() {
+        let (_directory, repository, revision, snapshot) = fixture();
+        let validated = validate_snapshot(&repository, revision, AdapterLimits::default()).unwrap();
+        let decoded = repository.bounded_revision(revision).unwrap();
+        let report = repository
+            .visit_records(
+                revision,
+                read_limits(AdapterLimits::default()).unwrap(),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(validated.project, repository.project());
+        assert_eq!(validated.revision, revision);
+        assert_eq!(Some(validated.root), decoded.root);
+        assert_eq!(Some(validated.max_depth), report.max_depth);
+        assert_eq!(validated.counts.records + 1, report.records);
+        assert_eq!(validated.counts.records, snapshot.records.len());
+        assert_eq!(
+            load_snapshot(&repository, revision, AdapterLimits::default()).unwrap(),
+            snapshot
+        );
+        let session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            session.evidence,
+            RevisionEvidence {
+                revision,
+                root: Some(validated.root),
+                depth: DepthEvidence::ObservedExact(validated.max_depth)
+            }
+        );
+    }
+    #[test]
+    fn value_only_ack_preserves_known_depth_but_clears_the_old_root() {
+        let (_directory, repository, revision, mut expected) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let initial = session.evidence;
+        let key = RecordKey::Meta("extension".into());
+        let replacement = vec![9, 0, 255];
+        let request = session
+            .prepare(batch(
+                &session,
+                2,
+                vec![change(&session, key.clone(), Some(replacement.clone()))],
+            ))
+            .unwrap();
+        assert_eq!(request.shape_effect, ShapeEffect::PreserveDepth);
+        let receipt = session.commit(&request).unwrap();
+        assert_eq!(session.evidence.depth, initial.depth);
+        assert_eq!(session.evidence.revision, receipt.receipt.revision);
+        assert_eq!(session.evidence.root, None);
+        let actual_root = session
+            .repository
+            .bounded_revision(receipt.receipt.revision)
+            .unwrap()
+            .root;
+        assert_ne!(
+            actual_root, initial.root,
+            "same topology does not imply the old content root"
+        );
+        let observed = session
+            .repository
+            .visit_records(
+                receipt.receipt.revision,
+                read_limits(AdapterLimits::default()).unwrap(),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            session.evidence.depth,
+            DepthEvidence::ObservedExact(observed.max_depth.unwrap())
+        );
+        expected.records.insert(key, replacement);
+        assert_eq!(
+            load_snapshot(
+                session.repository,
+                receipt.receipt.revision,
+                AdapterLimits::default()
+            )
+            .unwrap(),
+            expected
+        );
+    }
+    #[test]
+    fn structural_ack_derives_conservative_bound_and_value_successor_preserves_its_kind() {
+        let (_directory, repository, revision, mut expected) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let key = RecordKey::Meta("new extension".into());
+        let insertion = session
+            .prepare(batch(
+                &session,
+                2,
+                vec![change(&session, key.clone(), Some(vec![1]))],
+            ))
+            .unwrap();
+        assert_eq!(insertion.shape_effect, ShapeEffect::DeriveWriterBound);
+        session.commit(&insertion).unwrap();
+        assert_eq!(
+            session.evidence.depth,
+            DepthEvidence::PreservedUpperBound(gitb_core::tree::MAX_DEPTH)
+        );
+        assert_eq!(session.evidence.root, None);
+        let value = session
+            .prepare(batch(
+                &session,
+                3,
+                vec![change(&session, key.clone(), Some(vec![2]))],
+            ))
+            .unwrap();
+        assert_eq!(value.shape_effect, ShapeEffect::PreserveDepth);
+        let latest = session.commit(&value).unwrap().receipt.revision;
+        assert_eq!(
+            session.evidence.depth,
+            DepthEvidence::PreservedUpperBound(gitb_core::tree::MAX_DEPTH)
+        );
+        expected.records.insert(key, vec![2]);
+        assert_eq!(
+            load_snapshot(session.repository, latest, AdapterLimits::default()).unwrap(),
+            expected
+        );
+        drop(session);
+        let observed = repository
+            .visit_records(
+                latest,
+                read_limits(AdapterLimits::default()).unwrap(),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        let reopened =
+            NativeEditSession::open(&repository, "main".into(), latest, SessionLimits::default())
+                .unwrap();
+        assert_eq!(
+            reopened.evidence.depth,
+            DepthEvidence::ObservedExact(observed.max_depth.unwrap())
+        );
+        assert_eq!(
+            reopened.evidence.root,
+            reopened.repository.bounded_revision(latest).unwrap().root
+        );
+    }
+    #[test]
+    fn absent_delete_and_present_equal_value_are_topology_neutral() {
+        let (_directory, repository, revision, snapshot) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let initial = session.evidence;
+        let key = RecordKey::Meta("extension".into());
+        let request = session
+            .prepare(batch(
+                &session,
+                2,
+                vec![
+                    change(&session, RecordKey::Meta("missing".into()), None),
+                    change(&session, key.clone(), Some(snapshot.records[&key].clone())),
+                ],
+            ))
+            .unwrap();
+        assert_eq!(request.shape_effect, ShapeEffect::PreserveDepth);
+        let receipt = session.commit(&request).unwrap();
+        assert_eq!(session.evidence.depth, initial.depth);
+        assert_eq!(session.evidence.root, None);
+        assert_eq!(
+            session
+                .repository
+                .bounded_revision(receipt.receipt.revision)
+                .unwrap()
+                .root,
+            initial.root
+        );
+    }
+    #[test]
+    fn unchanged_numeric_identity_namespace_move_is_structural() {
+        let (_directory, repository, revision, mut snapshot) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let request = session
+            .prepare(batch(
+                &session,
+                2,
+                vec![
+                    change(
+                        &session,
+                        RecordKey::Type(7),
+                        Some(snapshot.records[&RecordKey::Element(7)].clone()),
+                    ),
+                    change(&session, RecordKey::Element(7), None),
+                ],
+            ))
+            .unwrap();
+        assert_eq!(request.shape_effect, ShapeEffect::DeriveWriterBound);
+        let latest = session.commit(&request).unwrap().receipt.revision;
+        assert_eq!(
+            session.evidence.depth,
+            DepthEvidence::PreservedUpperBound(gitb_core::tree::MAX_DEPTH)
+        );
+        let raw = snapshot.records.remove(&RecordKey::Element(7)).unwrap();
+        snapshot.records.insert(RecordKey::Type(7), raw);
+        assert_eq!(session.baseline().records, snapshot.records.len());
+        assert_eq!(
+            load_snapshot(session.repository, latest, AdapterLimits::default()).unwrap(),
+            snapshot
+        );
+    }
+    #[test]
+    fn exact_historical_retry_does_not_rewind_conservative_current_evidence() {
+        let (_directory, repository, revision, _) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let old = session
+            .prepare(batch(
+                &session,
+                2,
+                vec![change(
+                    &session,
+                    RecordKey::Meta("extension".into()),
+                    Some(vec![2]),
+                )],
+            ))
+            .unwrap();
+        let original = session.commit(&old).unwrap().receipt.revision;
+        let next = session
+            .prepare(batch(
+                &session,
+                3,
+                vec![change(
+                    &session,
+                    RecordKey::Meta("new extension".into()),
+                    Some(vec![3]),
+                )],
+            ))
+            .unwrap();
+        session.commit(&next).unwrap();
+        let summary = session.baseline();
+        let evidence = session.evidence;
+        assert_eq!(
+            evidence.depth,
+            DepthEvidence::PreservedUpperBound(gitb_core::tree::MAX_DEPTH)
+        );
+        let retry = session.commit(&old).unwrap();
+        assert!(retry.receipt.replayed);
+        assert_eq!(retry.receipt.revision, original);
+        assert_eq!(session.baseline(), summary);
+        assert_eq!(session.evidence, evidence);
+    }
+    #[test]
+    fn precondition_and_stale_refusal_keep_existing_evidence() {
+        let (_directory, repository, revision, _) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let initial = session.evidence;
+        let mut bad = change(&session, RecordKey::Meta("extension".into()), Some(vec![2]));
+        bad.expected_record = Some(ContentId::hash(b"unrelated public claim"));
+        assert!(session.prepare(batch(&session, 2, vec![bad])).is_err());
+        assert_eq!(session.evidence, initial);
+        assert_eq!(session.pending().unwrap().batches, 0);
+        let first = session
+            .prepare(batch(
+                &session,
+                3,
+                vec![change(
+                    &session,
+                    RecordKey::Meta("extension".into()),
+                    Some(vec![3]),
+                )],
+            ))
+            .unwrap();
+        let stale = session
+            .prepare(batch(
+                &session,
+                4,
+                vec![change(
+                    &session,
+                    RecordKey::Meta("extension".into()),
+                    Some(vec![4]),
+                )],
+            ))
+            .unwrap();
+        session.commit(&first).unwrap();
+        let evidence = session.evidence;
+        assert!(matches!(
+            session.commit(&stale),
+            Err(Error::Core(gitb_core::Error::HeadChanged))
+        ));
+        assert_eq!(session.evidence, evidence);
+    }
+    #[test]
+    fn storage_failure_retires_session_without_minting_or_rewinding_evidence() {
+        let (directory, repository, revision, _) = fixture();
+        let mut session = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let prepared = session
+            .prepare(batch(
+                &session,
+                2,
+                vec![change(
+                    &session,
+                    RecordKey::Meta("extension".into()),
+                    Some(vec![2]),
+                )],
+            ))
+            .unwrap();
+        let evidence = session.evidence;
+        std::fs::remove_file(directory.path().join("repo/.gitb-storage/witness.json")).unwrap();
+        assert!(session.commit(&prepared).is_err());
+        assert!(session.invalidated.get());
+        assert_eq!(
+            session.evidence, evidence,
+            "retained observations are descriptive, not active eligibility"
+        );
+        assert!(session.prepare(batch(&session, 3, vec![])).is_err());
     }
 }

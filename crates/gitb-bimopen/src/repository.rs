@@ -121,6 +121,17 @@ fn decoded_record<'a>(
     Ok(Some((key, &bytes[end..])))
 }
 
+/// Completed repository-only evidence. Portable raw validation does not know
+/// projected tree shape. No public constructor or imported proof is provided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ValidatedRevision {
+    project: ProjectId,
+    revision: ContentId,
+    root: ContentId,
+    counts: crate::validation::ValidatedCounts,
+    max_depth: usize,
+}
+
 /// All tree/blob reads use one pinned core traversal. Neither payloads nor all
 /// native keys are retained here. Canonical key projection plus strict core-key
 /// uniqueness excludes duplicate native keys; saved cross-namespace numeric IDs
@@ -130,11 +141,14 @@ fn visit_snapshot(
     revision: ContentId,
     limits: AdapterLimits,
     mut visitor: impl FnMut(RecordKey, &[u8]) -> Result<()>,
-) -> Result<crate::validation::ValidatedCounts> {
+) -> Result<ValidatedRevision> {
+    // This bounded decode binds the exact immutable revision's root. The full
+    // traversal below independently hashes/decodes the same revision CID.
+    let decoded = repository.bounded_revision(revision)?;
     let mut found_manifest = false;
     let mut validation = crate::validation::RecordValidation::new(limits);
     let mut failure = None;
-    repository
+    let tree_report = repository
         .visit_records(revision, read_limits(limits)?, |identifier, bytes| {
             let result = (|| -> Result<()> {
                 if let Some((key, value)) =
@@ -160,7 +174,26 @@ fn visit_snapshot(
     if !found_manifest {
         return Err(Error::Invalid("missing adapter manifest"));
     }
-    validation.finish()
+    let counts = validation.finish()?;
+    if counts.records.checked_add(1) != Some(tree_report.records) {
+        return Err(Error::Invalid("native/core record count mismatch"));
+    }
+    let root = decoded
+        .root
+        .ok_or(Error::Invalid("empty native projected tree"))?;
+    let max_depth = tree_report
+        .max_depth
+        .ok_or(Error::Invalid("missing native tree depth"))?;
+    if max_depth > gitb_core::tree::MAX_DEPTH {
+        return Err(Error::Invalid("invalid completed native tree depth"));
+    }
+    Ok(ValidatedRevision {
+        project: decoded.project,
+        revision,
+        root,
+        counts,
+        max_depth,
+    })
 }
 
 /// Complete retained snapshot validation without materializing native payloads.
@@ -169,7 +202,7 @@ pub(crate) fn validate_snapshot(
     repository: &Repository,
     revision: ContentId,
     limits: AdapterLimits,
-) -> Result<crate::validation::ValidatedCounts> {
+) -> Result<ValidatedRevision> {
     visit_snapshot(repository, revision, limits, |_, _| Ok(()))
 }
 

@@ -259,7 +259,7 @@ fn main() -> Result<()> {
     drop(before);
     eprintln!("phase=session_open elements={count}");
     let started = Instant::now();
-    let mut session = NativeEditSession::open(&mut repository, "main".into(), initial, limits)?;
+    let mut session = NativeEditSession::open(&repository, "main".into(), initial, limits)?;
     let session_open_ms = ms(started);
     let initial_summary = session.baseline();
     assert_eq!(initial_summary.records, native_records);

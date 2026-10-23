@@ -138,7 +138,7 @@ impl Fixture {
 }
 fn open_summary(fixture: &mut Fixture, limits: AdapterLimits) -> Result<BaselineSummary, Error> {
     let session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.revision,
         SessionLimits {

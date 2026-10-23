@@ -41,3 +41,7 @@ required-features = ["native"]
 [[example]]
 name = "incremental_native_scale"
 required-features = ["native"]
+
+[[example]]
+name = "native_comparison_scale"
+required-features = ["native"]

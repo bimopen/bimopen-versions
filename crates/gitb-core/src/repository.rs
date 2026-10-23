@@ -306,6 +306,11 @@ impl Repository {
     pub fn project(&self) -> ProjectId {
         self.project
     }
+    /// Copy this handle's local-draft admission limits. This is configuration,
+    /// not a storage-health, supported-profile or permission check.
+    pub fn draft_limits(&self) -> Limits {
+        self.limits
+    }
     pub fn set_limits(&mut self, limits: Limits) -> Result<()> {
         if limits.max_message_bytes > 4096 {
             return Err(Error::Invalid(
@@ -400,10 +405,31 @@ impl Repository {
     /// Atomically save an unattributed local draft with idempotent retry.
     /// A transaction ID is project-scoped and cannot be reused for changed input.
     pub fn commit(&self, request: &CommitRequest) -> Result<Receipt> {
+        self.commit_for_profile(request, false)
+    }
+    /// Save a local draft only while the repository still has the LocalDraft
+    /// profile. Check the profile inside the same native writer transaction as
+    /// the edit, including retries, so an external upgrade cannot race a prior
+    /// read-only profile observation. Canonical request/revision bytes are the
+    /// same as commit; this adds no attribution or shared admission.
+    pub fn commit_in_local_draft_profile(&self, request: &CommitRequest) -> Result<Receipt> {
+        self.commit_for_profile(request, true)
+    }
+    fn commit_for_profile(
+        &self,
+        request: &CommitRequest,
+        require_local_draft: bool,
+    ) -> Result<Receipt> {
         let fingerprint = self.fingerprint(request)?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
-        if crate::schema::write_profile(&tx)?.has_realizations()
+        let profile = crate::schema::write_profile(&tx)?;
+        if require_local_draft && profile != crate::schema::Profile::Draft {
+            return Err(Error::Invalid(
+                "operation requires local draft repository profile".into(),
+            ));
+        }
+        if profile.has_realizations()
             && tx
                 .open_table(crate::realization_store::REALIZATION_TX)?
                 .get(request.transaction.as_bytes().as_slice())?

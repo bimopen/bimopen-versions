@@ -164,7 +164,7 @@ fn every_namespace_and_atomic_high_id_placement_move_match_full_reference() {
         }
     }
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -210,7 +210,7 @@ fn every_namespace_and_atomic_high_id_placement_move_match_full_reference() {
 
 #[test]
 fn exact_old_success_returns_original_receipt_without_rewinding_session() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let key = RecordKey::Meta("extension".into());
     let first = batch(
@@ -220,7 +220,7 @@ fn exact_old_success_returns_original_receipt_without_rewinding_session() {
         vec![replacement(&fixture.snapshot, key.clone(), Some(vec![2]))],
     );
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -258,7 +258,7 @@ fn exact_old_success_returns_original_receipt_without_rewinding_session() {
 
 #[test]
 fn prepared_operations_are_not_transferable_to_a_new_session() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let request = batch(
         project,
@@ -272,7 +272,7 @@ fn prepared_operations_are_not_transferable_to_a_new_session() {
     );
     let prepared = {
         let session = NativeEditSession::open(
-            &mut fixture.repo,
+            &fixture.repo,
             "main".into(),
             fixture.initial,
             SessionLimits::default(),
@@ -282,7 +282,7 @@ fn prepared_operations_are_not_transferable_to_a_new_session() {
     };
     let witness = std::fs::read(fixture.path.join(".gitb-storage/witness.json")).unwrap();
     let mut next = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -298,11 +298,11 @@ fn prepared_operations_are_not_transferable_to_a_new_session() {
 
 #[test]
 fn final_duplicate_placement_and_bad_markers_fail_without_publication() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let witness = std::fs::read(fixture.path.join(".gitb-storage/witness.json")).unwrap();
     let session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -375,7 +375,7 @@ fn historical_valid_baseline_does_not_authorize_a_fresh_stale_write() {
     .unwrap();
     let witness = std::fs::read(fixture.path.join(".gitb-storage/witness.json")).unwrap();
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -405,7 +405,7 @@ fn historical_valid_baseline_does_not_authorize_a_fresh_stale_write() {
 
 #[test]
 fn a_retained_manifest_and_later_repair_do_not_validate_a_foreign_baseline() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let foreign_id = gitb_core::ElementId::from_bytes([197; 16]);
     let invalid = fixture
         .repo
@@ -423,7 +423,7 @@ fn a_retained_manifest_and_later_repair_do_not_validate_a_foreign_baseline() {
         .unwrap();
     assert!(
         NativeEditSession::open(
-            &mut fixture.repo,
+            &fixture.repo,
             "main".into(),
             invalid.revision,
             SessionLimits::default()
@@ -445,7 +445,7 @@ fn a_retained_manifest_and_later_repair_do_not_validate_a_foreign_baseline() {
         })
         .unwrap();
     let repaired_session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         repaired.revision,
         SessionLimits::default(),
@@ -455,7 +455,7 @@ fn a_retained_manifest_and_later_repair_do_not_validate_a_foreign_baseline() {
     drop(repaired_session);
     assert!(
         NativeEditSession::open(
-            &mut fixture.repo,
+            &fixture.repo,
             "main".into(),
             invalid.revision,
             SessionLimits::default()
@@ -466,10 +466,10 @@ fn a_retained_manifest_and_later_repair_do_not_validate_a_foreign_baseline() {
 
 #[test]
 fn missing_independent_witness_blocks_a_warmed_session_without_cursor_adoption() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -497,9 +497,9 @@ fn missing_independent_witness_blocks_a_warmed_session_without_cursor_adoption()
 
 #[test]
 fn bounded_record_preview_preserves_absent_versus_empty_and_exact_preimage() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -525,7 +525,7 @@ fn bounded_record_preview_preserves_absent_versus_empty_and_exact_preimage() {
 
 #[test]
 fn prepared_count_and_owned_bytes_are_reserved_until_drop_without_leaks() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let limits = SessionLimits {
         max_pending_batches: 1,
@@ -544,7 +544,7 @@ fn prepared_count_and_owned_bytes_are_reserved_until_drop_without_leaks() {
         )
     };
     let session =
-        NativeEditSession::open(&mut fixture.repo, "main".into(), fixture.initial, limits).unwrap();
+        NativeEditSession::open(&fixture.repo, "main".into(), fixture.initial, limits).unwrap();
     assert_eq!(session.pending().unwrap().batches, 0);
     assert_eq!(session.pending().unwrap().bytes, 0);
     let first = session.prepare(request()).unwrap();
@@ -569,7 +569,7 @@ fn prepared_count_and_owned_bytes_are_reserved_until_drop_without_leaks() {
         ..SessionLimits::default()
     };
     let session =
-        NativeEditSession::open(&mut fixture.repo, "main".into(), fixture.initial, exact).unwrap();
+        NativeEditSession::open(&fixture.repo, "main".into(), fixture.initial, exact).unwrap();
     let prepared = session.prepare(request()).unwrap();
     assert_eq!(session.pending().unwrap().bytes, reserved.bytes);
     drop(prepared);
@@ -579,7 +579,7 @@ fn prepared_count_and_owned_bytes_are_reserved_until_drop_without_leaks() {
         ..SessionLimits::default()
     };
     let session =
-        NativeEditSession::open(&mut fixture.repo, "main".into(), fixture.initial, short).unwrap();
+        NativeEditSession::open(&fixture.repo, "main".into(), fixture.initial, short).unwrap();
     assert!(session.prepare(request()).is_err());
     assert_eq!(session.pending().unwrap().batches, 0);
     assert_eq!(session.pending().unwrap().bytes, 0);
@@ -589,11 +589,11 @@ fn measured_metadata_commit(
     limits: SessionLimits,
     expected_success: bool,
 ) -> Option<(usize, usize)> {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let witness = std::fs::read(fixture.path.join(".gitb-storage/witness.json")).unwrap();
     let mut session =
-        match NativeEditSession::open(&mut fixture.repo, "main".into(), fixture.initial, limits) {
+        match NativeEditSession::open(&fixture.repo, "main".into(), fixture.initial, limits) {
             Ok(session) => session,
             Err(gitb_bimopen::Error::Invalid(_))
                 if !expected_success && limits.max_point_reads == 0 =>
@@ -673,7 +673,7 @@ fn a_small_metadata_batch_does_not_load_an_unchanged_large_blob() {
     .revision
     .unwrap();
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         initial,
         SessionLimits::default(),
@@ -708,11 +708,11 @@ fn a_small_metadata_batch_does_not_load_an_unchanged_large_blob() {
 }
 
 fn added_metadata(limits: SessionLimits, success: bool) {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let witness = std::fs::read(fixture.path.join(".gitb-storage/witness.json")).unwrap();
     let mut session =
-        NativeEditSession::open(&mut fixture.repo, "main".into(), fixture.initial, limits).unwrap();
+        NativeEditSession::open(&fixture.repo, "main".into(), fixture.initial, limits).unwrap();
     let prepared = session.prepare(batch(
         project,
         fixture.initial,
@@ -798,10 +798,10 @@ fn final_row_byte_and_declared_batch_caps_have_exact_boundaries() {
 
 #[test]
 fn rejected_preview_budget_does_not_poison_later_valid_preparation() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -831,12 +831,12 @@ fn rejected_preview_budget_does_not_poison_later_valid_preparation() {
 
 #[test]
 fn numeric_identity_can_move_through_all_saved_namespaces_in_atomic_overlays() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let mut expected = fixture.snapshot.clone();
     let mut latest = fixture.initial;
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         latest,
         SessionLimits::default(),
@@ -875,10 +875,10 @@ fn numeric_identity_can_move_through_all_saved_namespaces_in_atomic_overlays() {
 
 #[test]
 fn changed_intent_under_retained_transaction_fails_without_cursor_rewind() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -923,10 +923,10 @@ fn changed_intent_under_retained_transaction_fails_without_cursor_rewind() {
 
 #[test]
 fn duplicate_declared_keys_fail_and_release_reservations() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -950,10 +950,10 @@ fn duplicate_declared_keys_fail_and_release_reservations() {
 
 #[test]
 fn pending_storage_invalidates_warmed_sessions_and_exact_replays() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let project = fixture.repo.project();
     let mut session = NativeEditSession::open(
-        &mut fixture.repo,
+        &fixture.repo,
         "main".into(),
         fixture.initial,
         SessionLimits::default(),
@@ -1035,10 +1035,10 @@ fn legacy_read_only_storage_cannot_gain_a_writer_through_native_sessions() {
     transaction.commit().unwrap();
     drop(database);
     std::fs::remove_dir_all(path.join(".gitb-storage")).unwrap();
-    let mut repo = Repository::open(&path).unwrap();
+    let repo = Repository::open(&path).unwrap();
     {
         let session =
-            NativeEditSession::open(&mut repo, "main".into(), initial, SessionLimits::default());
+            NativeEditSession::open(&repo, "main".into(), initial, SessionLimits::default());
         if let Ok(mut session) = session {
             let prepared = session
                 .prepare(batch(
@@ -1090,8 +1090,7 @@ fn deterministic_mixed_batches_match_full_import_roots_and_exact_aggregates() {
     let mut active = RecordKey::Element(HIGH);
     let mut seed = 0x8f3d_219a_67bc_e405u64;
     let mut completed = Vec::new();
-    let mut session =
-        NativeEditSession::open(&mut fixture.repo, "main".into(), head, limits).unwrap();
+    let mut session = NativeEditSession::open(&fixture.repo, "main".into(), head, limits).unwrap();
     for round in 0..24u8 {
         seed ^= seed << 13;
         seed ^= seed >> 7;
