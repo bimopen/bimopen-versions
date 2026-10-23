@@ -442,7 +442,7 @@ fn verify_inner(
     }
     // Shape-proof reads share one budget across the complete history pass,
     // independent of each realization's temporary overlay and scratch caps.
-    let mut edit_budget = tree::EditBudget::default();
+    let mut edit_budget = tree::EditBudget::new(limits.max_shape_reads);
     for entry in realizations.iter()? {
         let (key, value) = entry?;
         account(
@@ -760,12 +760,225 @@ mod tests {
             self.inspect().err().unwrap().to_string()
         }
     }
+    fn promotion_keys() -> [ElementId; 5] {
+        // A bounded increasing key/priority subsequence produces a canonical
+        // right-only treap. Omitting its first two keys makes successive root
+        // promotions scan exactly three and four inherited nodes.
+        let mut tails: Vec<Vec<ElementId>> = Vec::new();
+        for number in 0..10_000u128 {
+            let key = ElementId::from_bytes(number.to_be_bytes());
+            let position = tails.partition_point(|path| tree::above(*path.last().unwrap(), key));
+            let mut path = position
+                .checked_sub(1)
+                .map(|index| tails[index].clone())
+                .unwrap_or_default();
+            path.push(key);
+            if path.len() == 5 {
+                return path.try_into().expect("fixed bounded sequence length");
+            }
+            if position == tails.len() {
+                tails.push(path);
+            } else {
+                tails[position] = path;
+            }
+        }
+        panic!("bounded priority fixture did not produce five nodes");
+    }
+    fn shape_baseline(fixture: &Fixture, keys: &[ElementId]) {
+        fixture
+            .repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([90; 16]),
+                expected_head: None,
+                changes: keys
+                    .iter()
+                    .map(|element| Change {
+                        element: *element,
+                        expected: None,
+                        value: Some(b"baseline".to_vec()),
+                    })
+                    .collect(),
+                message: "Unsigned shape-proof baseline".into(),
+            })
+            .unwrap();
+    }
+    fn signed_shape_change(
+        fixture: &mut Fixture,
+        id: u128,
+        element: ElementId,
+    ) -> SignedEditRequest {
+        let mut request = fixture.request(id, vec![]);
+        let expected = request
+            .package
+            .request
+            .expected_head
+            .and_then(|head| fixture.repo.value(head, element).unwrap())
+            .map(|value| Repository::blob_id(&value));
+        request.package.request.changes = vec![Change {
+            element,
+            expected,
+            value: Some(id.to_be_bytes().to_vec()),
+        }];
+        request.package.reads = vec![ReadExpectation { element, expected }];
+        request.action.body.operation =
+            Operation::Edit(request.package.edit_intent(Limits::default()).unwrap());
+        request.action = sign_action(
+            request.action.body,
+            &mut fixture.user,
+            SigningIntent::Routine,
+        )
+        .unwrap();
+        request
+    }
+    fn shape_limits(max_shape_reads: usize) -> MaintenanceLimits {
+        MaintenanceLimits {
+            max_shape_reads,
+            ..MaintenanceLimits::default()
+        }
+    }
     fn resource(bytes: &[u8]) -> Resource {
         Resource {
             kind: ResourceKind::Blob,
             bytes: bytes.to_vec(),
             dependencies: vec![],
         }
+    }
+
+    #[test]
+    fn maintenance_shape_quota_is_exact_and_failure_preserves_native_evidence() {
+        let mut fixture = Fixture::new();
+        let keys = promotion_keys();
+        shape_baseline(&fixture, &keys[2..]);
+        let request = signed_shape_change(&mut fixture, 1, keys[1]);
+        let applied = fixture.apply(&request);
+        let head = fixture.repo.head("main").unwrap();
+        let witness = fixture
+            ._directory
+            .path()
+            .join("repo/.gitb-storage/witness.json");
+        let witness_before = std::fs::read(&witness).unwrap();
+        assert_eq!(
+            fixture
+                .repo
+                .verify(shape_limits(3))
+                .unwrap()
+                .edit_realizations,
+            1
+        );
+        assert!(matches!(
+            fixture.repo.verify(shape_limits(2)),
+            Err(Error::Limit("tree reshape verification reads"))
+        ));
+        assert_eq!(fixture.repo.head("main").unwrap(), head);
+        assert_eq!(std::fs::read(&witness).unwrap(), witness_before);
+        let retained = fixture
+            .repo
+            .realization(fixture.anchor.domain(), request.action.body.id)
+            .unwrap();
+        assert_eq!(retained.revision, applied.revision);
+        let retried = fixture.apply(&request);
+        assert!(retried.replayed);
+        assert_eq!(retried.revision, applied.revision);
+        assert_eq!(std::fs::read(&witness).unwrap(), witness_before);
+
+        // Snapshot transfer must carry the explicit history budget through its
+        // actual verification paths, not quietly restore the writer default.
+        let backup = fixture._directory.path().join("shape-exact.backup");
+        let exported = fixture
+            .repo
+            .export_backup(&backup, shape_limits(3))
+            .unwrap();
+        let rejected_backup = fixture._directory.path().join("shape-too-small.backup");
+        assert!(matches!(
+            fixture
+                .repo
+                .export_backup(&rejected_backup, shape_limits(2)),
+            Err(Error::Limit("tree reshape verification reads"))
+        ));
+        assert!(!rejected_backup.exists());
+        let rejected_destination = fixture._directory.path().join("rejected-restore");
+        assert!(matches!(
+            Repository::restore_backup(
+                &backup,
+                &rejected_destination,
+                Some(exported.snapshot),
+                shape_limits(2),
+            ),
+            Err(Error::Limit("tree reshape verification reads"))
+        ));
+        assert!(!rejected_destination.exists());
+        let (restored, restored_report) = Repository::restore_backup(
+            &backup,
+            fixture._directory.path().join("restored-exact"),
+            Some(exported.snapshot),
+            shape_limits(3),
+        )
+        .unwrap();
+        assert_eq!(restored_report.snapshot, exported.snapshot);
+        assert_eq!(
+            restored.verify(shape_limits(3)).unwrap().edit_realizations,
+            1
+        );
+        assert_eq!(restored.head("main").unwrap(), head);
+        let reexport = fixture._directory.path().join("restored-reexport.backup");
+        let reexported = restored.export_backup(&reexport, shape_limits(3)).unwrap();
+        assert_eq!(reexported.snapshot, exported.snapshot);
+        assert_eq!(
+            std::fs::read(&backup).unwrap(),
+            std::fs::read(reexport).unwrap()
+        );
+        assert_eq!(fixture.repo.head("main").unwrap(), head);
+        assert_eq!(std::fs::read(witness).unwrap(), witness_before);
+    }
+
+    #[test]
+    fn maintenance_shape_quota_is_shared_across_all_signed_realizations() {
+        let mut fixture = Fixture::new();
+        let keys = promotion_keys();
+        shape_baseline(&fixture, &keys[2..]);
+        let first = signed_shape_change(&mut fixture, 1, keys[1]);
+        fixture.apply(&first);
+        let second = signed_shape_change(&mut fixture, 2, keys[0]);
+        fixture.apply(&second);
+        // Each request independently needs only three or four shape reads;
+        // the complete retained-history pass needs their combined allowance.
+        for cap in [4, 6] {
+            assert!(matches!(
+                fixture.repo.verify(shape_limits(cap)),
+                Err(Error::Limit("tree reshape verification reads"))
+            ));
+        }
+        assert_eq!(
+            fixture
+                .repo
+                .verify(shape_limits(7))
+                .unwrap()
+                .edit_realizations,
+            2
+        );
+    }
+
+    #[test]
+    fn value_only_signed_history_accepts_zero_maintenance_shape_reads() {
+        let mut fixture = Fixture::new();
+        shape_baseline(&fixture, &[ElementId::from_bytes([7; 16])]);
+        for id in 1..=2 {
+            let request = fixture.request(id, vec![]);
+            fixture.apply(&request);
+        }
+        assert_eq!(
+            fixture
+                .repo
+                .verify(shape_limits(0))
+                .unwrap()
+                .edit_realizations,
+            2
+        );
+        assert_eq!(
+            MaintenanceLimits::default().max_shape_reads,
+            tree::DEFAULT_MAX_SHAPE_READS
+        );
     }
 
     #[test]

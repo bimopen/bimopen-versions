@@ -274,6 +274,9 @@ struct MaintenanceArgs {
     /// Bound key and canonical content bytes in one verification replay overlay.
     #[arg(long, default_value_t = 64_u64 * 1024 * 1024)]
     max_scratch_bytes: u64,
+    /// Bound additional shape-node reads across the complete signed-history replay.
+    #[arg(long, default_value_t = gitb_core::tree::DEFAULT_MAX_SHAPE_READS)]
+    max_shape_reads: usize,
     #[arg(long, default_value_t = 100_000)]
     max_pending_work: usize,
     #[arg(long, default_value_t = 600)]
@@ -290,6 +293,7 @@ impl MaintenanceArgs {
             max_resource_bytes: self.max_resource_bytes,
             max_descriptor_bytes: self.max_descriptor_bytes,
             max_scratch_bytes: self.max_scratch_bytes,
+            max_shape_reads: self.max_shape_reads,
             max_pending_work: self.max_pending_work,
             max_duration: std::time::Duration::from_secs(self.max_seconds),
         }

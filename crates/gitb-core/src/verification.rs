@@ -26,6 +26,9 @@ pub struct MaintenanceLimits {
     pub max_scratch_bytes: u64,
     pub max_bytes: u64,
     pub max_pending_work: usize,
+    /// Additional resulting-depth node reads shared across one complete signed-history pass.
+    /// Independent of the fixed per-request writer allowance and generated replay scratch.
+    pub max_shape_reads: usize,
     pub max_duration: Duration,
 }
 impl Default for MaintenanceLimits {
@@ -40,6 +43,7 @@ impl Default for MaintenanceLimits {
             max_scratch_bytes: 64 * 1024 * 1024,
             max_bytes: 4 * 1024 * 1024 * 1024,
             max_pending_work: 100_000,
+            max_shape_reads: tree::DEFAULT_MAX_SHAPE_READS,
             max_duration: Duration::from_secs(600),
         }
     }

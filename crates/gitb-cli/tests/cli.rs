@@ -110,9 +110,21 @@ fn command_line_backup_restore_and_inspection_use_explicit_budgets() {
         "ffffffffffffffffffffffffffffffff",
     ]));
     assert_eq!(result(&call(&["verify", source]))["result"]["objects"], 0);
+    // No signed structural replay is needed for an empty local repository.
+    assert_eq!(
+        result(&call(&["verify", source, "--max-shape-reads", "0"]))["result"]["objects"],
+        0
+    );
+    for invalid in ["-1", "184467440737095516160"] {
+        let output = call(&["verify", source, "--max-shape-reads", invalid]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "invalid_arguments");
+    }
     let file = t.path().join("backup");
     let file = file.to_str().unwrap();
-    let backup = result(&call(&["backup", source, file]));
+    let backup = result(&call(&["backup", source, file, "--max-shape-reads", "0"]));
     let snapshot = backup["result"]["snapshot"].as_str().unwrap();
     let destination = t.path().join("restored");
     let destination = destination.to_str().unwrap();
@@ -122,6 +134,8 @@ fn command_line_backup_restore_and_inspection_use_explicit_budgets() {
         destination,
         "--expected-snapshot",
         snapshot,
+        "--max-shape-reads",
+        "0",
     ]));
     assert_eq!(restored["result"]["snapshot"], snapshot);
     assert!(result(&call(&["head", destination]))["result"]["head"].is_null());

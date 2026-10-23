@@ -54,3 +54,7 @@ required-features = ["native-store"]
 [[example]]
 name = "incremental_compare_scale"
 required-features = ["native-store"]
+
+[[example]]
+name = "structural_edit_scale"
+required-features = ["native-store"]

@@ -15,9 +15,11 @@ fn priority(key: ElementId) -> [u8; 32] {
     hash.finalize().into()
 }
 fn ascending_chain() -> Vec<ElementId> {
+    ascending_chain_of_length(tree::MAX_DEPTH + 2)
+}
+fn ascending_chain_of_length(wanted: usize) -> Vec<ElementId> {
     // Strictly increasing keys and priorities form a canonical right-only
     // treap. The bounded search matches the existing core depth fixture.
-    let wanted = tree::MAX_DEPTH + 2;
     let mut entries = Vec::new();
     let mut priorities = Vec::new();
     let mut previous = Vec::new();
@@ -432,5 +434,131 @@ fn large_valid_promotion_remains_exactly_replayable_with_bounded_output_scratch(
             .unwrap()
             .records,
         10_000
+    );
+}
+
+#[test]
+fn two_child_deletion_cannot_hide_an_overdepth_join_remainder() {
+    // Use a suffix of a longer increasing-priority chain so the independent
+    // root search has priority headroom. Only the final valid inherited tree
+    // is built; the longer key sequence is never stored as an invalid tree.
+    let candidates = ascending_chain_of_length(tree::MAX_DEPTH + 64);
+    let chain = &candidates[candidates.len() - (tree::MAX_DEPTH + 2)..];
+    let lower = u128::from_be_bytes(*chain[1].as_bytes()) + 1;
+    let upper = u128::from_be_bytes(*chain[chain.len() - 3].as_bytes());
+    let removed = (lower..upper)
+        .map(|number| ElementId::from_bytes(number.to_be_bytes()))
+        .find(|key| priority(*key) < priority(chain[0]))
+        .expect("bounded fixture must find a root above both chains");
+    let left = chain.partition_point(|key| *key < removed);
+    let right = chain.len() - left;
+    assert!((2..=tree::MAX_DEPTH - 1).contains(&left));
+    assert!((3..=tree::MAX_DEPTH).contains(&right));
+    let mut memory = MemoryObjects::default();
+    let raw_blob = b"GB\x01\x00join";
+    let value = memory.put(raw_blob).unwrap();
+    let mut expected = chain.to_vec();
+    expected.push(removed);
+    expected.sort_unstable();
+    let root = tree::build(
+        &mut memory,
+        &expected.iter().map(|key| (*key, value)).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    tree::visit_in_order(&mut memory, root, usize::MAX, |store, key, blob| {
+        assert_eq!(store.get(blob)?, raw_blob);
+        seen.push(key);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, expected);
+    for key in &expected {
+        assert_eq!(tree::get(&mut memory, root, *key).unwrap(), Some(value));
+    }
+    // Removing the minimum-priority middle root joins its left/right chains.
+    // Every left priority precedes every right priority, so join exhausts the
+    // left side and returns the unvisited right remainder. The resulting
+    //258-node chain would have depth257 despite the inherited tree fitting256.
+    let mut budget = tree::EditBudget::new(chain.len());
+    assert!(matches!(
+        tree::set_with_budget(&mut memory, root, removed, None, &mut budget),
+        Err(Error::Limit("persistent tree depth"))
+    ));
+    // The invalid depth is checked before charging/fetching its node. This is
+    // a depth rejection, not a false positive from an insufficient proof cap.
+    assert_eq!(budget.shape_reads(), tree::MAX_DEPTH + 1);
+    assert_eq!(
+        tree::visit_in_order(&mut memory, root, usize::MAX, |_, _, _| Ok(())).unwrap(),
+        expected.len()
+    );
+    assert_eq!(tree::get(&mut memory, root, removed).unwrap(), Some(value));
+    assert_eq!(
+        tree::get(&mut memory, root, *chain.last().unwrap()).unwrap(),
+        Some(value)
+    );
+}
+
+#[test]
+fn failed_shape_provider_fetch_remains_charged_across_retry() {
+    struct FailThirdRead<'a> {
+        inner: &'a mut MemoryObjects,
+        reads: usize,
+        failures: usize,
+    }
+    impl Objects for FailThirdRead<'_> {
+        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+            self.reads += 1;
+            if self.reads == 3 {
+                self.failures += 1;
+                return Err(std::io::Error::other("injected shape-provider failure").into());
+            }
+            self.inner.get(id)
+        }
+        fn put(&mut self, bytes: &[u8]) -> Result<ContentId> {
+            self.inner.put(bytes)
+        }
+    }
+    let keys = ascending_chain();
+    let mut memory = MemoryObjects::default();
+    let value = memory.put(b"GB\x01\x00value").unwrap();
+    let root = tree::build(
+        &mut memory,
+        &keys[1..4]
+            .iter()
+            .map(|key| (*key, value))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut provider = FailThirdRead {
+        inner: &mut memory,
+        reads: 0,
+        failures: 0,
+    };
+    let mut budget = tree::EditBudget::new(4);
+    // This extreme-key promotion reads the root for set and split, then the
+    // first shape-proof fetch fails. The failed fetch still consumes its unit.
+    assert!(matches!(
+        tree::set_with_budget(&mut provider, root, keys[0], Some(value), &mut budget),
+        Err(Error::Io(_))
+    ));
+    assert_eq!(provider.failures, 1);
+    assert_eq!(budget.shape_reads(), 1);
+    assert_eq!(budget.remaining_shape_reads(), 3);
+    assert_eq!(
+        tree::visit_in_order(&mut provider, root, 3, |_, _, _| Ok(())).unwrap(),
+        3
+    );
+    let promoted =
+        tree::set_with_budget(&mut provider, root, keys[0], Some(value), &mut budget).unwrap();
+    assert_eq!(budget.shape_reads(), 4);
+    assert_eq!(budget.remaining_shape_reads(), 0);
+    assert_eq!(
+        tree::visit_in_order(&mut provider, promoted, 4, |_, _, _| Ok(())).unwrap(),
+        4
+    );
+    assert_eq!(
+        tree::visit_in_order(&mut provider, root, 3, |_, _, _| Ok(())).unwrap(),
+        3
     );
 }
