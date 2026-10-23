@@ -419,14 +419,28 @@ impl Repository {
                 if &bytes[..32] != fingerprint.as_bytes() {
                     return Err(Error::TransactionReused);
                 }
+                let id = ContentId::from_bytes(bytes[32..].try_into().expect("length checked"));
+                let mut store = ReadObjects {
+                    table: tx.open_table(OBJECTS)?,
+                    stats: WriteStats::default(),
+                };
+                let revision = Revision::decode(&store.get(id)?)?;
+                if revision.project != self.project
+                    || revision.transaction != request.transaction
+                    || revision.request != fingerprint
+                    || revision.parent != request.expected_head
+                    || revision.message != request.message
+                {
+                    return Err(Error::Integrity(
+                        "retry receipt does not match its revision".into(),
+                    ));
+                }
                 return Ok(Receipt {
-                    revision: ContentId::from_bytes(
-                        bytes[32..].try_into().expect("length checked"),
-                    ),
+                    revision: id,
                     durability: "local-durable",
                     attribution: "unattributed-draft",
                     replayed: true,
-                    stats: WriteStats::default(),
+                    stats: store.stats,
                 });
             }
         }
@@ -551,6 +565,58 @@ mod crash_tests {
             r.value(receipt.revision, element),
             Err(Error::Integrity(_))
         ));
+    }
+
+    #[test]
+    fn retry_does_not_acknowledge_a_missing_or_mismatched_revision() {
+        for missing in [false, true] {
+            let t = tempfile::TempDir::new().unwrap();
+            let r =
+                Repository::create(t.path().join("repo"), ProjectId::from_bytes([1; 16])).unwrap();
+            let first = CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([1; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element: ElementId::from_bytes([1; 16]),
+                    expected: None,
+                    value: Some(b"first".to_vec()),
+                }],
+                message: "First draft".into(),
+            };
+            let a = r.commit(&first).unwrap();
+            let b = r
+                .commit(&CommitRequest {
+                    branch: "main".into(),
+                    transaction: TransactionId::from_bytes([2; 16]),
+                    expected_head: Some(a.revision),
+                    changes: vec![Change {
+                        element: ElementId::from_bytes([2; 16]),
+                        expected: None,
+                        value: Some(b"second".to_vec()),
+                    }],
+                    message: "Second draft".into(),
+                })
+                .unwrap();
+            let revision = r.revision(a.revision).unwrap();
+            let mut receipt = revision.request.as_bytes().to_vec();
+            receipt.extend_from_slice(if missing {
+                &[99; 32]
+            } else {
+                b.revision.as_bytes()
+            });
+            let tx = r.db.begin_write().unwrap();
+            tx.open_table(TRANSACTIONS)
+                .unwrap()
+                .insert(first.transaction.as_bytes().as_slice(), receipt.as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+            assert!(
+                r.commit(&first).is_err(),
+                "a corrupted retry index cannot acknowledge an unrelated revision"
+            );
+            assert_eq!(r.head("main").unwrap(), Some(b.revision));
+        }
     }
 
     #[test]
