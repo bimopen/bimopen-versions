@@ -6,6 +6,8 @@
 
 The native format is evolving. This adapter records its versioned projection separately from GitB's general history engine. It does not freeze the native format or establish compatibility with unqualified future versions. See the [local delivery plan](LOCAL-FIRST-DELIVERY.md), [implementation status](IMPLEMENTATION.md), and [open contracts](OPEN-QUESTIONS.md).
 
+The explicitly selected [DAG integration workflow](MERGE-DAG.md) adds workspace profile 3 and real model parent edges after a native repository capability upgrade. It keeps the same native codec-2/projection-1 records and bounded complete-base/endpoint-validation boundary. BIMopen document-format conversion, qualified semantic integration, rebase and editor delivery remain separate. `bimopen history --dag` traverses all parents under graph limits; default linear history refuses merge revisions rather than hiding edges.
+
 ## Input and preservation boundary
 
 Supply a quiescent exported copy. Closing the editor or using a qualified consistent export is necessary; copying a file while another process changes it does not establish a valid snapshot. Keep the original separately.

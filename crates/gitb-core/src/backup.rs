@@ -11,8 +11,7 @@ use crate::realization_store::{
     BRANCH_IDENTITIES, EDIT_DESCRIPTORS, EDIT_REALIZATIONS, EDIT_RESOURCES, REALIZATION_TX,
 };
 use crate::repository::{
-    FORMAT_V2, FORMAT_V3, FORMAT_V4, META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head,
-    sync_directory,
+    META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory,
 };
 use crate::verification::verify_snapshot;
 use crate::{
@@ -32,6 +31,7 @@ const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
 const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
 const MAGIC_V3: &[u8; 8] = b"GBBACK\x03\0";
 const MAGIC_V4: &[u8; 8] = b"GBBACK\x04\0";
+const MAGIC_V5: &[u8; 8] = b"GBBACK\x05\0";
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupReport {
     pub project: ProjectId,
@@ -170,15 +170,20 @@ impl Repository {
         let journal = profile.has_journal();
         let realization = profile.has_realizations();
         let lifecycle = profile.has_credential_lifecycle();
-        encoder.write(if lifecycle {
-            MAGIC_V4
-        } else if realization {
-            MAGIC_V3
-        } else if journal {
-            MAGIC_V2
+        if profile.has_dag() {
+            encoder.write(MAGIC_V5)?;
+            encoder.write(&[profile.base_tag()])?;
         } else {
-            MAGIC
-        })?;
+            encoder.write(if lifecycle {
+                MAGIC_V4
+            } else if realization {
+                MAGIC_V3
+            } else if journal {
+                MAGIC_V2
+            } else {
+                MAGIC
+            })?;
+        }
         encoder.write(self.project.as_bytes())?;
         for count in [objects.len()?, refs.len()?, transactions.len()?] {
             encoder.write(&count.to_be_bytes())?;
@@ -339,12 +344,22 @@ impl Repository {
             start,
         };
         let magic = decoder.array::<8>()?;
-        let lifecycle = magic == *MAGIC_V4;
-        let realization = magic == *MAGIC_V3 || lifecycle;
-        let journal = magic == *MAGIC_V2 || realization;
-        if magic != *MAGIC && !journal {
+        let profile = if magic == *MAGIC_V5 {
+            crate::schema::Profile::dag_from_tag(decoder.array::<1>()?[0])?
+        } else if magic == *MAGIC_V4 {
+            crate::schema::Profile::CredentialLifecycle
+        } else if magic == *MAGIC_V3 {
+            crate::schema::Profile::Realization
+        } else if magic == *MAGIC_V2 {
+            crate::schema::Profile::Journal
+        } else if magic == *MAGIC {
+            crate::schema::Profile::Draft
+        } else {
             return Err(Error::Integrity("unsupported backup profile".into()));
-        }
+        };
+        let lifecycle = profile.has_credential_lifecycle();
+        let realization = profile.has_realizations();
+        let journal = profile.has_journal();
         let project = ProjectId::from_bytes(decoder.array()?);
         let (objects, branches, transactions) =
             (decoder.integer()?, decoder.integer()?, decoder.integer()?);
@@ -460,17 +475,8 @@ impl Repository {
                 table.insert(id.as_slice(), decoder.array::<64>()?.as_slice())?;
             }
         }
+        tx.open_table(META)?.insert("format", profile.marker())?;
         if journal {
-            tx.open_table(META)?.insert(
-                "format",
-                if lifecycle {
-                    FORMAT_V4
-                } else if realization {
-                    FORMAT_V3
-                } else {
-                    FORMAT_V2
-                },
-            )?;
             for (definition, count, key_len) in [
                 (ANCHORS, audit_counts[0], 16),
                 (CONTROLS, audit_counts[1], 24),

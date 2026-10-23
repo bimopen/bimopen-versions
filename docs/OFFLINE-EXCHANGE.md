@@ -6,6 +6,8 @@
 
 This subset requires `RepositoryProfile::LocalDraft` on both sides. It neither upgrades nor accepts signed-authority repository profiles automatically. It has no server, peer discovery, live synchronization, authenticated sender, shared admission or automatic merge. See the [native adapter](BIMOPEN-ADAPTER.md), [local integration](LOCAL-INTEGRATION.md) and [implementation status](IMPLEMENTATION.md) for the separate boundaries.
 
+Local-draft DAG capability is preserved through separately versioned bundle framing and canonical archive payloads. Both source and destination keep the same public base role. A source with DAG capability requires an explicitly upgraded target, even if its current advertised heads happen to be linear; import never performs that migration automatically. Linear-source history can enter a DAG-capable target. All retained model parent edges and unreachable history remain in the union, while catalog revisions themselves remain strictly linear. See [multiple-parent local history](MERGE-DAG.md).
+
 ## Stable observations
 
 An `Advertisement` contains a project ID, claimed origin `NodeId`, logical `BranchId`, physical branch name and observed immutable head, which may be empty. The logical branch identity binds the project, origin and name. Its advertisement ID also binds the observed head. Publishing a renamed branch therefore establishes a different logical identity; observing another head produces another advertisement for the same logical branch.
@@ -107,6 +109,7 @@ Model objects, source revisions and workflow decision bytes can all be retained 
 | `--max-objects` | 10,000,000 |
 | `--max-branches` | 100,000 |
 | `--max-transactions` | 2,000,000 |
+| `--max-revision-edges` | 16,000,000 |
 | `--max-object-bytes` | 16 MiB + 4 bytes |
 | `--max-scratch-bytes` | 64 MiB |
 | `--max-pending-work` | 100,000 |

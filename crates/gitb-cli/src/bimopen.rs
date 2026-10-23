@@ -20,6 +20,9 @@ pub(crate) enum BimopenCommand {
         /// Use bounded profile-2 deltas after one complete baseline opening per command.
         #[arg(long, global = true)]
         incremental: bool,
+        /// Persist true multiple-parent model results (integration profile 3).
+        #[arg(long, global = true, conflicts_with = "incremental")]
+        dag: bool,
         #[command(subcommand)]
         command: IntegrationCommand,
     },
@@ -53,6 +56,12 @@ pub(crate) enum BimopenCommand {
         start: Option<ContentId>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Traverse every model parent; the display limit is not a resume cursor.
+        #[arg(long)]
+        dag: bool,
+        /// Maximum revisions in the complete bounded DAG traversal.
+        #[arg(long)]
+        max_graph_revisions: Option<usize>,
     },
     /// Compare exact rows and document-local element IDs between two versions.
     Diff {
@@ -161,6 +170,18 @@ pub(crate) struct IntegrationBudget {
     max_history_bytes: Option<usize>,
 }
 impl IntegrationBudget {
+    fn dag(&self) -> workflow::dag::DagIntegrationLimits {
+        let base = self.incremental();
+        workflow::dag::DagIntegrationLimits {
+            session: base.session,
+            preview: base.preview,
+            max_ancestry: base.max_ancestry,
+            max_workspace_records: base.max_workspace_records,
+            max_workspace_bytes: base.max_workspace_bytes,
+            max_history_bytes: base.max_history_bytes,
+            ..Default::default()
+        }
+    }
     fn incremental(&self) -> workflow::incremental::IncrementalIntegrationLimits {
         workflow::incremental::IncrementalIntegrationLimits {
             session: repository::session::SessionLimits {
@@ -183,7 +204,7 @@ impl IntegrationBudget {
         }
     }
 }
-fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> {
+fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Result<Value> {
     // Validate across the parsed group: a global flag may precede or follow
     // the nested subcommand and must have identical budget semantics.
     let budget = match &command {
@@ -192,11 +213,17 @@ fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> 
         | IntegrationCommand::Resolve { limits, .. }
         | IntegrationCommand::Finalize { limits, .. } => limits,
     };
-    if !incremental && budget.max_history_bytes.is_some() {
-        return Err("--max-history-bytes requires --incremental".into());
+    if !incremental && !dag && budget.max_history_bytes.is_some() {
+        return Err("--max-history-bytes requires --incremental or --dag".into());
     }
     use workflow::incremental as delta;
-    let profile = if incremental { 2 } else { 1 };
+    let profile = if dag {
+        3
+    } else if incremental {
+        2
+    } else {
+        1
+    };
     Ok(match command {
         IntegrationCommand::Start {
             path,
@@ -219,7 +246,9 @@ fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> 
                 expected_target_head,
                 transaction,
             };
-            let receipt = if incremental {
+            let receipt = if dag {
+                workflow::dag::start_dag_integration(&repo, &request, limits.dag())?
+            } else if incremental {
                 delta::start_incremental_integration(&repo, &request, limits.incremental())?
             } else {
                 workflow::start_integration(&mut repo, &request, limits.integration())?
@@ -237,7 +266,17 @@ fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> 
                 return Err("integration sample limit must not exceed 1000".into());
             }
             let repo = Repository::open(path)?;
-            if incremental {
+            if dag {
+                let mut report =
+                    workflow::dag::inspect_dag_integration(&repo, &workspace, limits.dag())?;
+                let conflicts = report.plan.conflicts.len();
+                let resolutions = report.resolutions.len();
+                report.plan.conflicts.truncate(limit);
+                report.resolutions.truncate(limit);
+                json!({"inspection":report,"conflict_count":conflicts,"resolution_count":resolutions,
+                    "conflicts_truncated":conflicts>limit,"resolutions_truncated":resolutions>limit,
+                    "integration_profile":profile})
+            } else if incremental {
                 let mut report = delta::inspect_incremental_integration(
                     &repo,
                     &workspace,
@@ -285,7 +324,9 @@ fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> 
                 choice,
                 transaction,
             };
-            let receipt = if incremental {
+            let receipt = if dag {
+                workflow::dag::resolve_dag_integration(&repo, &request, limits.dag())?
+            } else if incremental {
                 delta::resolve_incremental_integration(&repo, &request, limits.incremental())?
             } else {
                 workflow::resolve_integration(&mut repo, &request, limits.integration())?
@@ -310,7 +351,9 @@ fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> 
                 allow_unvalidated,
                 message,
             };
-            let receipt = if incremental {
+            let receipt = if dag {
+                workflow::dag::finalize_dag_integration(&repo, &request, limits.dag())?
+            } else if incremental {
                 delta::finalize_incremental_integration(&repo, &request, limits.incremental())?
             } else {
                 workflow::finalize_integration(&mut repo, &request, limits.integration())?
@@ -371,7 +414,8 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
         BimopenCommand::Integrate {
             command,
             incremental,
-        } => integration(command, incremental)?,
+            dag,
+        } => integration(command, incremental, dag)?,
         BimopenCommand::Import {
             path,
             source,
@@ -419,6 +463,8 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
             branch,
             start,
             limit,
+            dag,
+            max_graph_revisions,
         } => {
             if !(1..=1000).contains(&limit) {
                 return Err("history limit must be between 1 and 1000".into());
@@ -428,12 +474,36 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
                 Some(id) => Some(id),
                 None => repo.head(&branch)?,
             };
+            if dag {
+                let mut graph_limits = gitb_core::revision_graph::GraphLimits::default();
+                if let Some(cap) = max_graph_revisions {
+                    graph_limits.max_revisions = cap;
+                }
+                let graph = match next {
+                    Some(tip) => Some(repo.topological_log(&[tip], graph_limits)?),
+                    None => None,
+                };
+                let ids = graph.as_ref().map(|r| r.value.as_slice()).unwrap_or(&[]);
+                let mut versions = Vec::with_capacity(ids.len().min(limit));
+                for id in ids.iter().take(limit) {
+                    let metadata = repo.bounded_revision_envelope(*id)?;
+                    versions.push(json!({"revision":id,"metadata":metadata,
+                        "parents":metadata.parents()}));
+                }
+                return Ok(json!({"branch":branch,"versions":versions,
+                    "truncated":ids.len()>limit,"complete_graph_revision_count":ids.len(),
+                    "resumable":false,"order":"deterministic_topological",
+                    "graph_report":graph.as_ref().map(|r| &r.report)}));
+            }
+            if max_graph_revisions.is_some() {
+                return Err("--max-graph-revisions requires --dag".into());
+            }
             let mut versions = Vec::with_capacity(limit);
             while versions.len() < limit {
                 let Some(id) = next else {
                     break;
                 };
-                let metadata = repo.revision(id)?;
+                let metadata = repo.bounded_revision(id)?;
                 next = metadata.parent;
                 versions.push(json!({"revision":id,"metadata":metadata}));
             }

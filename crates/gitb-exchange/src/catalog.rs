@@ -185,7 +185,7 @@ fn snapshot(
                     ad.validate()?;
                     let id = ad.id();
                     if let Some(head) = ad.head {
-                        repo.bounded_revision(head)?;
+                        repo.bounded_revision_envelope(head)?;
                     }
                     if ad.project != repo.project()
                         || element != ad_key(id)
@@ -499,7 +499,7 @@ pub fn publish(
     };
     ad.validate()?;
     if let Some(head) = ad.head {
-        repo.bounded_revision(head)?;
+        repo.bounded_revision_envelope(head)?;
     }
     let all = merged(&base, std::slice::from_ref(&ad), limits)?;
     let request = request(

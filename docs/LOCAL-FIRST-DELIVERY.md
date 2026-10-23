@@ -30,7 +30,8 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 | Offline full-history exchange | Implemented; local end-to-end tests executed, final qualification tracked separately | Broader interrupted-transfer/platform/capacity qualification; no implicit merge |
 | Incremental native-record batches and comparison | Experimental library sessions, complete owned deltas and explicit guarded in-memory adoption after complete baseline opening | Connect an editor event source/consumer, automatic following and restartable operation handling |
 | Incremental editor workflow and visible comparison | Planned next integration work | Change feed, overlays, latency, undo grouping and cancellation in the editor |
-| Multiple-parent history and rebase | Not implemented | Retained integration DAG semantics, replay/rebase rules and conflict provenance |
+| Multiple-parent local history | Experimental explicit DAG capability and integration profile 3 | Broader graph/history/platform qualification; no signed merge intent |
+| Rebase | Not implemented | Controlled replay, original-to-reapplied mappings and safe ref publication |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
@@ -77,7 +78,7 @@ Export creates a new materialized project file and never overwrites the source. 
 
 ## Local integration milestone
 
-Experimental record-level subsets are implemented in the default [complete-snapshot workflow](LOCAL-INTEGRATION.md) and opt-in [bounded-delta workflow](INCREMENTAL-INTEGRATION.md): verified common ancestry, preserved alternatives and decisions, and explicit unvalidated finalization. Both retain one-parent core revisions and separate original source provenance; neither supplies permanent identity or dependency/reference validation. The full milestone requires:
+Experimental record-level subsets are implemented in the default [complete-snapshot workflow](LOCAL-INTEGRATION.md) and opt-in [bounded-delta workflow](INCREMENTAL-INTEGRATION.md): verified common ancestry, preserved alternatives and decisions, and explicit unvalidated finalization. Those profiles retain one-parent model results and separate original source provenance. The explicit [profile-3 local DAG workflow](MERGE-DAG.md) additionally retains both true model parent edges after capability migration. None supplies permanent identity or dependency/reference validation. The full milestone requires:
 
 1. Apply changes made on only one side when their recorded preconditions still hold.
 2. Recognize identical changes to an established base record. Equal bytes alone cannot resolve ambiguous independently created object identities.

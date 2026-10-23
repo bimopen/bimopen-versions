@@ -151,7 +151,7 @@ pub(crate) struct BundleHeader {
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 impl BundleHeader {
     pub(crate) fn validate(&self, limits: ExchangeLimits) -> Result<()> {
-        if self.profile != 1 {
+        if !matches!(self.profile, 1 | 2) {
             return Err(Error::Invalid("unsupported exchange profile".into()));
         }
         if self.advertisements.len() > limits.catalog.max_advertisements {

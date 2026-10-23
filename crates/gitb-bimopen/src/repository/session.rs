@@ -122,7 +122,7 @@ struct PendingLedger {
     max_batches: usize,
     max_bytes: usize,
 }
-struct PendingLease {
+pub(crate) struct PendingLease {
     ledger: Arc<PendingLedger>,
     bytes: usize,
 }
@@ -252,6 +252,7 @@ impl PreparedNativeBatch {
 /// No native read transaction survives an individual method call.
 pub struct NativeEditSession<'repo> {
     repository: &'repo Repository,
+    merge_dag: bool,
     branch: String,
     current: BaselineSummary,
     evidence: RevisionEvidence,
@@ -376,6 +377,7 @@ impl<'repo> NativeEditSession<'repo> {
             return Err(Error::Invalid("zero native session work limit"));
         }
         let validated = validate_snapshot(repository, revision, limits.adapter)?;
+        let merge_dag = repository.supports_merge_dag()?;
         let counts = validated.counts;
         let current = BaselineSummary {
             project: validated.project,
@@ -388,6 +390,7 @@ impl<'repo> NativeEditSession<'repo> {
         let core_limits = core_limits(limits, repository.draft_limits())?;
         Ok(Self {
             repository,
+            merge_dag,
             branch,
             current,
             evidence: RevisionEvidence {
@@ -434,6 +437,19 @@ impl<'repo> NativeEditSession<'repo> {
                 self.invalidated.set(true);
                 return Err(Error::Invalid(
                     "native session profile changed; reopening required",
+                ));
+            }
+            Err(error) => {
+                self.invalidated.set(true);
+                return Err(error.into());
+            }
+        }
+        match self.repository.supports_merge_dag() {
+            Ok(capability) if capability == self.merge_dag => {}
+            Ok(_) => {
+                self.invalidated.set(true);
+                return Err(Error::Invalid(
+                    "native session capability changed; reopening required",
                 ));
             }
             Err(error) => {
@@ -729,7 +745,10 @@ impl<'repo> NativeEditSession<'repo> {
             ));
         }
         // Exact retained success is checked BEFORE a current-cursor/head guard.
-        let retained = match self.repository.retained_draft_receipt(&prepared.request) {
+        let retained = match self
+            .repository
+            .retained_draft_receipt_capability(&prepared.request, self.merge_dag)
+        {
             Ok(receipt) => receipt,
             Err(error) => {
                 if fatal_core_error(&error) {
@@ -760,7 +779,7 @@ impl<'repo> NativeEditSession<'repo> {
         }
         let receipt = match self
             .repository
-            .commit_in_local_draft_profile(&prepared.request)
+            .commit_in_local_draft_capability(&prepared.request, self.merge_dag)
         {
             Ok(receipt) => receipt,
             Err(error) => {

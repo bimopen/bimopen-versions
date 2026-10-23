@@ -11,7 +11,7 @@ use crate::identity::{
     trust::{TrustPin, VerifiedCheckpointAdvance},
 };
 use crate::native_write::NativeWrite;
-use crate::repository::{FORMAT, FORMAT_V2, META};
+use crate::repository::META;
 use crate::{ActionId, ContentId, DomainId, Error, PreparedPolicyWrite, Repository, Result};
 use redb::{
     Durability, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle,
@@ -683,18 +683,9 @@ impl Repository {
         self.check_storage_health()?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
-        let format = tx
-            .open_table(META)?
-            .get("format")?
-            .map(|value| value.value().to_vec());
-        if format.as_deref() == Some(FORMAT_V2)
-            || format.as_deref() == Some(crate::repository::FORMAT_V3)
-            || format.as_deref() == Some(crate::repository::FORMAT_V4)
-        {
+        let profile = crate::schema::write_profile(&tx)?;
+        if profile.has_journal() {
             return require_v2(&tx);
-        }
-        if format.as_deref() != Some(FORMAT) {
-            return Err(Error::Integrity("unsupported repository format".into()));
         }
         let mut names = tx
             .list_tables()?
@@ -711,7 +702,10 @@ impl Repository {
         tx.open_table(ANCHORS)?;
         tx.open_table(CONTROLS)?;
         tx.open_table(ACTIONS)?;
-        tx.open_table(META)?.insert("format", FORMAT_V2)?;
+        tx.open_table(META)?.insert(
+            "format",
+            profile.with_base(crate::schema::Profile::Journal).marker(),
+        )?;
         tx.commit()?;
         Ok(())
     }

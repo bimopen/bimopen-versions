@@ -144,7 +144,7 @@ fn visit_snapshot(
 ) -> Result<ValidatedRevision> {
     // This bounded decode binds the exact immutable revision's root. The full
     // traversal below independently hashes/decodes the same revision CID.
-    let decoded = repository.bounded_revision(revision)?;
+    let decoded = repository.bounded_revision_envelope(revision)?;
     let mut found_manifest = false;
     let mut validation = crate::validation::RecordValidation::new(limits);
     let mut failure = None;
@@ -179,7 +179,7 @@ fn visit_snapshot(
         return Err(Error::Invalid("native/core record count mismatch"));
     }
     let root = decoded
-        .root
+        .root()
         .ok_or(Error::Invalid("empty native projected tree"))?;
     let max_depth = tree_report
         .max_depth
@@ -188,7 +188,7 @@ fn visit_snapshot(
         return Err(Error::Invalid("invalid completed native tree depth"));
     }
     Ok(ValidatedRevision {
-        project: decoded.project,
+        project: decoded.project(),
         revision,
         root,
         counts,

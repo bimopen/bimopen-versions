@@ -1,0 +1,716 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Bounded all-parent revision graph queries, without model-content closure.
+//!
+//! Providers supply bounded bytes from one consistent snapshot and a monotonic
+//! elapsed duration. No native clock is assumed by this portable module. Scratch
+//! accounting is conservative logical storage, not an allocator or RSS ceiling.
+use crate::{
+    ContentId, Error, ProjectId, Result,
+    revision::{MAX_REVISION_BYTES, RevisionEnvelope},
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem::size_of,
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct GraphLimits {
+    pub max_revisions: usize,
+    pub max_edges: usize,
+    pub max_revision_bytes: usize,
+    pub max_pending_work: usize,
+    pub max_work: usize,
+    pub max_scratch_bytes: usize,
+    pub max_duration: Duration,
+}
+impl Default for GraphLimits {
+    fn default() -> Self {
+        Self {
+            max_revisions: 100_000,
+            max_edges: 800_000,
+            max_revision_bytes: 64 << 20,
+            max_pending_work: 100_000,
+            max_work: 4_000_000,
+            max_scratch_bytes: 64 << 20,
+            max_duration: Duration::from_secs(30),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct GraphReport {
+    pub revisions: usize,
+    pub edges: usize,
+    pub revision_bytes: usize,
+    pub work: usize,
+    pub peak_pending_work: usize,
+    pub scratch_bytes: usize,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct GraphResult<T> {
+    pub value: T,
+    pub report: GraphReport,
+}
+/// A consistent source, not a public verification certificate. Reject values
+/// exceeding max_bytes BEFORE allocating their returned copy. The graph layer
+/// independently checks exact hash, strict revision codec and project.
+/// elapsed() must be operation-relative and monotonic; native implementations
+/// can use Instant, while browser/embedded hosts provide their own safe clock.
+pub trait RevisionStore {
+    fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>>;
+    fn elapsed(&self) -> Duration;
+}
+struct Budget {
+    limits: GraphLimits,
+    report: GraphReport,
+    scratch: usize,
+    last_elapsed: Duration,
+}
+impl Budget {
+    fn new(limits: GraphLimits) -> Self {
+        Self {
+            limits,
+            report: GraphReport::default(),
+            scratch: 0,
+            last_elapsed: Duration::ZERO,
+        }
+    }
+    fn check(&mut self, store: &impl RevisionStore) -> Result<()> {
+        let elapsed = store.elapsed();
+        if elapsed < self.last_elapsed {
+            return Err(Error::Invalid(
+                "revision graph clock moved backwards".into(),
+            ));
+        }
+        self.last_elapsed = elapsed;
+        if elapsed > self.limits.max_duration {
+            return Err(Error::Limit("revision graph duration"));
+        }
+        Ok(())
+    }
+    fn step(&mut self, store: &impl RevisionStore) -> Result<()> {
+        self.check(store)?;
+        self.report.work = self
+            .report
+            .work
+            .checked_add(1)
+            .ok_or(Error::Limit("revision graph work"))?;
+        if self.report.work > self.limits.max_work {
+            return Err(Error::Limit("revision graph work"));
+        }
+        Ok(())
+    }
+    fn add_scratch(&mut self, n: usize) -> Result<()> {
+        let next = self
+            .scratch
+            .checked_add(n)
+            .ok_or(Error::Limit("revision graph scratch bytes"))?;
+        if next > self.limits.max_scratch_bytes {
+            return Err(Error::Limit("revision graph scratch bytes"));
+        }
+        self.scratch = next;
+        self.report.scratch_bytes = self.report.scratch_bytes.max(next);
+        Ok(())
+    }
+    fn release(&mut self, n: usize) {
+        self.scratch = self.scratch.checked_sub(n).expect("balanced graph scratch");
+    }
+    fn pending(&mut self, n: usize) -> Result<()> {
+        if n > self.limits.max_pending_work {
+            return Err(Error::Limit("revision graph pending work"));
+        }
+        self.report.peak_pending_work = self.report.peak_pending_work.max(n);
+        Ok(())
+    }
+}
+struct Vertex {
+    parents: Vec<ContentId>,
+}
+type Graph = BTreeMap<ContentId, Vertex>;
+#[derive(Clone, Copy)]
+enum Task {
+    Enter(ContentId),
+    Finish(ContentId),
+}
+const NODE_METADATA: usize = 192;
+const MAP_FLAG: usize = 96;
+const READY_ENTRY: usize = 96;
+const TEMPORARY_BYTES: usize = 2 * MAX_REVISION_BYTES;
+fn push(stack: &mut Vec<Task>, task: Task, budget: &mut Budget) -> Result<()> {
+    budget.pending(
+        stack
+            .len()
+            .checked_add(1)
+            .ok_or(Error::Limit("revision graph pending work"))?,
+    )?;
+    budget.add_scratch(size_of::<Task>())?;
+    stack.push(task);
+    Ok(())
+}
+fn load(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tips: &[ContentId],
+    first_only: bool,
+    budget: &mut Budget,
+) -> Result<Graph> {
+    budget.check(store)?;
+    if tips.len() > budget.limits.max_pending_work {
+        return Err(Error::Limit("revision graph tips"));
+    }
+    // Input deduplication is bounded before retaining a caller-owned tip list.
+    budget.add_scratch(
+        tips.len()
+            .checked_mul(READY_ENTRY)
+            .ok_or(Error::Limit("revision graph scratch bytes"))?,
+    )?;
+    let roots: BTreeSet<_> = tips.iter().copied().collect();
+    let mut stack = Vec::new();
+    for root in roots.iter().rev() {
+        push(&mut stack, Task::Enter(*root), budget)?;
+    }
+    let mut graph = Graph::new();
+    let mut states = BTreeMap::new();
+    while let Some(task) = stack.pop() {
+        budget.release(size_of::<Task>());
+        budget.step(store)?;
+        match task {
+            Task::Finish(id) => {
+                states.insert(id, 2u8);
+            }
+            Task::Enter(id) => {
+                match states.get(&id).copied() {
+                    Some(1) => return Err(Error::Integrity("cyclic revision graph".into())),
+                    Some(2) => continue,
+                    _ => {}
+                }
+                if budget.report.revisions >= budget.limits.max_revisions {
+                    return Err(Error::Limit("revision graph revisions"));
+                }
+                let remaining = budget
+                    .limits
+                    .max_revision_bytes
+                    .checked_sub(budget.report.revision_bytes)
+                    .ok_or(Error::Limit("revision graph revision bytes"))?;
+                budget.add_scratch(TEMPORARY_BYTES)?;
+                let bytes = store.read_revision(id, MAX_REVISION_BYTES.min(remaining))?;
+                budget.check(store)?;
+                if bytes.len() > MAX_REVISION_BYTES {
+                    return Err(Error::Integrity("oversized graph revision".into()));
+                }
+                if bytes.len() > remaining {
+                    return Err(Error::Limit("revision graph revision bytes"));
+                }
+                if ContentId::hash(&bytes) != id {
+                    return Err(Error::Integrity(
+                        "revision graph content hash mismatch".into(),
+                    ));
+                }
+                let envelope = RevisionEnvelope::decode(&bytes)?;
+                if envelope.project() != project {
+                    return Err(Error::Integrity("foreign project revision graph".into()));
+                }
+                if envelope.parents().contains(&id) {
+                    return Err(Error::Integrity("self-parent revision".into()));
+                }
+                let mut parents = match envelope {
+                    RevisionEnvelope::Linear(r) => r.parent.into_iter().collect::<Vec<_>>(),
+                    RevisionEnvelope::Merge(r) => r.parents,
+                };
+                if first_only {
+                    parents.truncate(1);
+                }
+                budget.report.revisions += 1;
+                budget.report.revision_bytes = budget
+                    .report
+                    .revision_bytes
+                    .checked_add(bytes.len())
+                    .ok_or(Error::Limit("revision graph revision bytes"))?;
+                budget.report.edges = budget
+                    .report
+                    .edges
+                    .checked_add(parents.len())
+                    .ok_or(Error::Limit("revision graph edges"))?;
+                if budget.report.edges > budget.limits.max_edges {
+                    return Err(Error::Limit("revision graph edges"));
+                }
+                let parent_bytes = parents
+                    .capacity()
+                    .checked_mul(size_of::<ContentId>())
+                    .ok_or(Error::Limit("revision graph scratch bytes"))?;
+                drop(bytes);
+                budget.release(TEMPORARY_BYTES);
+                budget.add_scratch(
+                    NODE_METADATA
+                        .checked_add(parent_bytes)
+                        .ok_or(Error::Limit("revision graph scratch bytes"))?,
+                )?;
+                states.insert(id, 1u8);
+                push(&mut stack, Task::Finish(id), budget)?;
+                for parent in parents.iter().rev() {
+                    push(&mut stack, Task::Enter(*parent), budget)?;
+                }
+                graph.insert(id, Vertex { parents });
+            }
+        }
+    }
+    budget.release(tips.len() * READY_ENTRY);
+    Ok(graph)
+}
+fn topo(store: &impl RevisionStore, graph: &Graph, budget: &mut Budget) -> Result<Vec<ContentId>> {
+    budget.add_scratch(
+        graph
+            .len()
+            .checked_mul(MAP_FLAG)
+            .ok_or(Error::Limit("revision graph scratch bytes"))?,
+    )?;
+    let mut children: BTreeMap<_, usize> = graph.keys().map(|id| (*id, 0)).collect();
+    for vertex in graph.values() {
+        budget.step(store)?;
+        for parent in &vertex.parents {
+            budget.step(store)?;
+            let count = children
+                .get_mut(parent)
+                .ok_or_else(|| Error::Integrity("missing graph parent".into()))?;
+            *count = count
+                .checked_add(1)
+                .ok_or(Error::Limit("revision graph edges"))?;
+        }
+    }
+    let mut ready = BTreeSet::new();
+    for (&id, &count) in &children {
+        if count == 0 {
+            budget.pending(ready.len() + 1)?;
+            budget.add_scratch(READY_ENTRY)?;
+            ready.insert(id);
+        }
+    }
+    let mut result = Vec::new();
+    while let Some(id) = ready.pop_first() {
+        budget.release(READY_ENTRY);
+        budget.step(store)?;
+        budget.add_scratch(size_of::<ContentId>())?;
+        result.push(id);
+        for parent in &graph[&id].parents {
+            budget.step(store)?;
+            let count = children
+                .get_mut(parent)
+                .ok_or_else(|| Error::Integrity("missing graph parent".into()))?;
+            *count = count
+                .checked_sub(1)
+                .ok_or_else(|| Error::Integrity("invalid graph child count".into()))?;
+            if *count == 0 {
+                budget.pending(ready.len() + 1)?;
+                budget.add_scratch(READY_ENTRY)?;
+                ready.insert(*parent);
+            }
+        }
+    }
+    if result.len() != graph.len() {
+        return Err(Error::Integrity("cyclic revision graph".into()));
+    }
+    budget.release(graph.len() * MAP_FLAG);
+    Ok(result)
+}
+fn flags(
+    store: &impl RevisionStore,
+    graph: &Graph,
+    order: &[ContentId],
+    a: ContentId,
+    b: Option<ContentId>,
+    budget: &mut Budget,
+) -> Result<BTreeMap<ContentId, u8>> {
+    budget.add_scratch(
+        graph
+            .len()
+            .checked_mul(MAP_FLAG)
+            .ok_or(Error::Limit("revision graph scratch bytes"))?,
+    )?;
+    let mut flags: BTreeMap<_, u8> = graph.keys().map(|id| (*id, 0)).collect();
+    *flags.get_mut(&a).ok_or(Error::Missing(a))? = 1;
+    if let Some(b) = b {
+        *flags.get_mut(&b).ok_or(Error::Missing(b))? |= 2;
+    }
+    for id in order {
+        budget.step(store)?;
+        let bits = flags[id] & 3;
+        for parent in &graph[id].parents {
+            budget.step(store)?;
+            *flags.get_mut(parent).expect("loaded parent") |= bits;
+        }
+    }
+    Ok(flags)
+}
+/// Reflexive all-parent ancestry. False is returned only after complete bounded
+/// graph inspection; missing/corrupt/foreign inputs and exhausted budgets fail.
+pub fn is_ancestor(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    ancestor: ContentId,
+    descendant: ContentId,
+    limits: GraphLimits,
+) -> Result<GraphResult<bool>> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, &[ancestor, descendant], false, &mut budget)?;
+    let order = topo(store, &graph, &mut budget)?;
+    let flags = flags(store, &graph, &order, descendant, None, &mut budget)?;
+    budget.check(store)?;
+    Ok(GraphResult {
+        value: flags[&ancestor] & 1 != 0,
+        report: budget.report,
+    })
+}
+/// Explicit first-parent narrative. Additional edges are decoded but not walked;
+/// use topological_log for complete history rather than treating this as a DAG log.
+pub fn first_parent_log(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tip: ContentId,
+    limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, &[tip], true, &mut budget)?;
+    let mut value = Vec::new();
+    let mut next = Some(tip);
+    while let Some(id) = next {
+        budget.step(store)?;
+        budget.add_scratch(size_of::<ContentId>())?;
+        value.push(id);
+        next = graph[&id].parents.first().copied();
+    }
+    budget.check(store)?;
+    Ok(GraphResult {
+        value,
+        report: budget.report,
+    })
+}
+/// Complete children-before-parents log. Among currently eligible vertices,
+/// lexicographically smallest content identity is emitted first.
+pub fn topological_log(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tips: &[ContentId],
+    limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, tips, false, &mut budget)?;
+    let value = topo(store, &graph, &mut budget)?;
+    budget.check(store)?;
+    Ok(GraphResult {
+        value,
+        report: budget.report,
+    })
+}
+/// All maximal common ancestors, sorted by identity. Criss-cross histories can
+/// return multiple bases; this function never chooses a semantic virtual base.
+pub fn merge_bases(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    a: ContentId,
+    b: ContentId,
+    limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, &[a, b], false, &mut budget)?;
+    let order = topo(store, &graph, &mut budget)?;
+    let mut flags = flags(store, &graph, &order, a, Some(b), &mut budget)?;
+    let mut value = Vec::new();
+    for id in order {
+        budget.step(store)?;
+        let bits = flags[&id];
+        let common = bits & 3 == 3;
+        if common && bits & 4 == 0 {
+            budget.add_scratch(size_of::<ContentId>())?;
+            value.push(id);
+        }
+        if common || bits & 4 != 0 {
+            for parent in &graph[&id].parents {
+                budget.step(store)?;
+                *flags.get_mut(parent).expect("loaded parent") |= 4;
+            }
+        }
+    }
+    value.sort_unstable();
+    budget.check(store)?;
+    Ok(GraphResult {
+        value,
+        report: budget.report,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        TransactionId,
+        revision::{MergeRevision, Revision},
+    };
+    #[derive(Default)]
+    struct Store {
+        rows: BTreeMap<ContentId, Vec<u8>>,
+        reads: usize,
+    }
+    impl RevisionStore for Store {
+        fn read_revision(&mut self, id: ContentId, max: usize) -> Result<Vec<u8>> {
+            self.reads += 1;
+            let bytes = self.rows.get(&id).ok_or(Error::Missing(id))?;
+            if bytes.len() > max {
+                return Err(Error::Limit("test bounded revision bytes"));
+            }
+            Ok(bytes.clone())
+        }
+        fn elapsed(&self) -> Duration {
+            Duration::from_millis(self.reads as u64)
+        }
+    }
+    fn project() -> ProjectId {
+        ProjectId::from_bytes([7; 16])
+    }
+    fn linear(s: &mut Store, parent: Option<ContentId>, marker: u8) -> ContentId {
+        let bytes = RevisionEnvelope::Linear(Revision {
+            project: project(),
+            transaction: TransactionId::from_bytes([marker; 16]),
+            parent,
+            root: None,
+            request: ContentId::from_bytes([marker; 32]),
+            message: format!("{marker}"),
+        })
+        .encode()
+        .unwrap();
+        let id = ContentId::hash(&bytes);
+        s.rows.insert(id, bytes);
+        id
+    }
+    fn merge(s: &mut Store, first: ContentId, extra: &[ContentId], marker: u8) -> ContentId {
+        let mut extra = extra.to_vec();
+        extra.sort_unstable();
+        let mut parents = vec![first];
+        parents.extend(extra);
+        let bytes = MergeRevision {
+            project: project(),
+            transaction: TransactionId::from_bytes([marker; 16]),
+            parents,
+            root: None,
+            request: ContentId::from_bytes([marker; 32]),
+            message: format!("{marker}"),
+        }
+        .encode()
+        .unwrap();
+        let id = ContentId::hash(&bytes);
+        s.rows.insert(id, bytes);
+        id
+    }
+    fn fixture() -> (Store, [ContentId; 5]) {
+        let mut s = Store::default();
+        let a = linear(&mut s, None, 1);
+        let b = linear(&mut s, Some(a), 2);
+        let c = linear(&mut s, Some(a), 3);
+        let d = merge(&mut s, b, &[c], 4);
+        let e = merge(&mut s, c, &[b], 5);
+        (s, [a, b, c, d, e])
+    }
+    #[test]
+    fn all_parent_ancestry_and_criss_cross_bases_preserve_both_maximal_inputs() {
+        let (s, [a, b, c, d, e]) = fixture();
+        let mut s = s;
+        assert!(
+            is_ancestor(&mut s, project(), c, d, GraphLimits::default())
+                .unwrap()
+                .value
+        );
+        assert!(
+            is_ancestor(&mut s, project(), a, a, GraphLimits::default())
+                .unwrap()
+                .value
+        );
+        assert!(
+            !is_ancestor(&mut s, project(), d, c, GraphLimits::default())
+                .unwrap()
+                .value
+        );
+        let mut expected = vec![b, c];
+        expected.sort_unstable();
+        assert_eq!(
+            merge_bases(&mut s, project(), d, e, GraphLimits::default())
+                .unwrap()
+                .value,
+            expected
+        );
+        assert_eq!(
+            merge_bases(&mut s, project(), a, d, GraphLimits::default())
+                .unwrap()
+                .value,
+            vec![a]
+        );
+    }
+    #[test]
+    fn topological_log_is_deterministic_and_first_parent_is_explicitly_narrower() {
+        let (mut s, [a, b, c, d, e]) = fixture();
+        assert_eq!(
+            first_parent_log(&mut s, project(), d, GraphLimits::default())
+                .unwrap()
+                .value,
+            vec![d, b, a]
+        );
+        let one = topological_log(&mut s, project(), &[e, d], GraphLimits::default()).unwrap();
+        let two = topological_log(&mut s, project(), &[d, e], GraphLimits::default()).unwrap();
+        assert_eq!(one.value, two.value);
+        let mut tips = vec![d, e];
+        tips.sort_unstable();
+        let mut middle = vec![b, c];
+        middle.sort_unstable();
+        tips.extend(middle);
+        tips.push(a);
+        assert_eq!(one.value, tips);
+        assert_eq!(one.report.revisions, 5);
+        assert_eq!(one.report.edges, 6);
+    }
+    #[test]
+    fn disconnected_histories_are_complete_negative_answers_not_missing_errors() {
+        let (mut s, [_, b, _, _, _]) = fixture();
+        let other = linear(&mut s, None, 8);
+        assert!(
+            merge_bases(&mut s, project(), b, other, GraphLimits::default())
+                .unwrap()
+                .value
+                .is_empty()
+        );
+        assert!(
+            !is_ancestor(&mut s, project(), b, other, GraphLimits::default())
+                .unwrap()
+                .value
+        );
+        assert!(
+            is_ancestor(
+                &mut s,
+                project(),
+                ContentId::from_bytes([0; 32]),
+                other,
+                GraphLimits::default()
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn each_exact_work_budget_passes_and_one_below_never_returns_partial_bases() {
+        let (s, [_, _, _, d, e]) = fixture();
+        let mut initial = Store {
+            rows: s.rows.clone(),
+            reads: 0,
+        };
+        let report = merge_bases(&mut initial, project(), d, e, GraphLimits::default())
+            .unwrap()
+            .report;
+        for field in 0..6 {
+            let mut limits = GraphLimits::default();
+            let exact = match field {
+                0 => report.revisions,
+                1 => report.edges,
+                2 => report.revision_bytes,
+                3 => report.peak_pending_work,
+                4 => report.work,
+                _ => report.scratch_bytes,
+            };
+            let set = |v: &mut GraphLimits, n| match field {
+                0 => v.max_revisions = n,
+                1 => v.max_edges = n,
+                2 => v.max_revision_bytes = n,
+                3 => v.max_pending_work = n,
+                4 => v.max_work = n,
+                _ => v.max_scratch_bytes = n,
+            };
+            set(&mut limits, exact);
+            let mut source = Store {
+                rows: s.rows.clone(),
+                reads: 0,
+            };
+            assert!(
+                merge_bases(&mut source, project(), d, e, limits).is_ok(),
+                "exact {field}"
+            );
+            set(&mut limits, exact - 1);
+            let mut source = Store {
+                rows: s.rows.clone(),
+                reads: 0,
+            };
+            assert!(
+                matches!(
+                    merge_bases(&mut source, project(), d, e, limits),
+                    Err(Error::Limit(_))
+                ),
+                "below {field}"
+            );
+        }
+    }
+    #[test]
+    fn corruption_project_and_duration_are_errors_instead_of_false_ancestry() {
+        let (mut s, [a, _, _, d, _]) = fixture();
+        let mut bad = s.rows[&a].clone();
+        bad.push(0);
+        s.rows.insert(a, bad);
+        assert!(matches!(
+            is_ancestor(&mut s, project(), a, d, GraphLimits::default()),
+            Err(Error::Integrity(_))
+        ));
+        let (mut s, [a, _, _, d, _]) = fixture();
+        assert!(
+            is_ancestor(
+                &mut s,
+                ProjectId::from_bytes([8; 16]),
+                a,
+                d,
+                GraphLimits::default()
+            )
+            .is_err()
+        );
+        let limits = GraphLimits {
+            max_duration: Duration::ZERO,
+            ..Default::default()
+        };
+        assert!(matches!(
+            is_ancestor(&mut s, project(), a, d, limits),
+            Err(Error::Limit(_))
+        ));
+    }
+    #[test]
+    fn long_history_uses_graph_limits_not_the_model_tree_depth() {
+        let mut s = Store::default();
+        let mut tip = linear(&mut s, None, 0);
+        let first = tip;
+        for n in 1..3000 {
+            let bytes = RevisionEnvelope::Linear(Revision {
+                project: project(),
+                transaction: TransactionId::from_bytes((n as u128).to_be_bytes()),
+                parent: Some(tip),
+                root: None,
+                request: ContentId::from_bytes([0; 32]),
+                message: n.to_string(),
+            })
+            .encode()
+            .unwrap();
+            tip = ContentId::hash(&bytes);
+            s.rows.insert(tip, bytes);
+        }
+        let result = first_parent_log(&mut s, project(), tip, GraphLimits::default()).unwrap();
+        assert_eq!(result.value.len(), 3000);
+        assert_eq!(result.value.last(), Some(&first));
+    }
+    #[test]
+    fn cycle_rejection_is_independent_of_topological_tie_breaking() {
+        // Deliberate internal malformed graph: actual hash-bound self-referential
+        // objects are also rejected, but cannot be manufactured as a fixture.
+        let a = ContentId::from_bytes([1; 32]);
+        let b = ContentId::from_bytes([2; 32]);
+        let graph = BTreeMap::from([
+            (a, Vertex { parents: vec![b] }),
+            (b, Vertex { parents: vec![a] }),
+        ]);
+        let mut budget = Budget::new(GraphLimits::default());
+        assert!(matches!(
+            topo(&Store::default(), &graph, &mut budget),
+            Err(Error::Integrity(_))
+        ));
+    }
+}

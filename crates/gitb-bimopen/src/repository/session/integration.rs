@@ -122,6 +122,10 @@ pub struct PreparedIntegrationCandidate {
     charged_bytes: usize,
 }
 impl PreparedIntegrationCandidate {
+    /// Internal consuming transfer retains the original shared-ledger lease.
+    pub(crate) fn into_request_parts(self) -> (CommitRequest, PendingLease) {
+        (self.request, self._lease)
+    }
     pub fn request(&self) -> &CommitRequest {
         &self.request
     }

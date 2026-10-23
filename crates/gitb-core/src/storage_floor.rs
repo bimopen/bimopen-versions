@@ -78,17 +78,8 @@ impl Floor {
                 "invalid storage floor delta report".into(),
             ));
         }
-        let profile = match self.logical_profile.as_str() {
-            "gitb-local-draft-v1" => crate::schema::Profile::Draft,
-            "gitb-authority-journal-v2" => crate::schema::Profile::Journal,
-            "gitb-signed-realization-v3" => crate::schema::Profile::Realization,
-            "gitb-credential-lifecycle-v4" => crate::schema::Profile::CredentialLifecycle,
-            _ => {
-                return Err(Error::Integrity(
-                    "unknown storage floor logical profile".into(),
-                ));
-            }
-        };
+        let profile = crate::schema::Profile::from_marker(self.logical_profile.as_bytes())
+            .map_err(|_| Error::Integrity("unknown storage floor logical profile".into()))?;
         if self.sequence == 0 && self.tables.is_empty() {
             if self.logical_profile != "gitb-local-draft-v1" {
                 return Err(Error::Integrity(

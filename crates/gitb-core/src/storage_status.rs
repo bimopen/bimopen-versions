@@ -17,6 +17,7 @@ pub struct StorageStatus {
     pub state: &'static str,
     pub project: Option<ProjectId>,
     pub profile: Option<RepositoryProfile>,
+    pub supports_merge_dag: Option<bool>,
     pub replica: Option<NodeId>,
     pub sequence: Option<u64>,
     pub floor: Option<ContentId>,
@@ -27,6 +28,7 @@ pub struct StorageStatus {
 pub(crate) struct OpenCheck {
     pub project: ProjectId,
     pub profile: RepositoryProfile,
+    pub supports_merge_dag: bool,
     pub floor: Option<Floor>,
 }
 impl OpenCheck {
@@ -39,6 +41,7 @@ impl OpenCheck {
             },
             project: Some(self.project),
             profile: Some(self.profile),
+            supports_merge_dag: Some(self.supports_merge_dag),
             replica: self.floor.as_ref().map(|floor| floor.replica),
             sequence: self.floor.as_ref().map(|floor| floor.sequence),
             floor: self.floor.as_ref().map(Floor::id).transpose()?,
@@ -109,11 +112,13 @@ fn inspect(path: &Path) -> Result<OpenCheck> {
             ));
         }
     };
-    let profile = match crate::schema::read_profile(&transaction)? {
+    let native_profile = crate::schema::read_profile(&transaction)?;
+    let profile = match native_profile.base() {
         crate::schema::Profile::Draft => RepositoryProfile::LocalDraft,
         crate::schema::Profile::Journal => RepositoryProfile::AuthorityJournal,
         crate::schema::Profile::Realization => RepositoryProfile::SignedRealization,
         crate::schema::Profile::CredentialLifecycle => RepositoryProfile::CredentialLifecycle,
+        _ => unreachable!("base role is linear"),
     };
     let project = metadata
         .get("project")?
@@ -127,6 +132,7 @@ fn inspect(path: &Path) -> Result<OpenCheck> {
     Ok(OpenCheck {
         project,
         profile,
+        supports_merge_dag: native_profile.has_dag(),
         floor,
     })
 }
@@ -154,6 +160,7 @@ impl Repository {
                 state: "quarantined",
                 project: None,
                 profile: None,
+                supports_merge_dag: None,
                 replica: None,
                 sequence: None,
                 floor: None,

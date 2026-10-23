@@ -188,7 +188,7 @@ impl Repository {
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         tx.set_two_phase_commit(true);
-        if schema::write_profile(&tx)? != Profile::Draft {
+        if schema::write_profile(&tx)?.base() != Profile::Draft {
             return Err(Error::Invalid(
                 "intake requires local draft profiles".into(),
             ));
@@ -197,11 +197,16 @@ impl Repository {
         // remains the exact target preimage throughout verification and copying.
         let target_read = self.db.begin_read()?;
         let source_read = source.db.begin_read()?;
-        if schema::read_profile(&target_read)? != Profile::Draft
-            || schema::read_profile(&source_read)? != Profile::Draft
-        {
+        let target_profile = schema::read_profile(&target_read)?;
+        let source_profile = schema::read_profile(&source_read)?;
+        if target_profile.base() != Profile::Draft || source_profile.base() != Profile::Draft {
             return Err(Error::Invalid(
                 "intake requires local draft profiles".into(),
+            ));
+        }
+        if source_profile.has_dag() && !target_profile.has_dag() {
+            return Err(Error::Invalid(
+                "DAG intake requires explicit target capability upgrade".into(),
             ));
         }
         for read in [&target_read, &source_read] {
@@ -235,6 +240,10 @@ impl Repository {
             max_transactions: limits.max_transactions - target_counts.transactions,
             max_branches: limits.max_branches - target_counts.branches,
             max_bytes: limits.max_bytes - target_counts.bytes,
+            max_revision_edges: limits
+                .max_revision_edges
+                .checked_sub(target_before.revision_parent_edges)
+                .ok_or(Error::Limit("intake revision parent edges"))?,
             ..limits
         };
         let source_report = verify_snapshot(&source_read, self.project, remaining, start)?;
@@ -267,8 +276,8 @@ impl Repository {
                 let bytes = source_objects
                     .get(head.as_bytes().as_slice())?
                     .ok_or(Error::Missing(head))?;
-                let revision = crate::Revision::decode(bytes.value())?;
-                if revision.project != self.project {
+                let revision = crate::RevisionEnvelope::decode(bytes.value())?;
+                if revision.project() != self.project {
                     return Err(Error::Integrity("foreign incoming revision".into()));
                 }
             }

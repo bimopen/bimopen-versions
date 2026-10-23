@@ -49,3 +49,7 @@ required-features = ["native"]
 [[example]]
 name = "incremental_integration_scale"
 required-features = ["native"]
+
+[[example]]
+name = "dag_integration_scale"
+required-features = ["native"]

@@ -395,29 +395,32 @@ impl NativeEditSession<'_> {
         self.ready()?;
         let before = self
             .repository
-            .bounded_revision(self.current.revision)
+            .bounded_revision_envelope(self.current.revision)
             .map_err(|error| {
                 if fatal_core_error(&error) {
                     self.invalidated.set(true);
                 }
                 Error::Core(error)
             })?;
-        let after = self.repository.bounded_revision(target).map_err(|error| {
-            if fatal_core_error(&error) {
-                self.invalidated.set(true);
-            }
-            Error::Core(error)
-        })?;
+        let after = self
+            .repository
+            .bounded_revision_envelope(target)
+            .map_err(|error| {
+                if fatal_core_error(&error) {
+                    self.invalidated.set(true);
+                }
+                Error::Core(error)
+            })?;
         if self
             .evidence
             .root
-            .is_some_and(|root| Some(root) != before.root)
+            .is_some_and(|root| Some(root) != before.root())
         {
             self.invalidated.set(true);
             return Err(Error::Invalid("native comparison baseline root mismatch"));
         }
         let target_root = after
-            .root
+            .root()
             .ok_or(Error::Invalid("empty native comparison target"))?;
         let mut staging = StagingBudget {
             used: 0,

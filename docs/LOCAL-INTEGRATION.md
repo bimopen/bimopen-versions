@@ -51,7 +51,7 @@ The opt-in acknowledges the absence of model/geometry validation. It is not an a
 
 The target-model commit and workspace completion commit are published in one native writer transaction through `Repository::commit_pair`. The completion record binds the actual result revision, candidate commitment, resolved workspace revision, transaction context and message. Failure of either request aborts both fresh updates. A stale workspace cannot publish an otherwise valid target request, and an advanced target cannot silently receive the old plan. Replanning requires a new workspace; this is not automatic rebase.
 
-Both histories currently use the existing single-parent revision format. The model result is a child of `ours`; workspace completion is a child of the resolved draft. Base and alternate source paths are retained through explicit typed references and the repository's retained objects. This is not a newly implemented multiple-parent merge DAG. Even a candidate identical to the selected input receives an explicit integration revision, preserving its recorded result context.
+In this profile, both histories use the existing single-parent revision format. The model result is a child of `ours`; workspace completion is a child of the resolved draft. Base and alternate source paths are retained through explicit typed references and the repository's retained objects. This profile does not itself create multiple-parent model history. The separate [DAG workflow](MERGE-DAG.md) selects new workspace profile 3 and actual model parent edges; old profile-1 history is not rewritten. Even a candidate identical to the selected input receives an explicit integration revision, preserving its recorded result context.
 
 ## Retry and interrupted work
 

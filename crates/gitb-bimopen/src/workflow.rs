@@ -16,6 +16,7 @@ use gitb_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub mod dag;
 pub mod incremental;
 
 const HEADER: &[u8] = b"gitb/bimopen-integration/v1\0";
@@ -211,23 +212,32 @@ fn workspace_limits(limits: IntegrationLimits) -> Result<gitb_core::Limits> {
     })
 }
 fn ancestor(repository: &Repository, base: ContentId, tip: ContentId, limit: usize) -> Result<()> {
-    let mut next = Some(tip);
-    let mut seen = BTreeSet::new();
-    for _ in 0..limit {
-        let id = next.ok_or(Error::Invalid("declared base is not an ancestor"))?;
-        if !seen.insert(id) {
-            return Err(Error::Invalid("cyclic revision ancestry"));
+    let mut pending = vec![tip];
+    let mut seen = BTreeSet::from([tip]);
+    let mut visited = 0usize;
+    while let Some(id) = pending.pop() {
+        if visited >= limit {
+            return Err(Error::Limit("integration ancestry revisions"));
         }
-        let revision = repository.bounded_revision(id)?;
-        if revision.project != repository.project() {
+        visited += 1;
+        let revision = repository.bounded_revision_envelope(id)?;
+        if revision.project() != repository.project() {
             return Err(Error::Invalid("foreign integration ancestry"));
         }
         if id == base {
             return Ok(());
         }
-        next = revision.parent;
+        for parent in revision.parents().iter().rev() {
+            if !seen.contains(parent) {
+                if seen.len() >= limit {
+                    return Err(Error::Limit("integration ancestry revisions"));
+                }
+                seen.insert(*parent);
+                pending.push(*parent);
+            }
+        }
     }
-    Err(Error::Limit("integration ancestry revisions"))
+    Err(Error::Invalid("declared base is not an ancestor"))
 }
 fn raw_workspace(
     repository: &Repository,

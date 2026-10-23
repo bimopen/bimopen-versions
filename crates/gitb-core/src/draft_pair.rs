@@ -9,12 +9,35 @@ impl Repository {
     /// branch heads or applying any changes. A retained receipt proves this
     /// request's immutable revision context, not pair origin or authorship.
     pub fn retained_draft_receipt(&self, request: &CommitRequest) -> Result<Option<Receipt>> {
+        self.retained_draft_receipt_for_capability(request, None)
+    }
+    /// Read a session receipt only in a pinned snapshot with the observed
+    /// revision capability. A separately checked role is insufficient when an
+    /// upgrade and an exact fresh retention can occur between those reads.
+    pub fn retained_draft_receipt_capability(
+        &self,
+        request: &CommitRequest,
+        expected_merge_dag: bool,
+    ) -> Result<Option<Receipt>> {
+        self.retained_draft_receipt_for_capability(request, Some(expected_merge_dag))
+    }
+    fn retained_draft_receipt_for_capability(
+        &self,
+        request: &CommitRequest,
+        expected_merge_dag: Option<bool>,
+    ) -> Result<Option<Receipt>> {
         let fingerprint =
             ContentId::hash(&draft::request_bytes(self.project, request, self.limits)?);
         let tx = self.db.begin_read()?;
-        if crate::schema::read_profile(&tx)? != crate::schema::Profile::Draft {
+        let profile = crate::schema::read_profile(&tx)?;
+        if profile.base() != crate::schema::Profile::Draft {
             return Err(Error::Invalid(
                 "retained draft receipt lookup requires local draft profile".into(),
+            ));
+        }
+        if expected_merge_dag.is_some_and(|expected| expected != profile.has_dag()) {
+            return Err(Error::Invalid(
+                "native revision capability changed; reopening required".into(),
             ));
         }
         let metadata = tx.open_table(crate::repository::META)?;
@@ -44,7 +67,8 @@ impl Repository {
             .ok_or(Error::Missing(id))?;
         let bytes = bytes.value();
         // Fixed revision fields and the profile's 4096-byte message ceiling.
-        if bytes.len() > 4338 || ContentId::hash(bytes) != id {
+        if bytes.len() > crate::revision::MAX_LINEAR_REVISION_BYTES || ContentId::hash(bytes) != id
+        {
             return Err(Error::Integrity("invalid retained revision content".into()));
         }
         let revision = crate::Revision::decode(bytes)?;
@@ -94,7 +118,7 @@ impl Repository {
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         tx.set_two_phase_commit(true);
-        if crate::schema::write_profile(&tx)? != crate::schema::Profile::Draft {
+        if crate::schema::write_profile(&tx)?.base() != crate::schema::Profile::Draft {
             return Err(Error::Invalid(
                 "paired commits require local draft profile".into(),
             ));

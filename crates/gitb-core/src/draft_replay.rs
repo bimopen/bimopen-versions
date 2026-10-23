@@ -13,7 +13,7 @@ use redb::ReadableTable;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_NODE_BYTES: usize = 118;
-const MAX_REVISION_BYTES: usize = 4338;
+const MAX_REVISION_BYTES: usize = crate::revision::MAX_LINEAR_REVISION_BYTES;
 
 struct NativeObjects<T> {
     table: T,
@@ -55,6 +55,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T
         let limit = match bytes.get(3).copied() {
             Some(codec::NODE) => MAX_NODE_BYTES,
             Some(codec::REVISION) => MAX_REVISION_BYTES,
+            Some(codec::MERGE_REVISION) => crate::revision::MAX_MERGE_REVISION_BYTES,
             _ => return Err(Error::Integrity("unexpected structural object kind".into())),
         };
         if bytes.len() > limit {
@@ -92,6 +93,9 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
                     && match bytes.get(3).copied() {
                         Some(codec::NODE) => bytes.len() <= MAX_NODE_BYTES,
                         Some(codec::REVISION) => bytes.len() <= MAX_REVISION_BYTES,
+                        Some(codec::MERGE_REVISION) => {
+                            bytes.len() <= crate::revision::MAX_MERGE_REVISION_BYTES
+                        }
                         _ => false,
                     };
                 if !structural {
@@ -210,6 +214,20 @@ fn revision<T: ReadableTable<&'static [u8], &'static [u8]>>(
     }
     Ok(revision)
 }
+fn revision_envelope<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    store: &mut NativeObjects<T>,
+    id: ContentId,
+    repository: &Repository,
+    dag: bool,
+) -> Result<crate::RevisionEnvelope> {
+    let revision = crate::RevisionEnvelope::decode(&store.get(id)?)?;
+    if revision.project() != repository.project || (revision.is_merge() && !dag) {
+        return Err(Error::Integrity(
+            "foreign or unsupported revision envelope".into(),
+        ));
+    }
+    Ok(revision)
+}
 impl Repository {
     /// Decode a hash-verified immutable revision with its structural size cap
     /// checked before copying. All checks use one pinned read transaction.
@@ -232,14 +250,14 @@ impl Repository {
         max_value_bytes: usize,
     ) -> Result<Option<Vec<u8>>> {
         let tx = self.db.begin_read()?;
-        crate::schema::read_profile(&tx)?;
+        let profile = crate::schema::read_profile(&tx)?;
         same_project(&tx.open_table(META)?, self)?;
         let mut store = NativeObjects {
             table: tx.open_table(OBJECTS)?,
             remaining: tree::MAX_DEPTH + 2,
         };
-        let revision = revision(&mut store, revision_id, self)?;
-        tree::get(&mut store, revision.root, element)?
+        let revision = revision_envelope(&mut store, revision_id, self, profile.has_dag())?;
+        tree::get(&mut store, revision.root(), element)?
             .map(|id| store.value(id, max_value_bytes))
             .transpose()
     }
@@ -262,10 +280,44 @@ impl Repository {
     ) -> Result<()> {
         let fingerprint =
             ContentId::hash(&crate::draft::request_bytes(self.project, request, limits)?);
+        self.verify_model_revision(revision_id, request.into(), fingerprint, None, limits)
+    }
+    /// Independently reconstruct the first-parent result of an exact merge request.
+    /// All ordered parent IDs are bound; selected full closure is a separate proof.
+    pub fn verify_merge_revision(
+        &self,
+        revision_id: ContentId,
+        request: &crate::MergeCommitRequest,
+        limits: Limits,
+    ) -> Result<()> {
+        let fingerprint = ContentId::hash(&crate::merge_commit::request_bytes(
+            self.project,
+            request,
+            limits,
+        )?);
+        self.verify_model_revision(
+            revision_id,
+            request.into(),
+            fingerprint,
+            Some(&request.additional_parents),
+            limits,
+        )
+    }
+    fn verify_model_revision(
+        &self,
+        revision_id: ContentId,
+        request: crate::merge_commit::ModelRequest<'_>,
+        fingerprint: ContentId,
+        additional: Option<&[ContentId]>,
+        _limits: Limits,
+    ) -> Result<()> {
         let tx = self.db.begin_read()?;
-        if crate::schema::read_profile(&tx)? != crate::schema::Profile::Draft {
+        let profile = crate::schema::read_profile(&tx)?;
+        if profile.base() != crate::schema::Profile::Draft
+            || (additional.is_some() && !profile.has_dag())
+        {
             return Err(Error::Invalid(
-                "draft replay requires local draft profile".into(),
+                "draft replay requires matching local draft capability".into(),
             ));
         }
         same_project(&tx.open_table(META)?, self)?;
@@ -287,11 +339,13 @@ impl Repository {
             table: tx.open_table(OBJECTS)?,
             remaining: read_work,
         };
-        let actual = revision(&mut native, revision_id, self)?;
-        if actual.transaction != request.transaction
-            || actual.parent != request.expected_head
-            || actual.request != fingerprint
-            || actual.message != request.message
+        let actual = revision_envelope(&mut native, revision_id, self, profile.has_dag())?;
+        if actual.transaction() != request.transaction
+            || actual.first_parent() != request.expected_head
+            || actual.request() != fingerprint
+            || actual.message() != request.message
+            || actual.is_merge() != additional.is_some()
+            || additional.is_some_and(|parents| actual.additional_parents() != parents)
         {
             return Err(Error::Integrity(
                 "draft request does not match revision context".into(),
@@ -299,11 +353,14 @@ impl Repository {
         }
         let parent_root = request
             .expected_head
-            .map(|id| revision(&mut native, id, self).map(|revision| revision.root))
+            .map(|id| {
+                revision_envelope(&mut native, id, self, profile.has_dag())
+                    .map(|revision| revision.root())
+            })
             .transpose()?
             .flatten();
         let mut value_bytes = 0usize;
-        for change in &request.changes {
+        for change in request.changes {
             if let Some(value) = &change.value {
                 value_bytes = value_bytes
                     .checked_add(value.len())
@@ -322,7 +379,7 @@ impl Repository {
             remaining_puts: work,
             remaining_bytes: scratch,
         };
-        for change in &request.changes {
+        for change in request.changes {
             if tree::get(&mut store, parent_root, change.element)? != change.expected {
                 return Err(Error::Precondition(change.element.to_string()));
             }
@@ -363,7 +420,7 @@ impl Repository {
         if empty {
             root = tree::build(&mut store, &initial)?;
         }
-        if root != actual.root {
+        if root != actual.root() {
             return Err(Error::Integrity("draft replay result root mismatch".into()));
         }
         store.verify_retained(root, new_values)?;

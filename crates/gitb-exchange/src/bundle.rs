@@ -16,6 +16,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"GBEXCH\x01\0";
+const MAGIC_DAG: &[u8; 8] = b"GBEXCH\x02\0";
 const CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
@@ -93,10 +94,15 @@ fn validate_source(
             "exchange requires the declared LocalDraft project".into(),
         ));
     }
+    if repository.supports_merge_dag()? != (header.profile == 2) {
+        return Err(Error::Integrity(
+            "exchange payload capability mismatch".into(),
+        ));
+    }
     for advertisement in &header.advertisements {
         remaining(limits, start)?;
         if let Some(head) = advertisement.head {
-            repository.bounded_revision(head)?;
+            repository.bounded_revision_envelope(head)?;
         }
     }
     Ok(())
@@ -154,7 +160,11 @@ pub fn write_bundle(
     let mut advertisements = advertisements.to_vec();
     advertisements.sort_by_key(Advertisement::id);
     let mut header = BundleHeader {
-        profile: 1,
+        profile: if repository.supports_merge_dag()? {
+            2
+        } else {
+            1
+        },
         project: repository.project(),
         advertisements,
         payload_bytes: 0,
@@ -189,7 +199,11 @@ pub fn write_bundle(
     {
         let mut writer = BufWriter::new(output.as_file_mut());
         for block in [
-            MAGIC.as_slice(),
+            if header.profile == 2 {
+                MAGIC_DAG.as_slice()
+            } else {
+                MAGIC.as_slice()
+            },
             &(encoded.len() as u64).to_be_bytes(),
             encoded.as_slice(),
         ] {
@@ -252,9 +266,13 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
     let mut hash = Sha256::new();
     let mut prefix = [0u8; 16];
     input.read_exact(&mut prefix)?;
-    if &prefix[..8] != MAGIC {
+    let expected_profile = if &prefix[..8] == MAGIC {
+        1
+    } else if &prefix[..8] == MAGIC_DAG {
+        2
+    } else {
         return Err(Error::Integrity("unsupported exchange profile".into()));
-    }
+    };
     hash.update(prefix);
     let length = u64::from_be_bytes(prefix[8..].try_into().expect("fixed prefix"));
     let length =
@@ -272,6 +290,11 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
     let header: BundleHeader = serde_json::from_slice(&encoded)
         .map_err(|_| Error::Integrity("invalid exchange metadata".into()))?;
     header.validate(limits)?;
+    if header.profile != expected_profile {
+        return Err(Error::Integrity(
+            "exchange framing capability mismatch".into(),
+        ));
+    }
     if serde_json::to_vec(&header)
         .map_err(|_| Error::Integrity("invalid exchange metadata".into()))?
         != encoded

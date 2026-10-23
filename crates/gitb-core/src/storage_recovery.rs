@@ -53,6 +53,8 @@ pub struct RecoveryReport {
 fn integrity(message: &str) -> Error {
     Error::StorageQuarantined(message.into())
 }
+// DAG capability families retain their base table/key inventory. Redo remains
+// mechanical; final schema and complete revision-family inspection validate the result.
 fn encoding(table: &str) -> Result<KeyEncoding> {
     if !crate::schema::Profile::CredentialLifecycle
         .tables()

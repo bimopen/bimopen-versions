@@ -5,8 +5,8 @@ use crate::{ContentId, Error, Result};
 pub(crate) const MAGIC: &[u8; 3] = b"GB\x01";
 pub(crate) const BLOB: u8 = 0;
 pub(crate) const NODE: u8 = 1;
-#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub(crate) const REVISION: u8 = 2;
+pub(crate) const MERGE_REVISION: u8 = 3;
 
 pub(crate) fn header(kind: u8) -> Vec<u8> {
     [MAGIC.as_slice(), &[kind]].concat()
@@ -59,7 +59,6 @@ impl<'a> Reader<'a> {
             _ => Err(Error::Integrity("non-canonical optional value".into())),
         }
     }
-    #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
     pub(crate) fn bytes(&mut self, max: usize) -> Result<&'a [u8]> {
         let count = u64::from_be_bytes(self.array()?);
         if count > max as u64 {

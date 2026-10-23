@@ -100,7 +100,7 @@ fn deliver(
 mod native {
     use super::*;
     use crate::{
-        Repository, Revision,
+        Repository,
         repository::{META, OBJECTS},
         tree::Objects,
     };
@@ -109,7 +109,7 @@ mod native {
     // Canonical node and revision encodings have fixed bounded structural
     // overhead; revision messages are at most 4096 bytes in every profile.
     const MAX_NODE_BYTES: usize = 118;
-    const MAX_REVISION_BYTES: usize = 4338;
+    const MAX_REVISION_BYTES: usize = crate::revision::MAX_LINEAR_REVISION_BYTES;
 
     struct ReadObjects<T> {
         table: T,
@@ -131,6 +131,7 @@ mod native {
                 Some(codec::BLOB) => self.max_value_bytes.saturating_add(4),
                 Some(codec::NODE) => MAX_NODE_BYTES,
                 Some(codec::REVISION) => MAX_REVISION_BYTES,
+                Some(codec::MERGE_REVISION) => crate::revision::MAX_MERGE_REVISION_BYTES,
                 _ => {
                     return Err(Error::Integrity(
                         "unsupported object profile or kind".into(),
@@ -173,7 +174,7 @@ mod native {
             visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
         ) -> Result<tree::ChangeReport> {
             let tx = self.db.begin_read()?;
-            crate::schema::read_profile(&tx)?;
+            let profile = crate::schema::read_profile(&tx)?;
             let meta = tx.open_table(META)?;
             if meta
                 .get("project")?
@@ -187,12 +188,12 @@ mod native {
                 table: tx.open_table(OBJECTS)?,
                 max_value_bytes: 0,
             };
-            let before = Revision::decode(&store.get(before)?)?;
-            let after = Revision::decode(&store.get(after)?)?;
-            if before.project != self.project || after.project != self.project {
+            let before = crate::merge_store::envelope(&store.table, before, profile.has_dag())?;
+            let after = crate::merge_store::envelope(&store.table, after, profile.has_dag())?;
+            if before.project() != self.project || after.project() != self.project {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
-            tree::visit_changes(&mut store, before.root, after.root, limits, visitor)
+            tree::visit_changes(&mut store, before.root(), after.root(), limits, visitor)
         }
 
         /// Visit one revision's complete opaque record state in element order.
@@ -209,7 +210,7 @@ mod native {
             mut visitor: impl FnMut(ElementId, &[u8]) -> Result<()>,
         ) -> Result<RecordReadReport> {
             let tx = self.db.begin_read()?;
-            crate::schema::read_profile(&tx)?;
+            let profile = crate::schema::read_profile(&tx)?;
             let meta = tx.open_table(META)?;
             if meta
                 .get("project")?
@@ -223,14 +224,14 @@ mod native {
                 table: tx.open_table(OBJECTS)?,
                 max_value_bytes: limits.max_value_bytes.min(limits.max_total_bytes),
             };
-            let revision = Revision::decode(&store.get(revision)?)?;
-            if revision.project != self.project {
+            let revision = crate::merge_store::envelope(&store.table, revision, profile.has_dag())?;
+            if revision.project() != self.project {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
             let mut report = RecordReadReport::default();
             let tree_report = tree::visit_in_order_report(
                 &mut store,
-                revision.root,
+                revision.root(),
                 limits.max_records,
                 |store, element, id| {
                     let guard = store
@@ -785,13 +786,13 @@ mod native {
 
             let mut oversized_revision = revision.clone();
             oversized_revision.message = "r".repeat(5_000);
-            assert!(oversized_revision.encode().len() > 4_338);
+            assert!(oversized_revision.encode().len() > crate::revision::MAX_LINEAR_REVISION_BYTES);
             let oversized_revision = store_revision(&repository, &oversized_revision);
             assert!(matches!(
                 repository.visit_changes(empty, oversized_revision, limits(), |_, _, _| panic!(
                     "oversized revision"
                 )),
-                Err(Error::Limit("record encoded object bytes"))
+                Err(Error::Integrity(_))
             ));
 
             let mut oversized_node = tree::Node {

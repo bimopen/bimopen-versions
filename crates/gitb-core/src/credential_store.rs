@@ -5,6 +5,8 @@
 //! Reservations are derived from retained authority evidence. They do not
 //! authenticate an imported root or provide a protected host trust store.
 use crate::native_write::NativeWrite;
+#[cfg(test)]
+use crate::repository::FORMAT_V4;
 use crate::{
     ContentId, CredentialId, DomainId, EnrollmentId, Error, NodeId, PreparedPolicyWrite,
     Repository, Result,
@@ -13,7 +15,7 @@ use crate::{
         crypto::PublicKey,
         policy::{ControlChange, PolicyState, Subject, TrustAnchor},
     },
-    repository::{FORMAT_V4, META},
+    repository::META,
     schema::{self, Profile},
 };
 use redb::{Durability, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition};
@@ -142,7 +144,7 @@ pub(crate) fn project_credential_in_transaction(
 }
 
 pub(crate) fn require_root_reservation(tx: &NativeWrite, root: PublicKey) -> Result<()> {
-    if schema::write_profile(tx)? != Profile::CredentialLifecycle {
+    if !schema::write_profile(tx)?.has_credential_lifecycle() {
         return Ok(());
     }
     let expected = ProjectCredential {
@@ -277,7 +279,7 @@ pub(crate) fn retain_control_reservations(
     tx: &NativeWrite,
     record: &crate::identity::policy::SignedControlRecord,
 ) -> Result<()> {
-    let lifecycle = schema::write_profile(tx)? == Profile::CredentialLifecycle;
+    let lifecycle = schema::write_profile(tx)?.has_credential_lifecycle();
     if !lifecycle && record.record.change.requires_credential_profile() {
         return Err(Error::Invalid(
             "credential lifecycle controls require the explicit lifecycle profile upgrade".into(),
@@ -368,7 +370,7 @@ pub(crate) fn presented_credential_decision(
 }
 
 fn require_lifecycle_read(tx: &ReadTransaction) -> Result<()> {
-    if schema::read_profile(tx)? != Profile::CredentialLifecycle {
+    if !schema::read_profile(tx)?.has_credential_lifecycle() {
         return Err(Error::Invalid(
             "credential lifecycle profile is not enabled".into(),
         ));
@@ -400,7 +402,8 @@ impl Repository {
         }
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
-        match schema::write_profile(&tx)? {
+        let original_profile = schema::write_profile(&tx)?;
+        match original_profile.base() {
             Profile::CredentialLifecycle => {
                 let controls = tx.open_table(CONTROLS)?;
                 let mut domains = std::collections::BTreeSet::new();
@@ -548,7 +551,12 @@ impl Repository {
         }
         drop(controls);
         drop(anchors);
-        tx.open_table(META)?.insert("format", FORMAT_V4)?;
+        tx.open_table(META)?.insert(
+            "format",
+            original_profile
+                .with_base(Profile::CredentialLifecycle)
+                .marker(),
+        )?;
         Ok(PreparedPolicyWrite::pending(tx, None, None))
     }
 

@@ -1266,3 +1266,138 @@ fn concurrent_scoped_sessions_have_one_fresh_ack_and_one_explicit_catch_up() {
     assert_eq!(fixture.repository.head("main").unwrap(), Some(winner.1));
     assert_eq!(fixture.witness(), stable);
 }
+
+#[test]
+fn live_dag_capability_upgrade_retires_every_old_session_path_without_changing_its_base() {
+    // The public base role stays LocalDraft. Each path must independently notice
+    // the changed capability on its FIRST call, not inherit another rejection.
+    for operation in 0..5 {
+        let fixture = Fixture::new(base());
+        let project = fixture.repository.project();
+        let mut session = NativeEditSession::open(
+            &fixture.repository,
+            "main".into(),
+            fixture.initial,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let make = || {
+            batch(
+                project,
+                fixture.initial,
+                210,
+                "Prepared before DAG capability change",
+                vec![model_change(
+                    &fixture.snapshot,
+                    RecordKey::Meta("marker".into()),
+                    Some(vec![2]),
+                )],
+            )
+        };
+        let model = session.prepare(make()).unwrap();
+        let comparison = session
+            .prepare_comparison(
+                fixture.initial,
+                NativeState::Saved,
+                ComparisonLimits::default(),
+            )
+            .unwrap();
+        let baseline = session.baseline();
+        fixture
+            .repository
+            .upgrade_merge_dag(MaintenanceLimits::default())
+            .unwrap();
+        assert_eq!(
+            fixture.repository.profile().unwrap(),
+            gitb_core::RepositoryProfile::LocalDraft
+        );
+        assert!(fixture.repository.supports_merge_dag().unwrap());
+        let stable = fixture.witness();
+        let rejected = match operation {
+            0 => session.prepare(make()).is_err(),
+            1 => session
+                .prepare_comparison(
+                    fixture.initial,
+                    NativeState::Recovered,
+                    ComparisonLimits::default(),
+                )
+                .is_err(),
+            2 => session.adopt_comparison(&comparison).is_err(),
+            3 => session.commit(&model).is_err(),
+            4 => session
+                .read_record(&RecordKey::Meta("marker".into()), 1024)
+                .is_err(),
+            _ => unreachable!(),
+        };
+        assert!(
+            rejected,
+            "operation {operation} ignored the DAG capability change"
+        );
+        assert_eq!(session.baseline(), baseline);
+        assert_eq!(
+            fixture.repository.head("main").unwrap(),
+            Some(fixture.initial)
+        );
+        assert_eq!(
+            fixture
+                .repository
+                .verify(MaintenanceLimits::default())
+                .unwrap()
+                .transactions,
+            1
+        );
+        assert_eq!(fixture.witness(), stable);
+        assert!(
+            session
+                .read_record(&RecordKey::Meta("marker".into()), 1024)
+                .is_err()
+        );
+        drop(model);
+        drop(comparison);
+        assert_eq!(session.pending().unwrap().batches, 0);
+        assert_eq!(session.pending().unwrap().bytes, 0);
+
+        // Retirement is not a blanket ban on native sessions in DAG repositories.
+        // A new complete opening captures the new capability and can write.
+        let mut fresh = NativeEditSession::open(
+            &fixture.repository,
+            "main".into(),
+            fixture.initial,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        let prepared = fresh
+            .prepare(batch(
+                project,
+                fixture.initial,
+                211,
+                "Freshly validated DAG session",
+                vec![model_change(
+                    &fixture.snapshot,
+                    RecordKey::Meta("marker".into()),
+                    Some(vec![2]),
+                )],
+            ))
+            .unwrap();
+        let result = fresh.commit(&prepared).unwrap();
+        assert!(!result.receipt.replayed);
+        assert_eq!(fresh.baseline().revision, result.receipt.revision);
+        let mut expected = fixture.snapshot.clone();
+        expected
+            .records
+            .insert(RecordKey::Meta("marker".into()), vec![2]);
+        assert_eq!(
+            load_snapshot(
+                &fixture.repository,
+                result.receipt.revision,
+                AdapterLimits::default()
+            )
+            .unwrap(),
+            expected
+        );
+        fixture
+            .repository
+            .verify(MaintenanceLimits::default())
+            .unwrap();
+    }
+}

@@ -4,6 +4,8 @@
 
 This document specifies the original draft object and request encodings, which remain unchanged in the later native profiles. The [authority journal](AUTHORITY-JOURNAL.md) , [signed local realization](SIGNED-REALIZATION.md), and [credential lifecycle](CREDENTIAL-LIFECYCLE.md) add explicitly versioned tables and behavior. This draft encoding is not the finalized shared event, signature, admission, or network protocol and does not resolve the open identity and authority contracts. Compatibility changes require a new explicit profile; signed public protocols must not be inferred from this draft format.
 
+The explicit [DAG extension](MERGE-DAG.md) adds a separate kind-3/profile-2 revision and merge-request domain under native capability family v5. It does not alter the kind-2/v1 encoding specified here. Existing linear APIs reject a kind-3 result; envelope/graph APIs expose every parent. Base repository roles and graph capability are separate declarations.
+
 ## Canonical content
 
 Every immutable object begins with bytes `47 42 01` followed by a one-byte kind. IDs are SHA-256 over all object bytes, represented by exactly 64 lowercase hexadecimal digits. Project, transaction, and element IDs contain 16 raw bytes and use exactly 32 lowercase hexadecimal digits in JSON. They never pass through floating-point numbers.

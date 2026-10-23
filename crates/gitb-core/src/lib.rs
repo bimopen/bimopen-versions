@@ -16,6 +16,8 @@ mod codec;
 mod credential_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod credential_verification;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod dag_upgrade;
 pub mod draft;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod draft_pair;
@@ -25,6 +27,9 @@ pub mod edit;
 mod error;
 mod id;
 pub mod identity;
+pub mod merge_commit;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod merge_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_write;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -41,6 +46,8 @@ pub mod record_read;
 mod replica_intake;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;
+pub mod revision;
+pub mod revision_graph;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod schema;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -80,6 +87,9 @@ pub use id::{
     ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, EnrollmentId, NodeId,
     ProjectId, ServiceId, SessionId, TransactionId, UserId,
 };
+pub use merge_commit::MergeCommitRequest;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use merge_store::{MergeParentLimits, VerifiedMergeParents};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use policy_write::PreparedPolicyWrite;
 pub use realization_data::BranchBinding;
@@ -87,7 +97,8 @@ pub use realization_data::BranchBinding;
 pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
 pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use repository::{Receipt, Repository, RepositoryProfile, Revision, WriteStats};
+pub use repository::{Receipt, Repository, RepositoryProfile, WriteStats};
+pub use revision::{MergeRevision, Revision, RevisionEnvelope};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use backup::BackupReport;

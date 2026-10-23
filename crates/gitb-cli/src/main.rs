@@ -190,7 +190,13 @@ enum Command {
         from: Option<ContentId>,
     },
     /// Inspect revision metadata.
-    Revision { path: PathBuf, revision: ContentId },
+    Revision {
+        path: PathBuf,
+        revision: ContentId,
+        /// Read either revision codec and display every retained parent.
+        #[arg(long)]
+        dag: bool,
+    },
     /// Read exact object bytes at a historical revision.
     Get {
         path: PathBuf,
@@ -265,6 +271,9 @@ struct MaintenanceArgs {
     max_branches: u64,
     #[arg(long, default_value_t = 2_000_000)]
     max_transactions: u64,
+    /// Bound all retained revision parent edges, including merge parents.
+    #[arg(long, default_value_t = 16_000_000)]
+    max_revision_edges: u64,
     #[arg(long, default_value_t = 16_u64 * 1024 * 1024 + 4)]
     max_object_bytes: u64,
     #[arg(long, default_value_t = 16_u64 * 1024 * 1024 + 128)]
@@ -289,6 +298,7 @@ impl MaintenanceArgs {
             max_objects: self.max_objects,
             max_branches: self.max_branches,
             max_transactions: self.max_transactions,
+            max_revision_edges: self.max_revision_edges,
             max_object_bytes: self.max_object_bytes,
             max_resource_bytes: self.max_resource_bytes,
             max_descriptor_bytes: self.max_descriptor_bytes,
@@ -345,10 +355,11 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "offline-history-exchange", "stable-branch-advertisements"],
-            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4"],
-            "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"incremental_integration_profile":2,"bounded_delta_integration":true,"structural_integration":true,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements"],
+            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5"],
+            "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"incremental_integration_profile":2,"dag_integration_profile":3,"bounded_delta_integration":true,"structural_integration":true,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
             "offline_exchange":{"local_draft_only":true,"stable_advertisements":true,"model_head_updates":false,"authenticated_origins":false,"automatic_initialization":false},
+            "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"rebase":false,"cpu_parallel_engine":false},
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),
@@ -561,8 +572,19 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             Repository::open(path)?.create_branch(&name, from)?;
             json!({"branch":name,"head":from})
         }
-        Command::Revision { path, revision } => {
-            serde_json::to_value(Repository::open(path)?.revision(revision)?)?
+        Command::Revision {
+            path,
+            revision,
+            dag,
+        } => {
+            let repository = Repository::open(path)?;
+            if dag {
+                let envelope = repository.bounded_revision_envelope(revision)?;
+                json!({"revision":revision,"kind":envelope.kind(),
+                    "parents":envelope.parents(),"metadata":envelope})
+            } else {
+                serde_json::to_value(repository.revision(revision)?)?
+            }
         }
         Command::Get {
             path,

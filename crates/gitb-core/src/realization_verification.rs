@@ -281,6 +281,19 @@ fn revision(
     Ok(revision)
 }
 
+fn model_revision(
+    objects: &redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    id: ContentId,
+    project: ProjectId,
+    dag: bool,
+) -> Result<crate::RevisionEnvelope> {
+    let revision = crate::merge_store::envelope(objects, id, dag)?;
+    if revision.project() != project {
+        return Err(integrity("foreign model revision"));
+    }
+    Ok(revision)
+}
+
 pub(crate) fn verify_realizations(
     tx: &ReadTransaction,
     project: ProjectId,
@@ -297,6 +310,7 @@ fn verify_inner(
     start: Instant,
 ) -> Result<(RealizationVerificationReport, u64)> {
     limits.deadline(start)?;
+    let dag = crate::schema::read_profile(tx)?.has_dag();
     let bindings = tx.open_table(BRANCH_IDENTITIES)?;
     let descriptors = tx.open_table(EDIT_DESCRIPTORS)?;
     let resources = tx.open_table(EDIT_RESOURCES)?;
@@ -410,7 +424,7 @@ fn verify_inner(
             return Err(integrity("descriptor project or identity mismatch"));
         }
         if let Some(parent) = descriptor.request.expected_head {
-            revision(&objects, parent, project)?;
+            model_revision(&objects, parent, project, dag)?;
         }
         for read in &descriptor.reads {
             if let Some(expected) = read.expected {
@@ -526,9 +540,9 @@ fn verify_inner(
         }
         let parent = rev
             .parent
-            .map(|id| revision(&objects, id, project))
+            .map(|id| model_revision(&objects, id, project, dag))
             .transpose()?
-            .and_then(|revision| revision.root);
+            .and_then(|revision| revision.root());
         let mut overlay = Overlay {
             source: &objects,
             generated: BTreeMap::new(),

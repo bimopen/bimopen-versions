@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use crate::{ContentId, ElementId, Error, ProjectId, Repository, Result, Revision, TransactionId};
+use crate::{
+    ContentId, ElementId, Error, ProjectId, Repository, Result, RevisionEnvelope, TransactionId,
+};
 use crate::{
     codec,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
@@ -29,6 +31,8 @@ pub struct MaintenanceLimits {
     /// Additional resulting-depth node reads shared across one complete signed-history pass.
     /// Independent of the fixed per-request writer allowance and generated replay scratch.
     pub max_shape_reads: usize,
+    /// Directed revision-parent edges across one complete inspection.
+    pub max_revision_edges: u64,
     pub max_duration: Duration,
 }
 impl Default for MaintenanceLimits {
@@ -44,6 +48,7 @@ impl Default for MaintenanceLimits {
             max_bytes: 4 * 1024 * 1024 * 1024,
             max_pending_work: 100_000,
             max_shape_reads: tree::DEFAULT_MAX_SHAPE_READS,
+            max_revision_edges: 16_000_000,
             max_duration: Duration::from_secs(600),
         }
     }
@@ -55,6 +60,8 @@ pub struct VerificationReport {
     pub blobs: u64,
     pub nodes: u64,
     pub revisions: u64,
+    pub merge_revisions: u64,
+    pub revision_parent_edges: u64,
     pub branches: u64,
     pub transactions: u64,
     pub object_bytes: u64,
@@ -137,10 +144,23 @@ impl Summary {
 }
 enum Finish {
     Node(Node),
-    Revision,
+    Revision(u8),
+}
+#[derive(Clone, Copy)]
+enum ExpectedKind {
+    Exact(u8),
+    RevisionFamily,
+}
+impl ExpectedKind {
+    fn accepts(self, kind: u8) -> bool {
+        match self {
+            Self::Exact(value) => value == kind,
+            Self::RevisionFamily => matches!(kind, codec::REVISION | codec::MERGE_REVISION),
+        }
+    }
 }
 enum Work {
-    Enter(ContentId, Option<u8>),
+    Enter(ContentId, Option<ExpectedKind>),
     Finish(ContentId, Finish),
 }
 struct Inspector<'a> {
@@ -150,6 +170,8 @@ struct Inspector<'a> {
     limits: MaintenanceLimits,
     start: Instant,
     report: VerificationReport,
+    allow_merge: bool,
+    selected: bool,
 }
 impl Inspector<'_> {
     fn cached(&self, id: ContentId) -> Result<Option<Summary>> {
@@ -180,17 +202,40 @@ impl Inspector<'_> {
             .insert(id.as_bytes().as_slice(), summary.encode().as_slice())?;
         Ok(())
     }
-    fn inspect(&mut self, id: ContentId, expected: Option<u8>) -> Result<()> {
+    fn summary_revision(&self, id: ContentId) -> Result<Summary> {
+        let value = self
+            .cached(id)?
+            .ok_or_else(|| Error::Integrity("missing revision summary".into()))?;
+        if !ExpectedKind::RevisionFamily.accepts(value.kind)
+            || (value.kind == codec::MERGE_REVISION && !self.allow_merge)
+        {
+            return Err(Error::Integrity(
+                "dependency is not a declared revision family".into(),
+            ));
+        }
+        Ok(value)
+    }
+    fn reserve_work(&self, current: usize, extra: usize) -> Result<()> {
+        if current
+            .checked_add(extra)
+            .is_none_or(|next| next > self.limits.max_pending_work)
+        {
+            return Err(Error::Limit("inspection pending work"));
+        }
+        Ok(())
+    }
+    fn inspect(&mut self, id: ContentId, expected: Option<ExpectedKind>) -> Result<()> {
+        self.reserve_work(0, 1)?;
         let mut work = vec![Work::Enter(id, expected)];
         while let Some(step) = work.pop() {
             self.limits.deadline(self.start)?;
-            if work.len().saturating_add(4) > self.limits.max_pending_work {
+            if work.len() > self.limits.max_pending_work {
                 return Err(Error::Limit("inspection pending work"));
             }
             match step {
                 Work::Enter(id, expected) => {
                     if let Some(summary) = self.cached(id)? {
-                        if expected.is_some_and(|kind| kind != summary.kind) {
+                        if expected.is_some_and(|kind| !kind.accepts(summary.kind)) {
                             return Err(Error::Integrity(
                                 "dependency references the wrong object kind".into(),
                             ));
@@ -214,9 +259,25 @@ impl Inspector<'_> {
                     let kind = *bytes
                         .get(3)
                         .ok_or_else(|| Error::Integrity("truncated object".into()))?;
-                    if expected.is_some_and(|want| want != kind) {
+                    if expected.is_some_and(|want| !want.accepts(kind)) {
                         return Err(Error::Integrity(
                             "dependency references the wrong object kind".into(),
+                        ));
+                    }
+                    if kind == codec::MERGE_REVISION && !self.allow_merge {
+                        return Err(Error::Integrity(
+                            "merge revision requires declared DAG capability".into(),
+                        ));
+                    }
+                    let structural_cap = match kind {
+                        codec::NODE => Some(118),
+                        codec::REVISION => Some(crate::revision::MAX_LINEAR_REVISION_BYTES),
+                        codec::MERGE_REVISION => Some(crate::revision::MAX_MERGE_REVISION_BYTES),
+                        _ => None,
+                    };
+                    if structural_cap.is_some_and(|cap| bytes.len() > cap) {
+                        return Err(Error::Integrity(
+                            "oversized structural inspection object".into(),
                         ));
                     }
                     self.report.objects += 1;
@@ -244,51 +305,86 @@ impl Inspector<'_> {
                             self.summaries
                                 .insert(id.as_bytes().as_slice(), [VISITING].as_slice())?;
                             let (value, left, right) = (node.value, node.left, node.right);
+                            self.reserve_work(
+                                work.len(),
+                                2 + usize::from(left.is_some()) + usize::from(right.is_some()),
+                            )?;
                             work.push(Work::Finish(id, Finish::Node(node)));
                             if let Some(right) = right {
-                                work.push(Work::Enter(right, Some(codec::NODE)));
+                                work.push(Work::Enter(
+                                    right,
+                                    Some(ExpectedKind::Exact(codec::NODE)),
+                                ));
                             }
                             if let Some(left) = left {
-                                work.push(Work::Enter(left, Some(codec::NODE)));
+                                work.push(Work::Enter(
+                                    left,
+                                    Some(ExpectedKind::Exact(codec::NODE)),
+                                ));
                             }
-                            work.push(Work::Enter(value, Some(codec::BLOB)));
+                            work.push(Work::Enter(value, Some(ExpectedKind::Exact(codec::BLOB))));
                         }
-                        codec::REVISION => {
-                            let revision = Revision::decode(bytes)?;
+                        codec::REVISION | codec::MERGE_REVISION => {
+                            let revision = RevisionEnvelope::decode(bytes)?;
                             self.report.revisions += 1;
-                            if revision.project != self.report.project {
+                            if revision.is_merge() {
+                                self.report.merge_revisions += 1;
+                            }
+                            if self.selected {
+                                self.report.transactions += 1;
+                            }
+                            self.limits.counts(
+                                self.report.objects,
+                                self.report.branches,
+                                self.report.transactions,
+                            )?;
+                            if revision.project() != self.report.project {
                                 return Err(Error::Integrity("foreign project revision".into()));
+                            }
+                            self.report.revision_parent_edges = self
+                                .report
+                                .revision_parent_edges
+                                .checked_add(revision.parents().len() as u64)
+                                .ok_or(Error::Limit("inspection revision parent edges"))?;
+                            if self.report.revision_parent_edges > self.limits.max_revision_edges {
+                                return Err(Error::Limit("inspection revision parent edges"));
                             }
                             let receipt = self
                                 .transactions
-                                .get(revision.transaction.as_bytes().as_slice())?
+                                .get(revision.transaction().as_bytes().as_slice())?
                                 .ok_or_else(|| {
                                     Error::Integrity("revision has no transaction receipt".into())
                                 })?;
                             if receipt.value().len() != 64
-                                || receipt.value()[..32] != revision.request.as_bytes()[..]
+                                || receipt.value()[..32] != revision.request().as_bytes()[..]
                                 || receipt.value()[32..] != id.as_bytes()[..]
                             {
                                 return Err(Error::Integrity(
                                     "revision and transaction receipt disagree".into(),
                                 ));
                             }
+                            self.reserve_work(
+                                work.len(),
+                                1 + usize::from(revision.root().is_some())
+                                    + revision.parents().len(),
+                            )?;
                             self.summaries
                                 .insert(id.as_bytes().as_slice(), [VISITING].as_slice())?;
-                            work.push(Work::Finish(id, Finish::Revision));
-                            if let Some(root) = revision.root {
-                                work.push(Work::Enter(root, Some(codec::NODE)));
+                            work.push(Work::Finish(id, Finish::Revision(kind)));
+                            if let Some(root) = revision.root() {
+                                work.push(Work::Enter(
+                                    root,
+                                    Some(ExpectedKind::Exact(codec::NODE)),
+                                ));
                             }
-                            if let Some(parent) = revision.parent {
-                                work.push(Work::Enter(parent, Some(codec::REVISION)));
+                            for parent in revision.parents().iter().rev() {
+                                work.push(Work::Enter(*parent, Some(ExpectedKind::RevisionFamily)));
                             }
                         }
                         _ => return Err(Error::Integrity("unsupported object kind".into())),
                     }
                 }
-                Work::Finish(id, Finish::Revision) => {
-                    self.save(id, Summary::simple(codec::REVISION))?
-                }
+                Work::Finish(id, Finish::Revision(kind)) => self.save(id, Summary::simple(kind))?,
                 Work::Finish(id, Finish::Node(node)) => {
                     let mut summary = Summary {
                         kind: codec::NODE,
@@ -329,6 +425,81 @@ impl Inspector<'_> {
     }
 }
 
+fn empty_report(project: ProjectId, branches: u64, transactions: u64) -> VerificationReport {
+    VerificationReport {
+        project,
+        objects: 0,
+        blobs: 0,
+        nodes: 0,
+        revisions: 0,
+        merge_revisions: 0,
+        revision_parent_edges: 0,
+        branches,
+        transactions,
+        object_bytes: 0,
+        authorities: 0,
+        authority_controls: 0,
+        retained_actions: 0,
+        authority_bytes: 0,
+        project_credentials: 0,
+        enrollment_challenges: 0,
+        credential_bytes: 0,
+        realization_branches: 0,
+        edit_descriptors: 0,
+        edit_resources: 0,
+        edit_realizations: 0,
+        realization_transactions: 0,
+        realization_bytes: 0,
+    }
+}
+/// Verify only selected immutable model/revision closures in this pinned snapshot.
+/// Unrelated branches, unreachable objects and authority/realization side indexes
+/// are not inspected. The result is internal evidence, never a caller-minted proof.
+pub(crate) fn verify_selected_revisions(
+    tx: &ReadTransaction,
+    project: ProjectId,
+    revisions: &[ContentId],
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<VerificationReport> {
+    limits.deadline(start)?;
+    if revisions.is_empty() {
+        return Err(Error::Invalid("empty selected revision closure".into()));
+    }
+    if revisions.len() > limits.max_pending_work || revisions.len() as u64 > limits.max_transactions
+    {
+        return Err(Error::Limit("selected revision count"));
+    }
+    let profile = crate::schema::read_profile(tx)?;
+    if tx
+        .open_table(META)?
+        .get("project")?
+        .is_none_or(|value| value.value() != project.as_bytes())
+    {
+        return Err(Error::Integrity("selected closure project mismatch".into()));
+    }
+    let file = tempfile::tempfile()?;
+    let scratch = Database::builder()
+        .set_cache_size(16 * 1024 * 1024)
+        .create_file(file)?;
+    let mut scratch_tx = scratch.begin_write()?;
+    scratch_tx.set_durability(Durability::None)?;
+    let mut inspector = Inspector {
+        objects: tx.open_table(OBJECTS)?,
+        transactions: tx.open_table(TRANSACTIONS)?,
+        summaries: scratch_tx.open_table(SUMMARIES)?,
+        limits,
+        start,
+        report: empty_report(project, 0, 0),
+        allow_merge: profile.has_dag(),
+        selected: true,
+    };
+    for revision in revisions {
+        inspector.inspect(*revision, Some(ExpectedKind::RevisionFamily))?;
+    }
+    Ok(inspector.report.clone())
+}
+
 pub(crate) fn verify_snapshot(
     tx: &ReadTransaction,
     project: ProjectId,
@@ -359,29 +530,9 @@ pub(crate) fn verify_snapshot(
         summaries: scratch_tx.open_table(SUMMARIES)?,
         limits,
         start,
-        report: VerificationReport {
-            project,
-            objects: 0,
-            blobs: 0,
-            nodes: 0,
-            revisions: 0,
-            branches: refs.len()?,
-            transactions: tx.open_table(TRANSACTIONS)?.len()?,
-            object_bytes: 0,
-            authorities: 0,
-            authority_controls: 0,
-            retained_actions: 0,
-            authority_bytes: 0,
-            project_credentials: 0,
-            enrollment_challenges: 0,
-            credential_bytes: 0,
-            realization_branches: 0,
-            edit_descriptors: 0,
-            edit_resources: 0,
-            edit_realizations: 0,
-            realization_transactions: 0,
-            realization_bytes: 0,
-        },
+        report: empty_report(project, refs.len()?, tx.open_table(TRANSACTIONS)?.len()?),
+        allow_merge: profile.has_dag(),
+        selected: false,
     };
     let all_objects = tx.open_table(OBJECTS)?;
     for item in all_objects.iter()? {
@@ -399,7 +550,7 @@ pub(crate) fn verify_snapshot(
         branch_name(name.value())
             .map_err(|_| Error::Integrity("invalid stored branch name".into()))?;
         if let Some(head) = read_head(head.value())? {
-            inspector.inspect(head, Some(codec::REVISION))?;
+            inspector.inspect(head, Some(ExpectedKind::RevisionFamily))?;
         }
     }
     for item in inspector.transactions.iter()? {
@@ -417,13 +568,13 @@ pub(crate) fn verify_snapshot(
             ));
         }
         let id = ContentId::from_bytes(bytes[32..].try_into().expect("length checked"));
-        inspector.summary(id, codec::REVISION)?;
+        inspector.summary_revision(id)?;
         let value = inspector
             .objects
             .get(id.as_bytes().as_slice())?
             .ok_or(Error::Missing(id))?;
-        let revision = Revision::decode(value.value())?;
-        if revision.transaction != transaction || revision.request.as_bytes() != &bytes[..32] {
+        let revision = RevisionEnvelope::decode(value.value())?;
+        if revision.transaction() != transaction || revision.request().as_bytes() != &bytes[..32] {
             return Err(Error::Integrity(
                 "transaction receipt references a different request".into(),
             ));
@@ -609,7 +760,7 @@ mod tests {
     #[test]
     fn metadata_unknown_content_and_broken_receipts_are_not_silently_skipped() {
         let (_t, r) = repo();
-        insert(&r, b"GB\x01\x03unsupported");
+        insert(&r, b"GB\x01\xfeunsupported");
         assert!(error(&r).contains("unsupported object kind"));
         let (_t, r) = repo();
         let tx = r.db.raw_write_for_test().unwrap();
@@ -667,5 +818,111 @@ mod tests {
             tx.open_table(OBJECTS).unwrap().len().unwrap()
         );
         assert_eq!(report.blobs, 1);
+    }
+
+    #[test]
+    fn selected_parent_closure_deduplicates_shared_ancestors_and_limits_all_edges() {
+        let (_directory, repository) = repo();
+        let commit = |branch: &str, transaction: u8, expected_head, element: u8| {
+            repository
+                .commit(&CommitRequest {
+                    branch: branch.into(),
+                    transaction: TransactionId::from_bytes([transaction; 16]),
+                    expected_head,
+                    changes: vec![Change {
+                        element: ElementId::from_bytes([element; 16]),
+                        expected: None,
+                        value: Some(vec![element]),
+                    }],
+                    message: "Selected closure".into(),
+                })
+                .unwrap()
+                .revision
+        };
+        let base = commit("main", 31, None, 1);
+        repository.create_branch("other", Some(base)).unwrap();
+        let ours = commit("main", 32, Some(base), 2);
+        let theirs = commit("other", 33, Some(base), 3);
+        let tx = repository.db.begin_read().unwrap();
+        let limits = MaintenanceLimits {
+            max_revision_edges: 2,
+            ..MaintenanceLimits::default()
+        };
+        let report = verify_selected_revisions(
+            &tx,
+            repository.project(),
+            &[ours, theirs],
+            limits,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(report.revisions, 3);
+        assert_eq!(report.transactions, 3);
+        assert_eq!(report.revision_parent_edges, 2);
+        assert_eq!(report.branches, 0);
+        assert!(
+            verify_selected_revisions(
+                &tx,
+                repository.project(),
+                &[ours, theirs],
+                MaintenanceLimits {
+                    max_revision_edges: 1,
+                    ..limits
+                },
+                Instant::now()
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn selected_closure_rejects_wrong_kind_but_does_not_scan_unrelated_orphans() {
+        let (_directory, repository) = repo();
+        let revision = repository
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([34; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element: ElementId::from_bytes([1; 16]),
+                    expected: None,
+                    value: Some(vec![1]),
+                }],
+                message: "Selected evidence".into(),
+            })
+            .unwrap()
+            .revision;
+        let wrong = blob(&repository);
+        insert(&repository, &codec::header(254));
+        assert!(repository.verify(MaintenanceLimits::default()).is_err());
+        let tx = repository.db.begin_read().unwrap();
+        let report = verify_selected_revisions(
+            &tx,
+            repository.project(),
+            &[revision],
+            MaintenanceLimits::default(),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(report.revisions, 1);
+        assert!(
+            verify_selected_revisions(
+                &tx,
+                repository.project(),
+                &[wrong],
+                MaintenanceLimits::default(),
+                Instant::now()
+            )
+            .is_err()
+        );
+        assert!(
+            verify_selected_revisions(
+                &tx,
+                ProjectId::from_bytes([255; 16]),
+                &[revision],
+                MaintenanceLimits::default(),
+                Instant::now()
+            )
+            .is_err()
+        );
     }
 }

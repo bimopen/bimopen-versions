@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#[cfg(test)]
-use crate::Change;
 use crate::codec::{self, Reader};
 pub(crate) use crate::draft::branch_name;
 use crate::native_write::{LoggedTable, NativeDatabase, NativeWrite};
 use crate::tree::{self, Objects};
-use crate::{CommitRequest, ContentId, ElementId, Error, Limits, ProjectId, Result, TransactionId};
+#[cfg(test)]
+use crate::{Change, TransactionId};
+use crate::{CommitRequest, ContentId, ElementId, Error, Limits, ProjectId, Result};
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
 };
@@ -53,47 +53,7 @@ pub struct Receipt {
     pub stats: WriteStats,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Revision {
-    pub project: ProjectId,
-    pub transaction: TransactionId,
-    pub parent: Option<ContentId>,
-    pub root: Option<ContentId>,
-    pub request: ContentId,
-    pub message: String,
-}
-impl Revision {
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut b = codec::header(codec::REVISION);
-        b.extend_from_slice(self.project.as_bytes());
-        b.extend_from_slice(self.transaction.as_bytes());
-        codec::put_option(&mut b, self.parent);
-        codec::put_option(&mut b, self.root);
-        b.extend_from_slice(self.request.as_bytes());
-        codec::put_bytes(&mut b, self.message.as_bytes());
-        b
-    }
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(bytes, codec::REVISION)?;
-        let project = ProjectId::from_bytes(r.array()?);
-        let transaction = TransactionId::from_bytes(r.array()?);
-        let parent = r.option()?;
-        let root = r.option()?;
-        let request = ContentId::from_bytes(r.array()?);
-        let message = std::str::from_utf8(r.bytes(4096)?)
-            .map_err(|_| Error::Integrity("revision message is not UTF-8".into()))?
-            .to_owned();
-        r.finish()?;
-        Ok(Self {
-            project,
-            transaction,
-            parent,
-            root,
-            request,
-            message,
-        })
-    }
-}
+pub(crate) use crate::revision::Revision;
 
 struct ReadObjects<T> {
     table: T,
@@ -296,11 +256,12 @@ impl Repository {
     /// Validate and read the exact native profile without changing storage.
     pub fn profile(&self) -> Result<RepositoryProfile> {
         let tx = self.db.begin_read()?;
-        Ok(match crate::schema::read_profile(&tx)? {
+        Ok(match crate::schema::read_profile(&tx)?.base() {
             crate::schema::Profile::Draft => RepositoryProfile::LocalDraft,
             crate::schema::Profile::Journal => RepositoryProfile::AuthorityJournal,
             crate::schema::Profile::Realization => RepositoryProfile::SignedRealization,
             crate::schema::Profile::CredentialLifecycle => RepositoryProfile::CredentialLifecycle,
+            _ => unreachable!("base role has no DAG variant"),
         })
     }
     pub fn project(&self) -> ProjectId {
@@ -339,12 +300,16 @@ impl Repository {
             ));
         }
         if let Some(id) = from {
-            let mut store = ReadObjects {
+            let store = ReadObjects {
                 table: tx.open_table(OBJECTS)?,
                 stats: WriteStats::default(),
             };
-            let revision = Revision::decode(&store.get(id)?)?;
-            if revision.project != self.project {
+            let revision = crate::merge_store::envelope(
+                &store.table,
+                id,
+                crate::schema::write_profile(&tx)?.has_dag(),
+            )?;
+            if revision.project() != self.project {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
         }
@@ -363,17 +328,14 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// Legacy linear-only reader. Use bounded_revision_envelope for complete DAG context.
     pub fn revision(&self, id: ContentId) -> Result<Revision> {
-        let tx = self.db.begin_read()?;
-        let mut store = ReadObjects {
-            table: tx.open_table(OBJECTS)?,
-            stats: WriteStats::default(),
-        };
-        let rev = Revision::decode(&store.get(id)?)?;
-        if rev.project != self.project {
-            return Err(Error::Integrity("foreign project revision".into()));
+        match self.bounded_revision_envelope(id)? {
+            crate::RevisionEnvelope::Linear(revision) => Ok(revision),
+            crate::RevisionEnvelope::Merge(_) => Err(Error::Invalid(
+                "linear revision reader cannot discard merge parents".into(),
+            )),
         }
-        Ok(rev)
     }
     pub fn value(&self, revision: ContentId, element: ElementId) -> Result<Option<Vec<u8>>> {
         let tx = self.db.begin_read()?;
@@ -381,11 +343,15 @@ impl Repository {
             table: tx.open_table(OBJECTS)?,
             stats: WriteStats::default(),
         };
-        let rev = Revision::decode(&store.get(revision)?)?;
-        if rev.project != self.project {
+        let rev = crate::merge_store::envelope(
+            &store.table,
+            revision,
+            crate::schema::read_profile(&tx)?.has_dag(),
+        )?;
+        if rev.project() != self.project {
             return Err(Error::Integrity("foreign project revision".into()));
         }
-        let Some(id) = tree::get(&mut store, rev.root, element)? else {
+        let Some(id) = tree::get(&mut store, rev.root(), element)? else {
             return Ok(None);
         };
         let bytes = store.get(id)?;
@@ -405,7 +371,7 @@ impl Repository {
     /// Atomically save an unattributed local draft with idempotent retry.
     /// A transaction ID is project-scoped and cannot be reused for changed input.
     pub fn commit(&self, request: &CommitRequest) -> Result<Receipt> {
-        self.commit_for_profile(request, false)
+        self.commit_for_profile(request, false, None)
     }
     /// Save a local draft only while the repository still has the LocalDraft
     /// profile. Check the profile inside the same native writer transaction as
@@ -413,20 +379,35 @@ impl Repository {
     /// read-only profile observation. Canonical request/revision bytes are the
     /// same as commit; this adds no attribution or shared admission.
     pub fn commit_in_local_draft_profile(&self, request: &CommitRequest) -> Result<Receipt> {
-        self.commit_for_profile(request, true)
+        self.commit_for_profile(request, true, None)
+    }
+    /// Guard a native session's observed local revision capability inside the
+    /// writer, including exact retries. Old request/revision bytes are unchanged.
+    pub fn commit_in_local_draft_capability(
+        &self,
+        request: &CommitRequest,
+        expected_merge_dag: bool,
+    ) -> Result<Receipt> {
+        self.commit_for_profile(request, true, Some(expected_merge_dag))
     }
     fn commit_for_profile(
         &self,
         request: &CommitRequest,
         require_local_draft: bool,
+        expected_merge_dag: Option<bool>,
     ) -> Result<Receipt> {
         let fingerprint = self.fingerprint(request)?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         let profile = crate::schema::write_profile(&tx)?;
-        if require_local_draft && profile != crate::schema::Profile::Draft {
+        if require_local_draft && profile.base() != crate::schema::Profile::Draft {
             return Err(Error::Invalid(
                 "operation requires local draft repository profile".into(),
+            ));
+        }
+        if expected_merge_dag.is_some_and(|expected| expected != profile.has_dag()) {
+            return Err(Error::Invalid(
+                "native revision capability changed; reopening required".into(),
             ));
         }
         if profile.has_realizations()
@@ -458,6 +439,32 @@ impl Repository {
         fingerprint: ContentId,
         shape_budget: &mut tree::EditBudget,
     ) -> Result<Receipt> {
+        self.model_in_transaction(tx, request.into(), fingerprint, None, shape_budget)
+    }
+
+    pub(crate) fn model_in_transaction(
+        &self,
+        tx: &NativeWrite,
+        request: crate::merge_commit::ModelRequest<'_>,
+        fingerprint: ContentId,
+        merge_parents: Option<&[ContentId]>,
+        shape_budget: &mut tree::EditBudget,
+    ) -> Result<Receipt> {
+        let dag = crate::schema::write_profile(tx)?.has_dag();
+        if merge_parents.is_some() && !dag {
+            return Err(Error::Invalid(
+                "repository has no merge DAG capability".into(),
+            ));
+        }
+        if tx
+            .open_table(META)?
+            .get("project")?
+            .is_none_or(|row| row.value() != self.project.as_bytes())
+        {
+            return Err(Error::Integrity(
+                "repository project identity changed".into(),
+            ));
+        }
         {
             let transactions = tx.open_table(TRANSACTIONS)?;
             if let Some(old) = transactions.get(request.transaction.as_bytes().as_slice())? {
@@ -469,16 +476,21 @@ impl Repository {
                     return Err(Error::TransactionReused);
                 }
                 let id = ContentId::from_bytes(bytes[32..].try_into().expect("length checked"));
-                let mut store = ReadObjects {
+                let store = ReadObjects {
                     table: tx.open_table(OBJECTS)?,
-                    stats: WriteStats::default(),
+                    stats: WriteStats {
+                        objects_read: 1,
+                        ..Default::default()
+                    },
                 };
-                let revision = Revision::decode(&store.get(id)?)?;
-                if revision.project != self.project
-                    || revision.transaction != request.transaction
-                    || revision.request != fingerprint
-                    || revision.parent != request.expected_head
-                    || revision.message != request.message
+                let revision = crate::merge_store::envelope(&store.table, id, dag)?;
+                if revision.project() != self.project
+                    || revision.transaction() != request.transaction
+                    || revision.request() != fingerprint
+                    || revision.first_parent() != request.expected_head
+                    || revision.message() != request.message
+                    || revision.is_merge() != merge_parents.is_some()
+                    || merge_parents.is_some_and(|parents| revision.parents() != parents)
                 {
                     return Err(Error::Integrity(
                         "retry receipt does not match its revision".into(),
@@ -496,8 +508,8 @@ impl Repository {
         let head = {
             let refs = tx.open_table(REFS)?;
             let value = refs
-                .get(request.branch.as_str())?
-                .ok_or_else(|| Error::BranchMissing(request.branch.clone()))?;
+                .get(request.branch)?
+                .ok_or_else(|| Error::BranchMissing(request.branch.to_owned()))?;
             read_head(value.value())?
         };
         if head != request.expected_head {
@@ -512,14 +524,15 @@ impl Repository {
             let mut root = match head {
                 None => None,
                 Some(id) => {
-                    let parent = Revision::decode(&store.get(id)?)?;
-                    if parent.project != self.project {
+                    store.stats.objects_read += 1;
+                    let parent = crate::merge_store::envelope(&store.table, id, dag)?;
+                    if parent.project() != self.project {
                         return Err(Error::Integrity("foreign project revision".into()));
                     }
-                    parent.root
+                    parent.root()
                 }
             };
-            for change in &request.changes {
+            for change in request.changes {
                 if tree::get(&mut store, root, change.element)? != change.expected {
                     return Err(Error::Precondition(change.element.to_string()));
                 }
@@ -555,18 +568,30 @@ impl Repository {
             if empty {
                 root = tree::build_with_proofs(&mut store, &initial, &mut shape_proofs)?;
             }
-            let revision = Revision {
-                project: self.project,
-                transaction: request.transaction,
-                parent: head,
-                root,
-                request: fingerprint,
-                message: request.message.clone(),
+            let encoded = match merge_parents {
+                None => Revision {
+                    project: self.project,
+                    transaction: request.transaction,
+                    parent: head,
+                    root,
+                    request: fingerprint,
+                    message: request.message.to_owned(),
+                }
+                .encode(),
+                Some(parents) => crate::MergeRevision {
+                    project: self.project,
+                    transaction: request.transaction,
+                    parents: parents.to_vec(),
+                    root,
+                    request: fingerprint,
+                    message: request.message.to_owned(),
+                }
+                .encode()?,
             };
-            (store.put(&revision.encode())?, store.stats)
+            (store.put(&encoded)?, store.stats)
         };
         tx.open_table(REFS)?
-            .insert(request.branch.as_str(), revision_id.as_bytes().as_slice())?;
+            .insert(request.branch, revision_id.as_bytes().as_slice())?;
         let mut receipt = fingerprint.as_bytes().to_vec();
         receipt.extend_from_slice(revision_id.as_bytes());
         tx.open_table(TRANSACTIONS)?.insert(

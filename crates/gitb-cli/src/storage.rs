@@ -10,6 +10,12 @@ use std::path::PathBuf;
 pub(crate) enum StorageCommand {
     /// Inspect storage evidence without repairing or changing repository files.
     Status { path: PathBuf },
+    /// Explicitly enable retained multiple-parent revisions after full verification.
+    EnableMergeDag {
+        path: PathBuf,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
     /// Privately verify an interrupted write and display its exact recovery context.
     InspectPending {
         source: PathBuf,
@@ -107,6 +113,12 @@ pub(crate) fn run(command: StorageCommand) -> Result<Value, Box<dyn std::error::
         StorageCommand::Status { path } => {
             let status = Repository::storage_status(path)?;
             Ok(json!({"storage":status,"read_only":true}))
+        }
+        StorageCommand::EnableMergeDag { path, limits } => {
+            let repository = Repository::open(path)?;
+            repository.upgrade_merge_dag(limits.limits())?;
+            Ok(json!({"merge_dag_enabled":repository.supports_merge_dag()?,
+                "profile":repository.profile()?,"shared_admission":false}))
         }
         StorageCommand::InspectPending { source, limits } => {
             let prepared = Repository::prepare_storage_recovery(source, limits.limits())?;

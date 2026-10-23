@@ -61,7 +61,7 @@ pub struct RealizationReceipt {
 use crate::codec;
 use crate::edit::{ReadExpectation, Resource};
 use crate::realization_data::{BranchBinding, EditDescriptor};
-use crate::repository::{FORMAT_V3, META, OBJECTS, REFS, TRANSACTIONS, read_head};
+use crate::repository::{META, OBJECTS, REFS, TRANSACTIONS, read_head};
 use crate::tree::{self, Objects};
 use crate::{DomainId, Error, Limits, ProjectId, Repository, Result, Revision};
 use redb::{Durability, ReadableTable, ReadableTableMetadata};
@@ -170,15 +170,16 @@ fn check_reads<T: ReadableTable<&'static [u8], &'static [u8]>>(
     project: ProjectId,
     parent: Option<ContentId>,
     reads: &[ReadExpectation],
+    dag: bool,
 ) -> Result<()> {
     let root = match parent {
         None => None,
         Some(id) => {
-            let revision = revision_in(&table, id)?;
-            if revision.project != project {
+            let revision = crate::merge_store::envelope(&table, id, dag)?;
+            if revision.project() != project {
                 return Err(Error::Integrity("foreign realization base".into()));
             }
-            revision.root
+            revision.root()
         }
     };
     let mut store = ExistingObjects { table };
@@ -198,6 +199,7 @@ pub(crate) fn verify_transition<T: ReadableTable<&'static [u8], &'static [u8]>>(
     request: &crate::CommitRequest,
     reads: &[ReadExpectation],
     result: &Revision,
+    dag: bool,
 ) -> Result<()> {
     if result.project != project
         || result.transaction != request.transaction
@@ -218,11 +220,11 @@ pub(crate) fn verify_transition<T: ReadableTable<&'static [u8], &'static [u8]>>(
     let mut root = match request.expected_head {
         None => None,
         Some(id) => {
-            let parent = Revision::decode(&store.get(id)?)?;
-            if parent.project != project {
+            let parent = crate::merge_store::envelope(&store.table, id, dag)?;
+            if parent.project() != project {
                 return Err(Error::Integrity("foreign realization base".into()));
             }
-            parent.root
+            parent.root()
         }
     };
     for read in reads {
@@ -336,7 +338,12 @@ impl Repository {
         tx.open_table(EDIT_RESOURCES)?;
         tx.open_table(EDIT_REALIZATIONS)?;
         tx.open_table(REALIZATION_TX)?;
-        tx.open_table(META)?.insert("format", FORMAT_V3)?;
+        tx.open_table(META)?.insert(
+            "format",
+            profile
+                .with_base(crate::schema::Profile::Realization)
+                .marker(),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -361,8 +368,12 @@ impl Repository {
             ));
         }
         if let Some(id) = from {
-            let revision = revision_in(&tx.open_table(OBJECTS)?, id)?;
-            if revision.project != self.project {
+            let revision = crate::merge_store::envelope(
+                &tx.open_table(OBJECTS)?,
+                id,
+                crate::schema::write_profile(&tx)?.has_dag(),
+            )?;
+            if revision.project() != self.project {
                 return Err(Error::Integrity("foreign branch revision".into()));
             }
         }
@@ -533,6 +544,7 @@ impl Repository {
                 &package.request,
                 &package.reads,
                 &revision,
+                crate::schema::write_profile(&tx)?.has_dag(),
             )?;
         } else {
             if authority.head() != context.expected_policy {
@@ -573,6 +585,7 @@ impl Repository {
                 self.project,
                 package.request.expected_head,
                 &package.reads,
+                crate::schema::write_profile(&tx)?.has_dag(),
             )?;
             {
                 let mut resources = tx.open_table(EDIT_RESOURCES)?;
@@ -1376,5 +1389,162 @@ mod tests {
         let mut request = f.request(12, b"value");
         request.package.request.message = "x".repeat(4097);
         assert!(f.repo.realize_edit(f.context(), &request).is_err());
+    }
+
+    #[test]
+    fn signed_edit_on_real_dag_base_keeps_linear_signature_contract_and_exact_old_receipt() {
+        use crate::{MaintenanceLimits, MergeCommitRequest, MergeParentLimits};
+        let mut fixture = Fixture::new();
+        let repo = Repository::create(
+            fixture._directory.path().join("dag-base"),
+            fixture.repo.project(),
+        )
+        .unwrap();
+        let element = ElementId::from_bytes([1; 16]);
+        let base = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([30; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element,
+                    expected: None,
+                    value: Some(b"base".to_vec()),
+                }],
+                message: "DAG base".into(),
+            })
+            .unwrap()
+            .revision;
+        repo.create_branch("other", Some(base)).unwrap();
+        let other = repo
+            .commit(&CommitRequest {
+                branch: "other".into(),
+                transaction: TransactionId::from_bytes([31; 16]),
+                expected_head: Some(base),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([2; 16]),
+                    expected: None,
+                    value: Some(b"other".to_vec()),
+                }],
+                message: "Other parent".into(),
+            })
+            .unwrap()
+            .revision;
+        repo.upgrade_merge_dag(MaintenanceLimits::default())
+            .unwrap();
+        let merge = MergeCommitRequest {
+            branch: "main".into(),
+            transaction: TransactionId::from_bytes([32; 16]),
+            expected_head: base,
+            additional_parents: vec![other],
+            changes: vec![],
+            message: "Keep both histories".into(),
+        };
+        let proof = repo
+            .prepare_merge_parents(base, &[other], MergeParentLimits::default())
+            .unwrap();
+        let merged = repo.commit_merge(&merge, &proof).unwrap().revision;
+        drop(proof);
+        repo.enable_authority_journal().unwrap();
+        repo.register_authority(fixture.anchor.clone()).unwrap();
+        let mut policy = PolicyState::new(fixture.anchor.clone());
+        for record in fixture.policy.records() {
+            repo.append_control(&fixture.anchor, policy.head(), record.clone())
+                .unwrap();
+            policy.apply(record.clone()).unwrap();
+        }
+        let other_binding = BranchBinding {
+            name: "other".into(),
+            branch: BranchId::from_bytes([17; 16]),
+            domain: fixture.anchor.domain(),
+        };
+        repo.enable_signed_realization(&[fixture.branch.clone(), other_binding])
+            .unwrap();
+        fixture.repo = repo;
+        let request = fixture.request(50, b"signed after DAG");
+        assert_eq!(request.package.request.expected_head, Some(merged));
+        let receipt = fixture
+            .repo
+            .realize_edit(fixture.context(), &request)
+            .unwrap();
+        let result = fixture.repo.revision(receipt.revision).unwrap();
+        assert_eq!(result.parent, Some(merged));
+        assert!(
+            !fixture
+                .repo
+                .bounded_revision_envelope(receipt.revision)
+                .unwrap()
+                .is_merge()
+        );
+        assert_eq!(
+            fixture
+                .repo
+                .bounded_revision_envelope(merged)
+                .unwrap()
+                .parents(),
+            &[base, other]
+        );
+        let later = fixture
+            .repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([60; 16]),
+                expected_head: Some(receipt.revision),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([3; 16]),
+                    expected: None,
+                    value: Some(vec![3]),
+                }],
+                message: "Later draft".into(),
+            })
+            .unwrap()
+            .revision;
+        let replay = fixture
+            .repo
+            .realize_edit(fixture.context(), &request)
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.revision, receipt.revision);
+        assert_eq!(fixture.repo.head("main").unwrap(), Some(later));
+        let report = fixture.repo.verify(MaintenanceLimits::default()).unwrap();
+        assert_eq!(report.edit_realizations, 1);
+        assert_eq!(report.merge_revisions, 1);
+        let directory = tempfile::tempdir().unwrap();
+        let backup = directory.path().join("signed.backup");
+        fixture
+            .repo
+            .export_backup(&backup, MaintenanceLimits::default())
+            .unwrap();
+        let anchor = fixture.anchor.clone();
+        let head = fixture.policy.head();
+        drop(fixture);
+        let (restored, _) = Repository::restore_backup(
+            &backup,
+            directory.path().join("restored"),
+            None,
+            MaintenanceLimits::default(),
+        )
+        .unwrap();
+        let replay = restored
+            .realize_edit(
+                RealizationContext {
+                    anchor: &anchor,
+                    remembered_policy: Some(head),
+                    expected_policy: head,
+                },
+                &request,
+            )
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.revision, receipt.revision);
+        assert_eq!(restored.head("main").unwrap(), Some(later));
+        assert_eq!(
+            restored
+                .bounded_revision_envelope(merged)
+                .unwrap()
+                .parents(),
+            &[base, other]
+        );
+        restored.verify(MaintenanceLimits::default()).unwrap();
     }
 }

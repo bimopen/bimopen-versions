@@ -223,23 +223,28 @@ fn ancestry(
     tip: ContentId,
     budget: &mut AuditBudget,
 ) -> Result<()> {
-    let mut next = Some(tip);
-    let mut seen = BTreeSet::new();
-    loop {
+    let mut pending = vec![tip];
+    let mut seen = BTreeSet::from([tip]);
+    while let Some(id) = pending.pop() {
         budget.step()?;
-        let id = next.ok_or(Error::Invalid("declared base is not an ancestor"))?;
-        if !seen.insert(id) {
-            return Err(Error::Invalid("cyclic revision ancestry"));
-        }
-        let revision = repository.bounded_revision(id)?;
-        if revision.project != repository.project() {
+        let revision = repository.bounded_revision_envelope(id)?;
+        if revision.project() != repository.project() {
             return Err(Error::Invalid("foreign integration ancestry"));
         }
         if id == base {
             return Ok(());
         }
-        next = revision.parent;
+        for parent in revision.parents().iter().rev() {
+            if !seen.contains(parent) {
+                if seen.len() >= budget.limits.max_ancestry {
+                    return Err(Error::Limit("integration ancestry work"));
+                }
+                seen.insert(*parent);
+                pending.push(*parent);
+            }
+        }
     }
+    Err(Error::Invalid("declared base is not an ancestor"))
 }
 fn raw_workspace(
     repository: &Repository,

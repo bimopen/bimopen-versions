@@ -27,6 +27,8 @@ A historical validated baseline is permitted. It does not bypass the writer's ex
 
 `baseline()` returns the last cached validated revision even after invalidation. Reading this summary is not a current branch-head, storage-health or freshness check. `pending()` reports only local outstanding reservations, without checking current storage health or branch freshness.
 
+An opening also captures the repository's DAG capability privately. A later role or capability upgrade retires that session before new preparation, comparison, adoption, prepared commit or bounded record read; the cached public baseline remains diagnostic only. Enabling DAG capability does not change the public local-draft role, so both facts are checked independently. The early exact-retry lookup uses `retained_draft_receipt_capability` to compare the expected capability inside its pinned receipt read; this leaves general historical receipt inspection unchanged. Fresh model writes and racing exact retentions compare that capability inside the same native writer transaction. A new complete opening can operate on a supported DAG-capable repository.
+
 ## Bounds and failure behavior
 
 Default session limits supplement the existing adapter limits:

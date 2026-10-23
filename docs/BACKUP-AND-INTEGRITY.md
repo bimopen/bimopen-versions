@@ -4,6 +4,8 @@
 
 Status: implemented for experimental local draft profile 1, authority journal profile 2, signed local-realization profile 3, and credential-lifecycle profile 4. This provides an independent recoverable copy of each implemented profile; it is not the authenticated synchronization, shared admission, or semantic merge protocol.
 
+The explicit [DAG capability family v5](MERGE-DAG.md) preserves each base profile's exact table inventory while allowing kind-3 merge revisions. V5 canonical backups add a base-role tag; old v1–v4 archive bytes remain unchanged. Inspection follows all model parents and rejects merge objects in a repository or archive that lacks the capability. Signed realization still records its own linear signed-Edit result; reading an earlier merge base does not create signed-merge authority.
+
 ## Commands
 
 ```sh
@@ -23,7 +25,7 @@ Inspection pins one database read view and checks:
 - The supported repository version, exact authoritative table set, and project metadata. Unknown tables are rejected instead of silently omitted from a backup.
 - Every retained object's identity, hash, kind, canonical encoding, and dependencies, including historical content outside current branch roots.
 - Tree search ordering over full descendant ranges, deterministic heap priorities, value kinds, and bounded height.
-- Revision project identity, parent and model-root kinds, and the complete retained dependency closure.
+- Revision project identity, every parent and model-root kind, and the complete retained dependency closure; merge parents are never silently reduced to the first parent.
 - Branch names and heads, transaction receipts, and their reverse correspondence to revision transaction IDs and request fingerprints.
 - In profiles 2, 3 and 4, canonical authority declarations/controls/proposals, control signatures, historical action signatures and checkpoint chronology, with no implicit trust in restored roots.
 - In profile 4, signed proof-mode activation for every domain, exact permanent project-wide credential reservations, domain-scoped challenge receipts, and the enrolled device requirement at post-activation first-realization checkpoints.
@@ -33,13 +35,15 @@ Disk-backed verification summaries avoid rehashing a shared immutable subtree fo
 
 This validates the implemented storage structure and opaque values. It does not validate building geometry, design constraints, externally trusted enrollment, complete payloads referenced only by signed action hashes, or knowledge of unseen shared updates. Journal signatures are checked relative to declared roots; this is not independent trust or shared admission. It cannot prove a locally valid snapshot is newer than a checkpoint that was never received.
 
+Native revision-parent inspection has an independent `--max-revision-edges` allowance (default 16,000,000), separate from object counts, work-stack and byte limits. Additional edges are charged even when their ancestors share immutable content.
+
 ## Snapshot consistency and retention
 
 A backup contains all authoritative tables of the local profile: project identity, every retained immutable object, branch heads, transaction receipts, the three public authority journal tables in profiles 2/3/4, all five additional realization tables in profiles 3/4, and both public credential-index tables in profile 4. Earlier blobs remain included even when deleted from the current model. Unchanged content is deduplicated by object identity. The read transaction remains pinned through verification and serialization, so concurrent saves cannot mix old and new states into one backup.
 
 Only authoritative database content is serialized. Adjacent operating-system files, caches, session credentials, and unrelated files are not copied. Future authoritative tables must be incorporated by a declared profile upgrade; the current exporter refuses an unknown table set.
 
-A backup clones all locally retained branches and drafts known to that repository. This differs from publishing selected work to collaborators. Restoring creates a new repository; importing changes into an existing branch and preserving importer provenance are separate work still to implement.
+A backup clones all locally retained branches and drafts known to that repository. This differs from publishing selected work to collaborators. Restoring creates a new repository. The separate [offline exchange](OFFLINE-EXCHANGE.md) joins bounded complete local-draft history and names received observations without moving local model heads; it is not automatic branch integration.
 
 ## Staging and publication
 
