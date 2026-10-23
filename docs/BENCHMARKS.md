@@ -2,6 +2,68 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Cached protected native root reshaping (2026-10-23)
+
+The [complete report](benchmarks/cached-structural-edits-2026-10-23.json) matches signed implementation `dcf6487f54c0b983b038cd36c0b507f41fc6c475`, with 124 fixed build-input hashes and one release executable (SHA-256 `e5395f161dead1eff71ae7b24435fde20fc0b56d0f2412fa238bb10aaa34355a`). Initial state and all six main request/revision/parent/root/transaction identities match the pinned historical structural-edit report. Times and read counters are independently measured. The new example includes an extra branch and different code; it is not an isolated causal before/after timing experiment.
+
+Each initial model has N distinct 16-byte values over keys 0 through N, omitting the strict interior global minimum-priority key. Three alternating insert/delete cycles create six fresh main revisions. Promotion makes that key the root with two nonempty children; deletion restores the exact initial root CID. Bulk construction seeds the bounded private intrinsic-height cache. Each main commit asserts fewer than N/8 object reads, an executed threshold for this fixture rather than a general latency or complexity guarantee.
+
+All three warm observations are retained below, rounded only for display. Commit includes protected native durability; the separate `verify_draft_revision` proof is UNCACHED. Three observations per operation do not establish latency percentiles. Object reads count provider fetches including paths/proof work, not physical pages or direct cache hits.
+
+| Initial records | Warm main operation | Commits 1 / 2 / 3 (ms) | UNCACHED proofs 1 / 2 / 3 (s) | Object reads 1 / 2 / 3 |
+|---:|---|---:|---:|---:|
+| 100,000 | Root promotion | 8.808 / 21.397 / 20.793 | 0.131 / 0.125 / 0.118 | 38 / 30 / 30 |
+| 100,000 | Two-child root deletion | 7.332 / 21.492 / 10.467 | 0.124 / 0.119 / 0.116 | 29 / 29 / 29 |
+| 500,000 | Root promotion | 10.204 / 21.642 / 7.663 | 0.787 / 0.743 / 0.709 | 118 / 58 / 58 |
+| 500,000 | Two-child root deletion | 20.567 / 20.401 / 22.849 | 0.813 / 0.735 / 0.753 | 55 / 55 / 55 |
+| 1,000,000 | Root promotion | 32.928 / 22.601 / 21.786 | 1.540 / 1.630 / 1.518 | 116 / 70 / 70 |
+| 1,000,000 | Two-child root deletion | 22.891 / 20.820 / 22.996 | 1.550 / 1.572 / 1.569 | 67 / 67 / 67 |
+| 10,000,000 | Root promotion | 28.354 / 24.510 / 26.429 | 43.961 / 43.796 / 41.762 | 806 / 66 / 66 |
+| 10,000,000 | Two-child root deletion | 8.819 / 10.353 / 24.307 | 47.244 / 42.255 / 42.415 | 63 / 63 / 63 |
+
+A separate branch starts at final main, then the repository is closed/reopened to clear private height facts. Its first promotion asserts at least N reads; the next deletion reuses facts from that completed commit and asserts fewer than N/8. Both preserve the main head and reproduce the same promoted/restored roots. This is a private-height-cache-cold handle, not cold native/OS page caches.
+
+| Initial records | Separate branch operation | Commit (ms) | UNCACHED proof (s) | Receipt retry (ms) | Object reads |
+|---:|---|---:|---:|---:|---:|
+| 100,000 | Private-cache-cold promotion | 195.418 | 0.122 | 0.205 | 100,028 |
+| 100,000 | Following warm deletion | 21.772 | 0.122 | 0.182 | 44 |
+| 500,000 | Private-cache-cold promotion | 988.235 | 0.704 | 0.201 | 500,058 |
+| 500,000 | Following warm deletion | 23.934 | 0.719 | 0.182 | 115 |
+| 1,000,000 | Private-cache-cold promotion | 1915.047 | 1.543 | 0.195 | 1,000,070 |
+| 1,000,000 | Following warm deletion | 21.521 | 1.505 | 0.186 | 116 |
+| 10,000,000 | Private-cache-cold promotion | 30727.515 | 43.024 | 0.252 | 10,000,066 |
+| 10,000,000 | Following warm deletion | 12.490 | 45.529 | 0.219 | 805 |
+
+Initial protected import and complete initial/final ordered payload oracles are separate timers. Every selected key and value, full count and streaming hash is checked at **all four sizes, including 10M**. Both branches finish at the initial model root, so the final full payload oracle covers their identical state. This is not complete retained-history graph verification.
+
+| Initial records | Initial protected import (s) | Initial full oracle (s) | Final full oracle (s) | Whole-process peak (MiB) | Whole-process elapsed (s) |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.081 | 0.305 | 0.293 | 73.95 | 3.22 |
+| 500,000 | 5.596 | 1.739 | 1.687 | 327.09 | 17.16 |
+| 1,000,000 | 11.416 | 3.531 | 3.455 | 642.97 | 34.98 |
+| 10,000,000 | 158.970 | 90.422 | 89.925 | 4159.71 | 752.89 |
+
+Main immediate receipt retries remain distinct from proof reconstruction. Each reads one retained revision, inserts no object and preserves the head/witness. All raw observations are retained:
+
+| Initial records | Warm main operation | Receipt retries 1 / 2 / 3 (ms) |
+|---:|---|---:|
+| 100,000 | Root promotion | 0.231 / 0.188 / 0.192 |
+| 100,000 | Two-child root deletion | 0.182 / 0.240 / 0.202 |
+| 500,000 | Root promotion | 0.196 / 0.191 / 0.185 |
+| 500,000 | Two-child root deletion | 0.253 / 0.192 / 0.189 |
+| 1,000,000 | Root promotion | 0.192 / 0.195 / 0.188 |
+| 1,000,000 | Two-child root deletion | 0.192 / 0.203 / 0.204 |
+| 10,000,000 | Root promotion | 0.220 / 0.251 / 0.213 |
+| 10,000,000 | Two-child root deletion | 0.226 / 0.223 / 0.214 |
+
+At 10M the first warm promotion reads 806 objects and takes 28.354 ms; subsequent main promotions read 66, while main deletions read 63. Its separate uncached main proofs take 41.762 to 47.244 seconds. The cold promotion takes 30,727.515 ms (30.728 seconds), reading 10,000,066 objects; the following warm deletion takes 12.490 ms and reads 805. The 1M first warm promotion takes 32.928 ms, the largest warm main commit in these four runs. Those first/max observations are not excluded. The late first-main proof at 10M takes 28.401 seconds; its receipt retry takes 0.257 ms, and the late first-branch receipt retry takes 0.110 ms.
+
+All eight fresh edits have separate uncached transition proofs, and the first main proof is repeated after reopen: nine proof calls per size. There are eight immediate receipt retries and two late retries. Six main and two branch parent links, exact original receipts, current heads and witness invariance around read-only/retry operations are checked. The dropped bulk request is not retried. Later cycles and the cold branch deduplicate canonical objects retained by the first main cycle; every later fresh operation still creates a new revision. Exact receipt retry is not a full transition proof.
+
+The initial full oracle precedes main edits; proofs and receipt checks intervene before subsequent samples. They can warm ordinary caches without populating the private mutation-height cache. Per-edit request construction, assertions and witness hashing are outside the three sample timers and have no individual timing fields. Initial bulk construction/priority selection, native/private caches, independent proofs, payload oracles and cleanup all contribute to whole-process RSS. At 10M its peak is 4,259,544 KiB (4,159.71 MiB); this does not isolate cache overhead or establish a memory improvement. The committed and staged cache ceilings are each 65,536 logical entries, not RSS bounds. Apparent database length excludes guard/redo storage, allocated-block accounting and transient overlap.
+
+The measured source retains the depth-256 invariant and fixed 32,000,000 additional shape-fetch allowance, with uncached independent inspection. One local Linux process per size, three repeated warm cycles and one separate-branch pair do not qualify arbitrary tree shapes, broad edits, concurrency, network/shared admission, complete maintenance/recovery, power loss, real geometry/editor workloads or production stability. The historical uncached report remains unchanged and scoped to its exact implementation.
+
 ## Protected native root reshaping (2026-10-23)
 
 The [complete report](benchmarks/structural-edits-2026-10-23.json) matches signed implementation `d65788863fb8def9d98063f3a8b694dcfd72a576`, with 121 fixed build-input hashes and one release executable across all four sizes. This measures the explicit depth-proof fallback, not the earlier existing-value update workload. Each initial model has N distinct 16-byte opaque values, using keys 0 through N with the strictly interior global minimum-priority key omitted. Inserting that key makes it the root with two nonempty children; deleting it must restore the exact initial root CID.

@@ -28,7 +28,7 @@ Staged facts can serve later changes in the same native transaction, including b
 
 The cache assumes a valid inherited treap and the existing hash-verifying native object path. An intrinsic height does not prove that skipped descendants are currently present or readable, nor that values, search ordering, native envelopes or semantic dependencies are valid. Full repository verification, complete record traversal, canonical backup/restore/recovery verification and exact draft/signed transition reconstruction remain independent and uncached. Their budgets and closure checks still apply. A public depth report or imported summary cannot construct a private cache fact.
 
-This optimization does not establish logarithmic work for every edit. Cold handles, eviction, allocation fallback and broad/adversarial changes can still cause O(N) proofs or exhaust the shared allowance. The current cache implementation has no new timing or process-memory qualification in this guide.
+This optimization does not establish logarithmic work for every edit. Cold handles, eviction, allocation fallback and broad/adversarial changes can still cause O(N) proofs or exhaust the shared allowance. The separately scoped [cached structural report](benchmarks/cached-structural-edits-2026-10-23.json) measures six warm commits and a separate reopened-handle promotion/deletion pair at 100k, 500k, 1M and 10M opaque records. It includes complete initial/final payload oracles at every size and independent uncached transition proofs. Those selected synthetic observations do not bound arbitrary edits or isolate cache memory; reopening clears private facts without flushing native/OS caches.
 
 ## Shared allowance and failure
 

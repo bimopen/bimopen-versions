@@ -1,0 +1,1208 @@
+{
+  "date": "2026-10-23",
+  "profile": "protected-cached-structural-edits-v1",
+  "matching_implementation_commit": "dcf6487f54c0b983b038cd36c0b507f41fc6c475",
+  "head_at_start": "dcf6487f54c0b983b038cd36c0b507f41fc6c475",
+  "source_sha256": {
+    "Cargo.lock": "da3d3a6af828d67b0009e827b107147543726de318f5704bb2580c6bb701e411",
+    "Cargo.toml": "a72112933c5a54dbe1eb509788b72ee5c35570defe72f7b87585147f9584c224",
+    "crates/gitb-bimopen/Cargo.toml": "593b9de9657b2012d9a20bb63ac1a56d9b5320d4117dc3878ec3136e9afc7a15",
+    "crates/gitb-bimopen/examples/incremental_native_scale.rs": "12d7232436fa8efba6963d16dcbf18020ad482ea398b5f410a6779e9c1628207",
+    "crates/gitb-bimopen/examples/local_integration_scale.rs": "16ba14ed010aad2570377a5825edffdb06fc8d537fe8d343b91ec34261e822e5",
+    "crates/gitb-bimopen/examples/native_record_scale.rs": "e6d2a2e0fd6fc1bcf0f77f2475d99f3a0be8118b27f5533214da4694fa1bb36e",
+    "crates/gitb-bimopen/src/compare.rs": "d99938e22720852c343b45d97fd08247fa880d72c5ba61b19c370e6dd925fe3d",
+    "crates/gitb-bimopen/src/lib.rs": "ac75972ac082a27a206004f5ac38e426c4bdf13bd21720daa316dd22786af31a",
+    "crates/gitb-bimopen/src/merge.rs": "3d710a20733d56e2dbe032adf2711f80aa663f2e27eb61734a4df9bf16a09ffa",
+    "crates/gitb-bimopen/src/msgpack.rs": "57cc2c666a332c23cdcff0f18b4cd20a76adef0b42949fcc5273d7b55e75889b",
+    "crates/gitb-bimopen/src/native.rs": "28d198743414aff124d1d5445585005791ff22cdda8194483aca17bef8333dd6",
+    "crates/gitb-bimopen/src/repository/session.rs": "b7983cd51db71744bbacda101ac3fcd746c8b16fa44224475f9d65bb88ae0180",
+    "crates/gitb-bimopen/src/repository.rs": "13401b3bea5418ec914aa467d5f7e969828d92cc5c0b2509d130bb280a820f67",
+    "crates/gitb-bimopen/src/validation.rs": "fccbc5bf6e0bef47931a04d4a9a86feb8d74890dc4ec3b5fd1b59ac90abdde81",
+    "crates/gitb-bimopen/src/workflow.rs": "8e4f26a1f24f13afc8aa25b39e2470684a22e3dc5356cd9f59121019d024cfa0",
+    "crates/gitb-bimopen/tests/hostile_storage.rs": "f323ba7dea80f0731db14578f3c4172a057624368b5d813d7dc972eb7cf3f903",
+    "crates/gitb-bimopen/tests/incremental_session.rs": "9e4e7e1c9b1a3dfcb9d2917adc4529b497b8c499eca755f211347cb1371f7b1d",
+    "crates/gitb-bimopen/tests/local_workflow.rs": "d35100c73b44c80ddbc42ad506c4a29ef518d46002f2f29659a2e4ecc66102bc",
+    "crates/gitb-bimopen/tests/merge.rs": "9ea122cabf93c7703029e08439e65ed28344f5c8bf13375fed87c7259670e480",
+    "crates/gitb-bimopen/tests/portable_compare.rs": "6800ed63172b6bae0ae7d365b7876150c52eacd34c87315633f9919710454464",
+    "crates/gitb-bimopen/tests/streaming_baseline.rs": "6170589689ad56849db0322acd88f3c08e6e6d885ec022bdf3a3f7c52de84247",
+    "crates/gitb-bimopen/tests/workflow_adversarial.rs": "0d02e48d32408c78ae003f2d34e7785b06e7bfa0c8b18d3cbabdef065a82a2c7",
+    "crates/gitb-cli/Cargo.toml": "03109012475183c5f4c5755585c54885d4fe3207c7ac0989b5de7a10811b99d2",
+    "crates/gitb-cli/examples/prepared_recovery_scale.rs": "56f8caf4911032b215c73b990f96aa155709096d424108eab12ef4e8d66d2a52",
+    "crates/gitb-cli/src/bimopen.rs": "d8dcc6e9a26398c23d3b85868198b7582a09b5d44b2f3682d903debabfad85dd",
+    "crates/gitb-cli/src/credentials.rs": "d88a20b89e1c14864d081083667b8ead44de432a9d5e37f165c3682e58c80432",
+    "crates/gitb-cli/src/exchange.rs": "28022b1c15679f6589839fba2ad5c63917645b3f93e22d2ef001781784695e10",
+    "crates/gitb-cli/src/main.rs": "8f1f8d72c0e04a6792cfb24bbcba1b7970c42413bd3e8a347cb5722bffa6fd66",
+    "crates/gitb-cli/src/storage.rs": "b5789e22797cffc33b7d939e862bad992ceeed436d91a31c8d70f0eef3232316",
+    "crates/gitb-cli/src/trust.rs": "c992012feee5dce3521a322988c778fc082642c003c0bada37ba9f2b40325b6d",
+    "crates/gitb-cli/tests/bimopen.rs": "f77c87dea4d354a64d19ae96e5a786f00659102a5424b24ab464686977028ea4",
+    "crates/gitb-cli/tests/bimopen_integration.rs": "d3e71c7b7a9300d3952e9a336686c6f07f08a812e119ba7ebf94f48dce319151",
+    "crates/gitb-cli/tests/cli.rs": "5efe4704d0e6cbc87f49d45818a9665163507c29249fe5c8adc1766b21e6581a",
+    "crates/gitb-cli/tests/common/mod.rs": "c9a8beee4db08efdab63272b0f003b29b807fc1e1d6e0cf9aeb93b6b12a27720",
+    "crates/gitb-cli/tests/credentials.rs": "d95494dfdd7c43d866edc0af99bb7b4b7f74833c8723132e39a4e0e798cf7fb3",
+    "crates/gitb-cli/tests/exchange.rs": "d7edde9d5641687969c773c27086c336b9dbcbe5f0ff33009ada13c45abefe3a",
+    "crates/gitb-cli/tests/identity.rs": "3334b39afffca4f93a87d503dfc78f0c49ebbfc3820dfc9af2daf0146f85c798",
+    "crates/gitb-cli/tests/journal.rs": "21bc01c919621af538942cdf343d9704af7bb3d51e8a0bbe108e67e2670fbaab",
+    "crates/gitb-cli/tests/realize.rs": "582fd625c4d622c395ff0b3a49f08d6edede12f36361cd3cfb835d1d9181b929",
+    "crates/gitb-cli/tests/storage_pending.rs": "42b0004802713d1bf1c86a428c91084d5aa63b3af107000dd00dad63aebb34fe",
+    "crates/gitb-cli/tests/trust.rs": "9a2e8ad33848ed7ce0537952dac89436c601bc6200dccf2eda54ecd0141b717e",
+    "crates/gitb-core/Cargo.toml": "95c60864e650f6adcaacb21df8bf0874cd59477b6ee5633980383fef1bc78f4a",
+    "crates/gitb-core/examples/authority_scale.rs": "fceac740fafc514265372ab9a15a21e199cecf4fab37a82c501edf575480b93b",
+    "crates/gitb-core/examples/cached_structural_edit_scale.rs": "c66de81a604a0936012a0c39b52708cef2a6e4dfa028101fb4af41779b53ad09",
+    "crates/gitb-core/examples/incremental_compare_scale.rs": "d41756515473e97d030226073385582881c97a0864646175c95831331b5359bd",
+    "crates/gitb-core/examples/local_scale.rs": "9054671eaaa07a8604aecfd8437da1a2af0d4fee22482dbd728366cc6584de8c",
+    "crates/gitb-core/examples/maintenance_scale.rs": "3fc7811adee8cc3975541739563a6c266babf337a0f6b9b65de2dbdf319a37da",
+    "crates/gitb-core/examples/signed_scale.rs": "8aa05d7105cd85575fe600a760fb13697b3224bdb70c67a26bb7387b4e49814d",
+    "crates/gitb-core/examples/structural_edit_scale.rs": "ea041879004205510b93aaab63f65f84482db6c256458b6078db25d2edb256fc",
+    "crates/gitb-core/src/authority_store.rs": "2f4b7253fe1bc6863146119dbef5e2e6c177f7c79e88618f88004c375be1bb79",
+    "crates/gitb-core/src/authority_verification.rs": "efa08c2d6b1dcab8b373f5b71db90d1cb81328f5b77dffaf4236e96d4ae9fa65",
+    "crates/gitb-core/src/backup.rs": "86a6b80174c09270ad3e803fc6af8c7b913b8d1af63a30b1c9041d6dc3e91f9c",
+    "crates/gitb-core/src/codec.rs": "28b8927bed79d9466a2e983c48dd5fe009f60849ec43eee3344415b51c6ed7ca",
+    "crates/gitb-core/src/credential_store.rs": "68e7cae60d138365c4b2588c951b749819e9bac73ae041351113c9e9e8d24600",
+    "crates/gitb-core/src/credential_verification.rs": "005c401442abffb9aa9c1ea7694d585aa50bb5a81fae0f78c0430d5c22b24e7d",
+    "crates/gitb-core/src/draft.rs": "f6aecf3186d66b0d285b4e8f80d152795b871c87fe338a40921fc1ac1f9fa812",
+    "crates/gitb-core/src/draft_pair.rs": "824606aab8dcd36cfed00e0274fc34d9e71535a2c5dbfbabfe044de1b8c3c9f5",
+    "crates/gitb-core/src/draft_replay.rs": "3e300f516fefc210b0102ff05c37af5f501aea3334513e98c26f2d23174b2d77",
+    "crates/gitb-core/src/edit.rs": "0141c1faa61741f4f741d139a4cdda373e09e2ac09ed4e38371f6cc44255d760",
+    "crates/gitb-core/src/error.rs": "76e04bb47f51beae83a559fbead628e32b01e0bb900630ae1bd9ad434f40a977",
+    "crates/gitb-core/src/id.rs": "8058ac27a8c5165e8d347f8cdf543931c5bd1885011825d032fe3431c85f768f",
+    "crates/gitb-core/src/identity/action.rs": "0be264aa9c056c661cfa37a4f3f507f57f3b382dbe2c208f59f08dfb88991dd6",
+    "crates/gitb-core/src/identity/crypto.rs": "3d8d9e823a5390c5836eabbe9159d3249f54cd183192bea200545ebc55cccbd0",
+    "crates/gitb-core/src/identity/dossier.rs": "2e2b6eabdf88c0a0450cc6097d9ad092cc575e0cdca58f2857ed32dd7b8c45f1",
+    "crates/gitb-core/src/identity/enrollment.rs": "2ab9cbb9aa650a3a3d50170599fd716ba4dd07654551ba45359607edcec95c15",
+    "crates/gitb-core/src/identity/mod.rs": "6ec798674444076520afa0b9f40151c10d445ace18b56ee92211b83873ca1c6f",
+    "crates/gitb-core/src/identity/policy.rs": "2cfe7dc6da7935b89562cbb98f7bc2ef84c7e728baf3f6224972df3b37898937",
+    "crates/gitb-core/src/identity/trust.rs": "7c9ca60ee24ad2adb78543d0f6209196308bc4ab118b5927c83ea106bca0737e",
+    "crates/gitb-core/src/lib.rs": "24763047cbcc41e887bb48806d85d043f2585e62ab149fd1e16099c92830f73f",
+    "crates/gitb-core/src/native_write.rs": "408011ec4761c1dd621f02bca2cfc17050ee0257adf79295d48019882a49b456",
+    "crates/gitb-core/src/policy_write.rs": "962266565ce36bf4e730c7cbfa61b3647b03d2ea124de5442cc23879e5e1a0f2",
+    "crates/gitb-core/src/private_temp.rs": "1c8927ba99f353de968e0f33fd003ab6288444b93b456c33f0d7cf5c26c9b65b",
+    "crates/gitb-core/src/realization_data.rs": "718528d431c8f98cb5017307b511b4f1d4b381ef2a5a5607dad629ed1355e451",
+    "crates/gitb-core/src/realization_store.rs": "981e02e21d5c83dd64f422f9b7882b436cbc2313691c218a860770d314b5f505",
+    "crates/gitb-core/src/realization_verification.rs": "856a432e078686af43d2db1a33e6672dcd1e08d6f375fa670ef9c578f47412f3",
+    "crates/gitb-core/src/record_read.rs": "412304721be48db83fb093d42c87931dc679c28af27ca5b384cad1aabe7a5768",
+    "crates/gitb-core/src/replica_intake.rs": "5c0ca10c650a4889898a6c0adedd9ad2525ef858d91196ce62252118c33e47e5",
+    "crates/gitb-core/src/repository.rs": "34ccaa1136f5eff6d4df3a3744343491fd62a9708e6e7f7acd8b49222048eca1",
+    "crates/gitb-core/src/schema.rs": "66bdf7cfa6c5ecded88fdafddaef00752b0ea952dce733bbb75419aae04cc559",
+    "crates/gitb-core/src/shape_cache.rs": "add31777a210b48b5e3ae7124aa94cc10d765bc75ead2df54dfe46ba2edbfdaf",
+    "crates/gitb-core/src/storage_delta.rs": "502fa40e4ade67a653eb5ebaefe42c956247fcf4c9b3cba71c365004b18c3977",
+    "crates/gitb-core/src/storage_floor.rs": "da6555a022c3c953a3449ef767e20cec2ffc05cb2282c939563204473434bc01",
+    "crates/gitb-core/src/storage_pending.rs": "5a4c449fb31e39a47643a91c9e5d0f86051d1c0f7a4d2c13eea33a28af5ccf5e",
+    "crates/gitb-core/src/storage_pending_crash.rs": "db19c3e3418b565a0aa0d09dd45de6379540d469bdff1a6563c6f8b58c3a835d",
+    "crates/gitb-core/src/storage_recovery.rs": "1ededbe65983f3695cf9ef5604b779f60bd6830c1f8b00b171c69c56faebf2a7",
+    "crates/gitb-core/src/storage_status.rs": "0a46e7b9f7c12eb1fef0bef729fff9e643054f9b7e8603287f8811fa2c77ce0d",
+    "crates/gitb-core/src/tree.rs": "6a8f14bb982dcca7d59c4f9f0f07978bb2c5354043c8251b0a6d1875d4149449",
+    "crates/gitb-core/src/tree_changes.rs": "5bf27a18a30088a01f20cbe532da77d253fa32600481fb4a5c0ef41e1d145d7b",
+    "crates/gitb-core/src/verification.rs": "0c1f24d7332802e59e5ab74c28aa72fdb16fc91663e431b2789f02b4a71b6bbc",
+    "crates/gitb-core/tests/authority_backup.rs": "2bf31da352b333d8c2d23a061b90a2453ebd3d377ab7072f6dcf85b858f8a507",
+    "crates/gitb-core/tests/authority_crash.rs": "e8e69cd8133446fa38df0ec62fc366600727e4ce7fe5ba8a9dfd73bd72514b61",
+    "crates/gitb-core/tests/backup.rs": "40126ed942a05b4121a41444f7da0291ea8782d6fe4787374d12c3a504af3eb8",
+    "crates/gitb-core/tests/credential_crash.rs": "0c2f20c301162a144165dc42488024755ab78709278b0f3475986f592e60d002",
+    "crates/gitb-core/tests/credential_lifecycle.rs": "82cde293834005fcc7ae75298772afefd603577e62f0c0de7143e50b4cf96e34",
+    "crates/gitb-core/tests/identity_dossier.rs": "cf914bfb0c781aeea006c31122a3009e3ff4cbd977fb12fc544d29f3bd138f9b",
+    "crates/gitb-core/tests/repository.rs": "3a50ab72941b3c79e0a5d604851f8db72788350ffd2e7fc39db00255735baae4",
+    "crates/gitb-core/tests/shape_cache.rs": "f3e66d9d444f844d8c2f3cf9f60d9ca71535d50d83ecd3baf73db8bf1debd040",
+    "crates/gitb-core/tests/signed_realization.rs": "3cad506905da85efb30bb1c94d004bd260ffe371bfcba2507973c4f84dfc0f24",
+    "crates/gitb-core/tests/signed_realization_crash.rs": "14b6c1af6b4df7ed5c06a1a60d97014d1ae8f10c7b7d6068f668189d82ffbbbf",
+    "crates/gitb-core/tests/storage_crash.rs": "94d5563051611a0198a49ecc8e5a1388493a91b65c27aeec3e4d36b3487ed4f5",
+    "crates/gitb-core/tests/tree_depth.rs": "7e440d8137a27217cd743c00be7feaa5cda84356dcf846181dd8cdd5ef029727",
+    "crates/gitb-credentials/Cargo.toml": "fb5db6be895227cbe2176568eca91e39194f68ad9d6e9ca6d7d20daf5b224b46",
+    "crates/gitb-credentials/examples/native_probe.rs": "8b39b2069b5f71117e16f877f1b751323523916a75917de97471bd99b27e6e6a",
+    "crates/gitb-credentials/src/lib.rs": "042c21155e7b89bdb45934a89bc76d6b5d97c713554a09779cf8ae899efd6464",
+    "crates/gitb-credentials/src/native.rs": "456d1481e4f12e15bab69340af11b698c28fa7b60dc2e66e2318f48f579f4908",
+    "crates/gitb-credentials/tests/native_disposable.rs": "bc6758e0f04de303b994a3b6cfdee5335de692e0b64fa8539c5dd140164f734e",
+    "crates/gitb-exchange/Cargo.toml": "68898143a8c76c17b174725ff0a559e727cebf1556c8b9f478fa0238e4143934",
+    "crates/gitb-exchange/examples/offline_scale.rs": "859ecf3a1f52965c947a8fd2741d11e48614a023267dd362b752b6ca4f40bc8b",
+    "crates/gitb-exchange/src/bundle.rs": "17d5085b957bf60710d178a25ecd5d18fdf783699ec7d071645cc490ea715e05",
+    "crates/gitb-exchange/src/catalog.rs": "43eb3656efda10122fe95321776ac3b05b80115f52f0d3ac90681143b97cc76f",
+    "crates/gitb-exchange/src/lib.rs": "ae5aaedfe85d49d28083ff30fbfbcedec9658abc6ffae7c970a94df564ffc2a6",
+    "crates/gitb-exchange/tests/bundle.rs": "64d103d54526a9a122c2e47b36bd618580f565cf5a5cfea49aad7cff469d3fd1",
+    "crates/gitb-exchange/tests/catalog_hostile.rs": "909350e3804a6dc26a9a04366e875ad8dd5c5458427a4cded25e03fde0ce571b",
+    "crates/gitb-exchange/tests/catalog_review.rs": "1864803f86ebf28b401da31c2220e5f255584bad7b1e3bd31a53fc492b9cdc4f",
+    "crates/gitb-trust/Cargo.toml": "81495840569c97cbc22393caf9c587700df6b47d2249c378ae8a8c5be711ac5c",
+    "crates/gitb-trust/examples/host_trust_scale.rs": "e3a8152d797e5cb7d80be81ffd54f22decaacc71465fe95263a10524a72e3b1a",
+    "crates/gitb-trust/src/lib.rs": "2dbaa6dc003a4249f4b8db8b63ff6eb047a8e9aa775a8897625ef4debb1a667d",
+    "crates/gitb-trust/src/protection.rs": "e45eb047bb3c55fe52f20c77574fe1b28b0f798f5a71b3fe5223ecd2d881f1e9",
+    "crates/gitb-trust/src/repository.rs": "d955803f0b93f9bab529ad0124d1811cf9aa3d7bbad517ed3749d6bf19cf0a6b",
+    "crates/gitb-trust/src/storage_recovery.rs": "ffcb2ef148a8e0f1a1233e76be686ebff7ee229f08e4c63a684d10663b7eae25",
+    "crates/gitb-trust/src/witness.rs": "ba29210d894b155c573699ea71486d878f7a82777b45305f5c2c87c7c93cb2e7",
+    "crates/gitb-trust/tests/protected_aliases.rs": "86d8b8393fb3e81e84cb6f73815fdbc54f1ae308ae9c54241d899f3034d04120",
+    "crates/gitb-trust/tests/repository.rs": "d0bdf9907c11f3df5d90f1238cedcc00149e2c49a6e96cfb8e0c989e9f5a7e47",
+    "crates/gitb-trust/tests/storage_recovery.rs": "20c4d72a94ce673b082271b4148121f405b6ebb58ccf17d2aa3ac9ab87e3522b"
+  },
+  "source_hashes_verified_against_commit": true,
+  "measurement_driver_sha256": "bbcdcccd8c1246fe1837414ec85f20faa1fd44a0f6439c56c0c5d2f5c9b11c61",
+  "historical_report_sha256": "478705ce2b92e9888b72cec5f9b1e5d5935c78be3258f010b45bad04b9785cbf",
+  "historical_implementation_commit": "d65788863fb8def9d98063f3a8b694dcfd72a576",
+  "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1",
+  "environment": {
+    "os": "Linux",
+    "architecture": "x86_64",
+    "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz"
+  },
+  "measurement_start_utc": "2026-10-23T20:49:12.496457+00:00",
+  "cases": [
+    {
+      "records": 100000,
+      "start_utc": "2026-10-23T20:49:12.591561+00:00",
+      "finish_utc": "2026-10-23T20:49:16.146132+00:00",
+      "exit_code": 0,
+      "observed_wall_seconds": 3.528002205000007,
+      "raw_metrics_sha256": "603afcddde78d4de216d916c1c7f83e95ab4508ec313f668e53adb952e6fbf52",
+      "raw_time_sha256": "db92410c83b7299d4a8e7b24a98818a838ba6892be6d589a5c00cc3f627f2242",
+      "gnu_time": {
+        "wall_seconds": 3.22,
+        "peak_rss_kib": 75724,
+        "user_cpu_seconds": 2.88,
+        "system_cpu_seconds": 0.1
+      },
+      "preflight_free_bytes": 559424196608,
+      "metrics": {
+        "checks": {
+          "all_fresh_commits": true,
+          "all_immediate_receipt_retries": true,
+          "all_parent_links": true,
+          "all_readonly_and_retry_witnesses_unchanged": true,
+          "cold_branch_delete_reuses_completed_facts": true,
+          "cold_branch_history_and_late_retry": true,
+          "cold_branch_never_changes_main_head": true,
+          "cold_promotion_scans_at_least_n": true,
+          "initial_and_final_full_oracles": true,
+          "late_retry_does_not_rewind": true,
+          "main_six_warm_commits_below_read_threshold": true,
+          "root_restored_after_every_deletion": true
+        },
+        "cold_branch_base": "3c624da20cc6149f82d88c206ff66eea1cdc4c58dc18aee974a94f62b286d4a4",
+        "cold_branch_final_revision": "f592b648a6b808fe1828f82c72ba55e814ad6ce108bfa66cc75ab2c545d29a2c",
+        "cold_branch_fresh_commits": 2,
+        "cold_branch_samples": [
+          {
+            "durable_commit_ms": 195.41826500000002,
+            "exact_receipt_retry_ms": 0.205202,
+            "exact_transition_verification_ms": 122.38794899999999,
+            "operation": "cold_root_promotion",
+            "parent": "3c624da20cc6149f82d88c206ff66eea1cdc4c58dc18aee974a94f62b286d4a4",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "997771e19e6f08ef7dae30ea74fb2281e2955094df2889bb99c89189b34288fc",
+            "root": "2c96356a68bd85ca57ed4b0c94c55cfcc58ef04dbf3a67b9e709770457c07859",
+            "transaction": "00000000000000000000000000000064",
+            "write_stats": {
+              "bytes_inserted": 175,
+              "objects_inserted": 1,
+              "objects_read": 100028
+            }
+          },
+          {
+            "durable_commit_ms": 21.772343,
+            "exact_receipt_retry_ms": 0.182484,
+            "exact_transition_verification_ms": 121.65634899999999,
+            "operation": "warm_two_child_root_deletion",
+            "parent": "997771e19e6f08ef7dae30ea74fb2281e2955094df2889bb99c89189b34288fc",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "f592b648a6b808fe1828f82c72ba55e814ad6ce108bfa66cc75ab2c545d29a2c",
+            "root": "073dc8315c5ea5f5ab78f80f8022c5ae9e4568fe54c2284d0d271d79823adc66",
+            "transaction": "00000000000000000000000000000065",
+            "write_stats": {
+              "bytes_inserted": 177,
+              "objects_inserted": 1,
+              "objects_read": 44
+            }
+          }
+        ],
+        "cold_promotion_min_object_reads": 100000,
+        "cycles": 3,
+        "database_apparent_file_length_bytes": 33689600,
+        "final_oracle": {
+          "ordered_key_value_sha256": "5e3744fb54328c8686adc1b94b2963b5b208cc2f47d19954b873d454b4cbe840",
+          "raw_value_bytes": 1600000,
+          "records": 100000
+        },
+        "final_revision": "3c624da20cc6149f82d88c206ff66eea1cdc4c58dc18aee974a94f62b286d4a4",
+        "fresh_commits": 8,
+        "initial_oracle": {
+          "ordered_key_value_sha256": "5e3744fb54328c8686adc1b94b2963b5b208cc2f47d19954b873d454b4cbe840",
+          "raw_value_bytes": 1600000,
+          "records": 100000
+        },
+        "initial_records": 100000,
+        "initial_revision": "c0de69c53288183efc37b02849d9de1f0e7e584a4fc9d7eb60bda2b7893e28da",
+        "initial_root": "073dc8315c5ea5f5ab78f80f8022c5ae9e4568fe54c2284d0d271d79823adc66",
+        "initial_write_stats": {
+          "bytes_inserted": 10600112,
+          "objects_inserted": 200001,
+          "objects_read": 0
+        },
+        "interior_priority_winner": true,
+        "limits": {
+          "max_changes": 100000,
+          "max_commit_bytes": 1600000,
+          "max_value_bytes": 16
+        },
+        "main_fresh_commits": 6,
+        "max_shape_reads_per_commit_or_transition": 32000000,
+        "omitted_global_priority_winner_index": 95193,
+        "promoted_records": 100001,
+        "promoted_root": "2c96356a68bd85ca57ed4b0c94c55cfcc58ef04dbf3a67b9e709770457c07859",
+        "qualification": "Single local synthetic native run; no geometry, editor, shared admission, networking, complete retained-history verification or power-loss qualification. Three alternating main cycles and one cold-branch pair are raw observations, not latency percentiles. Initial bulk construction populates the private native height cache; the six main edits assert fewer than N/8 object reads. A separate branch is reopened through a fresh physical handle before its first promotion, which asserts at least N reads; the following deletion asserts fewer than N/8. Reopen clears private height facts, not native/OS page caches. Complete initial and final payload oracles cover all sizes; final main and cold branch roots are identical. Main and cold requests have separate UNCACHED verify_draft_revision timers; those checks and payload oracles warm ordinary caches without warming the private mutation-proof cache. Receipt retries are distinct from full transition proofs. Retry checks cover eight structural requests, not the dropped bulk request. Whole-process memory includes fixture/import/proof/oracle/cache work, not steady cache overhead. Later cycles and the cold branch reuse canonical objects retained by the first cycle. No equal-harness or causal timing claim against the historical uncached report is made.",
+        "samples": [
+          {
+            "cycle": 0,
+            "durable_commit_ms": 8.808376999999998,
+            "exact_receipt_retry_ms": 0.23108199999999998,
+            "exact_transition_verification_ms": 130.741322,
+            "operation": "root_promotion",
+            "parent": "c0de69c53288183efc37b02849d9de1f0e7e584a4fc9d7eb60bda2b7893e28da",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "ea517bbf49b0333a1c7a919bb1d6592dbe8e09a72ab472e3e6eac3e7f5565045",
+            "root": "2c96356a68bd85ca57ed4b0c94c55cfcc58ef04dbf3a67b9e709770457c07859",
+            "transaction": "00000000000000000000000000000002",
+            "write_stats": {
+              "bytes_inserted": 1780,
+              "objects_inserted": 16,
+              "objects_read": 38
+            }
+          },
+          {
+            "cycle": 0,
+            "durable_commit_ms": 7.3315790000000005,
+            "exact_receipt_retry_ms": 0.18217799999999998,
+            "exact_transition_verification_ms": 124.45903899999999,
+            "operation": "two_child_root_deletion",
+            "parent": "ea517bbf49b0333a1c7a919bb1d6592dbe8e09a72ab472e3e6eac3e7f5565045",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "581ccc6aab4b166d151e0e7df17b4ae3c1d74007e57c6566f583e42d5cd86f04",
+            "root": "073dc8315c5ea5f5ab78f80f8022c5ae9e4568fe54c2284d0d271d79823adc66",
+            "transaction": "00000000000000000000000000000003",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 29
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 21.3969,
+            "exact_receipt_retry_ms": 0.18803099999999998,
+            "exact_transition_verification_ms": 124.85364899999999,
+            "operation": "root_promotion",
+            "parent": "581ccc6aab4b166d151e0e7df17b4ae3c1d74007e57c6566f583e42d5cd86f04",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "83e29efab75da8345da20fc7974c95d94c327e50131cb032328a2de1c5f84674",
+            "root": "2c96356a68bd85ca57ed4b0c94c55cfcc58ef04dbf3a67b9e709770457c07859",
+            "transaction": "00000000000000000000000000000004",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 30
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 21.492010999999998,
+            "exact_receipt_retry_ms": 0.240458,
+            "exact_transition_verification_ms": 119.46118999999999,
+            "operation": "two_child_root_deletion",
+            "parent": "83e29efab75da8345da20fc7974c95d94c327e50131cb032328a2de1c5f84674",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "17fcc32e176e17e12f607e4db475c66a2890c163f14f8e7aea9a134f8bfe7e2c",
+            "root": "073dc8315c5ea5f5ab78f80f8022c5ae9e4568fe54c2284d0d271d79823adc66",
+            "transaction": "00000000000000000000000000000005",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 29
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 20.792926,
+            "exact_receipt_retry_ms": 0.192206,
+            "exact_transition_verification_ms": 117.631058,
+            "operation": "root_promotion",
+            "parent": "17fcc32e176e17e12f607e4db475c66a2890c163f14f8e7aea9a134f8bfe7e2c",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "d653632e29f8939525a2b97dc15e5543d8e0a578c0bfd168dae9ebe481984dee",
+            "root": "2c96356a68bd85ca57ed4b0c94c55cfcc58ef04dbf3a67b9e709770457c07859",
+            "transaction": "00000000000000000000000000000006",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 30
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 10.466970000000002,
+            "exact_receipt_retry_ms": 0.201792,
+            "exact_transition_verification_ms": 115.532265,
+            "operation": "two_child_root_deletion",
+            "parent": "d653632e29f8939525a2b97dc15e5543d8e0a578c0bfd168dae9ebe481984dee",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "3c624da20cc6149f82d88c206ff66eea1cdc4c58dc18aee974a94f62b286d4a4",
+            "root": "073dc8315c5ea5f5ab78f80f8022c5ae9e4568fe54c2284d0d271d79823adc66",
+            "transaction": "00000000000000000000000000000007",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 29
+            }
+          }
+        ],
+        "stages": {
+          "cold_branch_creation_ms": 20.993171,
+          "cold_branch_reopen_ms": 0.556023,
+          "cold_late_first_receipt_retry_ms": 0.10964800000000001,
+          "cold_parent_history_ms": 0.11501499999999999,
+          "final_full_oracle_ms": 293.19566000000003,
+          "fixture_ms": 33.55024,
+          "initial_commit_ms": 1080.710956,
+          "initial_full_oracle_ms": 304.518812,
+          "late_first_receipt_retry_ms": 0.242289,
+          "late_first_transition_verification_ms": 137.68809000000002,
+          "parent_history_ms": 0.365891,
+          "reopen_ms": 0.58685
+        },
+        "tree_max_depth": 256,
+        "warm_commit_max_exclusive_object_reads": 12500,
+        "workload": "synthetic-protected-cached-root-reshaping-v1"
+      }
+    },
+    {
+      "records": 500000,
+      "start_utc": "2026-10-23T20:49:16.170139+00:00",
+      "finish_utc": "2026-10-23T20:49:33.775455+00:00",
+      "exit_code": 0,
+      "observed_wall_seconds": 17.582743373000085,
+      "raw_metrics_sha256": "cbb5492f5428f3701256c47a3f2addf7a6a1973cf5df683a26c8094b4e7877af",
+      "raw_time_sha256": "9781284c082d8ee375869e2d0817c97cc45b26577b92e31a40663b6d39874b97",
+      "gnu_time": {
+        "wall_seconds": 17.16,
+        "peak_rss_kib": 334936,
+        "user_cpu_seconds": 16.41,
+        "system_cpu_seconds": 0.44
+      },
+      "preflight_free_bytes": 559424110592,
+      "metrics": {
+        "checks": {
+          "all_fresh_commits": true,
+          "all_immediate_receipt_retries": true,
+          "all_parent_links": true,
+          "all_readonly_and_retry_witnesses_unchanged": true,
+          "cold_branch_delete_reuses_completed_facts": true,
+          "cold_branch_history_and_late_retry": true,
+          "cold_branch_never_changes_main_head": true,
+          "cold_promotion_scans_at_least_n": true,
+          "initial_and_final_full_oracles": true,
+          "late_retry_does_not_rewind": true,
+          "main_six_warm_commits_below_read_threshold": true,
+          "root_restored_after_every_deletion": true
+        },
+        "cold_branch_base": "2caf80067768f08bbd91d7729031a93851d026367f3a56f9fabe89953707fac8",
+        "cold_branch_final_revision": "9baf967ef375c8257d4e3acf8cb6d71533cffec4339012ce9254acbf4bc0cfc7",
+        "cold_branch_fresh_commits": 2,
+        "cold_branch_samples": [
+          {
+            "durable_commit_ms": 988.234952,
+            "exact_receipt_retry_ms": 0.201386,
+            "exact_transition_verification_ms": 704.3212920000001,
+            "operation": "cold_root_promotion",
+            "parent": "2caf80067768f08bbd91d7729031a93851d026367f3a56f9fabe89953707fac8",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "3ff462ed2f78c1b9c5609221229e66f9b0c4216e02c472fc76202f932fbc3816",
+            "root": "cbef2ae49be98b7dc6dded00e74993cfb46b2d4ca34decbd8ead17181863c37c",
+            "transaction": "00000000000000000000000000000064",
+            "write_stats": {
+              "bytes_inserted": 175,
+              "objects_inserted": 1,
+              "objects_read": 500058
+            }
+          },
+          {
+            "durable_commit_ms": 23.933871,
+            "exact_receipt_retry_ms": 0.182263,
+            "exact_transition_verification_ms": 719.480998,
+            "operation": "warm_two_child_root_deletion",
+            "parent": "3ff462ed2f78c1b9c5609221229e66f9b0c4216e02c472fc76202f932fbc3816",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "9baf967ef375c8257d4e3acf8cb6d71533cffec4339012ce9254acbf4bc0cfc7",
+            "root": "7cc84999de7bc8ed1a14c47b83c7224724a6387e91bd30e5fc5658205ec638eb",
+            "transaction": "00000000000000000000000000000065",
+            "write_stats": {
+              "bytes_inserted": 177,
+              "objects_inserted": 1,
+              "objects_read": 115
+            }
+          }
+        ],
+        "cold_promotion_min_object_reads": 500000,
+        "cycles": 3,
+        "database_apparent_file_length_bytes": 269033472,
+        "final_oracle": {
+          "ordered_key_value_sha256": "0939cb4a6e736067418d41338dd596327f7e9b41041911886669a25c2c852b19",
+          "raw_value_bytes": 8000000,
+          "records": 500000
+        },
+        "final_revision": "2caf80067768f08bbd91d7729031a93851d026367f3a56f9fabe89953707fac8",
+        "fresh_commits": 8,
+        "initial_oracle": {
+          "ordered_key_value_sha256": "0939cb4a6e736067418d41338dd596327f7e9b41041911886669a25c2c852b19",
+          "raw_value_bytes": 8000000,
+          "records": 500000
+        },
+        "initial_records": 500000,
+        "initial_revision": "25f29e9c93bc8003c774a9bc8c82b92c6f283d416841d90858344f73bec787f9",
+        "initial_root": "7cc84999de7bc8ed1a14c47b83c7224724a6387e91bd30e5fc5658205ec638eb",
+        "initial_write_stats": {
+          "bytes_inserted": 53000112,
+          "objects_inserted": 1000001,
+          "objects_read": 0
+        },
+        "interior_priority_winner": true,
+        "limits": {
+          "max_changes": 500000,
+          "max_commit_bytes": 8000000,
+          "max_value_bytes": 16
+        },
+        "main_fresh_commits": 6,
+        "max_shape_reads_per_commit_or_transition": 32000000,
+        "omitted_global_priority_winner_index": 402795,
+        "promoted_records": 500001,
+        "promoted_root": "cbef2ae49be98b7dc6dded00e74993cfb46b2d4ca34decbd8ead17181863c37c",
+        "qualification": "Single local synthetic native run; no geometry, editor, shared admission, networking, complete retained-history verification or power-loss qualification. Three alternating main cycles and one cold-branch pair are raw observations, not latency percentiles. Initial bulk construction populates the private native height cache; the six main edits assert fewer than N/8 object reads. A separate branch is reopened through a fresh physical handle before its first promotion, which asserts at least N reads; the following deletion asserts fewer than N/8. Reopen clears private height facts, not native/OS page caches. Complete initial and final payload oracles cover all sizes; final main and cold branch roots are identical. Main and cold requests have separate UNCACHED verify_draft_revision timers; those checks and payload oracles warm ordinary caches without warming the private mutation-proof cache. Receipt retries are distinct from full transition proofs. Retry checks cover eight structural requests, not the dropped bulk request. Whole-process memory includes fixture/import/proof/oracle/cache work, not steady cache overhead. Later cycles and the cold branch reuse canonical objects retained by the first cycle. No equal-harness or causal timing claim against the historical uncached report is made.",
+        "samples": [
+          {
+            "cycle": 0,
+            "durable_commit_ms": 10.204028000000001,
+            "exact_receipt_retry_ms": 0.19601,
+            "exact_transition_verification_ms": 787.2252100000001,
+            "operation": "root_promotion",
+            "parent": "25f29e9c93bc8003c774a9bc8c82b92c6f283d416841d90858344f73bec787f9",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "146819ca2d2503d8afe99be467edf782a577f3a1305dbc157d5485764644d68b",
+            "root": "cbef2ae49be98b7dc6dded00e74993cfb46b2d4ca34decbd8ead17181863c37c",
+            "transaction": "00000000000000000000000000000002",
+            "write_stats": {
+              "bytes_inserted": 3346,
+              "objects_inserted": 29,
+              "objects_read": 118
+            }
+          },
+          {
+            "cycle": 0,
+            "durable_commit_ms": 20.566819,
+            "exact_receipt_retry_ms": 0.253423,
+            "exact_transition_verification_ms": 813.112621,
+            "operation": "two_child_root_deletion",
+            "parent": "146819ca2d2503d8afe99be467edf782a577f3a1305dbc157d5485764644d68b",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "e8661bdd65832200460dd6ad468b153eea1349b6f95dff945487fe37bb9a9eb0",
+            "root": "7cc84999de7bc8ed1a14c47b83c7224724a6387e91bd30e5fc5658205ec638eb",
+            "transaction": "00000000000000000000000000000003",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 55
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 21.641602,
+            "exact_receipt_retry_ms": 0.19114699999999998,
+            "exact_transition_verification_ms": 742.937776,
+            "operation": "root_promotion",
+            "parent": "e8661bdd65832200460dd6ad468b153eea1349b6f95dff945487fe37bb9a9eb0",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "9648acef105775793e1f7f914e5d28302ab593f2de4a2478660a895da12f8c8c",
+            "root": "cbef2ae49be98b7dc6dded00e74993cfb46b2d4ca34decbd8ead17181863c37c",
+            "transaction": "00000000000000000000000000000004",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 58
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 20.400760000000002,
+            "exact_receipt_retry_ms": 0.191793,
+            "exact_transition_verification_ms": 734.909992,
+            "operation": "two_child_root_deletion",
+            "parent": "9648acef105775793e1f7f914e5d28302ab593f2de4a2478660a895da12f8c8c",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "0370b91f185cf399d002c36ccb4280fc2981bc966108ee4ce8c02de700b3a29b",
+            "root": "7cc84999de7bc8ed1a14c47b83c7224724a6387e91bd30e5fc5658205ec638eb",
+            "transaction": "00000000000000000000000000000005",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 55
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 7.662899,
+            "exact_receipt_retry_ms": 0.185222,
+            "exact_transition_verification_ms": 709.199226,
+            "operation": "root_promotion",
+            "parent": "0370b91f185cf399d002c36ccb4280fc2981bc966108ee4ce8c02de700b3a29b",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "74f0d91fa20e482cf3a82b5899c1b6449f10f0c1a1e1dedeee30ae8752ff041d",
+            "root": "cbef2ae49be98b7dc6dded00e74993cfb46b2d4ca34decbd8ead17181863c37c",
+            "transaction": "00000000000000000000000000000006",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 58
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 22.848516999999998,
+            "exact_receipt_retry_ms": 0.18873499999999999,
+            "exact_transition_verification_ms": 752.5420849999999,
+            "operation": "two_child_root_deletion",
+            "parent": "74f0d91fa20e482cf3a82b5899c1b6449f10f0c1a1e1dedeee30ae8752ff041d",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "2caf80067768f08bbd91d7729031a93851d026367f3a56f9fabe89953707fac8",
+            "root": "7cc84999de7bc8ed1a14c47b83c7224724a6387e91bd30e5fc5658205ec638eb",
+            "transaction": "00000000000000000000000000000007",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 55
+            }
+          }
+        ],
+        "stages": {
+          "cold_branch_creation_ms": 21.722741,
+          "cold_branch_reopen_ms": 0.572776,
+          "cold_late_first_receipt_retry_ms": 0.10604599999999999,
+          "cold_parent_history_ms": 0.13581100000000002,
+          "final_full_oracle_ms": 1687.4130480000001,
+          "fixture_ms": 159.22435099999998,
+          "initial_commit_ms": 5596.46929,
+          "initial_full_oracle_ms": 1738.546894,
+          "late_first_receipt_retry_ms": 0.25592699999999996,
+          "late_first_transition_verification_ms": 766.634534,
+          "parent_history_ms": 0.356938,
+          "reopen_ms": 0.675589
+        },
+        "tree_max_depth": 256,
+        "warm_commit_max_exclusive_object_reads": 62500,
+        "workload": "synthetic-protected-cached-root-reshaping-v1"
+      }
+    },
+    {
+      "records": 1000000,
+      "start_utc": "2026-10-23T20:49:33.812709+00:00",
+      "finish_utc": "2026-10-23T20:50:08.963202+00:00",
+      "exit_code": 0,
+      "observed_wall_seconds": 35.11472646599998,
+      "raw_metrics_sha256": "ed0cf9bdc035f36675164ec58323bac83c9b4571a0df2d0895a5ac14151f0534",
+      "raw_time_sha256": "45066bbc4de5d6f8149f0acb4e1cc76e5fa198308baf768aa8ab753cf91079fd",
+      "gnu_time": {
+        "wall_seconds": 34.98,
+        "peak_rss_kib": 658400,
+        "user_cpu_seconds": 33.65,
+        "system_cpu_seconds": 0.87
+      },
+      "preflight_free_bytes": 559423852544,
+      "metrics": {
+        "checks": {
+          "all_fresh_commits": true,
+          "all_immediate_receipt_retries": true,
+          "all_parent_links": true,
+          "all_readonly_and_retry_witnesses_unchanged": true,
+          "cold_branch_delete_reuses_completed_facts": true,
+          "cold_branch_history_and_late_retry": true,
+          "cold_branch_never_changes_main_head": true,
+          "cold_promotion_scans_at_least_n": true,
+          "initial_and_final_full_oracles": true,
+          "late_retry_does_not_rewind": true,
+          "main_six_warm_commits_below_read_threshold": true,
+          "root_restored_after_every_deletion": true
+        },
+        "cold_branch_base": "d53fc6455f8f754cc71308194ef5d3bde0fcac818a9171231975870a310fe5e1",
+        "cold_branch_final_revision": "e220a285563798e8a290ac31e2383d67f42ccb9b09fe94980efd0f9dd24e2727",
+        "cold_branch_fresh_commits": 2,
+        "cold_branch_samples": [
+          {
+            "durable_commit_ms": 1915.047357,
+            "exact_receipt_retry_ms": 0.194643,
+            "exact_transition_verification_ms": 1542.535012,
+            "operation": "cold_root_promotion",
+            "parent": "d53fc6455f8f754cc71308194ef5d3bde0fcac818a9171231975870a310fe5e1",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "3f03a4f0ed11b8d00fa176e9c0ef5637f0c88efe4d5c34fc971f1dbd7d588db1",
+            "root": "25e44f8e423219bc7088fba18564ee3a1a7f4886331437c955e52240a99d2404",
+            "transaction": "00000000000000000000000000000064",
+            "write_stats": {
+              "bytes_inserted": 175,
+              "objects_inserted": 1,
+              "objects_read": 1000070
+            }
+          },
+          {
+            "durable_commit_ms": 21.520687,
+            "exact_receipt_retry_ms": 0.18587399999999998,
+            "exact_transition_verification_ms": 1505.2076140000001,
+            "operation": "warm_two_child_root_deletion",
+            "parent": "3f03a4f0ed11b8d00fa176e9c0ef5637f0c88efe4d5c34fc971f1dbd7d588db1",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "e220a285563798e8a290ac31e2383d67f42ccb9b09fe94980efd0f9dd24e2727",
+            "root": "fc19725c927e6e6c92d4e8daa97b71b73a67ebcbefb57bd3db433bb9505fe55c",
+            "transaction": "00000000000000000000000000000065",
+            "write_stats": {
+              "bytes_inserted": 177,
+              "objects_inserted": 1,
+              "objects_read": 116
+            }
+          }
+        ],
+        "cold_promotion_min_object_reads": 1000000,
+        "cycles": 3,
+        "database_apparent_file_length_bytes": 538177536,
+        "final_oracle": {
+          "ordered_key_value_sha256": "a04ff27cbf09ec51ccc0a06666be56d41286fd13abe6a3750d552f0361e7b4d1",
+          "raw_value_bytes": 16000000,
+          "records": 1000000
+        },
+        "final_revision": "d53fc6455f8f754cc71308194ef5d3bde0fcac818a9171231975870a310fe5e1",
+        "fresh_commits": 8,
+        "initial_oracle": {
+          "ordered_key_value_sha256": "a04ff27cbf09ec51ccc0a06666be56d41286fd13abe6a3750d552f0361e7b4d1",
+          "raw_value_bytes": 16000000,
+          "records": 1000000
+        },
+        "initial_records": 1000000,
+        "initial_revision": "46a0ffc07b4db9d67acb8885956529272d30bb3c98dcc3ea99b3203dfd08cb3c",
+        "initial_root": "fc19725c927e6e6c92d4e8daa97b71b73a67ebcbefb57bd3db433bb9505fe55c",
+        "initial_write_stats": {
+          "bytes_inserted": 106000112,
+          "objects_inserted": 2000001,
+          "objects_read": 0
+        },
+        "interior_priority_winner": true,
+        "limits": {
+          "max_changes": 1000000,
+          "max_commit_bytes": 16000000,
+          "max_value_bytes": 16
+        },
+        "main_fresh_commits": 6,
+        "max_shape_reads_per_commit_or_transition": 32000000,
+        "omitted_global_priority_winner_index": 773408,
+        "promoted_records": 1000001,
+        "promoted_root": "25e44f8e423219bc7088fba18564ee3a1a7f4886331437c955e52240a99d2404",
+        "qualification": "Single local synthetic native run; no geometry, editor, shared admission, networking, complete retained-history verification or power-loss qualification. Three alternating main cycles and one cold-branch pair are raw observations, not latency percentiles. Initial bulk construction populates the private native height cache; the six main edits assert fewer than N/8 object reads. A separate branch is reopened through a fresh physical handle before its first promotion, which asserts at least N reads; the following deletion asserts fewer than N/8. Reopen clears private height facts, not native/OS page caches. Complete initial and final payload oracles cover all sizes; final main and cold branch roots are identical. Main and cold requests have separate UNCACHED verify_draft_revision timers; those checks and payload oracles warm ordinary caches without warming the private mutation-proof cache. Receipt retries are distinct from full transition proofs. Retry checks cover eight structural requests, not the dropped bulk request. Whole-process memory includes fixture/import/proof/oracle/cache work, not steady cache overhead. Later cycles and the cold branch reuse canonical objects retained by the first cycle. No equal-harness or causal timing claim against the historical uncached report is made.",
+        "samples": [
+          {
+            "cycle": 0,
+            "durable_commit_ms": 32.927534,
+            "exact_receipt_retry_ms": 0.19197499999999998,
+            "exact_transition_verification_ms": 1539.772488,
+            "operation": "root_promotion",
+            "parent": "46a0ffc07b4db9d67acb8885956529272d30bb3c98dcc3ea99b3203dfd08cb3c",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "6ae1fd0f2f296cf205c8f7df94e79c853da7b2a89ed3cd1eb93577d2d5544b2a",
+            "root": "25e44f8e423219bc7088fba18564ee3a1a7f4886331437c955e52240a99d2404",
+            "transaction": "00000000000000000000000000000002",
+            "write_stats": {
+              "bytes_inserted": 4022,
+              "objects_inserted": 35,
+              "objects_read": 116
+            }
+          },
+          {
+            "cycle": 0,
+            "durable_commit_ms": 22.890957999999998,
+            "exact_receipt_retry_ms": 0.19240500000000002,
+            "exact_transition_verification_ms": 1550.229303,
+            "operation": "two_child_root_deletion",
+            "parent": "6ae1fd0f2f296cf205c8f7df94e79c853da7b2a89ed3cd1eb93577d2d5544b2a",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "2ac0a1626baf6e4e8cf60d18c1b608896b9889fbe646c30cac3dfe13c6a42a52",
+            "root": "fc19725c927e6e6c92d4e8daa97b71b73a67ebcbefb57bd3db433bb9505fe55c",
+            "transaction": "00000000000000000000000000000003",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 67
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 22.600876999999997,
+            "exact_receipt_retry_ms": 0.19537100000000002,
+            "exact_transition_verification_ms": 1630.493811,
+            "operation": "root_promotion",
+            "parent": "2ac0a1626baf6e4e8cf60d18c1b608896b9889fbe646c30cac3dfe13c6a42a52",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "99ceb65ad57525baec18dd2cca981874f98f31ec8fba02a41e1d3cdcfd76b025",
+            "root": "25e44f8e423219bc7088fba18564ee3a1a7f4886331437c955e52240a99d2404",
+            "transaction": "00000000000000000000000000000004",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 70
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 20.819647,
+            "exact_receipt_retry_ms": 0.202934,
+            "exact_transition_verification_ms": 1572.2984920000001,
+            "operation": "two_child_root_deletion",
+            "parent": "99ceb65ad57525baec18dd2cca981874f98f31ec8fba02a41e1d3cdcfd76b025",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "f025b9f092b93503639ea5dc2329f86636d7c48d8437a88f4fe3807f7264c80b",
+            "root": "fc19725c927e6e6c92d4e8daa97b71b73a67ebcbefb57bd3db433bb9505fe55c",
+            "transaction": "00000000000000000000000000000005",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 67
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 21.786408,
+            "exact_receipt_retry_ms": 0.18840400000000002,
+            "exact_transition_verification_ms": 1518.164343,
+            "operation": "root_promotion",
+            "parent": "f025b9f092b93503639ea5dc2329f86636d7c48d8437a88f4fe3807f7264c80b",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "6992e50f072d5085f659481451d21e91e2e8b894c35a16f180172aed465886a9",
+            "root": "25e44f8e423219bc7088fba18564ee3a1a7f4886331437c955e52240a99d2404",
+            "transaction": "00000000000000000000000000000006",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 70
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 22.995933,
+            "exact_receipt_retry_ms": 0.203687,
+            "exact_transition_verification_ms": 1568.563277,
+            "operation": "two_child_root_deletion",
+            "parent": "6992e50f072d5085f659481451d21e91e2e8b894c35a16f180172aed465886a9",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "d53fc6455f8f754cc71308194ef5d3bde0fcac818a9171231975870a310fe5e1",
+            "root": "fc19725c927e6e6c92d4e8daa97b71b73a67ebcbefb57bd3db433bb9505fe55c",
+            "transaction": "00000000000000000000000000000007",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 67
+            }
+          }
+        ],
+        "stages": {
+          "cold_branch_creation_ms": 18.333377000000002,
+          "cold_branch_reopen_ms": 0.799112,
+          "cold_late_first_receipt_retry_ms": 0.105711,
+          "cold_parent_history_ms": 0.114913,
+          "final_full_oracle_ms": 3454.697908,
+          "fixture_ms": 332.595813,
+          "initial_commit_ms": 11415.543454999999,
+          "initial_full_oracle_ms": 3531.0740140000003,
+          "late_first_receipt_retry_ms": 0.18896000000000002,
+          "late_first_transition_verification_ms": 1572.7514870000002,
+          "parent_history_ms": 0.356965,
+          "reopen_ms": 0.641677
+        },
+        "tree_max_depth": 256,
+        "warm_commit_max_exclusive_object_reads": 125000,
+        "workload": "synthetic-protected-cached-root-reshaping-v1"
+      }
+    },
+    {
+      "records": 10000000,
+      "start_utc": "2026-10-23T20:50:08.997448+00:00",
+      "finish_utc": "2026-10-23T21:02:42.163678+00:00",
+      "exit_code": 0,
+      "observed_wall_seconds": 753.146182715,
+      "raw_metrics_sha256": "81fe38757db31dccb5b1b431d8bafee47003e98fc5dfa5c87ace53380cbdf1b6",
+      "raw_time_sha256": "b609be17793f007ba6f52e3f3e69116bac0c537b1cf6c06778eff8c4783e6959",
+      "gnu_time": {
+        "wall_seconds": 752.89,
+        "peak_rss_kib": 4259544,
+        "user_cpu_seconds": 650.33,
+        "system_cpu_seconds": 99.04
+      },
+      "preflight_free_bytes": 559421956096,
+      "metrics": {
+        "checks": {
+          "all_fresh_commits": true,
+          "all_immediate_receipt_retries": true,
+          "all_parent_links": true,
+          "all_readonly_and_retry_witnesses_unchanged": true,
+          "cold_branch_delete_reuses_completed_facts": true,
+          "cold_branch_history_and_late_retry": true,
+          "cold_branch_never_changes_main_head": true,
+          "cold_promotion_scans_at_least_n": true,
+          "initial_and_final_full_oracles": true,
+          "late_retry_does_not_rewind": true,
+          "main_six_warm_commits_below_read_threshold": true,
+          "root_restored_after_every_deletion": true
+        },
+        "cold_branch_base": "a86b86461fb27764d49273d96732c18808201151b59f280050ebf927172f1dc6",
+        "cold_branch_final_revision": "ed6a174f126ccac8c4a68884fb8b9e65d781e70051c07cade5bb0f10778280c8",
+        "cold_branch_fresh_commits": 2,
+        "cold_branch_samples": [
+          {
+            "durable_commit_ms": 30727.515299,
+            "exact_receipt_retry_ms": 0.25205900000000003,
+            "exact_transition_verification_ms": 43023.51328000001,
+            "operation": "cold_root_promotion",
+            "parent": "a86b86461fb27764d49273d96732c18808201151b59f280050ebf927172f1dc6",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "70b170b320ff0d667c5f17e7a90932b7b861b9c84af45c0d118442c18d5b9c83",
+            "root": "d58b085b97ddf00562349d02e0738c8f6fad0462186cdb7f503a51e4ef0fd18f",
+            "transaction": "00000000000000000000000000000064",
+            "write_stats": {
+              "bytes_inserted": 175,
+              "objects_inserted": 1,
+              "objects_read": 10000066
+            }
+          },
+          {
+            "durable_commit_ms": 12.489831,
+            "exact_receipt_retry_ms": 0.219313,
+            "exact_transition_verification_ms": 45529.497873,
+            "operation": "warm_two_child_root_deletion",
+            "parent": "70b170b320ff0d667c5f17e7a90932b7b861b9c84af45c0d118442c18d5b9c83",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "ed6a174f126ccac8c4a68884fb8b9e65d781e70051c07cade5bb0f10778280c8",
+            "root": "3324831e6eed670bd0e42cf8168ee684dac6aa86689fb615094f9a460fc0bd89",
+            "transaction": "00000000000000000000000000000065",
+            "write_stats": {
+              "bytes_inserted": 177,
+              "objects_inserted": 1,
+              "objects_read": 805
+            }
+          }
+        ],
+        "cold_promotion_min_object_reads": 10000000,
+        "cycles": 3,
+        "database_apparent_file_length_bytes": 2737311744,
+        "final_oracle": {
+          "ordered_key_value_sha256": "3a5fa6c8d4e0f7f71bcb59f5ede589a9fa703cff9c5ff1f5139f001be897b341",
+          "raw_value_bytes": 160000000,
+          "records": 10000000
+        },
+        "final_revision": "a86b86461fb27764d49273d96732c18808201151b59f280050ebf927172f1dc6",
+        "fresh_commits": 8,
+        "initial_oracle": {
+          "ordered_key_value_sha256": "3a5fa6c8d4e0f7f71bcb59f5ede589a9fa703cff9c5ff1f5139f001be897b341",
+          "raw_value_bytes": 160000000,
+          "records": 10000000
+        },
+        "initial_records": 10000000,
+        "initial_revision": "82ba30693ef612b7ca81fc6cfcc8e9e36fc9faca5e2b3947932ad939c8a5a78c",
+        "initial_root": "3324831e6eed670bd0e42cf8168ee684dac6aa86689fb615094f9a460fc0bd89",
+        "initial_write_stats": {
+          "bytes_inserted": 1060000112,
+          "objects_inserted": 20000001,
+          "objects_read": 0
+        },
+        "interior_priority_winner": true,
+        "limits": {
+          "max_changes": 10000000,
+          "max_commit_bytes": 160000000,
+          "max_value_bytes": 16
+        },
+        "main_fresh_commits": 6,
+        "max_shape_reads_per_commit_or_transition": 32000000,
+        "omitted_global_priority_winner_index": 4722356,
+        "promoted_records": 10000001,
+        "promoted_root": "d58b085b97ddf00562349d02e0738c8f6fad0462186cdb7f503a51e4ef0fd18f",
+        "qualification": "Single local synthetic native run; no geometry, editor, shared admission, networking, complete retained-history verification or power-loss qualification. Three alternating main cycles and one cold-branch pair are raw observations, not latency percentiles. Initial bulk construction populates the private native height cache; the six main edits assert fewer than N/8 object reads. A separate branch is reopened through a fresh physical handle before its first promotion, which asserts at least N reads; the following deletion asserts fewer than N/8. Reopen clears private height facts, not native/OS page caches. Complete initial and final payload oracles cover all sizes; final main and cold branch roots are identical. Main and cold requests have separate UNCACHED verify_draft_revision timers; those checks and payload oracles warm ordinary caches without warming the private mutation-proof cache. Receipt retries are distinct from full transition proofs. Retry checks cover eight structural requests, not the dropped bulk request. Whole-process memory includes fixture/import/proof/oracle/cache work, not steady cache overhead. Later cycles and the cold branch reuse canonical objects retained by the first cycle. No equal-harness or causal timing claim against the historical uncached report is made.",
+        "samples": [
+          {
+            "cycle": 0,
+            "durable_commit_ms": 28.353752999999998,
+            "exact_receipt_retry_ms": 0.220339,
+            "exact_transition_verification_ms": 43961.209157,
+            "operation": "root_promotion",
+            "parent": "82ba30693ef612b7ca81fc6cfcc8e9e36fc9faca5e2b3947932ad939c8a5a78c",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "2104b8625ebdd119b2a4d3c4eb6af9b883378226e37c93c1d0b4eba12c063ccc",
+            "root": "d58b085b97ddf00562349d02e0738c8f6fad0462186cdb7f503a51e4ef0fd18f",
+            "transaction": "00000000000000000000000000000002",
+            "write_stats": {
+              "bytes_inserted": 3818,
+              "objects_inserted": 33,
+              "objects_read": 806
+            }
+          },
+          {
+            "cycle": 0,
+            "durable_commit_ms": 8.818931000000001,
+            "exact_receipt_retry_ms": 0.225796,
+            "exact_transition_verification_ms": 47244.33167,
+            "operation": "two_child_root_deletion",
+            "parent": "2104b8625ebdd119b2a4d3c4eb6af9b883378226e37c93c1d0b4eba12c063ccc",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "9255806f91b4eae3613c56cd8627450ee10abab24157df96f4cd0dcbcec281f0",
+            "root": "3324831e6eed670bd0e42cf8168ee684dac6aa86689fb615094f9a460fc0bd89",
+            "transaction": "00000000000000000000000000000003",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 63
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 24.509628,
+            "exact_receipt_retry_ms": 0.250941,
+            "exact_transition_verification_ms": 43796.315996,
+            "operation": "root_promotion",
+            "parent": "9255806f91b4eae3613c56cd8627450ee10abab24157df96f4cd0dcbcec281f0",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "3fdbbe3a7ad87a6cd611d33423c6ba281b1dc1a3a4bc7f40a2e76458956cb037",
+            "root": "d58b085b97ddf00562349d02e0738c8f6fad0462186cdb7f503a51e4ef0fd18f",
+            "transaction": "00000000000000000000000000000004",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 66
+            }
+          },
+          {
+            "cycle": 1,
+            "durable_commit_ms": 10.353443,
+            "exact_receipt_retry_ms": 0.2228,
+            "exact_transition_verification_ms": 42254.703382,
+            "operation": "two_child_root_deletion",
+            "parent": "3fdbbe3a7ad87a6cd611d33423c6ba281b1dc1a3a4bc7f40a2e76458956cb037",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "a3649538774d4609e28d93404ef67b8cd4e0ea66b54973bbe9816be819b32cf4",
+            "root": "3324831e6eed670bd0e42cf8168ee684dac6aa86689fb615094f9a460fc0bd89",
+            "transaction": "00000000000000000000000000000005",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 63
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 26.428598,
+            "exact_receipt_retry_ms": 0.21277300000000002,
+            "exact_transition_verification_ms": 41762.053351,
+            "operation": "root_promotion",
+            "parent": "a3649538774d4609e28d93404ef67b8cd4e0ea66b54973bbe9816be819b32cf4",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "a6ec44b564698c37fbf780891ef76089656f7f0db681a92c8bfc1e077aba12d5",
+            "root": "d58b085b97ddf00562349d02e0738c8f6fad0462186cdb7f503a51e4ef0fd18f",
+            "transaction": "00000000000000000000000000000006",
+            "write_stats": {
+              "bytes_inserted": 172,
+              "objects_inserted": 1,
+              "objects_read": 66
+            }
+          },
+          {
+            "cycle": 2,
+            "durable_commit_ms": 24.306897,
+            "exact_receipt_retry_ms": 0.213639,
+            "exact_transition_verification_ms": 42415.180641,
+            "operation": "two_child_root_deletion",
+            "parent": "a6ec44b564698c37fbf780891ef76089656f7f0db681a92c8bfc1e077aba12d5",
+            "retry_stats": {
+              "bytes_inserted": 0,
+              "objects_inserted": 0,
+              "objects_read": 1
+            },
+            "revision": "a86b86461fb27764d49273d96732c18808201151b59f280050ebf927172f1dc6",
+            "root": "3324831e6eed670bd0e42cf8168ee684dac6aa86689fb615094f9a460fc0bd89",
+            "transaction": "00000000000000000000000000000007",
+            "write_stats": {
+              "bytes_inserted": 163,
+              "objects_inserted": 1,
+              "objects_read": 63
+            }
+          }
+        ],
+        "stages": {
+          "cold_branch_creation_ms": 23.639139,
+          "cold_branch_reopen_ms": 0.967243,
+          "cold_late_first_receipt_retry_ms": 0.109519,
+          "cold_parent_history_ms": 0.12056499999999999,
+          "final_full_oracle_ms": 89924.732882,
+          "fixture_ms": 3272.0330440000002,
+          "initial_commit_ms": 158969.754892,
+          "initial_full_oracle_ms": 90422.068965,
+          "late_first_receipt_retry_ms": 0.257439,
+          "late_first_transition_verification_ms": 28400.725799,
+          "parent_history_ms": 0.353248,
+          "reopen_ms": 3.2695749999999997
+        },
+        "tree_max_depth": 256,
+        "warm_commit_max_exclusive_object_reads": 1250000,
+        "workload": "synthetic-protected-cached-root-reshaping-v1"
+      }
+    }
+  ],
+  "progress": {
+    "phase": "complete",
+    "at_utc": "2026-10-23T21:02:42.196825+00:00"
+  },
+  "binary_sha256": "e5395f161dead1eff71ae7b24435fde20fc0b56d0f2412fa238bb10aaa34355a",
+  "all_cases_completed": true,
+  "all_case_assertions_passed": true,
+  "measurement_finish_utc": "2026-10-23T21:02:42.196813+00:00",
+  "build": "One Rust release executable with the default native-store feature and locked/offline cached dependencies. The recorded signed source, executable hash and complete Rust/Cargo inventory identify all four runs.",
+  "source_hash_scope": "Workspace manifests/lock and every crate manifest, Rust source, test and example; current paths and hashes match the named signed implementation. Driver/source/executable hashes remain fixed through every case and final completion. The historical canonical reference is separately pinned by SHA256.",
+  "methodology": {
+    "dataset": "N distinct 16-byte opaque key-index values using keys 0 through N, omitting the strict interior minimum (priority,key) winner. Insertion promotes it above both nonempty sides; deletion restores the exact initial canonical root. This is not native geometry or editor data.",
+    "canonical_reference": "Pin the prior structural report and verify every initial/main request, revision, parent, root and transaction identity plus initial insertion statistics. Main dataset/request identities are controlled; the new example and extra branch are different code/work, so there is no byte-identical-harness or isolated causal timing claim.",
+    "warm_main": "Initial bulk construction populates the private handle-local intrinsic-height cache. Three alternating main promotion/deletion cycles produce six unique-transaction durable commits. Each asserts object reads below N/8. Report every raw observation, not percentiles from three samples.",
+    "cold_branch": "Create a separate branch at the final main revision, then close/reopen the database handle to remove private height facts. Its first promotion asserts at least N object reads; following warm deletion asserts fewer than N/8. Neither changes main. This is intrinsic-height-cache-cold, not native/OS-page-cache-cold.",
+    "timers": "Commit timers include protected native local durability. Priority selection and initial bulk input construction are measured by fixture_ms; per-edit request construction, head/root assertions and witness hashing are outside the three sample timers. Initial commit, complete payload oracles, branch creation/reopen, transition verification, receipt retries and history checks retain their separate measured fields. Do not add phase quantiles or treat receipt timing as full proof timing.",
+    "independent_proofs": "Run uncached verify_draft_revision separately after each of eight fresh edits and repeat the first main proof after reopen (nine proof calls per size). Do not reuse warmed mutation-height facts to qualify full transition or retained closure checks.",
+    "retries_and_history": "Eight immediate structural receipt retries plus late first-main and first-branch retries preserve original revision identity without head/witness rewind. Check six main and two branch parent links. The dropped bulk-import request is not retried; a receipt lookup is not a fresh full transition proof.",
+    "payload_oracles": "Stream every initial and final key/value against its exact generated expectation, count raw bytes/rows and hash ordered key/value content at every size including 10M. Main and separate branch finish at the same exact initial model root. This validates those selected complete payload states, not all retained-history closure or semantic model constraints.",
+    "counter_scope": "WriteStats.objects_read counts object-provider gets including ordinary paths and uncached structural proof reads; it is not physical page I/O or a direct cache occupancy/hit report. Retained insertion statistics can reflect deduplication from earlier cycles and main history.",
+    "cache_scope": "Private exact intrinsic heights are associated with one physical handle and completed native transactions. Committed and staged maps each retain at most 65,536 facts; those entry limits are not byte/RSS ceilings. Cold fallback, independent inspection, fixed tree depth 256 and the 32,000,000 extra shape-fetch allowance remain separate.",
+    "memory": "GNU time peak RSS covers the whole process: priority selection, initial bulk construction/import, native/private caches, independent uncached transition proofs, complete payload oracles and cleanup. No isolated cache-memory overhead or memory improvement is measured.",
+    "cache_order": "The full initial oracle precedes main edits; independent proofs/retries intervene before later samples. These operations warm native/OS caches without populating mutation-height facts. No flushing, exclusive scheduling, repeated-run confidence interval or cold-storage condition is claimed.",
+    "storage": "Apparent database file length excludes guard/redo files, transient overlap and physical filesystem allocation. Timing a successful local protected commit does not qualify physical power-loss behavior.",
+    "wall_time": "GNU time wall seconds have 0.01-second resolution; CPU seconds and peak RSS KiB cover the complete process. observed_wall_seconds also includes driver startup/monitoring delay. The 32-GiB preflight is transient-storage headroom, not a measured minimum."
+  },
+  "boundaries": [
+    "Unsigned local synthetic opaque records only; no geometry, view calculation, semantic identity/dependencies, editor, provider or shared admission qualification.",
+    "Eight fresh edits and one repeatedly promoted key per size do not qualify arbitrary identifiers, wide edits, long histories, concurrent users or all tree shapes.",
+    "Intrinsic-height-cache-cold and ordinary native/OS cache states are distinct; the extra branch does not provide a cold-storage experiment.",
+    "Complete initial/final payload oracles and exact selected transitions do not constitute full retained-graph verification, backup/restore or adversarial recovery measurement.",
+    "Historical canonical main identities remain unchanged; independent runs, different code and extra work do not isolate a guaranteed causal before/after latency delta.",
+    "Whole-process RSS and 65,536-entry limits do not isolate private cache overhead or prove a total memory bound.",
+    "One exploratory native Linux process per size does not qualify other runtimes, network synchronization, power loss or production stability."
+  ]
+}
