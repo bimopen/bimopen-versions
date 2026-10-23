@@ -1,0 +1,1339 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Bounded clean-saved three-way previews. Private endpoint evidence is derived
+//! from a complete baseline and complete deltas, never imported summaries.
+//! This is whole-record integration, not semantic validation or shared admission.
+use super::{
+    Association, BaselineSummary, NativeEditSession, PendingLease, PriorRecord, RevisionEvidence,
+    add,
+    comparison::{ComparisonLimits, ComparisonWork},
+    read_limits, validate_replacement,
+};
+use crate::{
+    Error, NativeState, RecordKey, Result,
+    delta_merge::{self, DeltaMergePlan, LogicalVersions},
+    merge::{MergeAlternative, MergeKey, MergeResolution},
+};
+use gitb_core::{Change, CommitRequest, ContentId, TransactionId};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    mem::size_of,
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct IntegrationPreviewLimits {
+    /// Shared cumulative allowances for both endpoint comparisons AND the
+    /// additional logical-neighborhood probes/staging. Pending tasks are a peak.
+    /// Display sampling is disabled for these internal endpoint comparisons.
+    pub comparison: ComparisonLimits,
+    pub max_logical_keys: usize,
+    pub max_plan_bytes: usize,
+    pub max_candidate_changes: usize,
+    pub max_candidate_bytes: usize,
+}
+impl Default for IntegrationPreviewLimits {
+    fn default() -> Self {
+        Self {
+            comparison: ComparisonLimits {
+                max_staged_bytes: 32 << 20,
+                max_samples: 0,
+                ..Default::default()
+            },
+            max_logical_keys: 10_000,
+            max_plan_bytes: 8 << 20,
+            max_candidate_changes: 10_000,
+            max_candidate_bytes: 16 << 20,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct IntegrationPreviewWork {
+    pub ours: ComparisonWork,
+    pub theirs: ComparisonWork,
+    /// Includes both endpoint passes and repeated/absent neighborhood probes.
+    pub point_reads: usize,
+    pub envelope_bytes: usize,
+    pub staging_bytes_charged: usize,
+    pub logical_keys: usize,
+}
+struct LogicalRow {
+    versions: LogicalVersions,
+    values: [Option<StoredRow>; 3],
+}
+struct StoredRow {
+    key: RecordKey,
+    value: PriorRecord,
+}
+/// Opaque complete bounded plan. There is no public constructor, Clone or
+/// Deserialize. Public plan/endpoint summaries cannot recreate its authority.
+pub struct PreparedNativeIntegration {
+    association: Arc<Association>,
+    _lease: PendingLease,
+    base: BaselineSummary,
+    base_evidence: RevisionEvidence,
+    ours: BaselineSummary,
+    theirs: BaselineSummary,
+    plan: DeltaMergePlan,
+    rows: Vec<LogicalRow>,
+    limits: IntegrationPreviewLimits,
+    work: IntegrationPreviewWork,
+}
+impl PreparedNativeIntegration {
+    pub fn plan(&self) -> &DeltaMergePlan {
+        &self.plan
+    }
+    pub fn base(&self) -> ContentId {
+        self.base.revision
+    }
+    pub fn ours(&self) -> ContentId {
+        self.ours.revision
+    }
+    pub fn theirs(&self) -> ContentId {
+        self.theirs.revision
+    }
+    pub fn work(&self) -> IntegrationPreviewWork {
+        self.work
+    }
+}
+impl std::fmt::Debug for PreparedNativeIntegration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedNativeIntegration")
+            .field("base", &self.base.revision)
+            .field("ours", &self.ours.revision)
+            .field("theirs", &self.theirs.revision)
+            .field("logical_keys", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+/// Exact resolved request, separately leased until dropped. This does not
+/// publish a model or certify resulting core shape before the guarded writer.
+pub struct PreparedIntegrationCandidate {
+    _lease: PendingLease,
+    request: CommitRequest,
+    commitment: ContentId,
+    base: ContentId,
+    ours: ContentId,
+    theirs: ContentId,
+    plan: ContentId,
+    charged_bytes: usize,
+}
+impl PreparedIntegrationCandidate {
+    pub fn request(&self) -> &CommitRequest {
+        &self.request
+    }
+    pub fn commitment(&self) -> ContentId {
+        self.commitment
+    }
+    pub fn base(&self) -> ContentId {
+        self.base
+    }
+    pub fn ours(&self) -> ContentId {
+        self.ours
+    }
+    pub fn theirs(&self) -> ContentId {
+        self.theirs
+    }
+    pub fn plan_id(&self) -> ContentId {
+        self.plan
+    }
+    /// Cumulative request-copy and conservative canonical-encoding charges.
+    pub fn staging_bytes_charged(&self) -> usize {
+        self.charged_bytes
+    }
+}
+impl std::fmt::Debug for PreparedIntegrationCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedIntegrationCandidate")
+            .field("commitment", &self.commitment)
+            .field("changes", &self.request.changes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+struct Budget {
+    limits: IntegrationPreviewLimits,
+    work: IntegrationPreviewWork,
+}
+impl Budget {
+    fn stage(&mut self, bytes: usize) -> Result<()> {
+        let next = add(
+            self.work.staging_bytes_charged,
+            bytes,
+            "integration staging bytes",
+        )?;
+        if next > self.limits.comparison.max_staged_bytes {
+            return Err(Error::Limit("integration staging bytes"));
+        }
+        self.work.staging_bytes_charged = next;
+        Ok(())
+    }
+    fn probe(
+        &mut self,
+        session: &NativeEditSession<'_>,
+        revision: ContentId,
+        key: &RecordKey,
+    ) -> Result<Option<StoredRow>> {
+        if self.work.point_reads >= self.limits.comparison.max_point_reads {
+            return Err(Error::Limit("integration point reads"));
+        }
+        self.stage(add(
+            size_of::<StoredRow>(),
+            key.key_len(),
+            "integration key bytes",
+        )?)?;
+        self.work.point_reads += 1;
+        let remaining = self
+            .limits
+            .comparison
+            .max_envelope_bytes
+            .saturating_sub(self.work.envelope_bytes);
+        let staging = self
+            .limits
+            .comparison
+            .max_staged_bytes
+            .saturating_sub(self.work.staging_bytes_charged);
+        let cap = read_limits(session.limits.adapter)?
+            .max_value_bytes
+            .min(remaining)
+            .min(staging);
+        let Some(value) = session.read_prior(revision, key, cap)? else {
+            return Ok(None);
+        };
+        self.stage(value.envelope.len())?;
+        self.work.envelope_bytes = add(
+            self.work.envelope_bytes,
+            value.envelope.len(),
+            "integration envelope bytes",
+        )?;
+        validate_replacement(key, Some(value.raw()), session.limits.adapter)?;
+        Ok(Some(StoredRow {
+            key: key.clone(),
+            value,
+        }))
+    }
+    fn logical(
+        &mut self,
+        session: &NativeEditSession<'_>,
+        revision: ContentId,
+        key: &MergeKey,
+    ) -> Result<Option<StoredRow>> {
+        match key {
+            MergeKey::Record(key) => self.probe(session, revision, key),
+            MergeKey::Element(id) => {
+                let mut row = None;
+                for key in [
+                    RecordKey::Element(*id),
+                    RecordKey::Type(*id),
+                    RecordKey::View(*id),
+                ] {
+                    if let Some(value) = self.probe(session, revision, &key)? {
+                        if row.is_some() {
+                            return Err(Error::Invalid("duplicate integration native identity"));
+                        }
+                        row = Some(value);
+                    }
+                }
+                Ok(row)
+            }
+        }
+    }
+}
+fn merge_key(key: &RecordKey) -> MergeKey {
+    match key {
+        RecordKey::Element(id) | RecordKey::Type(id) | RecordKey::View(id) => {
+            MergeKey::Element(*id)
+        }
+        _ => MergeKey::Record(key.clone()),
+    }
+}
+fn alternative(row: &Option<StoredRow>) -> Option<MergeAlternative> {
+    row.as_ref().map(|row| MergeAlternative {
+        key: row.key.clone(),
+        content: ContentId::hash(row.value.raw()),
+    })
+}
+fn remaining(mut limits: ComparisonLimits, used: ComparisonWork) -> Result<ComparisonLimits> {
+    limits.core.max_node_reads = limits
+        .core
+        .max_node_reads
+        .checked_sub(used.core.nodes_read)
+        .ok_or(Error::Limit("integration node reads"))?;
+    limits.core.max_read_bytes = limits
+        .core
+        .max_read_bytes
+        .checked_sub(used.core.node_bytes)
+        .ok_or(Error::Limit("integration node bytes"))?;
+    limits.core.max_changes = limits
+        .core
+        .max_changes
+        .checked_sub(used.core.changes)
+        .ok_or(Error::Limit("integration structural changes"))?;
+    limits.core.max_work = limits
+        .core
+        .max_work
+        .checked_sub(used.core.work)
+        .ok_or(Error::Limit("integration structural work"))?;
+    // Both passes are sequential; max_pending_work remains the same peak bound.
+    limits.max_point_reads = limits
+        .max_point_reads
+        .checked_sub(used.point_reads)
+        .ok_or(Error::Limit("integration point reads"))?;
+    limits.max_envelope_bytes = limits
+        .max_envelope_bytes
+        .checked_sub(used.envelope_bytes)
+        .ok_or(Error::Limit("integration envelope bytes"))?;
+    limits.max_staged_bytes = limits
+        .max_staged_bytes
+        .checked_sub(used.staging_bytes_charged)
+        .ok_or(Error::Limit("integration staging bytes"))?;
+    limits.max_touched_ids = limits
+        .max_touched_ids
+        .checked_sub(used.touched_ids)
+        .ok_or(Error::Limit("integration touched identities"))?;
+    limits.max_samples = 0;
+    Ok(limits)
+}
+fn logical_key_bytes(key: &MergeKey) -> usize {
+    match key {
+        MergeKey::Element(_) => 8,
+        MergeKey::Record(key) => key.key_len(),
+    }
+}
+struct CountJson {
+    bytes: usize,
+    max: usize,
+}
+impl io::Write for CountJson {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let next = self
+            .bytes
+            .checked_add(bytes.len())
+            .ok_or_else(|| io::Error::other("plan byte overflow"))?;
+        if next > self.max {
+            return Err(io::Error::other("plan byte limit"));
+        }
+        self.bytes = next;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn plan_size(plan: &DeltaMergePlan, max: usize) -> Result<usize> {
+    let mut writer = CountJson { bytes: 0, max };
+    serde_json::to_writer(&mut writer, plan).map_err(|_| Error::Limit("integration plan bytes"))?;
+    Ok(writer.bytes)
+}
+
+impl NativeEditSession<'_> {
+    /// Derive an exact-base whole-record preview without adopting either side.
+    /// The two endpoint passes and neighborhoods share cumulative allowances;
+    /// no complete target snapshot is materialized or hidden fallback used.
+    pub fn prepare_integration(
+        &self,
+        ours: ContentId,
+        theirs: ContentId,
+        limits: IntegrationPreviewLimits,
+    ) -> Result<PreparedNativeIntegration> {
+        self.ready()?;
+        if !self.evidence.clean.is_clean() {
+            return Err(Error::Invalid("integration requires clean saved snapshots"));
+        }
+        let reservation = add(
+            size_of::<PreparedNativeIntegration>(),
+            limits.comparison.max_staged_bytes,
+            "integration pending bytes",
+        )?;
+        let lease = self.ledger.reserve(reservation)?;
+        let endpoint_limits = ComparisonLimits {
+            max_samples: 0,
+            ..limits.comparison
+        };
+        let left =
+            self.prepare_comparison_inner(ours, NativeState::Saved, endpoint_limits, None)?;
+        if !left.target_evidence.clean.is_clean() {
+            return Err(Error::Invalid("integration requires clean saved snapshots"));
+        }
+        let right = self.prepare_comparison_inner(
+            theirs,
+            NativeState::Saved,
+            remaining(endpoint_limits, left.work())?,
+            None,
+        )?;
+        if !right.target_evidence.clean.is_clean() {
+            return Err(Error::Invalid("integration requires clean saved snapshots"));
+        }
+        let left_work = left.work();
+        let right_work = right.work();
+        let mut budget = Budget {
+            limits,
+            work: IntegrationPreviewWork {
+                ours: left_work,
+                theirs: right_work,
+                point_reads: add(
+                    left_work.point_reads,
+                    right_work.point_reads,
+                    "integration point reads",
+                )?,
+                envelope_bytes: add(
+                    left_work.envelope_bytes,
+                    right_work.envelope_bytes,
+                    "integration envelope bytes",
+                )?,
+                staging_bytes_charged: add(
+                    left_work.staging_bytes_charged,
+                    right_work.staging_bytes_charged,
+                    "integration staging bytes",
+                )?,
+                logical_keys: 0,
+            },
+        };
+        let mut keys = BTreeSet::new();
+        for event in left.raw_events().iter().chain(right.raw_events()) {
+            let bytes = event.key.key_len();
+            // Charge a candidate key before cloning, including duplicate probes.
+            budget.stage(add(size_of::<MergeKey>(), bytes, "integration key bytes")?)?;
+            let key = merge_key(&event.key);
+            if !keys.contains(&key) && keys.len() >= limits.max_logical_keys {
+                return Err(Error::Limit("integration logical keys"));
+            }
+            keys.insert(key);
+        }
+        let mut rows = Vec::new();
+        let mut versions = Vec::new();
+        for key in keys {
+            budget.stage(add(
+                size_of::<LogicalRow>() + size_of::<LogicalVersions>(),
+                logical_key_bytes(&key),
+                "integration logical bytes",
+            )?)?;
+            let values = [
+                budget.logical(self, self.current.revision, &key)?,
+                budget.logical(self, ours, &key)?,
+                budget.logical(self, theirs, &key)?,
+            ];
+            // Reserve cloned summary keys/alternatives and a possible conflict
+            // BEFORE the classifier can allocate its canonical summary.
+            let clone_bytes = values.iter().flatten().try_fold(0usize, |total, row| {
+                add(total, row.key.key_len(), "integration alternative bytes")
+            })?;
+            budget.stage(add(
+                1024,
+                clone_bytes
+                    .checked_mul(3)
+                    .ok_or(Error::Limit("integration alternative bytes"))?,
+                "integration alternative bytes",
+            )?)?;
+            let row = LogicalVersions {
+                key,
+                base: alternative(&values[0]),
+                ours: alternative(&values[1]),
+                theirs: alternative(&values[2]),
+            };
+            versions.push(row.clone());
+            rows.push(LogicalRow {
+                versions: row,
+                values,
+            });
+        }
+        let plan = delta_merge::plan(
+            self.current.project,
+            self.current.revision,
+            ours,
+            theirs,
+            &versions,
+        )?;
+        budget.stage(plan_size(&plan, limits.max_plan_bytes)?)?;
+        budget.work.logical_keys = rows.len();
+        self.ready()?;
+        Ok(PreparedNativeIntegration {
+            association: Arc::clone(&self.association),
+            _lease: lease,
+            base: self.current,
+            base_evidence: self.evidence,
+            ours: left.target(),
+            theirs: right.target(),
+            plan,
+            rows,
+            limits,
+            work: budget.work,
+        })
+    }
+    pub fn prepare_integration_candidate(
+        &self,
+        preview: &PreparedNativeIntegration,
+        resolutions: &[MergeResolution],
+        transaction: TransactionId,
+        message: &str,
+    ) -> Result<PreparedIntegrationCandidate> {
+        preview.prepare_candidate(self, resolutions, transaction, message)
+    }
+}
+
+impl PreparedNativeIntegration {
+    pub fn prepare_candidate(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[MergeResolution],
+        transaction: TransactionId,
+        message: &str,
+    ) -> Result<PreparedIntegrationCandidate> {
+        session.ready()?;
+        if !Arc::ptr_eq(&self.association, &session.association) {
+            return Err(Error::Invalid(
+                "integration belongs to another native session",
+            ));
+        }
+        if self.base != session.current || self.base_evidence != session.evidence {
+            return Err(gitb_core::Error::HeadChanged.into());
+        }
+        if resolutions.len() > self.plan.conflicts.len() {
+            return Err(Error::Invalid("extra integration resolutions"));
+        }
+        if message.len() > session.core_limits.max_message_bytes {
+            return Err(Error::Limit("integration candidate message"));
+        }
+        let mut used = add(
+            size_of::<CommitRequest>(),
+            add(
+                session.branch.len(),
+                message.len(),
+                "integration candidate bytes",
+            )?,
+            "integration candidate bytes",
+        )?;
+        // Precharge the classifier's complete conflict-ID set, its supplied-ID
+        // duplicate set and our choice map BEFORE any of those allocations.
+        // Logical entries exclude allocator/tree-node overhead and are not RSS.
+        let all_ids = self
+            .plan
+            .conflicts
+            .len()
+            .checked_mul(size_of::<ContentId>())
+            .ok_or(Error::Limit("integration resolution metadata"))?;
+        let choice_width = size_of::<ContentId>() * 2 + size_of::<crate::merge::ResolutionChoice>();
+        let supplied_ids = resolutions
+            .len()
+            .checked_mul(choice_width)
+            .ok_or(Error::Limit("integration resolution metadata"))?;
+        used = add(
+            used,
+            add(all_ids, supplied_ids, "integration resolution metadata")?,
+            "integration candidate bytes",
+        )?;
+        if used > self.limits.max_candidate_bytes {
+            return Err(Error::Limit("integration candidate bytes"));
+        }
+        let reservation = add(
+            size_of::<PreparedIntegrationCandidate>(),
+            self.limits.max_candidate_bytes,
+            "integration candidate pending bytes",
+        )?;
+        let lease = session.ledger.reserve(reservation)?;
+        delta_merge::validate_resolutions(&self.plan, resolutions)?;
+        let choices: BTreeMap<_, _> = resolutions
+            .iter()
+            .map(|resolution| (resolution.conflict, resolution.choice))
+            .collect();
+        let mut conflicts = self.plan.conflicts.iter().peekable();
+        let mut changes = Vec::new();
+        let mut counts = self.ours;
+        for row in &self.rows {
+            let choice = if conflicts
+                .peek()
+                .is_some_and(|conflict| conflict.key == row.versions.key)
+            {
+                let conflict = conflicts.next().expect("peeked conflict");
+                choices.get(&conflict.id).copied()
+            } else {
+                None
+            };
+            let selected = delta_merge::selected(&row.versions, choice)?;
+            if selected == row.versions.ours.as_ref() {
+                continue;
+            }
+            let chosen = selected
+                .map(|alternative| {
+                    let alternatives =
+                        [&row.versions.base, &row.versions.ours, &row.versions.theirs];
+                    alternatives
+                        .iter()
+                        .zip(&row.values)
+                        .find_map(|(summary, value)| {
+                            (summary.as_ref() == Some(alternative))
+                                .then_some(value.as_ref())
+                                .flatten()
+                        })
+                        .ok_or(Error::Invalid("integration selected alternative missing"))
+                })
+                .transpose()?;
+            let old = row.values[1].as_ref();
+            if let Some(old) = old {
+                counts.records = counts
+                    .records
+                    .checked_sub(1)
+                    .ok_or(Error::Invalid("integration candidate count underflow"))?;
+                counts.bytes = counts
+                    .bytes
+                    .checked_sub(add(
+                        old.key.key_len(),
+                        old.value.raw().len(),
+                        "integration candidate raw bytes",
+                    )?)
+                    .ok_or(Error::Invalid("integration candidate byte underflow"))?;
+                if chosen.is_none_or(|selected| selected.key != old.key) {
+                    validate_replacement(&old.key, None, session.limits.adapter)?;
+                    push_change(
+                        &mut changes,
+                        &mut used,
+                        self.limits,
+                        session.core_limits.max_changes,
+                        Change {
+                            element: super::super::encoded(&old.key, &[])?.0,
+                            expected: Some(old.value.commitment),
+                            value: None,
+                        },
+                    )?;
+                }
+            }
+            if let Some(chosen) = chosen {
+                validate_replacement(
+                    &chosen.key,
+                    Some(chosen.value.raw()),
+                    session.limits.adapter,
+                )?;
+                counts.records = add(counts.records, 1, "integration candidate records")?;
+                counts.bytes = add(
+                    counts.bytes,
+                    add(
+                        chosen.key.key_len(),
+                        chosen.value.raw().len(),
+                        "integration candidate raw bytes",
+                    )?,
+                    "integration candidate raw bytes",
+                )?;
+                counts.max_key_bytes_upper_bound =
+                    counts.max_key_bytes_upper_bound.max(chosen.key.key_len());
+                counts.max_record_bytes_upper_bound = counts
+                    .max_record_bytes_upper_bound
+                    .max(chosen.value.raw().len());
+                let expected = old
+                    .filter(|old| old.key == chosen.key)
+                    .map(|old| old.value.commitment);
+                preflight_change(
+                    changes.len(),
+                    used,
+                    chosen.value.envelope.len(),
+                    self.limits,
+                    session.core_limits.max_changes,
+                )?;
+                push_change(
+                    &mut changes,
+                    &mut used,
+                    self.limits,
+                    session.core_limits.max_changes,
+                    Change {
+                        element: super::super::encoded(&chosen.key, &[])?.0,
+                        expected,
+                        value: Some(chosen.value.envelope.clone()),
+                    },
+                )?;
+            }
+        }
+        if counts.records > session.limits.adapter.max_records
+            || counts.bytes > session.limits.adapter.max_total_bytes
+        {
+            return Err(Error::Limit("integration candidate native totals"));
+        }
+        // An unchanged resolved model still gets a genuine integration revision,
+        // using the exact unchanged project-bound manifest as a nonempty request.
+        if changes.is_empty() {
+            let value = super::super::manifest(self.base.project);
+            preflight_change(
+                0,
+                used,
+                value.len(),
+                self.limits,
+                session.core_limits.max_changes,
+            )?;
+            push_change(
+                &mut changes,
+                &mut used,
+                self.limits,
+                session.core_limits.max_changes,
+                Change {
+                    element: super::super::manifest_id(),
+                    expected: Some(gitb_core::Repository::blob_id(&value)),
+                    value: Some(value),
+                },
+            )?;
+        }
+        changes.sort_unstable_by_key(|change| change.element);
+        if changes
+            .windows(2)
+            .any(|pair| pair[0].element == pair[1].element)
+        {
+            return Err(Error::Invalid("integration candidate projection collision"));
+        }
+        let request = CommitRequest {
+            branch: session.branch.clone(),
+            transaction,
+            expected_head: Some(self.ours.revision),
+            message: message.into(),
+            changes,
+        };
+        // Charge the additional temporary canonical request buffer BEFORE the
+        // core encoder allocates/copies it. Optional expected values use a
+        // conservative present encoding; the bound is independent of quotas.
+        used = add(
+            used,
+            request_encoding_bound(&request)?,
+            "integration candidate bytes",
+        )?;
+        if used > self.limits.max_candidate_bytes {
+            return Err(Error::Limit("integration candidate bytes"));
+        }
+        let bytes =
+            gitb_core::draft::request_bytes(self.base.project, &request, session.core_limits)?;
+        let mut hash = Sha256::new();
+        hash.update(b"gitb/bimopen-integration-candidate-request/v2\0");
+        hash.update(self.base.project.as_bytes());
+        hash.update(self.plan.id.as_bytes());
+        hash.update(self.ours.revision.as_bytes());
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+        let commitment = ContentId::from_bytes(hash.finalize().into());
+        session.ready()?;
+        Ok(PreparedIntegrationCandidate {
+            _lease: lease,
+            request,
+            commitment,
+            base: self.base.revision,
+            ours: self.ours.revision,
+            theirs: self.theirs.revision,
+            plan: self.plan.id,
+            charged_bytes: used,
+        })
+    }
+}
+fn preflight_change(
+    count: usize,
+    used: usize,
+    value: usize,
+    limits: IntegrationPreviewLimits,
+    core_max: usize,
+) -> Result<()> {
+    if count >= limits.max_candidate_changes.min(core_max) {
+        return Err(Error::Limit("integration candidate changes"));
+    }
+    let next = add(
+        used,
+        add(size_of::<Change>(), value, "integration candidate bytes")?,
+        "integration candidate bytes",
+    )?;
+    if next > limits.max_candidate_bytes {
+        return Err(Error::Limit("integration candidate bytes"));
+    }
+    Ok(())
+}
+fn push_change(
+    changes: &mut Vec<Change>,
+    used: &mut usize,
+    limits: IntegrationPreviewLimits,
+    core_max: usize,
+    change: Change,
+) -> Result<()> {
+    preflight_change(
+        changes.len(),
+        *used,
+        change.value.as_ref().map_or(0, Vec::len),
+        limits,
+        core_max,
+    )?;
+    *used = add(
+        *used,
+        add(
+            size_of::<Change>(),
+            change.value.as_ref().map_or(0, Vec::len),
+            "integration candidate bytes",
+        )?,
+        "integration candidate bytes",
+    )?;
+    changes.push(change);
+    Ok(())
+}
+
+fn request_encoding_bound(request: &CommitRequest) -> Result<usize> {
+    let mut size = b"gitb/local-draft-request/v1\0".len() + 16 + 16 + 8 + 33 + 8 + 8;
+    size = add(
+        size,
+        add(
+            request.branch.len(),
+            request.message.len(),
+            "integration canonical request bytes",
+        )?,
+        "integration canonical request bytes",
+    )?;
+    for change in &request.changes {
+        size = add(size, 16 + 33 + 1, "integration canonical request bytes")?;
+        if let Some(value) = &change.value {
+            size = add(
+                size,
+                add(8, value.len(), "integration canonical request bytes")?,
+                "integration canonical request bytes",
+            )?;
+        }
+    }
+    Ok(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AdapterLimits, NativeSnapshot,
+        merge::ResolutionChoice,
+        repository::session::{NativeBatch, NativeRecordChange, SessionLimits},
+        repository::{ImportRequest, import_snapshot, load_snapshot},
+    };
+    use gitb_core::{ProjectId, Repository};
+    fn tx(n: u8) -> TransactionId {
+        TransactionId::from_bytes([n; 16])
+    }
+    fn element(marker: u8) -> Vec<u8> {
+        vec![1, 0x82, 0xa2, b'i', b'd', 7, 0xa1, b'x', marker]
+    }
+    fn snapshot() -> NativeSnapshot {
+        NativeSnapshot {
+            records: [
+                (RecordKey::Meta("format".into()), b"bimopen".to_vec()),
+                (
+                    RecordKey::Meta("version".into()),
+                    2u32.to_le_bytes().to_vec(),
+                ),
+                (RecordKey::Meta("header".into()), vec![0x80]),
+                (RecordKey::Meta("alpha".into()), vec![1]),
+                (RecordKey::Meta("beta".into()), vec![1]),
+                (RecordKey::Element(7), element(1)),
+                (RecordKey::Blob(vec![0, 255]), vec![0xc1, 255]),
+                (RecordKey::Family(9), vec![0xc1, 9]),
+            ]
+            .into(),
+        }
+    }
+    struct Fixture {
+        repository: Repository,
+        base: ContentId,
+        ours: ContentId,
+        theirs: ContentId,
+        _directory: tempfile::TempDir,
+    }
+    impl Fixture {
+        fn from(ours: NativeSnapshot, theirs: NativeSnapshot) -> Self {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("integration-producer-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let directory = builder.tempdir().unwrap();
+            let mut repository = Repository::create(
+                directory.path().join("model"),
+                ProjectId::from_bytes([99; 16]),
+            )
+            .unwrap();
+            let base = import_snapshot(
+                &mut repository,
+                &snapshot(),
+                &ImportRequest {
+                    branch: "main".into(),
+                    transaction: tx(1),
+                    expected_head: None,
+                    message: "Producer fixture".into(),
+                },
+                AdapterLimits::default(),
+            )
+            .unwrap()
+            .revision
+            .unwrap();
+            repository.create_branch("other", Some(base)).unwrap();
+            let ours = import_snapshot(
+                &mut repository,
+                &ours,
+                &ImportRequest {
+                    branch: "main".into(),
+                    transaction: tx(2),
+                    expected_head: Some(base),
+                    message: "Ours".into(),
+                },
+                AdapterLimits::default(),
+            )
+            .unwrap()
+            .revision
+            .unwrap();
+            let theirs = import_snapshot(
+                &mut repository,
+                &theirs,
+                &ImportRequest {
+                    branch: "other".into(),
+                    transaction: tx(3),
+                    expected_head: Some(base),
+                    message: "Theirs".into(),
+                },
+                AdapterLimits::default(),
+            )
+            .unwrap()
+            .revision
+            .unwrap();
+            Self {
+                repository,
+                base,
+                ours,
+                theirs,
+                _directory: directory,
+            }
+        }
+        fn new() -> Self {
+            let mut ours = snapshot();
+            ours.records.insert(RecordKey::Element(7), element(2));
+            let mut theirs = snapshot();
+            theirs
+                .records
+                .insert(RecordKey::Meta("beta".into()), vec![3]);
+            theirs.records.insert(RecordKey::Family(9), vec![0xc1, 3]);
+            Self::from(ours, theirs)
+        }
+        fn open(&self, limits: SessionLimits) -> NativeEditSession<'_> {
+            NativeEditSession::open(&self.repository, "main".into(), self.base, limits).unwrap()
+        }
+    }
+    #[test]
+    fn complete_delta_candidate_matches_full_native_rows_without_changing_session_cursor() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert!(preview.plan().conflicts.is_empty());
+        assert_eq!(preview.work().logical_keys, 3);
+        assert_eq!(session.pending().unwrap().batches, 1);
+        let candidate = preview
+            .prepare_candidate(&session, &[], tx(4), "Resolved whole records")
+            .unwrap();
+        assert_eq!(candidate.request().expected_head, Some(fixture.ours));
+        assert_eq!(candidate.request().changes.len(), 2);
+        assert_eq!(session.pending().unwrap().batches, 2);
+        let receipt = fixture
+            .repository
+            .commit_in_local_draft_profile(candidate.request())
+            .unwrap();
+        assert!(!receipt.replayed);
+        assert_eq!(session.baseline().revision, fixture.base);
+        let mut expected = snapshot();
+        expected.records.insert(RecordKey::Element(7), element(2));
+        expected
+            .records
+            .insert(RecordKey::Meta("beta".into()), vec![3]);
+        expected.records.insert(RecordKey::Family(9), vec![0xc1, 3]);
+        assert_eq!(
+            load_snapshot(
+                &fixture.repository,
+                receipt.revision,
+                AdapterLimits::default()
+            )
+            .unwrap(),
+            expected
+        );
+        drop(candidate);
+        drop(preview);
+        assert_eq!(session.pending().unwrap().batches, 0);
+    }
+    #[test]
+    fn shared_endpoint_and_neighborhood_work_caps_are_exact_and_fail_without_leaking() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let work = preview.work();
+        let plan_bytes = serde_json::to_vec(preview.plan()).unwrap().len();
+        drop(preview);
+        let mut exact = IntegrationPreviewLimits::default();
+        exact.comparison.core.max_node_reads =
+            work.ours.core.nodes_read + work.theirs.core.nodes_read;
+        exact.comparison.core.max_read_bytes =
+            work.ours.core.node_bytes + work.theirs.core.node_bytes;
+        exact.comparison.core.max_work = work.ours.core.work + work.theirs.core.work;
+        exact.comparison.core.max_changes = work.ours.core.changes + work.theirs.core.changes;
+        exact.comparison.core.max_pending_work = work
+            .ours
+            .core
+            .peak_pending_work
+            .max(work.theirs.core.peak_pending_work);
+        exact.comparison.max_point_reads = work.point_reads;
+        exact.comparison.max_envelope_bytes = work.envelope_bytes;
+        exact.comparison.max_staged_bytes = work.staging_bytes_charged;
+        exact.max_logical_keys = work.logical_keys;
+        exact.max_plan_bytes = plan_bytes;
+        let success = session
+            .prepare_integration(fixture.ours, fixture.theirs, exact)
+            .unwrap();
+        assert_eq!(
+            success.work().staging_bytes_charged,
+            work.staging_bytes_charged
+        );
+        drop(success);
+        for cap in 0..10 {
+            let mut short = exact;
+            match cap {
+                0 => short.comparison.core.max_node_reads -= 1,
+                1 => short.comparison.core.max_read_bytes -= 1,
+                2 => short.comparison.core.max_work -= 1,
+                3 => short.comparison.core.max_changes -= 1,
+                4 => short.comparison.core.max_pending_work -= 1,
+                5 => short.comparison.max_point_reads -= 1,
+                6 => short.comparison.max_envelope_bytes -= 1,
+                7 => short.comparison.max_staged_bytes -= 1,
+                8 => short.max_logical_keys -= 1,
+                9 => short.max_plan_bytes -= 1,
+                _ => unreachable!(),
+            }
+            assert!(
+                session
+                    .prepare_integration(fixture.ours, fixture.theirs, short)
+                    .is_err(),
+                "cap {cap}"
+            );
+            assert_eq!(session.pending().unwrap().batches, 0);
+            assert_eq!(session.pending().unwrap().bytes, 0);
+            assert_eq!(session.baseline().revision, fixture.base);
+        }
+    }
+    #[test]
+    fn preview_candidate_association_and_shared_reservations_survive_rejection_and_drop() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits {
+            max_pending_batches: 1,
+            ..Default::default()
+        });
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert!(
+            preview
+                .prepare_candidate(&session, &[], tx(4), "No remaining slot")
+                .is_err()
+        );
+        assert_eq!(session.pending().unwrap().batches, 1);
+        let other = fixture.open(SessionLimits::default());
+        assert!(
+            preview
+                .prepare_candidate(&other, &[], tx(4), "Foreign owner")
+                .is_err()
+        );
+        assert_eq!(other.pending().unwrap().batches, 0);
+        drop(preview);
+        assert_eq!(session.pending().unwrap().batches, 0);
+        drop(
+            session
+                .prepare_integration(
+                    fixture.ours,
+                    fixture.theirs,
+                    IntegrationPreviewLimits::default(),
+                )
+                .unwrap(),
+        );
+    }
+    #[test]
+    fn candidate_changes_and_cumulative_encoding_bytes_have_exact_boundaries() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let candidate = preview
+            .prepare_candidate(&session, &[], tx(4), "Candidate bound")
+            .unwrap();
+        let required = candidate.staging_bytes_charged();
+        let changes = candidate.request().changes.len();
+        drop(candidate);
+        drop(preview);
+        let exact = IntegrationPreviewLimits {
+            max_candidate_changes: changes,
+            max_candidate_bytes: required,
+            ..Default::default()
+        };
+        let preview = session
+            .prepare_integration(fixture.ours, fixture.theirs, exact)
+            .unwrap();
+        let candidate = preview
+            .prepare_candidate(&session, &[], tx(4), "Candidate bound")
+            .unwrap();
+        assert_eq!(candidate.staging_bytes_charged(), required);
+        drop(candidate);
+        drop(preview);
+        for limits in [
+            IntegrationPreviewLimits {
+                max_candidate_bytes: required - 1,
+                ..exact
+            },
+            IntegrationPreviewLimits {
+                max_candidate_changes: changes - 1,
+                ..exact
+            },
+        ] {
+            let preview = session
+                .prepare_integration(fixture.ours, fixture.theirs, limits)
+                .unwrap();
+            assert!(
+                preview
+                    .prepare_candidate(&session, &[], tx(4), "Candidate bound")
+                    .is_err()
+            );
+            assert_eq!(session.pending().unwrap().batches, 1);
+            drop(preview);
+            assert_eq!(session.pending().unwrap().batches, 0);
+        }
+    }
+    #[test]
+    fn unchanged_candidate_uses_exact_same_manifest_and_creates_a_real_revision() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.ours,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let candidate = preview
+            .prepare_candidate(&session, &[], tx(4), "Retain identical integration result")
+            .unwrap();
+        assert_eq!(candidate.request().changes.len(), 1);
+        assert_eq!(
+            candidate.request().changes[0].element,
+            super::super::super::manifest_id()
+        );
+        let receipt = fixture
+            .repository
+            .commit_in_local_draft_profile(candidate.request())
+            .unwrap();
+        assert_ne!(receipt.revision, fixture.ours);
+        assert_eq!(
+            fixture
+                .repository
+                .bounded_revision(receipt.revision)
+                .unwrap()
+                .root,
+            fixture
+                .repository
+                .bounded_revision(fixture.ours)
+                .unwrap()
+                .root
+        );
+    }
+    #[test]
+    fn adopted_and_fresh_batch_clean_state_are_private_exact_observations() {
+        for (key, value) in [
+            (RecordKey::Journal(7), vec![]),
+            (RecordKey::Meta("journal_header".into()), vec![0x80]),
+        ] {
+            let fixture = Fixture::new();
+            let mut session = NativeEditSession::open(
+                &fixture.repository,
+                "main".into(),
+                fixture.ours,
+                SessionLimits::default(),
+            )
+            .unwrap();
+            let (id, bytes) = super::super::super::encoded(&key, &value).unwrap();
+            let dirty = fixture
+                .repository
+                .commit(&CommitRequest {
+                    branch: "main".into(),
+                    transaction: tx(5),
+                    expected_head: Some(fixture.ours),
+                    message: "Working journal only".into(),
+                    changes: vec![Change {
+                        element: id,
+                        expected: None,
+                        value: Some(bytes),
+                    }],
+                })
+                .unwrap();
+            let comparison = session
+                .prepare_comparison(
+                    dirty.revision,
+                    NativeState::Saved,
+                    ComparisonLimits {
+                        max_staged_bytes: 1 << 20,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            session.adopt_comparison(&comparison).unwrap();
+            drop(comparison);
+            assert!(
+                session
+                    .prepare_integration(
+                        dirty.revision,
+                        dirty.revision,
+                        IntegrationPreviewLimits::default()
+                    )
+                    .is_err()
+            );
+            let expected = session
+                .read_record(&key, 1024)
+                .unwrap()
+                .unwrap()
+                .expected_record;
+            let batch = session
+                .prepare(NativeBatch {
+                    projection: 1,
+                    native_version: 2,
+                    project: fixture.repository.project(),
+                    branch: "main".into(),
+                    expected_head: dirty.revision,
+                    transaction: tx(6),
+                    message: "Remove complete working row".into(),
+                    changes: vec![NativeRecordChange {
+                        key,
+                        expected_record: Some(expected),
+                        replacement: None,
+                    }],
+                })
+                .unwrap();
+            let clean = session.commit(&batch).unwrap();
+            drop(batch);
+            drop(
+                session
+                    .prepare_integration(
+                        clean.receipt.revision,
+                        clean.receipt.revision,
+                        IntegrationPreviewLimits::default(),
+                    )
+                    .unwrap(),
+            );
+            assert_eq!(session.pending().unwrap().batches, 0);
+        }
+    }
+    #[test]
+    fn unresolved_and_mandatory_metadata_deletion_candidates_are_not_certificates() {
+        let mut ours = snapshot();
+        ours.records
+            .insert(RecordKey::Meta("header".into()), vec![0x81, 0xa1, b'x', 1]);
+        let mut theirs = snapshot();
+        theirs
+            .records
+            .insert(RecordKey::Meta("header".into()), vec![0x81, 0xa1, b'x', 2]);
+        let fixture = Fixture::from(ours, theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(preview.plan().conflicts.len(), 1);
+        assert!(
+            preview
+                .prepare_candidate(&session, &[], tx(4), "Unresolved")
+                .is_err()
+        );
+        let choice = MergeResolution {
+            conflict: preview.plan().conflicts[0].id,
+            choice: ResolutionChoice::Delete,
+        };
+        assert!(
+            preview
+                .prepare_candidate(&session, &[choice], tx(4), "Invalid required metadata")
+                .is_err()
+        );
+        assert_eq!(session.pending().unwrap().batches, 1);
+        assert_eq!(fixture.repository.head("main").unwrap(), Some(fixture.ours));
+    }
+    #[test]
+    fn nonempty_resolution_metadata_and_encoding_share_the_exact_candidate_cap() {
+        let mut ours = snapshot();
+        ours.records.insert(RecordKey::Element(7), element(2));
+        let mut theirs = snapshot();
+        theirs.records.insert(RecordKey::Element(7), element(3));
+        let fixture = Fixture::from(ours, theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(preview.plan().conflicts.len(), 1);
+        let choices = [MergeResolution {
+            conflict: preview.plan().conflicts[0].id,
+            choice: ResolutionChoice::Ours,
+        }];
+        let candidate = preview
+            .prepare_candidate(&session, &choices, tx(4), "Resolved cap")
+            .unwrap();
+        let required = candidate.staging_bytes_charged();
+        assert_eq!(candidate.request().changes.len(), 1); // Same-value manifest.
+        drop(candidate);
+        drop(preview);
+        for (bytes, succeeds) in [(required, true), (required - 1, false)] {
+            let limits = IntegrationPreviewLimits {
+                max_candidate_bytes: bytes,
+                ..Default::default()
+            };
+            let preview = session
+                .prepare_integration(fixture.ours, fixture.theirs, limits)
+                .unwrap();
+            let candidate = preview.prepare_candidate(&session, &choices, tx(4), "Resolved cap");
+            assert_eq!(candidate.is_ok(), succeeds);
+            if let Ok(candidate) = candidate {
+                assert_eq!(candidate.staging_bytes_charged(), required);
+                drop(candidate);
+            }
+            assert_eq!(session.pending().unwrap().batches, 1);
+            drop(preview);
+            assert_eq!(session.pending().unwrap().batches, 0);
+        }
+        // A cap below fixed ID metadata rejects before the validation/map path.
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits {
+                    max_candidate_bytes: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            preview.prepare_candidate(&session, &choices, tx(4), "Resolved cap"),
+            Err(Error::Limit("integration candidate bytes"))
+        ));
+        assert_eq!(session.pending().unwrap().batches, 1);
+    }
+}

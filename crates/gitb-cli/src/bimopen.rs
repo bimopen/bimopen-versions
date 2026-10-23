@@ -17,6 +17,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(crate) enum BimopenCommand {
     /// Review a persistent local integration without advancing its target until finalization.
     Integrate {
+        /// Use bounded profile-2 deltas after one complete baseline opening per command.
+        #[arg(long, global = true)]
+        incremental: bool,
         #[command(subcommand)]
         command: IntegrationCommand,
     },
@@ -153,8 +156,24 @@ pub(crate) struct IntegrationBudget {
     max_workspace_records: usize,
     #[arg(long, default_value_t = 32_usize << 20)]
     max_workspace_bytes: usize,
+    /// Cumulative typed-history bytes for the incremental profile (default: 128 MiB).
+    #[arg(long)]
+    max_history_bytes: Option<usize>,
 }
 impl IntegrationBudget {
+    fn incremental(&self) -> workflow::incremental::IncrementalIntegrationLimits {
+        workflow::incremental::IncrementalIntegrationLimits {
+            session: repository::session::SessionLimits {
+                adapter: self.native.adapter(),
+                ..Default::default()
+            },
+            max_ancestry: self.max_ancestry,
+            max_workspace_records: self.max_workspace_records,
+            max_workspace_bytes: self.max_workspace_bytes,
+            max_history_bytes: self.max_history_bytes.unwrap_or(128_usize << 20),
+            ..Default::default()
+        }
+    }
     fn integration(&self) -> workflow::IntegrationLimits {
         workflow::IntegrationLimits {
             adapter: self.native.adapter(),
@@ -164,7 +183,20 @@ impl IntegrationBudget {
         }
     }
 }
-fn integration(command: IntegrationCommand) -> Result<Value> {
+fn integration(command: IntegrationCommand, incremental: bool) -> Result<Value> {
+    // Validate across the parsed group: a global flag may precede or follow
+    // the nested subcommand and must have identical budget semantics.
+    let budget = match &command {
+        IntegrationCommand::Start { limits, .. }
+        | IntegrationCommand::Inspect { limits, .. }
+        | IntegrationCommand::Resolve { limits, .. }
+        | IntegrationCommand::Finalize { limits, .. } => limits,
+    };
+    if !incremental && budget.max_history_bytes.is_some() {
+        return Err("--max-history-bytes requires --incremental".into());
+    }
+    use workflow::incremental as delta;
+    let profile = if incremental { 2 } else { 1 };
     Ok(match command {
         IntegrationCommand::Start {
             path,
@@ -178,20 +210,22 @@ fn integration(command: IntegrationCommand) -> Result<Value> {
             limits,
         } => {
             let mut repo = Repository::open(path)?;
-            let receipt = workflow::start_integration(
-                &mut repo,
-                &workflow::StartIntegration {
-                    workspace: workspace.clone(),
-                    target,
-                    base,
-                    ours,
-                    theirs,
-                    expected_target_head,
-                    transaction,
-                },
-                limits.integration(),
-            )?;
-            json!({"workspace":workspace,"receipt":receipt,"target_advanced":false,"semantically_validated":false})
+            let request = workflow::StartIntegration {
+                workspace: workspace.clone(),
+                target,
+                base,
+                ours,
+                theirs,
+                expected_target_head,
+                transaction,
+            };
+            let receipt = if incremental {
+                delta::start_incremental_integration(&repo, &request, limits.incremental())?
+            } else {
+                workflow::start_integration(&mut repo, &request, limits.integration())?
+            };
+            json!({"workspace":workspace,"receipt":receipt,"target_advanced":false,
+                "semantically_validated":false,"integration_profile":profile})
         }
         IntegrationCommand::Inspect {
             path,
@@ -203,14 +237,30 @@ fn integration(command: IntegrationCommand) -> Result<Value> {
                 return Err("integration sample limit must not exceed 1000".into());
             }
             let repo = Repository::open(path)?;
-            let mut report =
-                workflow::inspect_integration(&repo, &workspace, limits.integration())?;
-            let conflicts = report.plan.conflicts.len();
-            let resolutions = report.resolutions.len();
-            report.plan.conflicts.truncate(limit);
-            report.resolutions.truncate(limit);
-            json!({"inspection":report,"conflict_count":conflicts,"resolution_count":resolutions,
-                "conflicts_truncated":conflicts>limit,"resolutions_truncated":resolutions>limit})
+            if incremental {
+                let mut report = delta::inspect_incremental_integration(
+                    &repo,
+                    &workspace,
+                    limits.incremental(),
+                )?;
+                let conflicts = report.plan.conflicts.len();
+                let resolutions = report.resolutions.len();
+                report.plan.conflicts.truncate(limit);
+                report.resolutions.truncate(limit);
+                json!({"inspection":report,"conflict_count":conflicts,"resolution_count":resolutions,
+                    "conflicts_truncated":conflicts>limit,"resolutions_truncated":resolutions>limit,
+                    "integration_profile":profile})
+            } else {
+                let mut report =
+                    workflow::inspect_integration(&repo, &workspace, limits.integration())?;
+                let conflicts = report.plan.conflicts.len();
+                let resolutions = report.resolutions.len();
+                report.plan.conflicts.truncate(limit);
+                report.resolutions.truncate(limit);
+                json!({"inspection":report,"conflict_count":conflicts,"resolution_count":resolutions,
+                    "conflicts_truncated":conflicts>limit,"resolutions_truncated":resolutions>limit,
+                    "integration_profile":profile})
+            }
         }
         IntegrationCommand::Resolve {
             path,
@@ -228,18 +278,20 @@ fn integration(command: IntegrationCommand) -> Result<Value> {
                 IntegrationChoice::Base => gitb_bimopen::merge::ResolutionChoice::Base,
                 IntegrationChoice::Delete => gitb_bimopen::merge::ResolutionChoice::Delete,
             };
-            let receipt = workflow::resolve_integration(
-                &mut repo,
-                &workflow::ResolveIntegration {
-                    workspace: workspace.clone(),
-                    expected_head,
-                    conflict,
-                    choice,
-                    transaction,
-                },
-                limits.integration(),
-            )?;
-            json!({"workspace":workspace,"receipt":receipt,"target_advanced":false,"semantically_validated":false})
+            let request = workflow::ResolveIntegration {
+                workspace: workspace.clone(),
+                expected_head,
+                conflict,
+                choice,
+                transaction,
+            };
+            let receipt = if incremental {
+                delta::resolve_incremental_integration(&repo, &request, limits.incremental())?
+            } else {
+                workflow::resolve_integration(&mut repo, &request, limits.integration())?
+            };
+            json!({"workspace":workspace,"receipt":receipt,"target_advanced":false,
+                "semantically_validated":false,"integration_profile":profile})
         }
         IntegrationCommand::Finalize {
             path,
@@ -251,18 +303,20 @@ fn integration(command: IntegrationCommand) -> Result<Value> {
             limits,
         } => {
             let mut repo = Repository::open(path)?;
-            let receipt = workflow::finalize_integration(
-                &mut repo,
-                &workflow::FinalizeIntegration {
-                    workspace,
-                    expected_head,
-                    transaction,
-                    allow_unvalidated,
-                    message,
-                },
-                limits.integration(),
-            )?;
-            json!({"integration":receipt,"attribution":"unattributed-draft","validation":"native-envelope-only"})
+            let request = workflow::FinalizeIntegration {
+                workspace,
+                expected_head,
+                transaction,
+                allow_unvalidated,
+                message,
+            };
+            let receipt = if incremental {
+                delta::finalize_incremental_integration(&repo, &request, limits.incremental())?
+            } else {
+                workflow::finalize_integration(&mut repo, &request, limits.integration())?
+            };
+            json!({"integration":receipt,"attribution":"unattributed-draft",
+                "validation":"native-envelope-only","integration_profile":profile})
         }
     })
 }
@@ -314,7 +368,10 @@ fn record_totals(snapshot: &NativeSnapshot) -> Value {
 }
 pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
     Ok(match command {
-        BimopenCommand::Integrate { command } => integration(command)?,
+        BimopenCommand::Integrate {
+            command,
+            incremental,
+        } => integration(command, incremental)?,
         BimopenCommand::Import {
             path,
             source,

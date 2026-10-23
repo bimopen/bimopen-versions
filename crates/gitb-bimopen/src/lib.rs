@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod compare;
+pub mod delta_merge;
 pub mod merge;
 mod msgpack;
 mod validation;

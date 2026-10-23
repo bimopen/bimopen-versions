@@ -16,6 +16,8 @@ use gitb_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub mod incremental;
+
 const HEADER: &[u8] = b"gitb/bimopen-integration/v1\0";
 const DECISION: &[u8] = b"gitb/bimopen-resolution/v1\0";
 const MAX_STATE: usize = 16 << 10;

@@ -8,12 +8,44 @@
 use crate::{AdapterLimits, Error, RecordKey, Result, check_element, msgpack};
 use std::collections::BTreeSet;
 
+/// Private clean-state observation from complete validation or exact transitions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CleanState {
+    journal_records: usize,
+    journal_headers: usize,
+}
+impl CleanState {
+    #[cfg(all(feature = "native", not(target_family = "wasm")))]
+    pub fn is_clean(self) -> bool {
+        self.journal_records == 0 && self.journal_headers == 0
+    }
+    pub fn transition(&mut self, key: &RecordKey, before: bool, after: bool) -> Result<()> {
+        let count = match key {
+            RecordKey::Journal(_) => &mut self.journal_records,
+            RecordKey::Meta(name) if name == "journal_header" => &mut self.journal_headers,
+            _ => return Ok(()),
+        };
+        if before {
+            *count = count
+                .checked_sub(1)
+                .ok_or(Error::Invalid("native clean-state underflow"))?;
+        }
+        if after {
+            *count = count
+                .checked_add(1)
+                .ok_or(Error::Limit("native clean-state count"))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ValidatedCounts {
     pub records: usize,
     pub bytes: usize,
     pub max_key_bytes: usize,
     pub max_record_bytes: usize,
+    pub clean: CleanState,
 }
 
 pub(crate) struct RecordValidation {
@@ -66,6 +98,7 @@ impl RecordValidation {
             bytes,
             max_key_bytes: self.counts.max_key_bytes.max(key_bytes),
             max_record_bytes: self.counts.max_record_bytes.max(value_bytes),
+            clean: self.counts.clean,
         })
     }
     /// Native traversal checks raw lengths before key decoding/copying. This
@@ -79,6 +112,7 @@ impl RecordValidation {
     /// established precedence even in unrelated content-ID traversal order.
     pub fn observe(&mut self, key: &RecordKey, value: &[u8]) -> Result<()> {
         self.counts = self.next_counts(key.key_len(), value.len())?;
+        self.counts.clean.transition(key, false, true)?;
         match key {
             RecordKey::Meta(name) if name == "format" => {
                 if self.format.replace(value == b"bimopen").is_some() {
@@ -197,6 +231,10 @@ mod tests {
                 .sum(),
             max_key_bytes: rows.iter().map(|(key, _)| key.key_len()).max().unwrap(),
             max_record_bytes: rows.iter().map(|(_, value)| value.len()).max().unwrap(),
+            clean: CleanState {
+                journal_records: 2,
+                journal_headers: 1,
+            },
         };
         for round in 0..64 {
             assert_eq!(run(&rows, round).unwrap(), expected);

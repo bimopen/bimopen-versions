@@ -77,11 +77,11 @@ pub struct RawRecordChange {
 /// Opaque complete producer result, not a serialized validation certificate.
 pub struct PreparedNativeComparison {
     association: Arc<Association>,
-    _lease: PendingLease,
+    _lease: Option<PendingLease>,
     base: BaselineSummary,
     base_evidence: RevisionEvidence,
     target: BaselineSummary,
-    target_evidence: RevisionEvidence,
+    pub(super) target_evidence: RevisionEvidence,
     events: Vec<RawRecordChange>,
     report: DiffReport,
     work: ComparisonWork,
@@ -375,6 +375,24 @@ impl NativeEditSession<'_> {
         limits: ComparisonLimits,
     ) -> Result<PreparedNativeComparison> {
         self.ready()?;
+        let reservation = add(
+            size_of::<PreparedNativeComparison>(),
+            limits.max_staged_bytes,
+            "native comparison pending bytes",
+        )?;
+        let lease = self.ledger.reserve(reservation)?;
+        self.prepare_comparison_inner(target, state, limits, Some(lease))
+    }
+    // An integration owns a covering aggregate lease before calling this private
+    // path. No independently usable result escapes without that owner.
+    pub(super) fn prepare_comparison_inner(
+        &self,
+        target: ContentId,
+        state: NativeState,
+        limits: ComparisonLimits,
+        lease: Option<PendingLease>,
+    ) -> Result<PreparedNativeComparison> {
+        self.ready()?;
         let before = self
             .repository
             .bounded_revision(self.current.revision)
@@ -401,14 +419,6 @@ impl NativeEditSession<'_> {
         let target_root = after
             .root
             .ok_or(Error::Invalid("empty native comparison target"))?;
-        // One shared ledger with model batches. Reserve the documented maximum
-        // before retaining structural events, keys, envelopes or display data.
-        let reservation = add(
-            size_of::<PreparedNativeComparison>(),
-            limits.max_staged_bytes,
-            "native comparison pending bytes",
-        )?;
-        let lease = self.ledger.reserve(reservation)?;
         let mut staging = StagingBudget {
             used: 0,
             max: limits.max_staged_bytes,
@@ -445,6 +455,7 @@ impl NativeEditSession<'_> {
         producer.work.core = structural.map_err(|error| producer.core_error(error))?;
         let depth = target_depth(self.evidence.depth, producer.work.core)?;
         let mut target_summary = self.current;
+        let mut target_clean = self.evidence.clean;
         target_summary.revision = target;
         let mut events = Vec::new();
         let mut touched = BTreeSet::new();
@@ -473,6 +484,7 @@ impl NativeEditSession<'_> {
             if after.is_none() {
                 validate_replacement(&key, None, self.limits.adapter)?;
             }
+            target_clean.transition(&key, before.is_some(), after.is_some())?;
             if let Some(before) = &before {
                 target_summary.records = target_summary
                     .records
@@ -599,6 +611,7 @@ impl NativeEditSession<'_> {
                 revision: target,
                 root: Some(target_root),
                 depth,
+                clean: target_clean,
             },
             events,
             report,

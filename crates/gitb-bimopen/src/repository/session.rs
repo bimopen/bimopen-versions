@@ -7,6 +7,7 @@
 //! profile provides no semantic identity or validation, editor feed/following,
 //! authentication, shared admission, or automatic native codec conversion.
 pub mod comparison;
+pub mod integration;
 
 use super::{encoded, import_limits, read_limits, validate_snapshot};
 use crate::{AdapterLimits, Error, RecordKey, Result, check_element, msgpack};
@@ -194,6 +195,7 @@ struct RevisionEvidence {
     /// A fresh ACK clears it: current core Receipt does not contain the new root.
     root: Option<ContentId>,
     depth: DepthEvidence,
+    clean: crate::validation::CleanState,
 }
 impl RevisionEvidence {
     fn advance(&mut self, revision: ContentId, effect: ShapeEffect) {
@@ -216,6 +218,7 @@ pub struct PreparedNativeBatch {
     request: CommitRequest,
     base: BaselineSummary,
     next: BaselineSummary,
+    next_clean: crate::validation::CleanState,
     shape_effect: ShapeEffect,
     work: BatchWork,
     changed_records: usize,
@@ -391,6 +394,7 @@ impl<'repo> NativeEditSession<'repo> {
                 revision: validated.revision,
                 root: Some(validated.root),
                 depth: DepthEvidence::ObservedExact(validated.max_depth),
+                clean: counts.clean,
             },
             association: Arc::new(Association),
             ledger: Arc::new(PendingLedger {
@@ -609,6 +613,7 @@ impl<'repo> NativeEditSession<'repo> {
         let mut cache = PriorCache::new();
         let mut work = BatchWork::default();
         let mut next = self.current;
+        let mut next_clean = self.evidence.clean;
         let mut request_changes = Vec::with_capacity(batch.changes.len());
         let mut changed_records = 0usize;
         let mut shape_effect = ShapeEffect::PreserveDepth;
@@ -617,6 +622,7 @@ impl<'repo> NativeEditSession<'repo> {
             if prior.as_ref().map(|record| record.commitment) != change.expected_record {
                 return Err(gitb_core::Error::Precondition("native record preimage".into()).into());
             }
+            next_clean.transition(&change.key, prior.is_some(), change.replacement.is_some())?;
             // The prior was actually read and its exact caller precondition
             // checked above. Public Some expectations alone are not evidence.
             if prior.is_some() != change.replacement.is_some() {
@@ -709,6 +715,7 @@ impl<'repo> NativeEditSession<'repo> {
             request,
             base: self.current,
             next,
+            next_clean,
             shape_effect,
             work,
             changed_records,
@@ -782,6 +789,7 @@ impl<'repo> NativeEditSession<'repo> {
             self.current.revision = receipt.revision;
             self.evidence
                 .advance(receipt.revision, prepared.shape_effect);
+            self.evidence.clean = prepared.next_clean;
         }
         Ok(BatchReceipt {
             receipt,
@@ -912,7 +920,8 @@ mod depth_evidence_tests {
             RevisionEvidence {
                 revision,
                 root: Some(validated.root),
-                depth: DepthEvidence::ObservedExact(validated.max_depth)
+                depth: DepthEvidence::ObservedExact(validated.max_depth),
+                clean: validated.counts.clean
             }
         );
     }
