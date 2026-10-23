@@ -10,14 +10,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or_else(|| "10000".into())
         .parse()?;
-    if !(100..=1_000_000).contains(&count) {
-        return Err("record count must be between 100 and 1000000".into());
+    if !(100..=10_000_000).contains(&count) {
+        return Err("record count must be between 100 and 10000000".into());
     }
     let dir = tempfile::TempDir::new()?;
     let mut repo = Repository::create(dir.path().join("repo"), ProjectId::from_bytes([1; 16]))?;
     repo.set_limits(Limits {
         max_changes: count,
-        max_commit_bytes: 32 << 20,
+        max_commit_bytes: count
+            .checked_mul(16)
+            .ok_or("record bytes overflow")?
+            .max(32 << 20),
         ..Default::default()
     })?;
     let changes = (0..count)

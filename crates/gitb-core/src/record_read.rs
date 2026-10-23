@@ -99,7 +99,7 @@ mod native {
         repository::{META, OBJECTS},
         tree::Objects,
     };
-    use redb::{ReadableDatabase, ReadableTable};
+    use redb::ReadableTable;
 
     // Canonical node and revision encodings have fixed bounded structural
     // overhead; revision messages are at most 4096 bytes in every profile.
@@ -367,7 +367,6 @@ mod tests {
         use super::*;
         use crate::repository::OBJECTS;
         use crate::{Change, CommitRequest, ProjectId, Repository, Revision, TransactionId};
-        use redb::ReadableDatabase;
         fn fixture() -> (tempfile::TempDir, Repository, ContentId) {
             let directory = tempfile::tempdir().unwrap();
             let repository = Repository::create(

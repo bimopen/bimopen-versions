@@ -5,15 +5,15 @@
 //! Preparing holds the native writer through the host's short durable pending
 //! barrier. Never retain a prepared write across a provider prompt, network
 //! operation, or unrelated repository access. Dropping it aborts its changes.
+use crate::native_write::NativeWrite;
 use crate::{ContentId, Result};
-use redb::WriteTransaction;
 
 /// Opaque native write prepared after all policy/profile/reservation checks.
 /// No new policy or cache state is published until successful commit. Exact
 /// retained replays carry no transaction and do not create another commit.
 #[must_use = "commit the validated write or drop it to abort"]
 pub struct PreparedPolicyWrite<'a> {
-    transaction: Option<WriteTransaction>,
+    transaction: Option<NativeWrite>,
     after_commit: Option<Box<dyn FnOnce() + 'a>>,
     head: Option<ContentId>,
     replayed: bool,
@@ -21,7 +21,7 @@ pub struct PreparedPolicyWrite<'a> {
 
 impl<'a> PreparedPolicyWrite<'a> {
     pub(crate) fn pending(
-        transaction: WriteTransaction,
+        transaction: NativeWrite,
         head: Option<ContentId>,
         after_commit: Option<Box<dyn FnOnce() + 'a>>,
     ) -> Self {
@@ -79,8 +79,7 @@ mod tests {
         },
     };
     use redb::{
-        Database, ReadableDatabase, ReadableTableMetadata, StorageBackend, TableDefinition,
-        backends::InMemoryBackend,
+        Database, ReadableTableMetadata, StorageBackend, TableDefinition, backends::InMemoryBackend,
     };
     use std::{
         cell::Cell,
@@ -148,6 +147,7 @@ mod tests {
         let user = MemorySigner::from_seed([45; 32]);
         let record = f.record(enroll(&user, 46));
         let head = record.id().unwrap();
+        let captures = f.repo.db.capture_count();
         let prepared = f
             .repo
             .prepare_control_with_checkpoint(
@@ -164,6 +164,7 @@ mod tests {
             assert_eq!(read.open_table(CONTROLS).unwrap().len().unwrap(), 0);
         }
         drop(prepared);
+        assert_eq!(f.repo.db.capture_count(), captures);
         let current = f.repo.authority_policy_snapshot(&f.anchor, None).unwrap();
         assert_eq!(current.head(), f.policy.head());
         assert!(current.binding(user.public_key().credential_id()).is_none());
@@ -172,6 +173,9 @@ mod tests {
             .prepare_control_with_checkpoint(&f.anchor, None, f.policy.head(), record.clone())
             .unwrap();
         prepared.commit().unwrap();
+        assert_eq!(f.repo.db.capture_count(), captures + 1);
+        let capture = f.repo.db.last_capture().unwrap();
+        assert_eq!((capture.creates, capture.sets, capture.records), (0, 1, 1));
         assert_eq!(
             f.repo
                 .authority_policy_snapshot(&f.anchor, None)
@@ -196,6 +200,7 @@ mod tests {
             head
         );
         replay.commit().unwrap();
+        assert_eq!(f.repo.db.capture_count(), captures + 1);
     }
     #[test]
     fn dropped_registration_leaves_no_declaration_or_cached_domain() {
@@ -443,28 +448,40 @@ mod tests {
     }
     #[test]
     fn post_commit_callback_runs_only_after_success_never_on_abort_or_sync_failure() {
-        const TABLE: TableDefinition<&str, u64> = TableDefinition::new("prepared");
+        const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("prepared");
         let fail = Arc::new(AtomicBool::new(false));
         let failures = Arc::new(AtomicUsize::new(0));
-        let db = Database::builder()
-            .create_with_backend(FailingSync {
-                inner: InMemoryBackend::new(),
-                fail: fail.clone(),
-                failures: failures.clone(),
-            })
-            .unwrap();
+        let db = crate::native_write::NativeDatabase::from_database(
+            Database::builder()
+                .create_with_backend(FailingSync {
+                    inner: InMemoryBackend::new(),
+                    fail: fail.clone(),
+                    failures: failures.clone(),
+                })
+                .unwrap(),
+        );
         let published = Cell::new(0);
         let tx = db.begin_write().unwrap();
-        tx.open_table(TABLE).unwrap().insert("value", 1).unwrap();
+        tx.open_table(TABLE)
+            .unwrap()
+            .insert("value", [1_u8].as_slice())
+            .unwrap();
         let pending = PreparedPolicyWrite::pending(tx, None, Some(Box::new(|| published.set(1))));
         assert_eq!(published.get(), 0);
         drop(pending);
         assert_eq!(published.get(), 0);
+        assert_eq!(db.capture_count(), 0);
         let tx = db.begin_write().unwrap();
-        tx.open_table(TABLE).unwrap().insert("value", 2).unwrap();
+        tx.open_table(TABLE)
+            .unwrap()
+            .insert("value", [2_u8].as_slice())
+            .unwrap();
         let pending = PreparedPolicyWrite::pending(tx, None, Some(Box::new(|| published.set(2))));
         pending.commit().unwrap();
         assert_eq!(published.get(), 2);
+        assert_eq!(db.capture_count(), 1);
+        let capture = db.last_capture().unwrap();
+        assert_eq!((capture.creates, capture.sets, capture.records), (1, 1, 2));
         assert_eq!(
             db.begin_read()
                 .unwrap()
@@ -474,15 +491,19 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .value(),
-            2
+            [2_u8].as_slice()
         );
         let tx = db.begin_write().unwrap();
-        tx.open_table(TABLE).unwrap().insert("value", 3).unwrap();
+        tx.open_table(TABLE)
+            .unwrap()
+            .insert("value", [3_u8].as_slice())
+            .unwrap();
         let pending = PreparedPolicyWrite::pending(tx, None, Some(Box::new(|| published.set(3))));
         fail.store(true, Ordering::SeqCst);
         assert!(pending.commit().is_err());
         assert!(failures.load(Ordering::SeqCst) > 0);
         assert_eq!(published.get(), 2);
+        assert_eq!(db.capture_count(), 1);
         fail.store(false, Ordering::SeqCst);
     }
 }

@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     repository::{FORMAT, FORMAT_V2, FORMAT_V3, FORMAT_V4, META},
 };
-use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableHandle, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
@@ -105,6 +105,6 @@ macro_rules! profile_check {
 pub(crate) fn read_profile(tx: &ReadTransaction) -> Result<Profile> {
     Ok(profile_check!(tx))
 }
-pub(crate) fn write_profile(tx: &WriteTransaction) -> Result<Profile> {
+pub(crate) fn write_profile(tx: &crate::native_write::NativeWrite) -> Result<Profile> {
     Ok(profile_check!(tx))
 }

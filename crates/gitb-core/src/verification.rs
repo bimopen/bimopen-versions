@@ -7,8 +7,7 @@ use crate::{
     tree::{self, Node},
 };
 use redb::{
-    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition,
+    Database, Durability, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
 };
 use serde::Serialize;
 use std::time::{Duration, Instant};

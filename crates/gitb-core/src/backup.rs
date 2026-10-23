@@ -18,7 +18,7 @@ use crate::verification::verify_snapshot;
 use crate::{
     ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, VerificationReport,
 };
-use redb::{Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{Durability, ReadableTable, ReadableTableMetadata};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{

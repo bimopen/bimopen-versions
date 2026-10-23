@@ -4,9 +4,10 @@
 use crate::Change;
 use crate::codec::{self, Reader};
 pub(crate) use crate::draft::branch_name;
+use crate::native_write::{LoggedTable, NativeDatabase, NativeWrite};
 use crate::tree::{self, Objects};
 use crate::{CommitRequest, ContentId, ElementId, Error, Limits, ProjectId, Result, TransactionId};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, Durability, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -114,7 +115,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for ReadObjects<T> 
     }
 }
 struct WriteObjects<'a> {
-    table: redb::Table<'a, &'static [u8], &'static [u8]>,
+    table: LoggedTable<'a, &'static [u8]>,
     stats: WriteStats,
 }
 impl Objects for WriteObjects<'_> {
@@ -147,7 +148,7 @@ impl Objects for WriteObjects<'_> {
 }
 
 pub struct Repository {
-    pub(crate) db: Database,
+    pub(crate) db: NativeDatabase,
     pub(crate) project: ProjectId,
     pub(crate) limits: Limits,
     pub(crate) authority_cache: std::sync::Mutex<crate::authority_store::AuthorityCache>,
@@ -184,7 +185,7 @@ impl Repository {
             .write(true)
             .create_new(true)
             .open(path.join("repository.redb"))?;
-        let db = Database::builder().create_file(file)?;
+        let db = NativeDatabase::from_database(Database::builder().create_file(file)?);
         let mut tx = db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         {
@@ -210,7 +211,8 @@ impl Repository {
         })
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let db = Database::open(path.as_ref().join("repository.redb"))?;
+        let db =
+            NativeDatabase::from_database(Database::open(path.as_ref().join("repository.redb"))?);
         let project;
         {
             let tx = db.begin_read()?;
@@ -365,7 +367,7 @@ impl Repository {
     /// transaction durability, and commit. Never returns a published receipt.
     pub(crate) fn draft_in_transaction(
         &self,
-        tx: &redb::WriteTransaction,
+        tx: &NativeWrite,
         request: &CommitRequest,
         fingerprint: ContentId,
     ) -> Result<Receipt> {
@@ -767,7 +769,7 @@ mod io_failure_tests {
         tx.commit().unwrap();
         // This backend is deliberately synthetic and is never exposed by the public API.
         let repo = Repository {
-            db,
+            db: NativeDatabase::from_database(db),
             project: ProjectId::from_bytes([1; 16]),
             limits: Limits::default(),
             authority_cache: Default::default(),
@@ -1191,5 +1193,104 @@ mod io_failure_tests {
     #[test]
     fn lifecycle_sync_failure_never_acknowledges_migration_registration_or_credentials() {
         credential_failure(2);
+    }
+}
+
+#[cfg(test)]
+mod mutation_boundary_tests {
+    use super::*;
+    use crate::{Change, IncomingRef, MaintenanceLimits};
+
+    fn request(branch: &str, n: u8, head: Option<ContentId>, value: &[u8]) -> CommitRequest {
+        CommitRequest {
+            branch: branch.into(),
+            transaction: TransactionId::from_bytes([n; 16]),
+            expected_head: head,
+            changes: vec![Change {
+                element: crate::ElementId::from_bytes([n; 16]),
+                expected: None,
+                value: Some(value.to_vec()),
+            }],
+            message: "Mutation boundary coverage".into(),
+        }
+    }
+    #[test]
+    fn initial_draft_pair_and_complete_intake_share_one_recording_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = ProjectId::from_bytes([118; 16]);
+        let source = Repository::create(temp.path().join("source"), project).unwrap();
+        let initial = source.db.last_capture().unwrap();
+        assert_eq!(source.db.capture_count(), 1);
+        assert_eq!(initial.creates, 4);
+        assert_eq!(initial.sets, 3);
+        let first_request = request("main", 1, None, b"first");
+        let first = source.commit(&first_request).unwrap();
+        assert_eq!(source.db.capture_count(), 2);
+        assert!(source.db.last_capture().unwrap().sets >= 5);
+        source.commit(&first_request).unwrap();
+        assert_eq!(source.db.capture_count(), 2);
+        source.create_branch("review", None).unwrap();
+        assert_eq!(source.db.capture_count(), 3);
+        let left_request = request("main", 2, Some(first.revision), b"model pair");
+        let (left, right) = source
+            .commit_pair(&left_request, |_| {
+                Ok(request("review", 3, None, b"paired review"))
+            })
+            .unwrap();
+        assert_eq!(source.db.capture_count(), 4);
+        assert!(source.db.last_capture().unwrap().sets >= 10);
+        assert_eq!(
+            source
+                .value(left.revision, crate::ElementId::from_bytes([2; 16]))
+                .unwrap(),
+            Some(b"model pair".to_vec())
+        );
+        assert_eq!(
+            source
+                .value(right.revision, crate::ElementId::from_bytes([3; 16]))
+                .unwrap(),
+            Some(b"paired review".to_vec())
+        );
+        let (replayed_left, replayed_right) = source
+            .commit_pair(&left_request, |_| {
+                Ok(request("review", 3, None, b"paired review"))
+            })
+            .unwrap();
+        assert!(replayed_left.replayed && replayed_right.replayed);
+        assert_eq!(source.db.capture_count(), 4);
+        let mut target = Repository::create(temp.path().join("target"), project).unwrap();
+        let owned = target
+            .commit(&request("main", 9, None, b"owned model"))
+            .unwrap();
+        let before = target.db.capture_count();
+        let incoming = [IncomingRef {
+            alias: "received-proof".into(),
+            head: Some(left.revision),
+        }];
+        let joined = target
+            .intake_local_draft(&source, &incoming, None, MaintenanceLimits::default())
+            .unwrap();
+        assert!(joined.objects_inserted > 0 && joined.transactions_inserted > 0);
+        assert_eq!(target.db.capture_count(), before + 1);
+        assert!(target.db.last_capture().unwrap().sets > 0);
+        assert_eq!(target.head("main").unwrap(), Some(owned.revision));
+        assert_eq!(
+            target
+                .value(first.revision, crate::ElementId::from_bytes([1; 16]))
+                .unwrap(),
+            Some(b"first".to_vec())
+        );
+        assert_eq!(
+            target
+                .value(right.revision, crate::ElementId::from_bytes([3; 16]))
+                .unwrap(),
+            Some(b"paired review".to_vec())
+        );
+        let repeated = target
+            .intake_local_draft(&source, &incoming, None, MaintenanceLimits::default())
+            .unwrap();
+        assert_eq!(repeated.objects_inserted, 0);
+        assert_eq!(repeated.transactions_inserted, 0);
+        assert_eq!(target.db.capture_count(), before + 1);
     }
 }

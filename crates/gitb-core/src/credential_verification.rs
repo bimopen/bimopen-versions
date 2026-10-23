@@ -188,7 +188,6 @@ mod tests {
         },
         repository::{FORMAT_V3, META},
     };
-    use redb::ReadableDatabase;
     use std::time::Duration;
 
     struct Fixture {

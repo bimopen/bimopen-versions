@@ -4,6 +4,7 @@
 //!
 //! Reservations are derived from retained authority evidence. They do not
 //! authenticate an imported root or provide a protected host trust store.
+use crate::native_write::NativeWrite;
 use crate::{
     ContentId, CredentialId, DomainId, EnrollmentId, Error, NodeId, PreparedPolicyWrite,
     Repository, Result,
@@ -15,10 +16,7 @@ use crate::{
     repository::{FORMAT_V4, META},
     schema::{self, Profile},
 };
-use redb::{
-    Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition, WriteTransaction,
-};
+use redb::{Durability, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const PROJECT_CREDENTIALS: TableDefinition<&[u8], &[u8]> =
@@ -73,7 +71,7 @@ pub(crate) fn decode_project_credential(bytes: &[u8]) -> Result<ProjectCredentia
     Ok(credential)
 }
 
-fn insert_reservation(tx: &WriteTransaction, expected: ProjectCredential) -> Result<()> {
+fn insert_reservation(tx: &NativeWrite, expected: ProjectCredential) -> Result<()> {
     let mut table = tx.open_table(PROJECT_CREDENTIALS)?;
     let key = expected.credential();
     if let Some(value) = table.get(key.as_bytes().as_slice())? {
@@ -99,7 +97,7 @@ fn insert_reservation(tx: &WriteTransaction, expected: ProjectCredential) -> Res
     Ok(())
 }
 
-pub(crate) fn reserve_root(tx: &WriteTransaction, public_key: PublicKey) -> Result<()> {
+pub(crate) fn reserve_root(tx: &NativeWrite, public_key: PublicKey) -> Result<()> {
     insert_reservation(
         tx,
         ProjectCredential {
@@ -110,7 +108,7 @@ pub(crate) fn reserve_root(tx: &WriteTransaction, public_key: PublicKey) -> Resu
 }
 
 pub(crate) fn reserve_subject(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     public_key: PublicKey,
     subject: Subject,
     device: Option<NodeId>,
@@ -125,7 +123,7 @@ pub(crate) fn reserve_subject(
 }
 
 pub(crate) fn project_credential_in_transaction(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     credential: CredentialId,
 ) -> Result<ProjectCredential> {
     let table = tx.open_table(PROJECT_CREDENTIALS)?;
@@ -143,7 +141,7 @@ pub(crate) fn project_credential_in_transaction(
     Ok(result)
 }
 
-pub(crate) fn require_root_reservation(tx: &WriteTransaction, root: PublicKey) -> Result<()> {
+pub(crate) fn require_root_reservation(tx: &NativeWrite, root: PublicKey) -> Result<()> {
     if schema::write_profile(tx)? != Profile::CredentialLifecycle {
         return Ok(());
     }
@@ -167,7 +165,7 @@ pub(crate) fn challenge_key(domain: DomainId, enrollment: EnrollmentId) -> [u8; 
 }
 
 fn require_binding_reservation(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     policy: &PolicyState,
     credential: CredentialId,
 ) -> Result<()> {
@@ -190,7 +188,7 @@ fn require_binding_reservation(
 }
 
 pub(crate) fn validate_control_index(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     record: &crate::identity::policy::SignedControlRecord,
     policy: &PolicyState,
     replayed: bool,
@@ -276,7 +274,7 @@ pub(crate) fn validate_control_index(
 /// Called only after policy validation, in the same writer transaction as the
 /// control. An exact old control replay is handled before this function.
 pub(crate) fn retain_control_reservations(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     record: &crate::identity::policy::SignedControlRecord,
 ) -> Result<()> {
     let lifecycle = schema::write_profile(tx)? == Profile::CredentialLifecycle;
@@ -316,7 +314,7 @@ pub(crate) fn retain_control_reservations(
 }
 
 pub(crate) fn require_action_device(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     action: &crate::identity::action::SignedAction,
     binding: &crate::identity::policy::CredentialBinding,
 ) -> Result<()> {
@@ -343,7 +341,7 @@ pub(crate) fn require_action_device(
 }
 
 pub(crate) fn presented_credential_decision(
-    tx: &WriteTransaction,
+    tx: &NativeWrite,
     action: &crate::identity::action::SignedAction,
     decision: crate::identity::dossier::PresentedPolicyDecision,
 ) -> Result<crate::identity::dossier::PresentedPolicyDecision> {
@@ -750,6 +748,62 @@ mod tests {
             f.repo.register_authority(anchor.clone()).unwrap();
         }
         (anchor, policy, root)
+    }
+
+    #[test]
+    fn credential_migration_capture_is_deferred_atomic_and_not_republished_on_retry() {
+        let mut f = Fixture::new();
+        let activation = signed(
+            &f.policy,
+            &mut f.root,
+            ControlChange::RequireCredentialProofs,
+        );
+        let head = activation.id().unwrap();
+        let before = f.repo.db.capture_count();
+        let prepared = f
+            .repo
+            .prepare_credential_lifecycle(std::slice::from_ref(&activation))
+            .unwrap();
+        assert_eq!(f.repo.db.capture_count(), before);
+        drop(prepared);
+        assert_eq!(f.repo.db.capture_count(), before);
+        assert_eq!(
+            f.repo.profile().unwrap(),
+            crate::RepositoryProfile::SignedRealization
+        );
+        let prepared = f
+            .repo
+            .prepare_credential_lifecycle(std::slice::from_ref(&activation))
+            .unwrap();
+        prepared.commit().unwrap();
+        assert_eq!(f.repo.db.capture_count(), before + 1);
+        let capture = f.repo.db.last_capture().unwrap();
+        assert_eq!(capture.creates, 2);
+        assert_eq!(capture.sets, 3);
+        assert_eq!(capture.records, capture.creates + capture.sets);
+        assert_eq!(
+            f.repo.profile().unwrap(),
+            crate::RepositoryProfile::CredentialLifecycle
+        );
+        assert_eq!(
+            f.repo
+                .project_credential(f.root.public_key().credential_id())
+                .unwrap()
+                .binding,
+            ProjectCredentialBinding::AuthorityRoot
+        );
+        assert_eq!(
+            f.repo
+                .authority_policy_snapshot(&f.anchor, None)
+                .unwrap()
+                .head(),
+            head
+        );
+        f.repo
+            .enable_credential_lifecycle(std::slice::from_ref(&activation))
+            .unwrap();
+        assert_eq!(f.repo.db.capture_count(), before + 1);
+        assert_eq!(f.repo.head("main").unwrap(), None);
     }
 
     #[test]

@@ -10,11 +10,11 @@ use crate::identity::{
     policy::{MAX_CONTROL_RECORDS, PolicyState, SignedControlRecord, TrustAnchor},
     trust::{TrustPin, VerifiedCheckpointAdvance},
 };
+use crate::native_write::NativeWrite;
 use crate::repository::{FORMAT, FORMAT_V2, META};
 use crate::{ActionId, ContentId, DomainId, Error, PreparedPolicyWrite, Repository, Result};
 use redb::{
-    Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition, TableHandle, WriteTransaction,
+    Durability, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,7 +138,7 @@ fn action_key(domain: DomainId, action: ActionId) -> [u8; 32] {
     key[16..].copy_from_slice(action.as_bytes());
     key
 }
-fn require_v2(tx: &WriteTransaction) -> Result<()> {
+fn require_v2(tx: &NativeWrite) -> Result<()> {
     if !crate::schema::write_profile(tx)?.has_journal() {
         return Err(Error::Invalid(
             "authority journal requires an explicit format upgrade".into(),
@@ -337,7 +337,7 @@ impl AuthorityWrite<'_> {
     }
     pub(crate) fn decision(
         &mut self,
-        tx: &WriteTransaction,
+        tx: &NativeWrite,
         action: &SignedAction,
     ) -> Result<PresentedPolicyDecision> {
         let controls = tx.open_table(CONTROLS)?;
@@ -360,7 +360,7 @@ impl AuthorityWrite<'_> {
     /// historical identity even when a legacy credential needs replacement.
     pub(crate) fn require_action_device(
         &self,
-        tx: &WriteTransaction,
+        tx: &NativeWrite,
         action: &SignedAction,
     ) -> Result<()> {
         if !crate::schema::write_profile(tx)?.has_credential_lifecycle() {
@@ -375,7 +375,7 @@ impl AuthorityWrite<'_> {
     }
     pub(crate) fn verify_realized(
         &mut self,
-        tx: &WriteTransaction,
+        tx: &NativeWrite,
         action: &SignedAction,
         checkpoint: ContentId,
     ) -> Result<()> {
@@ -414,7 +414,7 @@ impl AuthorityWrite<'_> {
     }
     pub(crate) fn retained(
         &self,
-        tx: &WriteTransaction,
+        tx: &NativeWrite,
         action: &SignedAction,
     ) -> Result<Option<RetainedAction>> {
         let table = tx.open_table(ACTIONS)?;
@@ -435,11 +435,7 @@ impl AuthorityWrite<'_> {
         }
         Ok(Some(retained))
     }
-    pub(crate) fn retain(
-        &self,
-        tx: &WriteTransaction,
-        action: &SignedAction,
-    ) -> Result<RetainedAction> {
+    pub(crate) fn retain(&self, tx: &NativeWrite, action: &SignedAction) -> Result<RetainedAction> {
         if let Some(retained) = self.retained(tx, action)? {
             return Ok(retained);
         }
@@ -466,7 +462,7 @@ impl AuthorityWrite<'_> {
 impl Repository {
     pub(crate) fn authority_in_transaction<'a>(
         &'a self,
-        tx: &WriteTransaction,
+        tx: &NativeWrite,
         anchor: &TrustAnchor,
         remembered: Option<ContentId>,
     ) -> Result<AuthorityWrite<'a>> {
@@ -1520,8 +1516,15 @@ mod tests {
             repo.db.begin_read().unwrap().list_tables().unwrap().count(),
             4
         );
+        let captures = repo.db.capture_count();
         repo.enable_authority_journal().unwrap();
+        assert_eq!(repo.db.capture_count(), captures + 1);
+        let capture = repo.db.last_capture().unwrap();
+        assert_eq!(capture.creates, 3);
+        assert_eq!(capture.sets, 1);
+        assert_eq!(capture.records, capture.creates + capture.sets);
         repo.enable_authority_journal().unwrap();
+        assert_eq!(repo.db.capture_count(), captures + 1);
         assert_eq!(repo.head("main").unwrap(), Some(draft.revision));
         assert_eq!(repo.revision(draft.revision).unwrap().encode(), before);
         assert_eq!(
@@ -1533,10 +1536,64 @@ mod tests {
             repo.register_authority(anchor).unwrap(),
             TrustAnchor::new(project, DomainId::from_bytes([3; 16]), root.public_key()).head()
         );
+        assert_eq!(repo.db.capture_count(), captures + 2);
+        let capture = repo.db.last_capture().unwrap();
+        assert_eq!(capture.creates, 0);
+        assert_eq!(capture.sets, 1);
         drop(repo);
         let reopened = Repository::open(path).unwrap();
         assert_eq!(reopened.head("main").unwrap(), Some(draft.revision));
         assert_eq!(reopened.revision(draft.revision).unwrap().encode(), before);
+    }
+
+    #[test]
+    fn controls_and_atomic_proposal_batches_publish_only_successful_mutation_captures() {
+        let mut f = Fixture::new();
+        let before = f.repo.db.capture_count();
+        let enrolled = f.enroll();
+        assert_eq!(f.repo.db.capture_count(), before + 1);
+        let capture = f.repo.db.last_capture().unwrap();
+        assert_eq!((capture.creates, capture.sets, capture.records), (0, 1, 1));
+        assert_eq!(
+            f.repo
+                .authority_policy_snapshot(&f.anchor, None)
+                .unwrap()
+                .head(),
+            enrolled.id().unwrap()
+        );
+        let actions = vec![f.action(21), f.action(22)];
+        let receipts = f.repo.retain_actions(&f.anchor, actions.clone()).unwrap();
+        assert_eq!(f.repo.db.capture_count(), before + 2);
+        let capture = f.repo.db.last_capture().unwrap();
+        assert_eq!((capture.creates, capture.sets, capture.records), (0, 2, 2));
+        for (action, receipt) in actions.iter().zip(&receipts) {
+            assert_eq!(receipt.signed_content, action.content_id().unwrap());
+            assert_eq!(
+                f.repo
+                    .retained_action(f.anchor.domain(), action.body.id)
+                    .unwrap()
+                    .action,
+                *action
+            );
+        }
+        assert_eq!(f.repo.head("main").unwrap(), None);
+        let replay = f.repo.retain_actions(&f.anchor, actions).unwrap();
+        assert!(replay.iter().all(|receipt| receipt.replayed));
+        assert_eq!(f.repo.db.capture_count(), before + 2);
+        let valid = f.action(23);
+        let mut invalid = f.action(24);
+        invalid.signature = Signature::from_bytes([0; 64]);
+        assert!(
+            f.repo
+                .retain_actions(&f.anchor, vec![valid.clone(), invalid])
+                .is_err()
+        );
+        assert_eq!(f.repo.db.capture_count(), before + 2);
+        assert!(
+            f.repo
+                .retained_action(f.anchor.domain(), valid.body.id)
+                .is_err()
+        );
     }
 
     #[test]

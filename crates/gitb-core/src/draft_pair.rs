@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Atomic publication of two bounded, unattributed local draft requests.
 use crate::{CommitRequest, ContentId, Error, Receipt, Repository, Result, draft};
-use redb::{Durability, ReadableDatabase, ReadableTable};
+use redb::{Durability, ReadableTable};
 
 impl Repository {
     /// Read an exact retained local-draft receipt without consulting current

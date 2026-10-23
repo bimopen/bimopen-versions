@@ -8,7 +8,7 @@ use crate::{
     schema::{self, Profile},
     verification::verify_snapshot,
 };
-use redb::{Durability, ReadableDatabase, ReadableTable};
+use redb::{Durability, ReadableTable};
 use serde::Serialize;
 use std::{collections::BTreeSet, time::Instant};
 
@@ -941,7 +941,7 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
             let mut target = Repository {
-                db,
+                db: crate::native_write::NativeDatabase::from_database(db),
                 project: source.project,
                 limits: crate::Limits::default(),
                 authority_cache: Default::default(),

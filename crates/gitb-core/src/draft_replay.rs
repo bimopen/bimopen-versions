@@ -9,7 +9,7 @@ use crate::{
     repository::{META, OBJECTS},
     tree::{self, Objects},
 };
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_NODE_BYTES: usize = 118;

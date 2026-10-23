@@ -3,6 +3,7 @@
 //! Atomic local realization of exact signed opaque-edit intent.
 //! This local profile never creates shared admission or infers semantic edges.
 use crate::identity::{action::Operation, dossier::PresentedPolicyDecision, policy::TrustAnchor};
+use crate::native_write::NativeWrite;
 pub use crate::realization_data::SignedEditRequest;
 use crate::{ActionId, BranchId, ContentId, TransactionId};
 use redb::TableDefinition;
@@ -63,7 +64,7 @@ use crate::realization_data::{BranchBinding, EditDescriptor};
 use crate::repository::{FORMAT_V3, META, OBJECTS, REFS, TRANSACTIONS, read_head};
 use crate::tree::{self, Objects};
 use crate::{DomainId, Error, Limits, ProjectId, Repository, Result, Revision};
-use redb::{Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{Durability, ReadableTable, ReadableTableMetadata};
 use std::collections::BTreeSet;
 
 const MAX_BRANCH_BINDINGS: usize = 100_000;
@@ -99,7 +100,7 @@ pub(crate) fn decode_realization(bytes: &[u8]) -> Result<LocalRealization> {
     }
     Ok(record)
 }
-fn require_realization(tx: &WriteTransaction) -> Result<()> {
+fn require_realization(tx: &NativeWrite) -> Result<()> {
     if !crate::schema::write_profile(tx)?.has_realizations() {
         return Err(Error::Invalid(
             "signed realization requires an explicit format upgrade".into(),
@@ -107,12 +108,7 @@ fn require_realization(tx: &WriteTransaction) -> Result<()> {
     }
     Ok(())
 }
-fn binding_check(
-    tx: &WriteTransaction,
-    name: &str,
-    branch: BranchId,
-    domain: DomainId,
-) -> Result<()> {
+fn binding_check(tx: &NativeWrite, name: &str, branch: BranchId, domain: DomainId) -> Result<()> {
     let table = tx.open_table(BRANCH_IDENTITIES)?;
     let row = table
         .get(name)?
@@ -842,6 +838,44 @@ mod tests {
             self.policy.apply(signed.clone()).unwrap();
             signed
         }
+    }
+
+    #[test]
+    fn signed_profile_and_realization_use_captured_writes_without_replaying_mutations() {
+        let mut f = Fixture::new();
+        let profile_capture = f.repo.db.last_capture().unwrap();
+        assert_eq!(profile_capture.creates, 5);
+        assert_eq!(profile_capture.sets, 2);
+        assert_eq!(
+            f.repo.profile().unwrap(),
+            crate::RepositoryProfile::SignedRealization
+        );
+        let before = f.repo.db.capture_count();
+        let request = f.request(31, b"captured signed value");
+        let signed_content = request.action.content_id().unwrap();
+        let receipt = f.repo.realize_edit(f.context(), &request).unwrap();
+        assert_eq!(f.repo.db.capture_count(), before + 1);
+        let capture = f.repo.db.last_capture().unwrap();
+        assert_eq!(capture.creates, 0);
+        assert!(capture.sets > 0);
+        assert_eq!(capture.records, capture.sets);
+        assert_eq!(f.repo.head("main").unwrap(), Some(receipt.revision));
+        assert_eq!(
+            f.repo
+                .value(receipt.revision, ElementId::from_bytes([1; 16]))
+                .unwrap(),
+            Some(b"captured signed value".to_vec())
+        );
+        let retained = f
+            .repo
+            .realization(f.anchor.domain(), request.action.body.id)
+            .unwrap();
+        assert_eq!(retained.signed_content, signed_content);
+        assert_eq!(retained.revision, receipt.revision);
+        let replay = f.repo.realize_edit(f.context(), &request).unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.revision, receipt.revision);
+        assert_eq!(f.repo.db.capture_count(), before + 1);
     }
 
     #[test]

@@ -614,7 +614,6 @@ mod tests {
             },
         },
     };
-    use redb::ReadableDatabase;
     use std::time::Duration;
 
     struct Fixture {

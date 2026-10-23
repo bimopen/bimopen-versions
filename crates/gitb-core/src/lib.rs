@@ -26,6 +26,8 @@ mod error;
 mod id;
 pub mod identity;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_write;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod policy_write;
 pub mod realization_data;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -39,6 +41,7 @@ mod replica_intake;
 mod repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod schema;
+pub mod storage_delta;
 pub mod tree;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod verification;
