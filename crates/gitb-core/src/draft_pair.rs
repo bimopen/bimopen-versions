@@ -110,7 +110,8 @@ impl Repository {
                 ));
             }
         }
-        let first = self.draft_in_transaction(&tx, request, fingerprint)?;
+        let mut shape_budget = crate::tree::EditBudget::default();
+        let first = self.draft_in_transaction(&tx, request, fingerprint, &mut shape_budget)?;
         let second_request = followup(first.revision)?;
         if request.branch == second_request.branch {
             return Err(Error::Invalid(
@@ -144,7 +145,8 @@ impl Repository {
             &second_request,
             self.limits,
         )?);
-        let second = self.draft_in_transaction(&tx, &second_request, second_fingerprint)?;
+        let second =
+            self.draft_in_transaction(&tx, &second_request, second_fingerprint, &mut shape_budget)?;
         if first.replayed != second.replayed {
             return Err(Error::TransactionReused);
         }

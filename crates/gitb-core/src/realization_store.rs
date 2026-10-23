@@ -234,6 +234,7 @@ pub(crate) fn verify_transition<T: ReadableTable<&'static [u8], &'static [u8]>>(
     }
     let empty = root.is_none();
     let mut initial = Vec::new();
+    let mut shape_budget = tree::EditBudget::default();
     for change in &request.changes {
         let value = match &change.value {
             None => None,
@@ -248,7 +249,8 @@ pub(crate) fn verify_transition<T: ReadableTable<&'static [u8], &'static [u8]>>(
                 initial.push((change.element, id));
             }
         } else {
-            root = tree::set(&mut store, root, change.element, value)?;
+            root =
+                tree::set_with_budget(&mut store, root, change.element, value, &mut shape_budget)?;
         }
     }
     if empty {
@@ -586,7 +588,13 @@ impl Repository {
                     }
                 }
             }
-            let draft = self.draft_in_transaction(&tx, &package.request, intent.change_set)?;
+            let mut shape_budget = tree::EditBudget::default();
+            let draft = self.draft_in_transaction(
+                &tx,
+                &package.request,
+                intent.change_set,
+                &mut shape_budget,
+            )?;
             if draft.replayed {
                 return Err(Error::Integrity(
                     "draft retry cannot become an original signed realization".into(),

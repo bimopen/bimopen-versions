@@ -440,6 +440,9 @@ fn verify_inner(
         let bytes = serde_json::to_vec(&intent).map_err(|e| integrity(e.to_string()))?;
         intents.insert(id.as_bytes().as_slice(), bytes.as_slice())?;
     }
+    // Shape-proof reads share one budget across the complete history pass,
+    // independent of each realization's temporary overlay and scratch caps.
+    let mut edit_budget = tree::EditBudget::default();
     for entry in realizations.iter()? {
         let (key, value) = entry?;
         account(
@@ -552,11 +555,12 @@ fn verify_inner(
         } else {
             let mut result = parent;
             for change in &descriptor.request.changes {
-                result = tree::set(
+                result = tree::set_with_budget(
                     &mut overlay,
                     result,
                     change.element,
                     change.replacement_blob,
+                    &mut edit_budget,
                 )?;
             }
             result

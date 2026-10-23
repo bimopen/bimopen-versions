@@ -362,7 +362,9 @@ impl Repository {
             start,
         )?;
         if let (Some(request), Some(fingerprint)) = (catalog, catalog_fingerprint) {
-            report.catalog = Some(self.draft_in_transaction(&tx, request, fingerprint)?);
+            let mut shape_budget = crate::tree::EditBudget::default();
+            report.catalog =
+                Some(self.draft_in_transaction(&tx, request, fingerprint, &mut shape_budget)?);
         }
         let after = measure(
             &tx.open_table(OBJECTS)?,

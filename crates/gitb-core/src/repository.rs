@@ -414,7 +414,8 @@ impl Repository {
                     .into(),
             ));
         }
-        let receipt = self.draft_in_transaction(&tx, request, fingerprint)?;
+        let mut shape_budget = tree::EditBudget::default();
+        let receipt = self.draft_in_transaction(&tx, request, fingerprint, &mut shape_budget)?;
         if !receipt.replayed {
             tx.commit()?;
         }
@@ -422,12 +423,14 @@ impl Repository {
     }
 
     /// Internal model writer: callers own policy checks, atomic audit effects,
-    /// transaction durability, and commit. Never returns a published receipt.
+    /// transaction durability, and commit. Share the shape budget across every
+    /// draft applied in the same atomic operation. Never returns a published receipt.
     pub(crate) fn draft_in_transaction(
         &self,
         tx: &NativeWrite,
         request: &CommitRequest,
         fingerprint: ContentId,
+        shape_budget: &mut tree::EditBudget,
     ) -> Result<Receipt> {
         {
             let transactions = tx.open_table(TRANSACTIONS)?;
@@ -512,7 +515,13 @@ impl Repository {
                         initial.push((change.element, value));
                     }
                 } else {
-                    root = tree::set(&mut store, root, change.element, value)?;
+                    root = tree::set_with_budget(
+                        &mut store,
+                        root,
+                        change.element,
+                        value,
+                        shape_budget,
+                    )?;
                 }
             }
             if empty {

@@ -8,6 +8,46 @@ pub use crate::tree_changes::{ChangeLimits, ChangeReport, visit_changes};
 
 pub const MAX_DEPTH: usize = 256;
 
+/// Default additional structural reads used to prove that reshaped subtrees
+/// still fit the fixed depth bound. These reads exclude ordinary edit paths.
+pub const DEFAULT_MAX_SHAPE_READS: usize = 32_000_000;
+
+/// One operation's shared depth-proof allowance. It counts attempted nonempty
+/// node fetches, not bytes, payload reads, caches or total process work. Reuse
+/// one budget across a batch/atomic operation rather than resetting per edit.
+#[derive(Debug)]
+pub struct EditBudget {
+    remaining: usize,
+    reads: usize,
+}
+impl Default for EditBudget {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_SHAPE_READS)
+    }
+}
+impl EditBudget {
+    pub fn new(max_shape_node_reads: usize) -> Self {
+        Self {
+            remaining: max_shape_node_reads,
+            reads: 0,
+        }
+    }
+    pub fn shape_reads(&self) -> usize {
+        self.reads
+    }
+    pub fn remaining_shape_reads(&self) -> usize {
+        self.remaining
+    }
+    fn charge(&mut self) -> Result<()> {
+        if self.remaining == 0 {
+            return Err(Error::Limit("tree reshape verification reads"));
+        }
+        self.remaining -= 1;
+        self.reads += 1;
+        Ok(())
+    }
+}
+
 /// Backend-neutral immutable object access. Implementations must verify content
 /// hashes on reads and reject conflicting bytes under an existing identity.
 /// These methods alone make no durability or identity-authentication claim.
@@ -84,7 +124,11 @@ pub fn get(
             std::cmp::Ordering::Greater => root = node.right,
         }
     }
-    Err(Error::Limit("persistent tree depth"))
+    if root.is_none() {
+        Ok(None)
+    } else {
+        Err(Error::Limit("persistent tree depth"))
+    }
 }
 
 fn split(
@@ -93,10 +137,10 @@ fn split(
     key: ElementId,
     depth: usize,
 ) -> Result<(Option<ContentId>, Option<ContentId>)> {
-    bounded(depth)?;
     let Some(id) = root else {
         return Ok((None, None));
     };
+    bounded(depth)?;
     let mut node = Node::load(store, id)?;
     if node.key < key {
         let (left, right) = split(store, node.right, key, depth + 1)?;
@@ -115,10 +159,10 @@ fn join(
     right: Option<ContentId>,
     depth: usize,
 ) -> Result<Option<ContentId>> {
-    bounded(depth)?;
     let (Some(l), Some(r)) = (left, right) else {
         return Ok(left.or(right));
     };
+    bounded(depth)?;
     let mut a = Node::load(store, l)?;
     let mut b = Node::load(store, r)?;
     if above(a.key, b.key) {
@@ -130,39 +174,94 @@ fn join(
     }
 }
 
+/// Set one key using the default depth-proof budget. A valid inherited tree
+/// is required. Value-only edits retain their original shape; promotion and
+/// two-child deletion may scan entire affected subtrees to prove resulting
+/// depths. For multiple edits, use set_with_budget with one shared allowance.
 pub fn set(
     store: &mut impl Objects,
     root: Option<ContentId>,
     key: ElementId,
     value: Option<ContentId>,
 ) -> Result<Option<ContentId>> {
-    set_at(store, root, key, value, 0)
+    set_with_budget(store, root, key, value, &mut EditBudget::default())
 }
+
+/// Like set, with an explicit shared operation budget. Failed portable writes
+/// may leave unreachable immutable objects; publish no result on failure.
+/// Native callers must roll back the surrounding transaction on any error.
+pub fn set_with_budget(
+    store: &mut impl Objects,
+    root: Option<ContentId>,
+    key: ElementId,
+    value: Option<ContentId>,
+    budget: &mut EditBudget,
+) -> Result<Option<ContentId>> {
+    set_at(store, root, key, value, 0, budget)
+}
+
+/// Prove final physical depths after reparenting, including descendants that
+/// split/join did not read. Do not load payloads or retain a visited-key map.
+/// This preserves the depth invariant of a valid inherited tree; it is not a
+/// substitute for complete validation of arbitrary inherited structure.
+fn check_result_depth(
+    store: &mut impl Objects,
+    root: Option<ContentId>,
+    depth: usize,
+    budget: &mut EditBudget,
+) -> Result<()> {
+    let mut pending = Vec::new();
+    if let Some(root) = root {
+        pending.push((root, depth));
+    }
+    while let Some((id, depth)) = pending.pop() {
+        bounded(depth)?;
+        budget.charge()?;
+        let node = Node::load(store, id)?;
+        if let Some(right) = node.right {
+            pending.push((right, depth + 1));
+        }
+        if let Some(left) = node.left {
+            pending.push((left, depth + 1));
+        }
+    }
+    Ok(())
+}
+
 fn set_at(
     store: &mut impl Objects,
     root: Option<ContentId>,
     key: ElementId,
     value: Option<ContentId>,
     depth: usize,
+    budget: &mut EditBudget,
 ) -> Result<Option<ContentId>> {
-    bounded(depth)?;
     let Some(id) = root else {
-        return value
-            .map(|value| {
-                Node {
-                    key,
-                    value,
-                    left: None,
-                    right: None,
-                }
-                .save(store)
-            })
-            .transpose();
+        let Some(value) = value else { return Ok(None) };
+        bounded(depth)?;
+        return Ok(Some(
+            Node {
+                key,
+                value,
+                left: None,
+                right: None,
+            }
+            .save(store)?,
+        ));
     };
+    bounded(depth)?;
     let mut node = Node::load(store, id)?;
     if node.key == key {
         return match value {
-            None => join(store, node.left, node.right, depth + 1),
+            None => match (node.left, node.right) {
+                // A single surviving child only moves to a shallower depth.
+                (None, child) | (child, None) => Ok(child),
+                (Some(left), Some(right)) => {
+                    let root = join(store, Some(left), Some(right), depth)?;
+                    check_result_depth(store, root, depth, budget)?;
+                    Ok(root)
+                }
+            },
             Some(value) if value == node.value => Ok(Some(id)),
             Some(value) => {
                 node.value = value;
@@ -174,6 +273,8 @@ fn set_at(
         && above(key, node.key)
     {
         let (left, right) = split(store, root, key, depth + 1)?;
+        check_result_depth(store, left, depth + 1, budget)?;
+        check_result_depth(store, right, depth + 1, budget)?;
         return Ok(Some(
             Node {
                 key,
@@ -184,11 +285,10 @@ fn set_at(
             .save(store)?,
         ));
     }
-
     if key < node.key {
-        node.left = set_at(store, node.left, key, value, depth + 1)?;
+        node.left = set_at(store, node.left, key, value, depth + 1, budget)?;
     } else {
-        node.right = set_at(store, node.right, key, value, depth + 1)?;
+        node.right = set_at(store, node.right, key, value, depth + 1, budget)?;
     }
     Ok(Some(node.save(store)?))
 }

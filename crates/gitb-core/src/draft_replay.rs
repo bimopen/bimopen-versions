@@ -269,8 +269,9 @@ impl Repository {
             ));
         }
         same_project(&tx.open_table(META)?, self)?;
-        // Preconditions and path-copy replay are O(changes * maximum depth).
-        // The factor eight covers precondition, split/join, and rewrite paths.
+        // Ordinary paths and generated output are bounded by changes * depth.
+        // Resulting-depth proofs may additionally scan displaced subtrees. Give
+        // those reads a separate allowance without widening puts or scratch.
         let work = request
             .changes
             .len()
@@ -278,9 +279,13 @@ impl Repository {
             .and_then(|n| n.checked_mul(8))
             .and_then(|n| n.checked_add(2))
             .ok_or(Error::Limit("draft replay work"))?;
+        let read_work = work
+            .checked_add(tree::DEFAULT_MAX_SHAPE_READS)
+            .ok_or(Error::Limit("draft replay read work"))?;
+        let mut shape_budget = tree::EditBudget::default();
         let mut native = NativeObjects {
             table: tx.open_table(OBJECTS)?,
-            remaining: work,
+            remaining: read_work,
         };
         let actual = revision(&mut native, revision_id, self)?;
         if actual.transaction != request.transaction
@@ -313,7 +318,7 @@ impl Repository {
         let mut store = Overlay {
             native,
             objects: BTreeMap::new(),
-            remaining_reads: work,
+            remaining_reads: read_work,
             remaining_puts: work,
             remaining_bytes: scratch,
         };
@@ -346,7 +351,13 @@ impl Repository {
                     initial.push((change.element, value));
                 }
             } else {
-                root = tree::set(&mut store, root, change.element, value)?;
+                root = tree::set_with_budget(
+                    &mut store,
+                    root,
+                    change.element,
+                    value,
+                    &mut shape_budget,
+                )?;
             }
         }
         if empty {
