@@ -2,6 +2,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Incremental native-record sessions (2026-10-23)
+
+The [complete report](benchmarks/incremental-native-sessions-2026-10-23.json) matches signed implementation `bfd7a104837e1619a4f73a1653aaa24ab67872e6`. All 117 recorded build-input hashes match that implementation and the unchanged final checkout; one release executable is used for all four sizes. N counts structural schema-1 Element records, with N+10 native rows spanning all seven namespaces and N+11 projected rows including the manifest. The initial commit inserts exactly 2*N+23 immutable CAS objects. Unknown metadata/header bytes and an unchanged one-MiB opaque Blob are retained.
+
+| Initial Elements | Full import (s) | Full session opening (s) | Durable commit p50 / p95 (ms) | Whole-process peak (MiB) |
+|---:|---:|---:|---:|---:|
+| 100,000 | 1.262 | 0.410 | 8.219 / 10.527 | 96.53 |
+| 500,000 | 6.721 | 2.521 | 7.640 / 9.975 | 446.63 |
+| 1,000,000 | 14.909 | 5.980 | 8.732 / 9.955 | 883.30 |
+| 10,000,000 | 209.730 | 128.372 | 9.755 / 11.027 | 6790.96 |
+
+Each case performs 101 actual sequential one-record edits to the same Element, with distinct transactions, revisions and scalar values. Each phase below has 101 samples; input construction is included in preparation, and protected native durability is included in commit. The first sample remains included, not excluded as a warm-up. Phase quantiles must not be added to claim an end-to-end quantile.
+
+| Initial Elements | Preview p50 / p95 (ms) | Prepare p50 / p95 (ms) | Exact retry p50 / p95 (ms) |
+|---:|---:|---:|---:|
+| 100,000 | 0.150 / 0.287 | 0.381 / 0.701 | 0.319 / 0.586 |
+| 500,000 | 0.144 / 0.257 | 0.385 / 0.646 | 0.328 / 0.584 |
+| 1,000,000 | 0.176 / 0.310 | 0.424 / 0.649 | 0.471 / 0.703 |
+| 10,000,000 | 0.190 / 0.294 | 0.490 / 0.684 | 0.519 / 0.725 |
+
+At 10M, the first preview takes 46.022 ms while its median is 0.190 ms; it remains in the raw sample set. The maximum durable commit is 48.805 ms, above its 11.027 ms p95. These observations do not constitute cold-cache trials or repeated-run confidence intervals. Every one-record preparation makes three point probes and copies 48 projected preimage bytes; those counters exclude the separate preview, underlying tree-node/page reads, health checks and cache work.
+
+Fixture construction, full initial import and complete baseline validation are separate timers; the full fixture is dropped before opening the session. Import versions an in-memory synthetic `NativeSnapshot`; native-file decoding/export and editor work are not timed. Three supplemental fresh commits, timed together outside the 101 samples, exercise an atomic Element-to-Type move and insertion/deletion of a present-empty opaque Blob. A late retry of the first edit preserves the final session cursor, branch head and witness hash; all outstanding reservations are released.
+
+After normal close/reopen, all 104 new parent links and 282 historical/current raw-record point assertions pass. Complete initial/final snapshot equality and a separate full-import root oracle run through 1M outside steady timers. At 10M that post-edit full oracle is explicitly omitted; initial session opening still fully validates its selected baseline. This is not full retained-history graph verification, backup/restore or adversarial recovery qualification.
+
+Peak RSS covers fixture construction, projection/import, full baseline validation, native caches and the optional oracle, not steady-session memory. At 10M it is 6,953,940 KiB (6,790.96 MiB); oracle execution differs between sizes. Final database sizes in the JSON are apparent `repository.redb` lengths, excluding guard/redo files and transient overlap; smaller cases also retain an extra oracle branch/commit. Explicit per-case adapter/session quotas are recorded. One exploratory process per size, ordinary caches, a short history and repeated edits to one key do not qualify broad batches, actual building geometry, editor feeds, concurrent users, non-Linux runtimes, networking or physical power loss. Historical reports below retain their named source and scope.
+
 ## Incremental identity comparison (2026-10-23)
 
 The [complete report](benchmarks/incremental-comparison-2026-10-23.json) matches implementation `40a1b52fde79e9665aaf26904cd7cc0f27100d1f`. One release executable compares immutable trees over 100k, 500k, 1M and 10M distinct sixteen-byte records. Each case retains a separately timed first call and 101 raw repeated latencies. The inserted key wins the deterministic priority over all N+1 fixture keys, exercising a root change; removal is its reverse comparison, not a timed deletion commit.
