@@ -2,9 +2,21 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Independent native storage floors (2026-10-23)
+
+The [machine-readable report](benchmarks/guarded-storage-2026-10-23.json) matches implementation `07b9b05600bf19e0297fdd35856d6731e700504a`. One Linux x86-64 release executable records 100k, 1M and 10M distinct sixteen-byte values, followed by twenty one-record edits per size. Timers include retained redo verification/sync, immutable floors, Prepared/Completed witness publication and immediate two-phase native commits. Repository bootstrap and baseline input construction are excluded.
+
+| Records | Initial commit (s) | Edit median (ms) | Edit p95 (ms) | Retained redo (bytes) | Peak process RSS (KiB) |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.017 | 6.898 | 8.947 | 22,089,413 | 68,816 |
+| 1,000,000 | 11.522 | 8.091 | 9.367 | 220,093,340 | 651,168 |
+| 10,000,000 | 155.084 | 8.731 | 10.052 | 2,200,113,610 | 4,254,588 |
+
+Raw sorted edit samples and independently verified source/binary hashes are retained in the report. Apparent database and guard-file lengths exclude allocation details and transient overlapping spool/redo copies; RSS covers the entire process. Point assertions verify the sampled original/current values, not full 10M graph verification or recovery performance. This run does not qualify native building geometry, views, network collaboration, long histories, physical power loss or non-Linux target runtime. Prepared-intent coordination remains unfinished. Historical measurements below retain their original source and timing boundaries.
+
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, and temporary native mutation capture. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, temporary native mutation capture, and independent persistent native storage floors. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 

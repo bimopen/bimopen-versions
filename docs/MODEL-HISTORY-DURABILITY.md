@@ -89,6 +89,6 @@ Rollback of the database together with every independent newer floor cannot be d
 - Cover missing/torn/corrupt witnesses and chunks, unrelated replica identity, mixed preimages, deeper rollback, capacity exhaustion and I/O failures.
 - Retain competing-policy recovery checks; distinguish acknowledged effects from unresolved intentions.
 - Qualify explicit legacy adoption, old archive compatibility, new-replica restore, no-overwrite publication and concurrent pinned backup while later writes advance.
-- Measure small-edit capture/commit work on large retained models; no full-model scan per local edit. Qualify actual persistence and recovery independently on each supported platform.
+- Extend the measured 100k/1M/10M opaque-record guarded commits to repeated, heterogeneous native-model and long-history workloads; no full-model scan per ordinary edit. Qualify actual persistence and recovery independently on each supported platform. See the source-bound [protected-storage measurements](benchmarks/guarded-storage-2026-10-23.json).
 
 See [open contracts](OPEN-QUESTIONS.md), [implementation status](IMPLEMENTATION.md) and the [local storage profile](LOCAL-STORE-PROFILE.md). No completed shared-collaboration or stable-storage claim follows from this experimental layer.
