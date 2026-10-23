@@ -2,6 +2,41 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Streaming native-session baseline (2026-10-23)
+
+The [complete report](benchmarks/streaming-native-sessions-2026-10-23.json) matches signed implementation `5248402a1e40b4a934cd26310af1531996593ded`, with all 119 build-input hashes fixed and one release executable for all four sizes. The workload source is byte-identical to the earlier native-session harness. For every size, the initial revision and complete initial write-statistics object exactly match the pinned historical report; canonical projection remains unchanged. These are separate process runs with ordinary caches and shared-machine scheduling, not isolated or cold-cache before/after timing comparisons.
+
+Opening now borrows payload slices in a complete pinned traversal and shares native-envelope validation with the full loader and `NativeSnapshot::validate`. It still reads and hashes the entire selected model and temporarily retains O(saved IDs) bounded identity memory. The complete synthetic import, 101 sequential unique-transaction edits of one Element and three supplemental commits are unchanged. This is not constant-memory opening, an editor workload or semantic model validation.
+
+| Initial Elements | Full import (s) | Full session opening (s) | Durable commit p50 / p95 (ms) | Whole-process peak (MiB) |
+|---:|---:|---:|---:|---:|
+| 100,000 | 1.290 | 0.407 | 6.926 / 10.416 | 96.85 |
+| 500,000 | 6.649 | 2.294 | 8.342 / 14.511 | 446.73 |
+| 1,000,000 | 14.013 | 5.378 | 8.720 / 10.253 | 883.46 |
+| 10,000,000 | 200.774 | 123.260 | 9.245 / 10.997 | 6791.19 |
+
+| Initial Elements | Preview p50 / p95 (ms) | Prepare p50 / p95 (ms) | Exact retry p50 / p95 (ms) |
+|---:|---:|---:|---:|
+| 100,000 | 0.135 / 0.223 | 0.328 / 0.577 | 0.273 / 0.421 |
+| 500,000 | 0.154 / 0.513 | 0.426 / 1.173 | 0.360 / 1.075 |
+| 1,000,000 | 0.180 / 0.338 | 0.442 / 0.680 | 0.500 / 0.742 |
+| 10,000,000 | 0.207 / 0.324 | 0.515 / 0.773 | 0.587 / 0.765 |
+
+Each phase retains all 101 samples, including its first observation. Preparation includes replacement/input construction; commit includes protected native durability and retry verifies the retained transition. These separate phase quantiles must not be added into an end-to-end percentile. First and maximum observations remain visible:
+
+| Initial Elements | Preview first / maximum (ms) | Durable commit first / maximum (ms) |
+|---:|---:|---:|
+| 100,000 | 0.177 / 0.249 | 21.875 / 32.039 |
+| 500,000 | 0.269 / 0.739 | 23.490 / 40.569 |
+| 1,000,000 | 0.354 / 0.401 | 24.182 / 37.490 |
+| 10,000,000 | 4.372 / 4.372 | 24.660 / 24.660 |
+
+The 10M first preview is 4.372 ms despite its 0.207 ms median; the first commit is also its maximum, 24.660 ms versus its 10.997 ms p95. The 500k maximum commit is 40.569 ms versus its 14.511 ms p95. Full raw samples retain the remaining outliers. Every ordinary preparation still makes three point probes and copies 48 projected preimage bytes; this excludes preview, tree/page reads, repeated health checks and cache work. The unchanged one-MiB Blob is not read by these preparations.
+
+The three supplemental fresh commits are timed together outside the 101 samples, covering atomic Element-to-Type placement and present-empty insertion/deletion. The late first-operation retry preserves cursor/head/witness and all reservations are released. Normal reopen checks 104 parent links and 282 historical/current points. Complete raw snapshot equality and an independent full-import root oracle execute through 1M outside edit timers; the 10M post-edit full oracle is explicitly false/null, with sampled historical/current checks instead.
+
+The 10M whole-process peak is 6,954,180 KiB (6,791.19 MiB), including fixture/projection/import, full baseline validation, native caches and cleanup; smaller runs additionally execute their full oracles. This does not isolate opening or steady-session memory and supports no measured memory-reduction claim. Apparent database lengths exclude guard/redo files and transient overlap. One exploratory process per size and repeated edits to one key do not qualify arbitrary or adversarial tree shapes, broad batches, long histories, real geometry, editor feeds, full graph maintenance, networking, non-Linux runtime, physical power loss or stable production storage. The historical report below retains its original implementation and values.
+
 ## Incremental native-record sessions (2026-10-23)
 
 The [complete report](benchmarks/incremental-native-sessions-2026-10-23.json) matches signed implementation `bfd7a104837e1619a4f73a1653aaa24ab67872e6`. All 117 recorded build-input hashes match that implementation and the unchanged final checkout; one release executable is used for all four sizes. N counts structural schema-1 Element records, with N+10 native rows spanning all seven namespaces and N+11 projected rows including the manifest. The initial commit inserts exactly 2*N+23 immutable CAS objects. Unknown metadata/header bytes and an unchanged one-MiB opaque Blob are retained.
