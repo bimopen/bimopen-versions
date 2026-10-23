@@ -8,7 +8,7 @@ The completed reports below distinguish unattributed local storage, full-history
 
 ## Conditions and interpretation
 
-All completed reports declare release-mode Rust 1.99.0 builds on Linux x86-64 and local native storage. They are exploratory single runs per size with a synthetic model of 16-byte opaque element values. Sample medians and p95 describe edits within those runs; they are not repeated-run confidence intervals or production regression thresholds.
+All completed reports declare release-mode Rust 1.99.0 builds on Linux x86-64 and local native storage. They are exploratory single runs per size. The core-store reports use synthetic 16-byte opaque element values; the separate native-record adapter workload below uses structural MessagePack element fixtures. Sample medians and p95 describe edits within those runs; they are not repeated-run confidence intervals or production regression thresholds.
 
 The authority and signed-realization reports record an Intel Core i9-9880H, eight physical cores and sixteen logical processors, approximately 61.5 GiB of operating-system-reported RAM, Ubuntu 26.04.1 LTS, and local NVMe storage with ext4. The older two reports record a less detailed environment; their JSON does not independently attest the same complete hardware configuration. Each process builds a fresh temporary repository. Ordinary operating-system cache state is retained, with no enforced cold cache or exclusive CPU scheduling.
 
@@ -226,3 +226,25 @@ Benchmark-specific unsigned bulk-load and maintenance budgets can exceed default
 `--max-bytes` bounds aggregate authoritative inspection/backup data. The separate `--max-scratch-bytes` controls generated keys plus canonical object bytes in each transient realization-verification overlay; it does not spend a remaining authoritative-data quota. The default overlay budget is 64 MiB, and pending-entry limits still apply. This is not a total RAM cap: allocator/map overhead, fetched inputs, descriptor decoding, policy snapshots, native repository caches, and sequential 16 MiB disk-backed scratch-cache stages have separate costs. Pending-entry limits constrain the number of overlay allocations; the byte allowance is not a total RSS limit. See [inspection budgets](BACKUP-AND-INTEGRITY.md) and [local signed realization](SIGNED-REALIZATION.md).
 
 The evidence supports incremental storage and bounded local cryptographic/evidence workflows for the measured synthetic workloads. Commercial model capacity, long histories, geometry/view performance, mobile/browser durability, network collaboration, and failure behavior require their own [qualification](IMPLEMENTATION.md).
+
+## Initial BIMopen native-record adapter
+
+Source: [adapter JSON](benchmarks/bimopen-adapter-2026-10-23.json), matching implementation `a77c7a1`, native version-2 adapter projection 1 over local drafts. Source hashes were unchanged during build/measurement and were verified against that commit. This is a separate workload from the 10M opaque-store tests.
+
+The dataset contains 100,000 synthetic element envelopes with an `id`, kind `Wall`, and scalar `x`, plus three metadata records. These fixtures satisfy adapter framing checks; they are not complete editor-valid wall objects and contain no geometry. The process imports the initial snapshot, reimports unchanged data, imports one changed element, then loads both retained versions and compares them. It asserts complete historical/current raw-row equality and exactly one changed record/element.
+
+| Elements | Native rows | Initial import, s | Unchanged import, s | One-element edited import, s | Load both versions and diff, s |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 100,003 | 0.794 | 0.663 | 0.698 | 0.923 |
+
+The process peak was 106,192 KiB (103.70 MiB), including retained input snapshots and database caches. The final database apparent length was 33,689,600 bytes (32.13 MiB). Initial import inserted 200,009 immutable objects; the edited import inserted 26. These counts include tree nodes and revisions, not just native records.
+
+All import timings include complete-snapshot validation/projection; one changed element does not make this adapter path proportional to one edit. The load/diff phase reads two full retained snapshots. Native file I/O, geometry/editor regeneration, semantic integration, network exchange and full-history verification/backup/restore are outside the timed workload. One exploratory run does not establish a latency percentile, production capacity or a 10M native-model qualification.
+
+Reproduce with a new destination directory:
+
+```sh
+cargo run -p gitb-bimopen --release --example native_record_scale -- new-adapter-repository 100000
+```
+
+The harness accepts 1 through 100,000 elements and refuses an existing repository destination. The [adapter guide](BIMOPEN-ADAPTER.md) describes preservation, configurable limits and remaining identity/integration boundaries.

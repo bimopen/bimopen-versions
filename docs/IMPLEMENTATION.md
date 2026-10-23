@@ -84,6 +84,9 @@ The [independent host-trust CI run](https://github.com/atsanna/gitb/actions/runs
 
 ## Scale evidence
 
+A separate [initial adapter measurement](benchmarks/bimopen-adapter-2026-10-23.json), matching `a77c7a1`, exercises 100,000 structural native element fixtures: initial import 0.794s, unchanged import 0.663s, one-element changed import 0.698s, and loading/comparing both versions 0.923s. Source/executable hashes and workload exclusions are recorded. These are full-snapshot adapter timings, not incremental edit latency or native geometry capacity; [benchmark results](BENCHMARKS.md) retain the detailed boundary.
+
+
 The [synthetic measurement report](benchmarks/local-store-2026-10-23.json) records 100k, 500k, and 1M opaque 16-byte records, initial load, twenty single-record edits per size, peak process memory, and apparent database file length. Each edit verifies the edited value and the retained initial value. The benchmark is reproducible with:
 
 ```sh
