@@ -4,7 +4,7 @@
 
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, and persistent local conflict review. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, and complete-history offline exchange. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 
@@ -278,3 +278,27 @@ cargo run -p gitb-bimopen --release --example local_integration_scale -- new-int
 ```
 
 The harness accepts 2 through 100,000 elements. See [local integration](LOCAL-INTEGRATION.md) for conflict choices, typed provenance, fixed limits and the explicit unvalidated-result gate.
+
+## Complete-history offline exchange
+
+Source: [offline-exchange JSON](benchmarks/offline-exchange-2026-10-23.json), matching implementation `c047d29`. A fresh local-draft model contains 100,000 records with distinct eight-byte values. Two complete replicas make independent edits and explicitly publish one branch observation each. Two A-to-B/B-to-A rounds retain both histories, preserve owned model heads and converge on two stable advertisements. Export/import timers include complete verification, private restored staging and durable publication/atomic union.
+
+| Direction and round | Full export, s | Full import, s |
+|---|---:|---:|
+| A to B, first | 3.007 | 5.899 |
+| B to A, first | 5.020 | 5.156 |
+| A to B, second | 4.867 | 4.802 |
+| B to A, second | 3.021 | 4.295 |
+
+Preparation takes 3.681 seconds, including the initial model, baseline backup, second replica restoration, independent edits and catalog publications. Whole-process peak RSS is 86,108 KiB (84.09 MiB); total process wall time is 42.17 seconds. Each final replica verifies 200,046 native CAS objects, nine revisions/transactions and four physical refs. Each apparent database length is 33,689,600 bytes (32.13 MiB); the final bundle is 17,809,096 bytes (16.98 MiB). These are distinct logical-model, native-object, reference and physical-file measures.
+
+The final import inserts zero objects, transactions or refs and creates no catalog revision. It still takes 4.295 seconds because this initial transport revalidates complete retained storage. It sends a full payload rather than negotiated missing-content deltas. Current catalog-history audit work also follows the sum of bounded historical catalog snapshots; its history-work ceiling can precede its current-advertisement ceiling. These measured costs do not qualify incremental real-time transport or large publication histories.
+
+One exploratory synthetic run, ordinary caches, short histories and small payloads do not establish native BIM capacity, geometry/semantic correctness, sender authentication, network synchronization, power-loss durability or 10M exchange performance. The separate two-record smoke run passed. Full source/executable hashes, exact phase reports, verification counts, configured limits and timing boundaries are retained in the JSON.
+
+Reproduce with a new destination directory:
+
+```sh
+cargo build --release --locked -p gitb-exchange --example offline_scale
+cargo run --release --locked -p gitb-exchange --example offline_scale -- new-exchange-run 100000
+```
