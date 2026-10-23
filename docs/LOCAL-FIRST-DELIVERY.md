@@ -1,0 +1,66 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Local workflow delivery priority
+
+GitB's next usable milestone is a BIMopen-oriented local workflow: save a version, inspect history, create a branch, compare changes, and integrate compatible work with explicit conflicts. One or two users must be able to exercise that workflow without a voter cluster or mandatory signing. Existing unattributed drafts already provide the local starting point; distributed consensus remains planned, not implemented.
+
+Keep the implemented signing and independent host-trust interfaces. Further authentication and consensus expansion follows the demonstrated local workflow. The separately documented model-history corruption gap remains a release blocker for a stable-storage claim, even while an experimental adapter and comparison workflow are developed.
+
+## Verified integration boundaries
+
+The BIMopen implementation has useful foundations, but these contracts require explicit handling:
+
+- Native element identifiers are document-local `u64` counters. Existing objects keep their numbers during ordinary edits, but disconnected copies can allocate the same number, and restoring an editor undo snapshot can reuse a number for a different newly created object. Treat concurrent-add and delete/recreate ambiguity conservatively; numeric equality alone does not establish permanent object identity.
+- `Document::changes` compares two copy-on-write snapshots by allocation identity in a linear map walk. It is non-destructive, but it is neither a persistent event feed nor a semantic comparison of independently loaded files. Independently loaded equal records need content-based comparison.
+- The native project description has no persistent global project UUID. Establish an explicit GitB project/lineage binding outside originals; filenames and descriptive names cannot establish it.
+- Loading older documents can add defaults or migrate values. Retain raw source preimages and make any normalization versioned and visible.
+- Project header changes are separate from element changes. Units, project parameters, view settings, drawing order, documentation and allocation counters must also be retained and compared.
+- The native database separates elements, types, views, metadata, blobs, families and a working journal. The journal retains current unsaved changes and is cleared by save/discard; it is not an append-only version history.
+- Native project opening can request write access, and project-object cleanup can discard the working journal. Inspection must operate on an explicitly exported/quiescent copy or a qualified read-only snapshot; originals must remain untouched.
+- JSON document conversion does not preserve all database-only blob/family records. A complete adapter must retain those records and unknown supported opaque data, not only the document's visible elements.
+- Some imported geometry is inline in element payloads. Large records require a qualified resource/chunk mapping or an explicit bounded rejection. Never truncate content to fit GitB's current signed-edit limits.
+- Native blob keys are not GitB cryptographic commitments. Preserve the original key mapping and hash the actual retained bytes with GitB's own content identity.
+
+The current undo representation already shares element payloads through `Arc`, while document snapshots clone their maps and header collections. Replacing undo storage with GitB needs a separate latency, grouping, cancellation and memory qualification; a persisted version is not automatically one editor undo step.
+
+## First adapter milestone
+
+Implement a GitB-owned Rust adapter operating on exported copies. It must identify the supported native schema, read one consistent snapshot, preserve complete supported table records and produce an exact manifest of retained content. Saved state and recovered working state are explicit import choices.
+
+Element identity must span the native element/type/view table placement: moving an existing element between those tables must not silently create a new object. Raw table records still need separate namespaces. Reject ambiguous duplicate element IDs and preserve the mapping to native identifiers.
+
+The first comparison reports additions, modifications and deletions by element, plus separate header/resource changes. Exact bytes and content hashes establish unchanged data across independent loads. Model-aware summaries can identify supported object kinds without claiming complete semantic merge or dependency validation.
+
+Export creates a new materialized project file and never overwrites the source. A no-edit round trip must preserve supported records, header, resources and selected working state. Unsupported schemas or unpreservable records fail explicitly.
+
+## Local integration milestone
+
+Provide conservative three-way integration against an explicit common ancestor:
+
+1. Apply changes made on only one side when their recorded preconditions still hold.
+2. Recognize identical changes to an established base record. Equal bytes alone cannot resolve ambiguous independently created object identities.
+3. Retain edit/edit, edit/delete and concurrent-add identity collisions as explicit persistent conflicts.
+4. Reject materialization while required conflicts or known broken references remain unresolved.
+5. Record the selected resolutions and their provenance in the new version.
+
+Do not equate record-level non-conflict with semantic compatibility. Host/type/material/view relationships and document-wide settings can couple different elements. Field-aware automatic merging follows qualified identity and dependency rules; it is not implied by this initial workflow.
+
+## Visible result and offline exchange
+
+Expose comparison data suitable for an editor overlay: added, changed and removed elements, with before/after identity and content references. Removed objects need their previous geometry for a visible comparison. The adapter/CLI can deliver this data before an editor integration exists; a colored BIMopen view requires a separate editor change and must not be advertised as implemented prematurely.
+
+Follow with bounded verified bundles for a shared folder or removable drive, retaining the complete supported repository history and referenced content. Importing bytes, selecting a branch and integrating work remain separate actions. A network service, a public endpoint and a voter cluster are not prerequisites for the first local demonstration.
+
+## Acceptance evidence
+
+- A real exported building model completes import, local version save, history lookup, branching and export without editing the original.
+- A no-change independent reload produces no element differences; header/resource-only changes are still detected.
+- An edited supported object retains identity and produces a meaningful change summary.
+- Concurrent new objects with the same native numeric ID are detected and never silently conflated.
+- Edit/edit, edit/delete, identical edits and coupled-reference cases produce the documented integration results.
+- Saved and recovered-working imports behave predictably and retain the chosen state.
+- Blob/family/unknown supported records and large-payload boundaries are checked explicitly.
+- Complete offline exchange and interrupted-import cleanup are verified before claiming a two-person collaboration workflow.
+- A visible demonstration distinguishes delivered adapter/CLI behavior from planned editor overlay integration.
+
+See [implementation status](IMPLEMENTATION.md), [open contracts](OPEN-QUESTIONS.md), and [acceptance scenarios](ACCEPTANCE.md). This sequence changes delivery priority; it does not remove the long-term collaboration requirements or close their unresolved contracts.

@@ -6,7 +6,15 @@ GitB began as a collaboration and version-control system for BIMopen. Its goal i
 
 GitB is developed with the assistance of artificial intelligence. AI-assisted contributions are subject to the same review, testing, and qualification requirements as other contributions.
 
-**Status:** experimental implementation. The Rust library and CLI provide incremental local drafts, retained public authority evidence, signed-proposal journals, and atomic local realization of exact signed opaque edits with deduplicated resources. A fourth native profile adds signed enrollment/rotation/recovery and permanent project-wide credential bindings, with separate experimental protected software-key providers. Shared collaboration and production qualification are still in progress.
+## What you can do today
+
+- Save object changes as local draft versions with `commit`.
+- Inspect saved versions and read earlier object values with `revision` and `get`.
+- Create local branches and inspect their heads with `branch` and `head`.
+- Create and restore full-history backups with content checks using `backup` and `restore`.
+- Direct BIMopen integration, model-aware comparisons and semantic merging are not available yet.
+
+**Status:** experimental implementation. The Rust library and CLI save local record versions, retain history and branches, verify backups, and provide optional signing and permission controls. Direct model integration, model-aware merging and shared collaboration are still in progress. See the implementation status for measured evidence and unresolved reliability limits.
 
 **Implementation language: Rust.** All maintained project content, including comments, documentation, CLI messages, and commit messages, is written in English.
 
@@ -14,6 +22,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 
 ## Documentation
 
+- [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.
 - [Specification](docs/SPECIFICATION.md): inherited requirements and invariants with stable IDs.
 - [Architecture](docs/ARCHITECTURE.md): independent Rust library, CLI, service, and format adapters.
 - [Open questions](docs/OPEN-QUESTIONS.md): four important ambiguities and ten unfinished implementation contracts.

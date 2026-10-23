@@ -421,11 +421,25 @@ mod tests {
     #[test]
     fn flipped_primary_selector_cannot_lose_acknowledged_pin() {
         let (_dir, store) = fixture();
-        let guard = store.guard().unwrap();
-        bootstrap(&guard, 1);
-        let latest = bootstrap(&guard, 2);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "witness::tests::crash_worker"])
+            .env("GITB_TRUST_CRASH_STORE", store.path())
+            .env("GITB_TRUST_CRASH_PHASE", "selector")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(86),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // Abrupt process exit preserves the acknowledged on-disk image while
+        // releasing mandatory Windows byte-range locks before external reads.
+        let value = enrollment(2);
+        let latest = value
+            .confirm(value.fingerprint(), value.digest().unwrap())
+            .unwrap();
         let mut crash_image = fs::read(store.path().join(FILE_NAME)).unwrap();
-        drop(guard);
         // A single unchecksummed primary-selector bit can make redb select the
         // older valid commit even with two-phase commit. The external witness
         // replays only the exact intended delta, not arbitrary repository data.
@@ -594,6 +608,13 @@ mod tests {
         let phase = std::env::var("GITB_TRUST_CRASH_PHASE").unwrap();
         let store = TrustStore::open_existing(path).unwrap();
         let guard = store.guard().unwrap();
+        if phase == "selector" {
+            bootstrap(&guard, 1);
+            bootstrap(&guard, 2);
+            // Deliberately skip all guard/database destructors after two
+            // acknowledged commits; the parent inspects this crash image.
+            std::process::exit(86);
+        }
         fault::set(
             if phase == "witness" {
                 fault::Phase::AfterWitness

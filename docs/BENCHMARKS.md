@@ -177,6 +177,33 @@ Each run verifies 101 model revisions, 100 signed realizations/descriptors, exac
 
 The ten-million-element process uses the disclosed benchmark-only limits of 256 MiB initial replacement data, 25 million maintenance objects, 16 GiB authoritative logical bytes and 3,600 seconds per maintenance operation. Both sizes retain the 64 MiB per-transition scratch allowance and fixed signed-package limits. These are measured opaque storage/API workloads on one Linux workstation, with one run per size and ordinary OS cache state. They do not qualify semantic BIM capacity, view calculation, shared collaboration, account-state disaster recovery, endpoint compromise resistance or physical power-loss behavior.
 
+## Patched host-trust snapshot: full 100k and 10M edit paths
+
+Source: [post-fix host-trust JSON](benchmarks/host-trust-post-fix-2026-10-23.json), matching implementation revision `d46c8f088ebd170ac5fd37996695b69cd12653b1`. The frozen release executable has SHA-256 `421a1d49e5d467a2da1c3aa7b09ceb155ca38db42b390c9cb52f839bc35ceaa8`. Both runs retained the same 35 source hashes throughout measurement. This snapshot includes the protected Unix alias and Windows new-file account-ownership corrections; the timing runs themselves are Linux measurements on ordinary private directory paths.
+
+The **100,000-element run is full**: it includes complete inspection, verified backup, source-deleted independent restore and restored historical retry. The **10,000,000-element run is explicitly edits-only**: it performs the initial load, all 100 signed edits, twenty historical retries, old/current value checks, resource/descriptor/realization reads, native revision transaction/parent-chain point checks, and saved host-floor checks. It skips full graph inspection, backup, restore and restored retry. Skipped phases and global verification counts are JSON `null`, not zero or claimed successful work. The complete 10M maintenance results above remain attributed to the earlier `6ad3327` snapshot; they are not relabeled as patched results.
+
+Both runs use profile 3 legacy enrollment and the independent host coordinator, with the same fully resupplied 1 MiB resource graph, one unchanged policy floor and public in-memory signing fixtures. They do not measure profile 4 ceremonies or protected providers. Preparation/signing remain outside the full coordinated realization timer. The two modes have different whole-process workloads, so their elapsed times and peak memory are not interchangeable maintenance measurements.
+
+| Elements | Mode | Initial draft commit, s | Realization median, ms | Realization p95, ms | Exact retry median, ms | Exact retry p95, ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | full | 0.591 | 21.444 | 26.794 | 20.291 | 23.153 |
+| 10,000,000 | edits-only | 110.647 | 21.559 | 24.042 | 19.829 | 21.454 |
+
+| Elements | Full verification, s | Backup including verification, s | Restore including verification, s | First restored retry, ms |
+|---:|---:|---:|---:|---:|
+| 100,000 | 1.370 | 1.602 | 1.611 | 19.581 |
+| 10,000,000 | Skipped | Skipped | Skipped | Skipped |
+
+| Elements | Mode | Model database file length, MiB | Whole-process peak, MiB | Whole-process elapsed, s | Global native CAS rows inspected |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | full | 32.13 | 68.08 | 8.42 | 202,358 |
+| 10,000,000 | edits-only | 4,096.00 | 4,154.81 | 115.10 | Not scanned |
+
+All 100 checked realizations, both declared resources, twenty exact retries and the saved policy floor pass in each mode. Each independent host store ends with one pin, generation 6 and no pending operation; its database file length is 68 KiB and its witness length is 2,597 bytes. The full 100k run also checks the restored history/resources and preserves its original retry identity. The first restored retry has a cold native authority-policy cache but already exercised OS/native caches.
+
+The patched 10M whole-process peak includes constructing the large initial model; it is not incremental signing or host-trust memory. Its initial bulk-load quota is 256 MiB, while signed-package limits remain unchanged. No maintenance quota is consumed in edits-only mode. One-run exploratory scope, ordinary OS cache/background activity, opaque values and declared-only resource semantics remain as described above. These final edit-path checks do not qualify patched 10M full maintenance, Windows/macOS performance, physical power loss, shared admission or production BIM capacity.
+
 ## Reproduction and budgets
 
 ```sh
@@ -187,6 +214,7 @@ cargo run --release -p gitb-core --example authority_scale -- 1000000
 cargo run --release -p gitb-core --example signed_scale -- 10000000
 cargo build --release -p gitb-trust --example host_trust_scale --offline --locked
 target/release/examples/host_trust_scale 10000000
+target/release/examples/host_trust_scale 10000000 --edits-only
 ```
 
 These commands run the current checkout. Reproducing an older measurement also requires its recorded implementation snapshot; the older files do not all capture a complete executable/source-file map.
