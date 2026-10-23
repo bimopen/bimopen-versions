@@ -4,13 +4,15 @@
 
 GitB's delivery priority is a usable BIMopen-oriented local workflow: save a version, inspect history, create a branch, compare changes, and integrate selected work with explicit conflicts. Experimental adapter, integration and offline exchange components now connect that local sequence without a voter cluster or mandatory signing. This is a locally exercised subset, with final aggregate qualification recorded separately; it is not stable storage or a complete collaboration product.
 
-Keep the implemented signing, protected software-key and independent host-trust interfaces as foundations. They do not authenticate the unsigned offline exchange path or complete the user workflow. Distributed consensus and shared admission remain planned, not implemented; their design is not an end-to-end delivery claim. The separately documented model-history corruption gap remains a release blocker for a stable-storage claim.
+Keep the implemented signing, protected software-key and independent host-trust interfaces as foundations. They do not authenticate the unsigned offline exchange path or complete the user workflow. Distributed consensus and shared admission remain planned, not implemented; their design is not an end-to-end delivery claim. Independent model/history floors, completed-history reconstruction and explicitly confirmed proposed-state recovery are implemented experimentally. Administrative resolution of incompatible policies and further filesystem, platform, power-loss and long-history qualification remain release blockers for a stable-storage claim.
 
 ## Delivered initial subset
 
 The experimental [native-record adapter](BIMOPEN-ADAPTER.md) now imports exported version-2 copies, retains complete supported raw rows in local history/branches, compares native element envelopes, and writes new native files without overwriting originals. CLI import/history/diff/export, two actual-copy round trips, bounded malformed-input tests and portable compilation checks have executed.
 
 Archive import/export preserves both saved rows and the working journal; saved/recovered selection currently changes only the element comparison projection. A separate [local integration workflow](LOCAL-INTEGRATION.md) retains three-way whole-record conflicts, decisions and atomic target/completion publication with an explicit unvalidated-result opt-in. [Offline exchange](OFFLINE-EXCHANGE.md) now transfers full local-draft history and stable unsigned branch observations without advancing model branches. Local CLI tests connect native import, branch exchange, explicit integration and native export while preserving unknown supported data. Final suite/platform qualification remains recorded in implementation status.
+
+New protected replicas retain exact redo and independently synced model/history floors. Normal opening quarantines native state inconsistent with surviving floor evidence, including an older database or unresolved Prepared outcome, rather than silently selecting an earlier model version. Completed-history recovery and explicit, confirmed Prepared recovery publish a new replica while preserving the original source; Prepared recovery requires an existing independent host store and respects its known policy floors and exact retained pending operations. Incompatible known policy is not reset or overridden. See [model/history durability](MODEL-HISTORY-DURABILITY.md) for commands, budgets and remaining qualification.
 
 Stable lineage/identity mapping, complete recovered-state materialization, qualified semantic integration and editor overlays remain unfinished. Native version-2 codec support does not qualify future versions or migrations.
 
@@ -24,10 +26,10 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 | Offline full-history exchange | Implemented; local end-to-end tests executed, final qualification tracked separately | Broader interrupted-transfer/platform/capacity qualification; no implicit merge |
 | Incremental editor workflow and visible comparison | Planned next integration work | Change feed, overlays, latency, undo grouping and cancellation in the editor |
 | Multiple-parent history and rebase | Not implemented | Retained integration DAG semantics, replay/rebase rules and conflict provenance |
-| Model-history durability and recovery | Stable-release blocker remains open | Independent retention/freshness checks and corruption/interruption qualification |
+| Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
-Identity/dependency semantics and incremental editor operation are the next product priorities alongside the durability blocker. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
+Identity/dependency semantics and incremental editor operation are the next product priorities alongside the remaining recovery administration and durability qualification. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
 
 ## Verified integration boundaries
 
