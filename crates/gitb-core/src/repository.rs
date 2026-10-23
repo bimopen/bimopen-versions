@@ -657,3 +657,112 @@ mod crash_tests {
         assert_eq!(retry.revision, head);
     }
 }
+
+#[cfg(test)]
+mod io_failure_tests {
+    use super::*;
+    use redb::{StorageBackend, backends::InMemoryBackend};
+    use std::{
+        io,
+        sync::{
+            Arc,
+            atomic::{AtomicU8, AtomicUsize, Ordering},
+        },
+    };
+
+    #[derive(Debug)]
+    struct FailingBackend {
+        inner: InMemoryBackend,
+        mode: Arc<AtomicU8>,
+        failures: Arc<AtomicUsize>,
+    }
+    impl FailingBackend {
+        fn check(&self, mode: u8) -> io::Result<()> {
+            if self.mode.load(Ordering::SeqCst) == mode {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                if mode == 1 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::StorageFull,
+                        "injected capacity failure",
+                    ));
+                }
+                return Err(io::Error::other("injected flush failure"));
+            }
+            Ok(())
+        }
+    }
+    impl StorageBackend for FailingBackend {
+        fn len(&self) -> io::Result<u64> {
+            self.inner.len()
+        }
+        fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+            self.inner.read(offset, out)
+        }
+        fn set_len(&self, len: u64) -> io::Result<()> {
+            self.check(1)?;
+            self.inner.set_len(len)
+        }
+        fn write(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+            self.check(1)?;
+            self.inner.write(offset, bytes)
+        }
+        fn sync_data(&self) -> io::Result<()> {
+            self.check(2)?;
+            self.inner.sync_data()
+        }
+    }
+    fn fails_without_receipt(mode: u8) {
+        let control = Arc::new(AtomicU8::new(0));
+        let failures = Arc::new(AtomicUsize::new(0));
+        let db = Database::builder()
+            .create_with_backend(FailingBackend {
+                inner: InMemoryBackend::new(),
+                mode: control.clone(),
+                failures: failures.clone(),
+            })
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(OBJECTS).unwrap();
+        tx.open_table(TRANSACTIONS).unwrap();
+        tx.open_table(REFS)
+            .unwrap()
+            .insert("main", &[][..])
+            .unwrap();
+        tx.commit().unwrap();
+        // This backend is deliberately synthetic and is never exposed by the public API.
+        let repo = Repository {
+            db,
+            project: ProjectId::from_bytes([1; 16]),
+            limits: Limits::default(),
+        };
+        control.store(mode, Ordering::SeqCst);
+        let result = repo.commit(&CommitRequest {
+            branch: "main".into(),
+            transaction: TransactionId::from_bytes([2; 16]),
+            expected_head: None,
+            changes: vec![Change {
+                element: ElementId::from_bytes([3; 16]),
+                expected: None,
+                value: Some(b"wall".to_vec()),
+            }],
+            message: "Draft".into(),
+        });
+        control.store(0, Ordering::SeqCst);
+        assert!(
+            result.is_err(),
+            "I/O failure must not produce a local-durable receipt"
+        );
+        assert!(
+            failures.load(Ordering::SeqCst) > 0,
+            "the intended fault was not exercised"
+        );
+    }
+    #[test]
+    fn capacity_error_is_not_a_durable_acknowledgment() {
+        fails_without_receipt(1);
+    }
+    #[test]
+    fn sync_error_is_not_a_durable_acknowledgment() {
+        fails_without_receipt(2);
+    }
+}

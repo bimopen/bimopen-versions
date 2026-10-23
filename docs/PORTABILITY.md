@@ -9,14 +9,14 @@ GitB targets all operating systems and, wherever practical, the platforms suppor
 | Platform | Intended role | Current verification boundary |
 |---|---|---|
 | Linux x86-64 | Core, native repository, CLI, future service/worker | Local compilation, functional tests, process-termination recovery, and synthetic storage measurements. |
-| Windows x86-64 | Core, native repository, CLI, future service/worker | GNU target cross-check locally; native tests scheduled in CI. |
-| macOS | Core, native repository, CLI, future service/worker | Native build and tests scheduled in CI; not measured locally. |
+| Windows x86-64 | Core, native repository, CLI, future service/worker | GNU target cross-check locally; native tests passed in the initial CI run. |
+| macOS | Core, native repository, CLI, future service/worker | Native build and tests passed in the initial CI run; performance not measured locally. |
 | Android ARM64 | Embedded core and repository; constrained worker where useful | Cross-check locally; device filesystem, power-loss, background execution, and keystore tests still required. |
 | Browser WebAssembly | Portable model core; future persistent replica and editor integration | Core cross-check locally without native storage. No browser durable-replica backend yet. |
-| iOS ARM64 | Embedded library feasibility | Cross-check scheduled in CI; device, credential, lifecycle, and distribution qualification pending. |
-| Other native Rust targets | Library and services where dependencies permit | Begin with FreeBSD cross-check in CI. Other architectures require declared evidence, not inferred support. |
+| iOS ARM64 | Embedded library feasibility | Library cross-check passed in CI; device, credential, lifecycle, and distribution qualification pending. |
+| Other native Rust targets | Library and services where dependencies permit | FreeBSD cross-check passed in CI. Other architectures require declared evidence, not inferred support. |
 
-All locally passed checks must be recorded in the implementation status. Scheduled CI checks are not passed results until their runs are inspected. Mobile and browser nodes need not host an unrestricted long-running voter or worker service to use the library.
+The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) passed all five jobs for implementation commit `5528f91`. Later changes require their own passing run. Mobile and browser nodes need not host an unrestricted long-running voter or worker service to use the library.
 
 ## Backend boundary
 

@@ -76,3 +76,30 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_profiles_lengths_tags_and_trailing_bytes_are_rejected() {
+        assert!(Reader::new(b"GB\x02\x01", NODE).is_err());
+        assert!(Reader::new(b"GB\x01", NODE).is_err());
+        let b = [header(NODE), vec![2]].concat();
+        assert!(Reader::new(&b, NODE).unwrap().option().is_err());
+        let b = header(NODE);
+        assert!(Reader::new(&b, NODE).unwrap().array::<16>().is_err());
+        let b = [header(NODE), vec![0]].concat();
+        assert!(Reader::new(&b, NODE).unwrap().finish().is_err());
+        let b = header(NODE);
+        assert!(Reader::new(&b, NODE).unwrap().take(usize::MAX).is_err());
+    }
+    #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+    #[test]
+    fn oversized_field_length_is_rejected_before_read_or_allocation() {
+        let b = [header(REVISION), u64::MAX.to_be_bytes().to_vec()].concat();
+        assert!(matches!(
+            Reader::new(&b, REVISION).unwrap().bytes(4096),
+            Err(Error::Limit(_))
+        ));
+    }
+}

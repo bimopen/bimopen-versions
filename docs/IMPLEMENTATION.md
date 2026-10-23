@@ -23,11 +23,13 @@ Local Linux x86-64 checks use Rust 1.99.0:
 - Workspace unit and integration tests for history, branch isolation, canonical identity, deterministic tree shape, randomized edits against an ordered-map reference, empty-versus-absent values, retries, conflicts, rollback, limits, and concurrent conditional writers.
 - Subprocess termination before commit and after a durable commit; reopened data and idempotent retry identity verified. The ignored subprocess-worker function is invoked by these parent tests, not an omitted acceptance scenario.
 - Stored payload corruption detected by content hashing.
+- Synthetic backend injection of capacity/write and flush failures: no local-durable receipt is emitted when persistence fails. These tests are not physical power-loss qualification.
+- Malformed canonical headers, optional tags, truncated data, oversized lengths, and trailing bytes are rejected.
 - CLI end-to-end draft creation/read/retry, error-channel behavior, malformed requests, and explicit unimplemented capabilities.
 - Formatting and Clippy with warnings denied.
 - Cross-checks of the portable core for WebAssembly and of the workspace for Android ARM64 and Windows GNU. These are compilation checks, not device/runtime qualification.
 
-The workflow schedules native Linux, Windows, and macOS tests plus additional target checks. Consult actual CI runs before reporting them as passed. Platform-specific filesystem, credential, suspend/resume, and power-loss behavior still require qualification.
+The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) passed native Linux, Windows, and macOS formatting/lint/tests plus WebAssembly, Android ARM64, Windows GNU, FreeBSD, and iOS library checks for commit `5528f91`. Later changes require their own verification. Platform-specific filesystem, credential, suspend/resume, and power-loss behavior still require qualification.
 
 ## Scale evidence
 
