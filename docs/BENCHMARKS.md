@@ -4,7 +4,7 @@
 
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, and actual signed model application. The last workload includes a measured **10,000,000-element** run, or 10,000k; its results are not extrapolated from the one-million-element runs.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, and signed application through independent host-trust coordination. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 

@@ -8,7 +8,7 @@ Keep the implemented signing and independent host-trust interfaces. Further auth
 
 ## Verified integration boundaries
 
-The BIMopen implementation has useful foundations, but these contracts require explicit handling:
+The following observations describe the currently inspected BIMopen implementation, not a frozen native format or permanent table layout. The `.bimopen` format is evolving. Its current foundations require explicit adapter handling:
 
 - Native element identifiers are document-local `u64` counters. Existing objects keep their numbers during ordinary edits, but disconnected copies can allocate the same number, and restoring an editor undo snapshot can reuse a number for a different newly created object. Treat concurrent-add and delete/recreate ambiguity conservatively; numeric equality alone does not establish permanent object identity.
 - `Document::changes` compares two copy-on-write snapshots by allocation identity in a linear map walk. It is non-destructive, but it is neither a persistent event feed nor a semantic comparison of independently loaded files. Independently loaded equal records need content-based comparison.
@@ -22,6 +22,18 @@ The BIMopen implementation has useful foundations, but these contracts require e
 - Native blob keys are not GitB cryptographic commitments. Preserve the original key mapping and hash the actual retained bytes with GitB's own content identity.
 
 The current undo representation already shares element payloads through `Arc`, while document snapshots clone their maps and header collections. Replacing undo storage with GitB needs a separate latency, grouping, cancellation and memory qualification; a persisted version is not automatically one editor undo step.
+
+## Evolving native formats
+
+The `.bimopen` file format is not final. Keep native layout, table names, encoding and migrations inside versioned adapter codecs, outside GitB's format-independent history and integration engine. The logical integration boundary represents element identity, properties, relationships, document context, resources and changes; it must not depend on today's database layout or `Document::changes` implementation.
+
+Each imported version must retain an adapter manifest identifying the source format/version, adapter/normalization version, source identity scheme, explicit project/lineage binding and supported read/write capabilities. A future native UUID scheme must be mapped explicitly to retained GitB identities rather than changing historical object identity by accident. An adapter projection is versioned data; decoding the same source through a different normalizer is not automatically the same canonical content.
+
+Retain original supported source preimages and resource mappings. Reading a historical GitB version uses the recorded compatible decoder; exporting it to a newer native format is a separate explicit conversion into a new file. Conversion must not rewrite earlier commits, content identities or signed evidence. If migration changes the logical model, represent that change and its provenance in a new version.
+
+Separate capabilities for exact archival preservation, object-level inspection/comparison, qualified integration, and writing a particular native version. An unknown newer format may be archived as opaque original bytes where explicitly supported, but that does not imply object-level collaboration or safe native export. Refuse unsupported edits/exports and incompatible cross-version integration explicitly; never guess a schema, silently discard unknown data or convert everything to a mesh.
+
+Qualification must cover every advertised read/write version and migration pair, including added/removed fields, unknown records/resources, identity-scheme changes and independent reloads. Preserve old-version round trips where claimed. Coordinate a logical adapter/change interface with BIMopen as its implementation evolves; a stable GitB interface does not require freezing its native file format.
 
 ## First adapter milestone
 
@@ -55,6 +67,7 @@ Follow with bounded verified bundles for a shared folder or removable drive, ret
 
 - A real exported building model completes import, local version save, history lookup, branching and export without editing the original.
 - A no-change independent reload produces no element differences; header/resource-only changes are still detected.
+- Advertised native versions and migration pairs preserve their declared round-trip/unknown-data guarantees; unsupported future edits or conversions fail explicitly without rewriting history.
 - An edited supported object retains identity and produces a meaningful change summary.
 - Concurrent new objects with the same native numeric ID are detected and never silently conflated.
 - Edit/edit, edit/delete, identical edits and coupled-reference cases produce the documented integration results.
