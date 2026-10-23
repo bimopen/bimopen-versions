@@ -2,6 +2,28 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
+## Incremental identity comparison (2026-10-23)
+
+The [complete report](benchmarks/incremental-comparison-2026-10-23.json) matches implementation `40a1b52fde79e9665aaf26904cd7cc0f27100d1f`. One release executable compares immutable trees over 100k, 500k, 1M and 10M distinct sixteen-byte records. Each case retains a separately timed first call and 101 raw repeated latencies. The inserted key wins the deterministic priority over all N+1 fixture keys, exercising a root change; removal is its reverse comparison, not a timed deletion commit.
+
+| Records | Same revision p50 (ms) | Equal roots p50 (ms) | Value edit p50 / p95 (ms) | Root insertion p50 / p95 (ms) | Reverse removal p50 / p95 (ms) |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 0.058 | 0.058 | 0.164 / 0.220 | 0.160 / 0.175 | 0.164 / 0.174 |
+| 500,000 | 0.103 | 0.061 | 0.148 / 0.200 | 0.265 / 0.317 | 0.265 / 0.328 |
+| 1,000,000 | 0.061 | 0.062 | 0.202 / 0.299 | 0.344 / 0.563 | 0.317 / 0.421 |
+| 10,000,000 | 0.060 | 0.059 | 0.236 / 0.347 | 0.307 / 0.348 | 0.324 / 0.402 |
+
+| Records | Value edit node fetches / encoded bytes | Root insertion node fetches / encoded bytes | Reverse removal node fetches / encoded bytes |
+|---:|---:|---:|---:|
+| 100,000 | 48 / 5,472 | 44 / 4,872 | 44 / 4,872 |
+| 500,000 | 36 / 4,248 | 86 / 9,924 | 86 / 9,924 |
+| 1,000,000 | 54 / 6,180 | 104 / 11,856 | 104 / 11,856 |
+| 10,000,000 | 70 / 8,260 | 98 / 11,244 | 98 / 11,244 |
+
+Both equal-root cases fetch zero tree nodes; they still read two bounded revisions and validate native storage health. The counters count repeated node fetches and exclude those fixed reads, native page/cache I/O and callback work. Comparison returns old/new blob identities without loading value payloads. It intentionally skips equal root objects and their descendants, including missing/corrupt skipped content; these timings are not complete integrity verification.
+
+Full sorted-record reference comparisons validate all four selected snapshots through 1M outside query timers; 10M explicitly uses expected edits, reverse comparisons and point/history checks instead. Branch heads, original transaction retries and witness hashes remain unchanged. One exploratory process and repeated cached pairs provide no worst-case or production capacity guarantee. Whole-process RSS includes bulk construction and the reference oracle where enabled. The adapter still imports/validates complete native snapshots; editor feeds, semantic comparison, geometry and synchronization remain separate work. See [API scope](INCREMENTAL-COMPARISON.md).
+
 ## Explicit prepared-state recovery (2026-10-23)
 
 The [complete report](benchmarks/prepared-recovery-2026-10-23.json) matches implementation `7da11d783ff920de1dc7054b537a3b68f48c4863`. Each unsigned synthetic model has two committed revisions over distinct sixteen-byte values. The fixture changes only the canonical witness envelope to Prepared while the database already contains the proposed state. This measures the actual recovery APIs, rather than an induced crash, earlier-state recovery or signed-policy finalization. An independent account store is used with no enrolled authority or pending policy operation.
@@ -30,7 +52,7 @@ Raw sorted edit samples and independently verified source/binary hashes are reta
 
 Updated 2026-10-23. This report collects the available measurements without treating different workloads as equivalent. The source JSON files retain full precision and provenance. Times in the tables are rounded; MiB means 1,048,576 bytes and GiB means 1,073,741,824 bytes.
 
-The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, temporary native mutation capture, independent persistent native storage floors, and explicit prepared-state recovery. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
+The completed reports below distinguish unattributed local storage, full-history maintenance, signed **proposal retention without model application**, actual signed model application, signed application through independent host-trust coordination, native-record import, persistent local conflict review, complete-history offline exchange, temporary native mutation capture, independent persistent native storage floors, explicit prepared-state recovery, and incremental identity comparison. Actual **10,000,000-element** runs, or 10,000k, are measured rather than extrapolated. The coordinated snapshot at `6ad3327` includes full verification and source-deleted recovery at 10M; the patched `d46c8f0` follow-up separately measures full maintenance at 100k and edits-only at 10M, with skipped maintenance explicitly null.
 
 ## Conditions and interpretation
 
