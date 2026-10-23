@@ -11,10 +11,11 @@ description = "Incremental immutable local repository foundations for GitB"
 
 [features]
 default = ["native-store"]
-native-store = ["dep:redb"]
+native-store = ["dep:redb", "dep:tempfile"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 redb = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 
 [dependencies]
 sha2.workspace = true
@@ -31,4 +32,8 @@ workspace = true
 
 [[example]]
 name = "local_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "maintenance_scale"
 required-features = ["native-store"]

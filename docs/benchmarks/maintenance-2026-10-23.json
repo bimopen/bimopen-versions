@@ -1,0 +1,51 @@
+{
+  "date": "2026-10-23",
+  "profile": "gitb-local-backup-v1",
+  "build": "Rust 1.99.0, release profile, Linux x86_64, local storage, default native repository cache; 16 MiB disk-backed inspection cache",
+  "benchmark_source_sha256": "3fc7811adee8cc3975541739563a6c266babf337a0f6b9b65de2dbdf319a37da",
+  "scope": "One exploratory run per size, synthetic opaque 16-byte records and eleven retained revisions. No qualification of physical power-loss, heterogeneous BIM, cryptographic authorship, mobile/browser runtime, or network collaboration.",
+  "results": [
+    {
+      "backup_bytes": 18626338,
+      "backup_including_verification_ms": 1294.693023,
+      "records": 100000,
+      "reexport_including_verification_ms": 1271.150145,
+      "restore_including_verification_ms": 1524.6738990000001,
+      "restored_snapshot_matches": true,
+      "retained_revisions": 11,
+      "verification_objects": 200168,
+      "verify_ms": 1190.29363,
+      "workload": "synthetic opaque 16-byte records, eleven retained revisions; not full BIM or authenticated collaboration qualification",
+      "max_rss_kib": 68380,
+      "elapsed_seconds": 5.98
+    },
+    {
+      "backup_bytes": 93027918,
+      "backup_including_verification_ms": 8881.199690000001,
+      "records": 500000,
+      "reexport_including_verification_ms": 8703.194261,
+      "restore_including_verification_ms": 9833.504207,
+      "restored_snapshot_matches": true,
+      "retained_revisions": 11,
+      "verification_objects": 1000178,
+      "verify_ms": 8096.318266999999,
+      "workload": "synthetic opaque 16-byte records, eleven retained revisions; not full BIM or authenticated collaboration qualification",
+      "max_rss_kib": 327668,
+      "elapsed_seconds": 38.84
+    },
+    {
+      "backup_bytes": 186029498,
+      "backup_including_verification_ms": 18464.865934999998,
+      "records": 1000000,
+      "reexport_including_verification_ms": 18515.696735999998,
+      "restore_including_verification_ms": 20817.991896,
+      "restored_snapshot_matches": true,
+      "retained_revisions": 11,
+      "verification_objects": 2000188,
+      "verify_ms": 17369.872517,
+      "workload": "synthetic opaque 16-byte records, eleven retained revisions; not full BIM or authenticated collaboration qualification",
+      "max_rss_kib": 651076,
+      "elapsed_seconds": 82.21
+    }
+  ]
+}

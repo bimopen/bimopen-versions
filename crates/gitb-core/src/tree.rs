@@ -15,16 +15,19 @@ pub trait Objects {
 }
 
 #[derive(Clone, Debug)]
-struct Node {
-    key: ElementId,
-    value: ContentId,
-    left: Option<ContentId>,
-    right: Option<ContentId>,
+pub(crate) struct Node {
+    pub(crate) key: ElementId,
+    pub(crate) value: ContentId,
+    pub(crate) left: Option<ContentId>,
+    pub(crate) right: Option<ContentId>,
 }
 impl Node {
     fn load(store: &mut impl Objects, id: ContentId) -> Result<Self> {
         let bytes = store.get(id)?;
-        let mut r = Reader::new(&bytes, codec::NODE)?;
+        Self::decode(&bytes)
+    }
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(bytes, codec::NODE)?;
         let node = Self {
             key: ElementId::from_bytes(r.array()?),
             value: ContentId::from_bytes(r.array()?),
@@ -34,13 +37,16 @@ impl Node {
         r.finish()?;
         Ok(node)
     }
-    fn save(&self, store: &mut impl Objects) -> Result<ContentId> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut bytes = codec::header(codec::NODE);
         bytes.extend_from_slice(self.key.as_bytes());
         bytes.extend_from_slice(self.value.as_bytes());
         codec::put_option(&mut bytes, self.left);
         codec::put_option(&mut bytes, self.right);
-        store.put(&bytes)
+        bytes
+    }
+    fn save(&self, store: &mut impl Objects) -> Result<ContentId> {
+        store.put(&self.encode())
     }
 }
 
@@ -50,7 +56,7 @@ fn priority(key: ElementId) -> [u8; 32] {
     h.update(key.as_bytes());
     h.finalize().into()
 }
-fn above(a: ElementId, b: ElementId) -> bool {
+pub(crate) fn above(a: ElementId, b: ElementId) -> bool {
     (priority(a), a) < (priority(b), b)
 }
 fn bounded(depth: usize) -> Result<()> {

@@ -11,11 +11,11 @@ use std::{
     path::Path,
 };
 
-const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
-const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects");
-const REFS: TableDefinition<&str, &[u8]> = TableDefinition::new("branches");
-const TRANSACTIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("transactions");
-const FORMAT: &[u8] = b"gitb-local-draft-v1";
+pub(crate) const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
+pub(crate) const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects");
+pub(crate) const REFS: TableDefinition<&str, &[u8]> = TableDefinition::new("branches");
+pub(crate) const TRANSACTIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("transactions");
+pub(crate) const FORMAT: &[u8] = b"gitb-local-draft-v1";
 
 /// Resource limits are checked before opening a write transaction.
 #[derive(Clone, Copy, Debug)]
@@ -83,7 +83,7 @@ pub struct Revision {
     pub message: String,
 }
 impl Revision {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut b = codec::header(codec::REVISION);
         b.extend_from_slice(self.project.as_bytes());
         b.extend_from_slice(self.transaction.as_bytes());
@@ -93,7 +93,7 @@ impl Revision {
         codec::put_bytes(&mut b, self.message.as_bytes());
         b
     }
-    fn decode(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes, codec::REVISION)?;
         let project = ProjectId::from_bytes(r.array()?);
         let transaction = TransactionId::from_bytes(r.array()?);
@@ -170,12 +170,12 @@ impl Objects for WriteObjects<'_> {
 }
 
 pub struct Repository {
-    db: Database,
-    project: ProjectId,
+    pub(crate) db: Database,
+    pub(crate) project: ProjectId,
     limits: Limits,
 }
 
-fn branch_name(name: &str) -> Result<()> {
+pub(crate) fn branch_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 128
         || !name
@@ -191,7 +191,7 @@ fn branch_name(name: &str) -> Result<()> {
     }
     Ok(())
 }
-fn read_head(bytes: &[u8]) -> Result<Option<ContentId>> {
+pub(crate) fn read_head(bytes: &[u8]) -> Result<Option<ContentId>> {
     match bytes.len() {
         0 => Ok(None),
         32 => Ok(Some(ContentId::from_bytes(
@@ -200,7 +200,7 @@ fn read_head(bytes: &[u8]) -> Result<Option<ContentId>> {
         _ => Err(Error::Integrity("invalid branch head".into())),
     }
 }
-fn sync_directory(path: &Path) -> Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         std::fs::File::open(path)?.sync_all()?;

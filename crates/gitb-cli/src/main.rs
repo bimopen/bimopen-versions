@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use clap::{Parser, Subcommand};
-use gitb_core::{CommitRequest, ContentId, ElementId, ProjectId, Repository};
+use gitb_core::{CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};
 
@@ -52,14 +52,88 @@ enum Command {
         revision: ContentId,
         element: ElementId,
     },
+    /// Verify all retained history, resources, tree structure, and receipts.
+    Verify {
+        path: PathBuf,
+        #[command(flatten)]
+        limits: MaintenanceArgs,
+    },
+    /// Export a pinned full-history snapshot to a new backup file.
+    Backup {
+        path: PathBuf,
+        output: PathBuf,
+        #[command(flatten)]
+        limits: MaintenanceArgs,
+    },
+    /// Verify and restore a backup into a new directory.
+    Restore {
+        backup: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        expected_snapshot: Option<ContentId>,
+        #[command(flatten)]
+        limits: MaintenanceArgs,
+    },
+}
+#[derive(clap::Args)]
+struct MaintenanceArgs {
+    #[arg(long, default_value_t = 4_u64 << 30)]
+    max_bytes: u64,
+    #[arg(long, default_value_t = 10_000_000)]
+    max_objects: u64,
+    #[arg(long, default_value_t = 100_000)]
+    max_branches: u64,
+    #[arg(long, default_value_t = 2_000_000)]
+    max_transactions: u64,
+    #[arg(long, default_value_t = 16_u64 * 1024 * 1024 + 4)]
+    max_object_bytes: u64,
+    #[arg(long, default_value_t = 100_000)]
+    max_pending_work: usize,
+    #[arg(long, default_value_t = 600)]
+    max_seconds: u64,
+}
+impl MaintenanceArgs {
+    fn limits(&self) -> MaintenanceLimits {
+        MaintenanceLimits {
+            max_bytes: self.max_bytes,
+            max_objects: self.max_objects,
+            max_branches: self.max_branches,
+            max_transactions: self.max_transactions,
+            max_object_bytes: self.max_object_bytes,
+            max_pending_work: self.max_pending_work,
+            max_duration: std::time::Duration::from_secs(self.max_seconds),
+        }
+    }
 }
 fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore"],
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),
+        Command::Verify { path, limits } => {
+            serde_json::to_value(Repository::open(path)?.verify(limits.limits())?)?
+        }
+        Command::Backup {
+            path,
+            output,
+            limits,
+        } => serde_json::to_value(Repository::open(path)?.export_backup(output, limits.limits())?)?,
+        Command::Restore {
+            backup,
+            destination,
+            expected_snapshot,
+            limits,
+        } => {
+            let (_repository, report) = Repository::restore_backup(
+                backup,
+                destination,
+                expected_snapshot,
+                limits.limits(),
+            )?;
+            serde_json::to_value(report)?
+        }
         Command::Init { path, project } => {
             let repo = Repository::create(path, project)?;
             json!({"project": repo.project(), "branch":"main", "head":null})

@@ -97,3 +97,39 @@ fn invalid_arguments_are_structured_errors() {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["code"], "invalid_arguments");
 }
+
+#[test]
+fn command_line_backup_restore_and_inspection_use_explicit_budgets() {
+    let t = tempfile::TempDir::new().unwrap();
+    let source = t.path().join("source");
+    let source = source.to_str().unwrap();
+    result(&call(&[
+        "init",
+        source,
+        "--project",
+        "ffffffffffffffffffffffffffffffff",
+    ]));
+    assert_eq!(result(&call(&["verify", source]))["result"]["objects"], 0);
+    let file = t.path().join("backup");
+    let file = file.to_str().unwrap();
+    let backup = result(&call(&["backup", source, file]));
+    let snapshot = backup["result"]["snapshot"].as_str().unwrap();
+    let destination = t.path().join("restored");
+    let destination = destination.to_str().unwrap();
+    let restored = result(&call(&[
+        "restore",
+        file,
+        destination,
+        "--expected-snapshot",
+        snapshot,
+    ]));
+    assert_eq!(restored["result"]["snapshot"], snapshot);
+    assert!(result(&call(&["head", destination]))["result"]["head"].is_null());
+    let limited = call(&["verify", destination, "--max-seconds", "0"]);
+    assert!(!limited.status.success());
+    assert!(limited.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&limited.stderr).unwrap()["ok"],
+        false
+    );
+}

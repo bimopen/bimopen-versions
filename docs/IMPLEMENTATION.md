@@ -13,6 +13,8 @@ Updated 2026-10-23. The implementation goal is a stable, reliable, performant co
 - Conditional branch updates, whole-changeset atomicity, exact element preconditions, and project-scoped idempotent transaction retries.
 - Immediate local database durability; exclusive native repository ownership; directory relocation without absolute-path dependencies.
 - Configurable changeset limits, CLI input byte bound, content hash checks, explicit unattributed-draft receipts, and capability reporting.
+- Full structural inspection with disk-backed reusable summaries, dependency-closure and receipt validation, and explicit work budgets.
+- Pinned canonical full-history backups, known-checkpoint matching, staged restore into a new repository, and protection against replacing existing destinations.
 
 No supplied name, email, machine address, or local path is accepted as verified authorship. This layer preserves drafts while the credential and admission systems are being built.
 
@@ -27,6 +29,8 @@ Local Linux x86-64 checks use Rust 1.99.0:
 - Malformed canonical headers, optional tags, truncated data, oversized lengths, and trailing bytes are rejected.
 - CLI end-to-end draft creation/read/retry, error-channel behavior, malformed requests, and explicit unimplemented capabilities.
 - Formatting and Clippy with warnings denied.
+- Independent backup/restore, retained resources and branches, byte-identical re-export, and a save accepted concurrently with a pinned backup.
+- Recomputed-checksum hostile archives, unsupported content, duplicate rows, missing dependencies, malformed branch names, and partial-output cleanup.
 - Cross-checks of the portable core for WebAssembly and of the workspace for Android ARM64 and Windows GNU. These are compilation checks, not device/runtime qualification.
 
 The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) passed native Linux, Windows, and macOS formatting/lint/tests plus WebAssembly, Android ARM64, Windows GNU, FreeBSD, and iOS library checks for commit `5528f91`. Later changes require their own verification. Platform-specific filesystem, credential, suspend/resume, and power-loss behavior still require qualification.
@@ -41,9 +45,22 @@ cargo run -p gitb-core --release --example local_scale -- 1000000
 
 This measures the local repository's incremental costs. It does not qualify heterogeneous BIM geometry, editor integration, view calculation, full history growth, network replication, signatures, or concurrent collaboration. Numeric production budgets and reference hardware remain D-10 work.
 
+The [maintenance measurement report](benchmarks/maintenance-2026-10-23.json) measures full graph inspection, backup, restore, and canonical re-export at the same three record counts, with eleven retained revisions. This is still synthetic storage evidence, not heterogeneous BIM or long-history product qualification.
+
+## Acceptance evidence boundaries
+
+| Requirement area | Current evidence | Remaining scope |
+|---|---|---|
+| DUR-05, AT-35 | A concurrent save is accepted while a backup retains its pinned older read view. | Future external pack retention, application materialization, and physical power-loss qualification. |
+| DUR-06, AT-36 | Bounded regular-file parser; checksum, checkpoint, ordering and complete graph checks; staging before publication; hostile and truncated archives rejected. | Authenticated transfer, resumable/import workflows, and future profile data. |
+| DUR-07, AT-45 | Restore after deleting the source test repository; historical resource and receipt retention; canonical re-export match. | Browser persistence, full application assets/adapters, recovery administration, and long-history/platform qualification. |
+| DAT-05, SYN-03 | Full closure of the implemented local-profile snapshot, including history outside branch heads. | Verified remote synchronization boundaries and all future shared collaboration/security tables. |
+
+No complete shared-collaboration acceptance scenario is certified by these local-profile checks.
+
 ## Remaining implementation sequence
 
-1. Harden storage further: integrity traversal, independent backup/restore, fault and capacity tests, versioned materialization, and bounded portable persistence interfaces.
+1. Complete storage hardening: interrupted-staging recovery, physical power-loss and filesystem capacity qualification, versioned materialization, further fault tests, and bounded portable persistence interfaces. Integrity inspection and independent snapshot backup/restore are implemented for the current local profile.
 2. Implement attested identities, platform-protected keys, canonical signed actions, policy/revocation history, exact-context approvals, and audit anchors. Preserve unsigned drafts without inventing attribution.
 3. Implement qualified typed adapters, coherent changesets, dependency closure, persistent conflicts, semantic three-way integration, rebase provenance, staging, revert, workspaces, and property history.
 4. Implement bounded streaming bundles, incremental synchronization, authenticated encrypted transport, replay protection, resumable transfer, and explicit complete-replica checkpoints.

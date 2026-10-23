@@ -1,0 +1,355 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Canonical snapshot backup and restoration; not the authenticated sync protocol.
+use crate::repository::{OBJECTS, REFS, TRANSACTIONS, branch_name, read_head, sync_directory};
+use crate::verification::verify_snapshot;
+use crate::{
+    ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, VerificationReport,
+};
+use redb::{Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
+    time::Instant,
+};
+
+const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupReport {
+    pub project: ProjectId,
+    pub snapshot: ContentId,
+    pub bytes: u64,
+    pub verification: VerificationReport,
+}
+struct Encoder<'a, W> {
+    inner: &'a mut W,
+    hash: Sha256,
+    bytes: u64,
+    limits: MaintenanceLimits,
+    start: Instant,
+}
+impl<W: Write> Encoder<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.limits.deadline(self.start)?;
+        let next = self
+            .bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or(Error::Limit("backup bytes"))?;
+        if next
+            .checked_add(32)
+            .is_none_or(|total| total > self.limits.max_bytes)
+        {
+            return Err(Error::Limit("backup bytes"));
+        }
+        self.inner.write_all(bytes)?;
+        self.hash.update(bytes);
+        self.bytes = next;
+        Ok(())
+    }
+    fn finish(self) -> Result<(ContentId, u64)> {
+        self.limits.deadline(self.start)?;
+        let id = ContentId::from_bytes(self.hash.finalize().into());
+        self.inner.write_all(id.as_bytes())?;
+        Ok((id, self.bytes + 32))
+    }
+}
+struct Decoder<R> {
+    inner: R,
+    hash: Sha256,
+    bytes: u64,
+    limits: MaintenanceLimits,
+    start: Instant,
+}
+impl<R: Read> Decoder<R> {
+    fn exact(&mut self, out: &mut [u8]) -> Result<()> {
+        self.limits.deadline(self.start)?;
+        let next = self
+            .bytes
+            .checked_add(out.len() as u64)
+            .ok_or(Error::Limit("backup bytes"))?;
+        if next
+            .checked_add(32)
+            .is_none_or(|total| total > self.limits.max_bytes)
+        {
+            return Err(Error::Limit("backup bytes"));
+        }
+        self.inner.read_exact(out)?;
+        self.hash.update(&*out);
+        self.bytes = next;
+        Ok(())
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut out = [0; N];
+        self.exact(&mut out)?;
+        Ok(out)
+    }
+    fn integer(&mut self) -> Result<u64> {
+        Ok(u64::from_be_bytes(self.array()?))
+    }
+    fn field(&mut self, max: u64) -> Result<Vec<u8>> {
+        let length = self.integer()?;
+        if length > max
+            || self
+                .bytes
+                .checked_add(length)
+                .and_then(|n| n.checked_add(32))
+                .is_none_or(|n| n > self.limits.max_bytes)
+        {
+            return Err(Error::Limit("backup field bytes"));
+        }
+        let count =
+            usize::try_from(length).map_err(|_| Error::Limit("backup field address space"))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count)
+            .map_err(|_| Error::Limit("backup field allocation"))?;
+        out.resize(count, 0);
+        self.exact(&mut out)?;
+        Ok(out)
+    }
+    fn finish(mut self) -> Result<(ContentId, u64)> {
+        self.limits.deadline(self.start)?;
+        let mut trailer = [0; 32];
+        self.inner.read_exact(&mut trailer)?;
+        let snapshot = ContentId::from_bytes(self.hash.finalize().into());
+        if trailer != *snapshot.as_bytes() {
+            return Err(Error::Integrity("backup checksum mismatch".into()));
+        }
+        let mut extra = [0; 1];
+        if self.inner.read(&mut extra)? != 0 {
+            return Err(Error::Integrity("trailing backup bytes".into()));
+        }
+        Ok((snapshot, self.bytes + 32))
+    }
+}
+fn parent_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+impl Repository {
+    /// Write a verified, pinned repository snapshot. The caller owns output
+    /// flushing/durability. The checksum is integrity evidence, not a signature.
+    pub fn write_backup(
+        &self,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+    ) -> Result<BackupReport> {
+        let start = Instant::now();
+        let tx = self.db.begin_read()?;
+        let verification = verify_snapshot(&tx, self.project, limits, start)?;
+        let objects = tx.open_table(OBJECTS)?;
+        let refs = tx.open_table(REFS)?;
+        let transactions = tx.open_table(TRANSACTIONS)?;
+        let mut encoder = Encoder {
+            inner: output,
+            hash: Sha256::new(),
+            bytes: 0,
+            limits,
+            start,
+        };
+        encoder.write(MAGIC)?;
+        encoder.write(self.project.as_bytes())?;
+        for count in [objects.len()?, refs.len()?, transactions.len()?] {
+            encoder.write(&count.to_be_bytes())?;
+        }
+        for row in objects.iter()? {
+            let (id, value) = row?;
+            encoder.write(id.value())?;
+            encoder.write(&(value.value().len() as u64).to_be_bytes())?;
+            encoder.write(value.value())?;
+        }
+        for row in refs.iter()? {
+            let (name, head) = row?;
+            encoder.write(&(name.value().len() as u64).to_be_bytes())?;
+            encoder.write(name.value().as_bytes())?;
+            match read_head(head.value())? {
+                None => encoder.write(&[0])?,
+                Some(id) => {
+                    encoder.write(&[1])?;
+                    encoder.write(id.as_bytes())?;
+                }
+            }
+        }
+        for row in transactions.iter()? {
+            let (id, receipt) = row?;
+            encoder.write(id.value())?;
+            encoder.write(receipt.value())?;
+        }
+        let (snapshot, bytes) = encoder.finish()?;
+        Ok(BackupReport {
+            project: self.project,
+            snapshot,
+            bytes,
+            verification,
+        })
+    }
+    /// Create a new complete backup file without replacing an existing file.
+    pub fn export_backup(
+        &self,
+        path: impl AsRef<Path>,
+        limits: MaintenanceLimits,
+    ) -> Result<BackupReport> {
+        let path = path.as_ref();
+        let parent = parent_of(path);
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let report = {
+            let mut output = BufWriter::new(temporary.as_file_mut());
+            let report = self.write_backup(&mut output, limits)?;
+            output.flush()?;
+            report
+        };
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist_noclobber(path)
+            .map_err(|e| Error::Io(e.error))?;
+        sync_directory(parent)?;
+        Ok(report)
+    }
+    /// Restore into a new directory only. The archive never supplies filesystem
+    /// paths. Verify in isolated staging before publishing the database.
+    pub fn restore_backup(
+        source: impl AsRef<Path>,
+        destination: impl AsRef<Path>,
+        expected_snapshot: Option<ContentId>,
+        limits: MaintenanceLimits,
+    ) -> Result<(Self, BackupReport)> {
+        let source = source.as_ref();
+        let destination = destination.as_ref();
+        let parent = parent_of(destination);
+        let start = Instant::now();
+        if destination.try_exists()? {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "restore destination already exists",
+            )));
+        }
+        let input = File::open(source)?;
+        let metadata = input.metadata()?;
+        if !metadata.is_file() {
+            return Err(Error::Invalid(
+                "backup source must be a regular file".into(),
+            ));
+        }
+        if metadata.len() > limits.max_bytes {
+            return Err(Error::Limit("backup bytes"));
+        }
+        let mut decoder = Decoder {
+            inner: BufReader::new(input),
+            hash: Sha256::new(),
+            bytes: 0,
+            limits,
+            start,
+        };
+        if decoder.array::<8>()? != *MAGIC {
+            return Err(Error::Integrity("unsupported backup profile".into()));
+        }
+        let project = ProjectId::from_bytes(decoder.array()?);
+        let (objects, branches, transactions) =
+            (decoder.integer()?, decoder.integer()?, decoder.integer()?);
+        limits.counts(objects, branches, transactions)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".gitb-restore-")
+            .tempdir_in(parent)?;
+        let repo = Repository::create(staging.path().join("repository"), project)?;
+        let mut tx = repo.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        {
+            let mut table = tx.open_table(OBJECTS)?;
+            let mut previous = None;
+            for _ in 0..objects {
+                let id = ContentId::from_bytes(decoder.array()?);
+                if previous.is_some_and(|p| p >= id) {
+                    return Err(Error::Integrity("backup object order or duplicate".into()));
+                }
+                previous = Some(id);
+                let value = decoder.field(limits.max_object_bytes)?;
+                if ContentId::hash(&value) != id {
+                    return Err(Error::Integrity("backup object hash mismatch".into()));
+                }
+                table.insert(id.as_bytes().as_slice(), value.as_slice())?;
+            }
+        }
+        {
+            let mut refs = tx.open_table(REFS)?;
+            refs.remove("main")?;
+            let mut previous: Option<String> = None;
+            for _ in 0..branches {
+                let name = String::from_utf8(decoder.field(128)?)
+                    .map_err(|_| Error::Integrity("backup branch is not UTF-8".into()))?;
+                branch_name(&name)
+                    .map_err(|_| Error::Integrity("invalid backup branch name".into()))?;
+                if previous.as_ref().is_some_and(|p| p >= &name) {
+                    return Err(Error::Integrity("backup branch order or duplicate".into()));
+                }
+                let tag = decoder.array::<1>()?[0];
+                match tag {
+                    0 => {
+                        refs.insert(name.as_str(), &[][..])?;
+                    }
+                    1 => {
+                        let id = decoder.array::<32>()?;
+                        refs.insert(name.as_str(), id.as_slice())?;
+                    }
+                    _ => return Err(Error::Integrity("invalid backup branch tag".into())),
+                }
+                previous = Some(name);
+            }
+        }
+        {
+            let mut table = tx.open_table(TRANSACTIONS)?;
+            let mut previous = None;
+            for _ in 0..transactions {
+                let id = decoder.array::<16>()?;
+                if previous.is_some_and(|p| p >= id) {
+                    return Err(Error::Integrity(
+                        "backup transaction order or duplicate".into(),
+                    ));
+                }
+                previous = Some(id);
+                table.insert(id.as_slice(), decoder.array::<64>()?.as_slice())?;
+            }
+        }
+        let (snapshot, bytes) = decoder.finish()?;
+        if expected_snapshot.is_some_and(|expected| expected != snapshot) {
+            return Err(Error::Integrity(
+                "backup does not match the expected checkpoint".into(),
+            ));
+        }
+        tx.commit()?;
+        let remaining = limits
+            .max_duration
+            .checked_sub(start.elapsed())
+            .ok_or(Error::Limit("maintenance duration"))?;
+        let verification = repo.verify(MaintenanceLimits {
+            max_duration: remaining,
+            ..limits
+        })?;
+        drop(repo);
+        // The destination parent must be a trusted local directory. Reserving a
+        // new directory protects all existing targets; the final file rename
+        // publishes a fully verified closed database on the same filesystem.
+        fs::create_dir(destination)?;
+        if let Err(error) = fs::rename(
+            staging.path().join("repository").join("repository.redb"),
+            destination.join("repository.redb"),
+        ) {
+            let _ = fs::remove_dir(destination);
+            return Err(Error::Io(error));
+        }
+        sync_directory(destination)?;
+        sync_directory(parent)?;
+        Ok((
+            Repository::open(destination)?,
+            BackupReport {
+                project,
+                snapshot,
+                bytes,
+                verification,
+            },
+        ))
+    }
+}

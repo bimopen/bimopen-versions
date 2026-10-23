@@ -28,7 +28,7 @@ One native database transaction contains new blobs, new immutable nodes, the rev
 
 The backend requests [`redb::Durability::Immediate`](https://docs.rs/redb/4.3.0/redb/enum.Durability.html); the local receipt is returned only after commit succeeds. See the backend's [transaction API](https://docs.rs/redb/4.3.0/redb/struct.WriteTransaction.html). Content hashes use the [RustCrypto SHA-2 implementation](https://docs.rs/sha2/0.10.9/sha2/).
 
-Objects are packed into database tables rather than mapped to one filesystem file per element. Point reads verify object hashes. The database enforces one open native owner; its in-process write transactions serialize reference movement. Multi-process service delegation is future work. This layer does not yet include a working-file materializer, native format adapter, backup protocol, or comprehensive integrity-repair command.
+Objects are packed into database tables rather than mapped to one filesystem file per element. Point reads verify object hashes. The database enforces one open native owner; its in-process write transactions serialize reference movement. Multi-process service delegation is future work. This layer does not yet include a working-file materializer, native format adapter, or integrity-repair command. [Full inspection and snapshot backup/restore](BACKUP-AND-INTEGRITY.md) are implemented for the current local profile; inspection detects damage without rewriting source data.
 
 ## Limits and attribution
 
