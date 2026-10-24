@@ -6,7 +6,10 @@ use clap::{Args, Subcommand};
 use gitb_core::{ContentId, Repository, TransactionId};
 use gitb_exchange::{
     ExchangeLimits,
-    transfer::{Limits, Manifest, Receiver, Sender},
+    transfer::{
+        Limits, MaintenanceAction, MaintenanceLimits, MaintenanceRequest, Manifest, Receiver,
+        Sender, maintenance,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -68,6 +71,49 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+    /// Explicitly retire a cached transfer under an exact maintenance checkpoint guard.
+    Retire {
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long)]
+        operation: ContentId,
+        #[arg(
+            long,
+            required_unless_present = "expected_empty",
+            conflicts_with = "expected_empty"
+        )]
+        expected_previous: Option<ContentId>,
+        #[arg(long)]
+        expected_empty: bool,
+        #[arg(long)]
+        collect_unreferenced: bool,
+        #[command(flatten)]
+        maintenance: CacheMaintenanceBudget,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Explicitly collect cached chunks unreferenced by all retained transfer manifests.
+    Collect {
+        cache: PathBuf,
+        #[arg(long)]
+        operation: ContentId,
+        #[arg(
+            long,
+            required_unless_present = "expected_empty",
+            conflicts_with = "expected_empty"
+        )]
+        expected_previous: Option<ContentId>,
+        #[arg(long)]
+        expected_empty: bool,
+        #[command(flatten)]
+        maintenance: CacheMaintenanceBudget,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
     /// Verify and atomically retain incoming history under the exact catalog guard.
     Import {
         target: PathBuf,
@@ -88,6 +134,34 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct CacheMaintenanceBudget {
+    #[arg(long, default_value_t = 16_usize << 20)]
+    max_maintenance_plan_bytes: usize,
+    #[arg(long, default_value_t = 100_000)]
+    max_removed_files: usize,
+    #[arg(long, default_value_t = 512_u64 << 20)]
+    max_removed_bytes: u64,
+    #[arg(long, default_value_t = 200_000)]
+    max_scanned_files: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    max_reference_edges: usize,
+    #[arg(long, default_value_t = 2_u64 << 30)]
+    max_hash_bytes: u64,
+}
+impl CacheMaintenanceBudget {
+    fn limits(&self) -> MaintenanceLimits {
+        MaintenanceLimits {
+            max_plan_bytes: self.max_maintenance_plan_bytes,
+            max_removed_files: self.max_removed_files,
+            max_removed_bytes: self.max_removed_bytes,
+            max_scanned_files: self.max_scanned_files,
+            max_reference_edges: self.max_reference_edges,
+            max_hash_bytes: self.max_hash_bytes,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -362,6 +436,57 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 None
             };
             json!({"transfer_id":transfer_id,"missing_chunks":missing.len(),"indices":indices,"next":next})
+        }
+        TransferCommand::Retire {
+            cache,
+            transfer_id,
+            operation,
+            expected_previous,
+            expected_empty: _,
+            collect_unreferenced,
+            maintenance: budget,
+            native,
+            transfer,
+        } => {
+            let limits = transfer.limits(native.exchange());
+            let report = maintenance(
+                &cache,
+                &MaintenanceRequest {
+                    operation,
+                    expected_previous,
+                    action: MaintenanceAction::Retire {
+                        transfer: transfer_id,
+                        collect_unreferenced,
+                    },
+                },
+                remaining(limits, started)?,
+                budget.limits(),
+            )?;
+            // The durable terminal maintenance checkpoint is authoritative.
+            // Do not introduce a fallible timeout or fresh read after its ACK.
+            json!({"maintenance": report})
+        }
+        TransferCommand::Collect {
+            cache,
+            operation,
+            expected_previous,
+            expected_empty: _,
+            maintenance: budget,
+            native,
+            transfer,
+        } => {
+            let limits = transfer.limits(native.exchange());
+            let report = maintenance(
+                &cache,
+                &MaintenanceRequest {
+                    operation,
+                    expected_previous,
+                    action: MaintenanceAction::CollectUnreferenced,
+                },
+                remaining(limits, started)?,
+                budget.limits(),
+            )?;
+            json!({"maintenance": report})
         }
         TransferCommand::Import {
             target,

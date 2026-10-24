@@ -101,3 +101,5 @@ Protected replica labels are persisted storage context, not uncloneable physical
 This API has no writer, model-head advancement, sparse intake, transport service, authenticated peer or automatic selection of a shared latest revision. It preserves supported native bytes and complete retained history. Any future exchange consumer must independently bind received bytes to actual verified closure and apply its guarded atomic union; a matching inventory commitment alone does not perform that work.
 
 The current [resumable archive transfer](RESUMABLE-TRANSFER.md) operates on complete canonical archive row chunks. This pinned native inventory is a separate read-only interface and does not silently change existing exchange or backup framing. See [offline exchange](OFFLINE-EXCHANGE.md) and [native storage recovery](MODEL-HISTORY-DURABILITY.md) for their distinct publication and recovery contracts.
+
+The [paired inventory view](PAIRED-REPLICA-INVENTORY.md) compares two actual native pins without authorizing merge, intake or target-only deletion. Both complete opening costs and independent pin limits remain in force.

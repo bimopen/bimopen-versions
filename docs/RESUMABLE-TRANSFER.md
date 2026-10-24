@@ -53,7 +53,7 @@ Only a complete synchronized chunk is acknowledged. If a response is lost, retra
 
 Explicit initialization or mutating resume recognizes bounded `.chunk-HASH.partial`, `.manifest.partial` and `.assembled.partial` files. It can discard these unpublished temporaries and retry. On Unix it also recognizes the exact same-inode, two-link temporary/final pair possible during no-clobber publication; arbitrary external hard links are refused. A known-transfer resume validates the retained manifest identity before cleanup. Unknown files, unsafe permissions or unrecognized layout are refused rather than silently removed.
 
-The cache does not automatically evict transfers or chunks. A full cache requires an explicit caller policy before more content can be retained. Filesystem calls are cooperative deadline boundaries, not preemptible operations. File synchronization and Unix directory synchronization are used, but this API does not claim a portable power-loss guarantee on every filesystem or platform. An error can occur after a cache file became durable; inspect or resume the exact transfer instead of assuming nothing was retained.
+The cache does not automatically evict transfers or chunks. Use the explicit guarded [cache lifecycle API](TRANSFER-CACHE-LIFECYCLE.md) to retire a selected valid transfer or collect chunks proven unreferenced by every retained valid manifest. Filesystem calls are cooperative deadline boundaries, not preemptible operations. File synchronization and Unix directory synchronization are used, but this API does not claim a portable power-loss guarantee on every filesystem or platform. An error can occur after a cache file became durable; inspect or resume the exact transfer instead of assuming nothing was retained.
 
 ## CLI sequence
 

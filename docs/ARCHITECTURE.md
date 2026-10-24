@@ -66,6 +66,8 @@ Export qualification must distinguish semantic preservation from byte-identical 
 
 ## One writer per local repository
 
+The ownership and authenticated-IPC sequence below is a target protocol. Current native library operations, standalone CLI commands and exclusive transfer-cache ownership do not implement the persistent service or authenticated editor IPC.
+
 Exactly one embedded owner or local service owns repository mutation at a time. CLI invocations delegate through authenticated local IPC while that owner is active. When no owner is running, a standalone CLI may acquire the repository lock, complete recovery, perform its operation, and release ownership. Two independent processes must not mutate a redb-backed repository concurrently by assuming the database solves ownership and cross-file consistency.
 
 The editor uses the library directly or communicates with the persistent owner. Live interaction must not launch a new process and reparse an entire IFC file for each mouse movement. Send bounded changesets and content roots. Long imports, geometry generation, comparison, and export jobs are asynchronous, cancellable where safe, and identified by immutable inputs.
@@ -79,6 +81,8 @@ IPC endpoints use local permissions and authenticated sessions and are not expos
 ## Complete disk replicas, bounded active memory
 
 A complete replica retains required shared history and resource closure through its verified synchronization point. It need not load the complete model, every historical state, or every derived mesh into RAM. Work areas and dependency indexes select active data while immutable content and indexes remain on disk.
+
+The implemented [native inventory](REPLICA-INVENTORY.md) and [paired read-only difference](PAIRED-REPLICA-INVENTORY.md) expose verified storage observations after complete opening work. [Resumable local archive transfer](RESUMABLE-TRANSFER.md) and explicit [cache maintenance](TRANSFER-CACHE-LIFECYCLE.md) manage transport artifacts independently of project authority. None substitutes for sparse intake, remote synchronization, complete resource policy or editor consumption.
 
 Use persistent content roots, incremental indexes, deduplication, bounded queues, backpressure, and incremental dependency invalidation. Hashing, signing, and sending a small edit must not quietly scan one million objects. An external monolithic file import may still cost O(N); O(k) updates require editor deltas or another incremental source contract. Full-history growth also requires measured disk budgets, independent backups, and explicit capacity warnings.
 

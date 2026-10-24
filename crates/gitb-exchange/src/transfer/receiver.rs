@@ -3,7 +3,7 @@
 //! Whole-chunk resume over an exclusively owned private local cache. Cache
 //! checkpoints are transport observations, never native admission proofs.
 #[path = "receiver_cache.rs"]
-mod cache;
+pub(super) mod cache;
 use super::{Deadline, Limits, Manifest, TransferImportReport};
 use crate::{BundleReport, ExchangeLimits, ImportRequest};
 use cache::{CacheOwner, directory, open_file, regular, sync_directory};

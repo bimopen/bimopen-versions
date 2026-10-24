@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Acceptance and qualification scenarios
 
-Status: full acceptance suite pending. Initial local-storage tests provide partial evidence described in [Implementation status](IMPLEMENTATION.md); no complete scenario is certified by this document. Stable AT and T-R identifiers are retained from the original requirements and collaboration workflow review. Each implementation result must record corpus, software versions, configuration, hardware, observed outcomes, and retained evidence. A scenario description is not a passed test.
+Status: full acceptance suite pending. Executed local subsets provide partial evidence described in [Implementation status](IMPLEMENTATION.md); no complete scenario is certified by this document. Stable AT and T-R identifiers are retained from the original requirements and collaboration workflow review. Each implementation result must record corpus, software versions, configuration, hardware, observed outcomes, and retained evidence. A scenario description is not a passed test.
 
 ## Baseline scenarios
 

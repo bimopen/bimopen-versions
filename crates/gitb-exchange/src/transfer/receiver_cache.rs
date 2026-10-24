@@ -11,16 +11,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const LOCK: &str = ".gitb-transfer.lock";
+pub(in crate::transfer) const LOCK: &str = ".gitb-transfer.lock";
 const BLOCK: usize = 64 * 1024;
 
-pub(super) struct CacheOwner {
-    pub(super) root: PathBuf,
-    pub(super) deadline: Deadline,
-    pub(super) limits: Limits,
-    pub(super) entries: usize,
-    pub(super) bytes: u64,
-    pub(super) transfers: usize,
+pub(in crate::transfer) struct CacheOwner {
+    pub(in crate::transfer) root: PathBuf,
+    pub(in crate::transfer) deadline: Deadline,
+    pub(in crate::transfer) limits: Limits,
+    pub(in crate::transfer) entries: usize,
+    pub(in crate::transfer) bytes: u64,
+    pub(in crate::transfer) transfers: usize,
     // Never cloned, replaced or explicitly unlinked; closing releases the OS lock.
     _lock: File,
 }
@@ -100,10 +100,10 @@ fn ancestors(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn directory(path: &Path) -> Result<()> {
+pub(in crate::transfer) fn directory(path: &Path) -> Result<()> {
     private_metadata(&fs::symlink_metadata(path)?, true)
 }
-pub(super) fn regular(path: &Path) -> Result<Option<u64>> {
+pub(in crate::transfer) fn regular(path: &Path) -> Result<Option<u64>> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             private_metadata(&meta, false)?;
@@ -113,7 +113,7 @@ pub(super) fn regular(path: &Path) -> Result<Option<u64>> {
         Err(error) => Err(error.into()),
     }
 }
-pub(super) fn sync_directory(path: &Path) -> Result<()> {
+pub(in crate::transfer) fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
     // Other platforms require an account-private parent. Directory durability
@@ -122,7 +122,7 @@ pub(super) fn sync_directory(path: &Path) -> Result<()> {
     let _ = path;
     Ok(())
 }
-pub(super) fn ensure_directory(path: &Path) -> Result<bool> {
+pub(in crate::transfer) fn ensure_directory(path: &Path) -> Result<bool> {
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]
     let mut builder = builder;
@@ -147,7 +147,7 @@ pub(super) fn ensure_directory(path: &Path) -> Result<bool> {
         Err(error) => Err(error.into()),
     }
 }
-pub(super) fn options(write: bool) -> OpenOptions {
+pub(in crate::transfer) fn options(write: bool) -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(write);
     #[cfg(unix)]
@@ -159,13 +159,13 @@ pub(super) fn options(write: bool) -> OpenOptions {
     }
     options
 }
-pub(super) fn open_file(path: &Path, write: bool) -> Result<File> {
+pub(in crate::transfer) fn open_file(path: &Path, write: bool) -> Result<File> {
     regular(path)?.ok_or_else(|| invalid("transfer cache file disappeared"))?;
     let file = options(write).open(path)?;
     private_metadata(&file.metadata()?, false)?;
     Ok(file)
 }
-pub(super) fn hash_file(
+pub(in crate::transfer) fn hash_file(
     path: &Path,
     expected_len: u64,
     expected_hash: ContentId,
@@ -220,7 +220,11 @@ fn read_open_file(mut file: File, size: u64, max: usize, deadline: Deadline) -> 
     deadline.check()?;
     Ok(bytes)
 }
-pub(super) fn read_bounded(path: &Path, max: usize, deadline: Deadline) -> Result<Vec<u8>> {
+pub(in crate::transfer) fn read_bounded(
+    path: &Path,
+    max: usize,
+    deadline: Deadline,
+) -> Result<Vec<u8>> {
     deadline.check()?;
     let size = regular(path)?.ok_or_else(|| invalid("missing retained transfer file"))?;
     read_open_file(open_file(path, false)?, size, max, deadline)
@@ -272,12 +276,29 @@ fn read_resume_checkpoint(transfer: &Path, max: usize, deadline: Deadline) -> Re
 }
 
 impl CacheOwner {
-    pub(super) fn open(
+    pub(in crate::transfer) fn open(
         root: &Path,
         initialize: bool,
         limits: Limits,
         deadline: Deadline,
         resume: Option<ContentId>,
+    ) -> Result<Self> {
+        Self::open_inner(root, initialize, limits, deadline, resume, false)
+    }
+    pub(in crate::transfer) fn maintenance_open(
+        root: &Path,
+        limits: Limits,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        Self::open_inner(root, false, limits, deadline, None, true)
+    }
+    fn open_inner(
+        root: &Path,
+        initialize: bool,
+        limits: Limits,
+        deadline: Deadline,
+        resume: Option<ContentId>,
+        maintenance: bool,
     ) -> Result<Self> {
         deadline.check()?;
         if root.as_os_str().len() > 32 * 1024 || root.components().count() > 256 {
@@ -349,6 +370,10 @@ impl CacheOwner {
             transfers: 0,
             _lock: lock,
         };
+        if maintenance {
+            return Ok(owner);
+        }
+        super::super::maintenance::normal_checkpoint(&owner.root, limits, deadline)?;
         if let Some(id) = resume {
             // An explicit mutating resume cannot invent a transfer or repair a
             // missing/mismatched checkpoint. Prove its exact identity first.
@@ -368,7 +393,7 @@ impl CacheOwner {
         owner.inventory()?;
         Ok(owner)
     }
-    pub(super) fn remaining_limits(&self) -> Result<Limits> {
+    pub(in crate::transfer) fn remaining_limits(&self) -> Result<Limits> {
         Ok(Limits {
             max_duration: self.deadline.remaining()?,
             ..self.limits
@@ -483,13 +508,13 @@ impl CacheOwner {
         for entry in fs::read_dir(&self.root)? {
             self.deadline.check()?;
             roots += 1;
-            if roots > 3 {
+            if roots > 4 {
                 return Err(invalid("unexpected transfer cache root entry"));
             }
             let entry = entry?;
             if !matches!(
                 entry.file_name().to_str(),
-                Some(LOCK | "chunks" | "transfers")
+                Some(LOCK | "chunks" | "transfers" | ".gitb-cache-maintenance.json")
             ) {
                 return Err(invalid("unexpected transfer cache root entry"));
             }
@@ -567,7 +592,7 @@ impl CacheOwner {
         }
         self.deadline.check()
     }
-    pub(super) fn reserve_chunk(&mut self, length: u64) -> Result<()> {
+    pub(in crate::transfer) fn reserve_chunk(&mut self, length: u64) -> Result<()> {
         self.deadline.check()?;
         let entries = self
             .entries
@@ -584,14 +609,14 @@ impl CacheOwner {
         self.bytes = bytes;
         Ok(())
     }
-    pub(super) fn release_chunk(&mut self, length: u64) {
+    pub(in crate::transfer) fn release_chunk(&mut self, length: u64) {
         self.entries -= 1;
         self.bytes -= length;
     }
-    pub(super) fn transfer_path(&self, id: ContentId) -> PathBuf {
+    pub(in crate::transfer) fn transfer_path(&self, id: ContentId) -> PathBuf {
         self.root.join("transfers").join(id.to_string())
     }
-    pub(super) fn initialize_transfer(&mut self, id: ContentId) -> Result<PathBuf> {
+    pub(in crate::transfer) fn initialize_transfer(&mut self, id: ContentId) -> Result<PathBuf> {
         self.deadline.check()?;
         let path = self.transfer_path(id);
         match fs::symlink_metadata(&path) {
@@ -620,6 +645,25 @@ mod tests {
     use crate::transfer::{Chunk, ChunkKind};
     use gitb_core::ProjectId;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    // Parallel process-worker tests may briefly inherit this thread's flock
+    // descriptor before exec closes its CLOEXEC copy. Production remains
+    // nonblocking; only a quiescent test reopen retries that precise error.
+    fn quiescent_reopen<T>(mut reopen: impl FnMut() -> Result<T>) -> Result<T> {
+        let started = std::time::Instant::now();
+        loop {
+            match reopen() {
+                Err(Error::Invalid(message)) if message == "transfer cache is busy" => {
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(2),
+                        "quiescent cache reopen remained busy"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                result => return result,
+            }
+        }
+    }
 
     #[test]
     fn id_only_resume_verifies_exact_interrupted_manifest_pair_before_cleanup() {
@@ -673,20 +717,40 @@ mod tests {
                 fs::hard_link(&checkpoint, &extra).unwrap();
             }
             let before = fs::read(&checkpoint).unwrap();
-            assert!(Receiver::open_existing(&root, id, limits).is_err());
+            let refused = quiescent_reopen(|| Receiver::open_existing(&root, id, limits))
+                .err()
+                .expect("read-only opener must refuse the hard-link window");
+            assert!(matches!(
+                refused,
+                Error::Invalid(message)
+                    if message == "transfer cache has unsafe owner, permissions, or hard links"
+            ));
             assert!(partial.exists());
             assert_eq!(fs::read(&checkpoint).unwrap(), before);
             if fault == 0 {
-                let resumed = Receiver::resume_existing(&root, id, limits).unwrap();
+                let resumed =
+                    quiescent_reopen(|| Receiver::resume_existing(&root, id, limits)).unwrap();
                 assert_eq!(resumed.id(), id);
                 assert_eq!(resumed.manifest(), &manifest);
                 assert!(!partial.exists());
                 assert_eq!(fs::metadata(&checkpoint).unwrap().nlink(), 1);
                 assert_eq!(fs::read(&checkpoint).unwrap(), before);
                 drop(resumed);
-                assert!(Receiver::open_existing(&root, id, limits).is_ok());
+                assert!(quiescent_reopen(|| Receiver::open_existing(&root, id, limits)).is_ok());
             } else {
-                assert!(Receiver::resume_existing(&root, id, limits).is_err());
+                let refused = quiescent_reopen(|| Receiver::resume_existing(&root, id, limits))
+                    .err()
+                    .expect("mutating resume must refuse unsafe or mismatched evidence");
+                match (fault, refused) {
+                    (1, Error::Invalid(message)) => assert_eq!(
+                        message,
+                        "transfer cache has unsafe owner, permissions, or hard links"
+                    ),
+                    (2, Error::Integrity(message)) => {
+                        assert_eq!(message, "retained transfer identity mismatch")
+                    }
+                    (_, error) => panic!("unexpected resume refusal: {error}"),
+                }
                 assert!(partial.exists());
                 assert_eq!(fs::read(&checkpoint).unwrap(), before);
                 assert_eq!(fs::read(&partial).unwrap(), before);

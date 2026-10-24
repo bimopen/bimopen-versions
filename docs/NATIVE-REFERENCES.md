@@ -43,7 +43,7 @@ One parser ledger is shared across every recognized record and every repeated na
 
 CLI overrides are `--max-reference-elements`, `--max-reference-edges`, `--max-reference-staged-bytes`, `--max-reference-kind-bytes`, `--max-reference-diagnostics`, `--max-reference-nodes`, `--max-reference-bytes`, `--max-reference-work` and `--max-reference-depth`, alongside existing native adapter limits. Larger projects need explicit appropriate allowances; this addition does not qualify default ten-million-object availability.
 
-Qualified resource/reference closure, integration/replay adoption of maintained indexes, edit-impact/cascade rules, conflict-resolution gating, geometry checks and editor overlays remain unfinished. Existing archive/import/export and structural-only integration/rebase behavior are unchanged. The full collaboration and reliability requirements remain in the specification and roadmap.
+The separate [indexed native-rebase facades](NATIVE-REBASE.md#indexed-mapped-candidate-sessions) maintain the mapped candidate during guarded whole-record replay. Qualified resource/reference closure, ordinary integration index adoption, maintained-index impact previews, edit-impact/cascade rules, conflict-resolution gating, geometry checks and editor overlays remain unfinished. The complete-audit APIs and CLI here retain full-scan behavior; recognized indexes do not establish semantic validity. The full collaboration and reliability requirements remain in the specification and roadmap.
 
 ## Executed synthetic scale checks
 

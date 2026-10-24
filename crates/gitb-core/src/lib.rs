@@ -80,7 +80,9 @@ mod ref_verification;
 mod replica_inventory;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_inventory::{
-    PinnedReplicaInventory, ReplicaInventoryCheckpoint, ReplicaInventoryCursor,
+    PinnedReplicaInventory, PinnedReplicaInventoryDifference, ReplicaInventoryCheckpoint,
+    ReplicaInventoryCursor, ReplicaInventoryDifferenceCursor, ReplicaInventoryDifferenceLimits,
+    ReplicaInventoryDifferencePage, ReplicaInventoryDifferenceRow, ReplicaInventoryDifferenceWork,
     ReplicaInventoryKey, ReplicaInventoryLimits, ReplicaInventoryPage, ReplicaInventoryRead,
     ReplicaInventoryRow, ReplicaInventorySummary, ReplicaInventoryWork,
 };

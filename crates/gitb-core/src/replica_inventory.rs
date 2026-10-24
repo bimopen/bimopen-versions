@@ -19,6 +19,13 @@ use std::{
 #[path = "replica_inventory_checkpoint.rs"]
 mod checkpoint;
 pub use checkpoint::ReplicaInventoryCheckpoint;
+#[path = "replica_inventory_difference.rs"]
+mod difference;
+pub use difference::{
+    PinnedReplicaInventoryDifference, ReplicaInventoryDifferenceCursor,
+    ReplicaInventoryDifferenceLimits, ReplicaInventoryDifferencePage,
+    ReplicaInventoryDifferenceRow, ReplicaInventoryDifferenceWork,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReplicaInventoryLimits {
@@ -469,6 +476,15 @@ impl PinnedReplicaInventory<'_> {
         action: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<T> {
         self.check_ready()?;
+        self.with_value_pinned(key, action)
+    }
+    // Private paired operations already check both owners at their boundaries.
+    fn with_value_pinned<T>(
+        &self,
+        key: &ReplicaInventoryKey,
+        action: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        self.check_deadline()?;
         // Charge every point probe, including an absent key, before native lookup.
         self.charge_parts(1, 0)?;
         let charged = |value: &[u8]| {
@@ -513,9 +529,20 @@ impl PinnedReplicaInventory<'_> {
     fn visit(
         &self,
         after: Option<&ReplicaInventoryKey>,
-        mut action: impl FnMut(&ReplicaInventoryKey, &[u8]) -> Result<bool>,
+        action: impl FnMut(&ReplicaInventoryKey, &[u8]) -> Result<bool>,
     ) -> Result<()> {
         self.check_ready()?;
+        self.visit_with_budget(after, |_| Ok(true), action)
+    }
+    // Paired scans reserve their own work before native accounting, hashing,
+    // or copying even a bounded reference name. No writer capability escapes.
+    fn visit_with_budget(
+        &self,
+        after: Option<&ReplicaInventoryKey>,
+        mut before: impl FnMut(usize) -> Result<bool>,
+        mut action: impl FnMut(&ReplicaInventoryKey, &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        self.check_deadline()?;
         macro_rules! binary {
             ($definition:expr,$variant:ident,$tag:expr,$size:expr,$id:ident) => {
                 if after.is_none_or(|key| key.tag() <= $tag) {
@@ -528,6 +555,9 @@ impl PinnedReplicaInventory<'_> {
                     for row in range {
                         self.check_deadline()?;
                         let (key, value) = row?;
+                        if !before(value.value().len())? {
+                            return Ok(());
+                        }
                         self.charge(value.value().len())?;
                         let raw: [u8; $size] = key
                             .value()
@@ -556,6 +586,9 @@ impl PinnedReplicaInventory<'_> {
             for row in range {
                 self.check_deadline()?;
                 let (key, value) = row?;
+                if !before(value.value().len())? {
+                    return Ok(());
+                }
                 self.charge(value.value().len())?;
                 branch_name(key.value())?;
                 // This temporary validated name is at most 128 bytes; retained

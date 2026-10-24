@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded local transfer of complete canonical exchange archives.
 //! Source export and final native intake remain complete-history operations.
+mod maintenance;
 mod manifest;
+pub use maintenance::{
+    MaintenanceAction, MaintenanceLimits, MaintenanceReport, MaintenanceRequest, maintenance,
+};
 mod receiver;
 mod sender;
 use gitb_core::{ContentId, ProjectId};

@@ -280,8 +280,15 @@ fn status(repo: &Repository, catalog: &Catalog) -> CatalogStatus {
     }
 }
 fn aliases(repo: &Repository, catalog: &Catalog, limits: ExchangeLimits) -> Result<()> {
+    advertisement_aliases(repo, &catalog.ads, limits)
+}
+fn advertisement_aliases(
+    repo: &Repository,
+    advertisements: &BTreeMap<ContentId, Advertisement>,
+    limits: ExchangeLimits,
+) -> Result<()> {
     let start = Instant::now();
-    for (id, ad) in &catalog.ads {
+    for (id, ad) in advertisements {
         deadline(limits, start)?;
         match repo.head(&tracking_ref(*id)) {
             Ok(head) if head != ad.head => {
@@ -445,8 +452,11 @@ pub fn initialize(
         return Err(Error::Limit("catalog header bytes"));
     }
     repo.set_limits(draft_limits(limits)?)?;
+    // The complete prospective catalog is this already canonical, bounded
+    // header alone. Capture return facts before any authoritative publication.
+    let project = repo.project();
     deadline(limits, start)?;
-    let receipt = repo.commit(&CommitRequest {
+    let request = CommitRequest {
         branch: CATALOG_BRANCH.into(),
         transaction,
         expected_head: None,
@@ -456,8 +466,20 @@ pub fn initialize(
             value: Some(value),
         }],
         message: "Initialize offline exchange catalog v1".into(),
-    })?;
-    catalog_status_at(repo, receipt.revision, limits)
+    };
+    let receipt = repo.commit(&request)?;
+    if receipt.replayed {
+        // A retained matching header is not proof of its actual tree result.
+        // This historical verification never follows a fresh acknowledgment.
+        repo.verify_draft_revision(receipt.revision, &request, draft_limits(limits)?)?;
+    }
+    // Only fixed return fields follow a fresh durable acknowledgment. The
+    // verified retained request has this same known header-only result.
+    Ok(CatalogStatus {
+        project,
+        head: receipt.revision,
+        advertisements: 0,
+    })
 }
 fn catalog_status_at(
     repo: &Repository,
@@ -499,6 +521,10 @@ pub fn publish(
         repo.bounded_revision_envelope(head)?;
     }
     let all = merged(&base, std::slice::from_ref(&ad), limits)?;
+    // Validate new aliases as well as the current catalog before the writer.
+    // Otherwise a pre-existing mismatched alias could make post-ACK catalog
+    // inspection fail after this publication had already become durable.
+    advertisement_aliases(repo, &all, remaining(limits, start)?)?;
     let request = request(
         &base,
         &all,
@@ -507,6 +533,10 @@ pub fn publish(
         limits,
     )?;
     repo.set_limits(draft_limits(limits)?)?;
+    // This is a validated captured observation, not a promise that concurrent
+    // publication cannot advance the catalog before the caller receives it.
+    let mut observed_catalog = status(repo, &current);
+    let next_advertisements = all.len() as u64;
     let receipt = if let Some(request) = request {
         if let Some(receipt) = guard(repo, &current, &request, &all, limits, start)? {
             Some(receipt)
@@ -516,7 +546,24 @@ pub fn publish(
             }
             preflight_append(&current, &request, limits)?;
             deadline(limits, start)?;
-            Some(repo.commit(&request)?)
+            let receipt = repo.commit(&request)?;
+            if receipt.replayed {
+                // A concurrent exact publication can win after our first
+                // retained lookup. Its acknowledgment is historical, so prove
+                // its actual transition and current typed ancestry before
+                // returning any retained success. Fresh ACKs never enter here.
+                let current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
+                aliases(repo, &current, remaining(limits, start)?)?;
+                let verified =
+                    guard(repo, &current, &request, &all, limits, start)?.ok_or_else(|| {
+                        Error::Integrity("raced catalog receipt is no longer retained".into())
+                    })?;
+                if verified.revision != receipt.revision {
+                    return Err(Error::Integrity("raced catalog receipt changed".into()));
+                }
+                observed_catalog = status(repo, &current);
+            }
+            Some(receipt)
         }
     } else {
         if current.head != input.expected_catalog_head
@@ -526,10 +573,18 @@ pub fn publish(
         }
         None
     };
+    let catalog = match &receipt {
+        Some(receipt) if !receipt.replayed => CatalogStatus {
+            project: observed_catalog.project,
+            head: receipt.revision,
+            advertisements: next_advertisements,
+        },
+        _ => observed_catalog,
+    };
     Ok(PublishReport {
         advertisement: ad,
         receipt,
-        catalog: catalog_status(repo, remaining(limits, start)?)?,
+        catalog,
     })
 }
 pub fn export(
