@@ -146,7 +146,44 @@ pub(crate) enum IntegrationCommand {
         message: String,
         #[command(flatten)]
         limits: IntegrationBudget,
+        #[command(flatten)]
+        parent_closure: ParentClosureBudget,
     },
+}
+/// Explicit overrides for complete selected-parent verification, not native row counts.
+#[derive(Args, Default)]
+pub(crate) struct ParentClosureBudget {
+    /// Immutable CAS objects (nodes, values and revisions); default 10000000. DAG finalize only.
+    #[arg(long)]
+    max_parent_objects: Option<u64>,
+    /// Verified immutable object bytes, not database file size; default 4294967296. DAG finalize only.
+    #[arg(long)]
+    max_parent_bytes: Option<u64>,
+    /// Cooperative whole parent-preparation seconds, not an interruptible I/O timeout; default 600. DAG finalize only.
+    #[arg(long)]
+    max_parent_seconds: Option<u64>,
+}
+impl ParentClosureBudget {
+    fn supplied(&self) -> bool {
+        self.max_parent_objects.is_some()
+            || self.max_parent_bytes.is_some()
+            || self.max_parent_seconds.is_some()
+    }
+    fn apply(
+        &self,
+        mut limits: workflow::dag::DagIntegrationLimits,
+    ) -> workflow::dag::DagIntegrationLimits {
+        if let Some(value) = self.max_parent_objects {
+            limits.parents.closure.max_objects = value;
+        }
+        if let Some(value) = self.max_parent_bytes {
+            limits.parents.closure.max_bytes = value;
+        }
+        if let Some(value) = self.max_parent_seconds {
+            limits.parents.closure.max_duration = std::time::Duration::from_secs(value);
+        }
+        limits
+    }
 }
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum IntegrationChoice {
@@ -215,6 +252,12 @@ fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Res
     };
     if !incremental && !dag && budget.max_history_bytes.is_some() {
         return Err("--max-history-bytes requires --incremental or --dag".into());
+    }
+    if let IntegrationCommand::Finalize { parent_closure, .. } = &command
+        && parent_closure.supplied()
+        && !dag
+    {
+        return Err("parent closure overrides require --dag finalize".into());
     }
     use workflow::incremental as delta;
     let profile = if dag {
@@ -342,6 +385,7 @@ fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Res
             allow_unvalidated,
             message,
             limits,
+            parent_closure,
         } => {
             let mut repo = Repository::open(path)?;
             let request = workflow::FinalizeIntegration {
@@ -352,7 +396,11 @@ fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Res
                 message,
             };
             let receipt = if dag {
-                workflow::dag::finalize_dag_integration(&repo, &request, limits.dag())?
+                workflow::dag::finalize_dag_integration(
+                    &repo,
+                    &request,
+                    parent_closure.apply(limits.dag()),
+                )?
             } else if incremental {
                 delta::finalize_incremental_integration(&repo, &request, limits.incremental())?
             } else {
@@ -545,4 +593,67 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
                 "materialized_recovered_state":false})
         }
     })
+}
+
+#[cfg(test)]
+mod parent_closure_tests {
+    use super::*;
+    #[test]
+    fn absent_overrides_preserve_defaults_and_only_three_fields_change() {
+        let base = workflow::dag::DagIntegrationLimits::default();
+        let defaults = ParentClosureBudget::default();
+        assert!(!defaults.supplied());
+        let unchanged = defaults.apply(base);
+        assert_eq!(unchanged.parents.closure.max_objects, 10_000_000);
+        assert_eq!(unchanged.parents.closure.max_bytes, 4 << 30);
+        assert_eq!(
+            unchanged.parents.closure.max_duration,
+            std::time::Duration::from_secs(600)
+        );
+        let changed = ParentClosureBudget {
+            max_parent_objects: Some(21_000_000),
+            max_parent_bytes: Some(16 << 30),
+            max_parent_seconds: Some(3600),
+        }
+        .apply(base);
+        assert_eq!(changed.parents.closure.max_objects, 21_000_000);
+        assert_eq!(changed.parents.closure.max_bytes, 16 << 30);
+        assert_eq!(
+            changed.parents.closure.max_duration,
+            std::time::Duration::from_secs(3600)
+        );
+        assert_eq!(
+            changed.parents.closure.max_pending_work,
+            base.parents.closure.max_pending_work
+        );
+        assert_eq!(
+            changed.parents.closure.max_shape_reads,
+            base.parents.closure.max_shape_reads
+        );
+        assert_eq!(
+            changed.parents.closure.max_revision_edges,
+            base.parents.closure.max_revision_edges
+        );
+        assert_eq!(
+            changed.parents.closure.max_scratch_bytes,
+            base.parents.closure.max_scratch_bytes
+        );
+        assert_eq!(
+            changed.parents.graph.max_revisions,
+            base.parents.graph.max_revisions
+        );
+        assert_eq!(
+            changed.parents.graph.max_edges,
+            base.parents.graph.max_edges
+        );
+        assert_eq!(
+            changed.parents.graph.max_duration,
+            base.parents.graph.max_duration
+        );
+        assert_eq!(changed.max_history_bytes, base.max_history_bytes);
+        assert_eq!(
+            changed.preview.max_candidate_bytes,
+            base.preview.max_candidate_bytes
+        );
+    }
 }
