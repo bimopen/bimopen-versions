@@ -1,6 +1,90 @@
+# Consolidated benchmark results
+
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Consolidated benchmark results
+
+## Explicit multiple-parent native integration (2026-10-23)
+
+The [DAG integration report](benchmarks/dag-integration-2026-10-23.json) records signed implementation `b152287b25727aef56f4ab6fe8f4fd5b73826f02`, `150` unchanged Rust/Cargo input hashes and executable `521eb3d109ff2b106255a16e55eba38010d637b710dc845c57e9b7640bffb1d6`. One serial local process per size uses N synthetic clean-saved native Element rows plus eight metadata/Type/View/Blob/Family rows. One opaque one-MiB Blob remains unchanged. This workload selects native capability family v5 and integration workspace profile 3, with unchanged native codec 2 and adapter projection 1.
+
+A separately timed explicit migration fully verifies the retained initial repository and enables DAG capability without changing the preexisting revision/root identity. Three complete base validations then establish the reusable workflow facade and two native sessions that publish divergent branches. Two whole-record conflicts involve an Element and the document header; other changes include an independent edit on each side, an Element-to-Type move, opaque metadata and a Family value. The completed result retains actual ordered model parents `[ours, theirs]`; the four typed workspace revisions remain linear.
+
+### Repeated complete bounded inspections
+
+The same facade performs 101 active/unresolved inspections, retains two explicit choices, and performs 101 resolved inspections. Each mode includes its first call and all raw observations. These are repeated inspections of the same immutable endpoint/workspace state within a mode, not 202 different edits. Timers include bounded endpoint production and typed ancestry/history auditing, plus candidate validation when resolved. They exclude migration, earlier complete base opening, finalization and later full oracles. Do not add phase quantiles into a user-operation percentile.
+
+| Initial Elements | State | First ms | p50 ms | p95 ms | p99 ms | Maximum ms |
+|---:|---|---:|---:|---:|---:|---:|
+| 100,000 | Active | 11.732 | 10.495 | 11.807 | 15.401 | 16.321 |
+| 100,000 | Resolved | 11.898 | 12.049 | 13.411 | 13.895 | 15.016 |
+| 500,000 | Active | 12.105 | 12.628 | 15.904 | 18.120 | 21.492 |
+| 500,000 | Resolved | 13.258 | 14.350 | 16.745 | 17.969 | 18.147 |
+| 1,000,000 | Active | 12.893 | 13.879 | 16.285 | 17.185 | 17.267 |
+| 1,000,000 | Resolved | 15.687 | 14.742 | 16.530 | 17.173 | 17.570 |
+| 10,000,000 | Active | 18.588 | 15.208 | 21.986 | 22.746 | 23.771 |
+| 10,000,000 | Resolved | 17.449 | 16.284 | 18.061 | 19.562 | 19.705 |
+
+The following completed work counters repeat within each mode. Structural fetches add the two endpoint producers. Every original per-endpoint read/byte/skip/work/depth counter remains in the report.
+
+| Initial Elements | State | Preview structural node fetches | Preview point probes | Preview envelope bytes | Preview staging charge | Logical keys | History/ancestry visits | Typed history bytes |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | Active | 346 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 100,000 | Resolved | 346 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+| 500,000 | Active | 418 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 500,000 | Resolved | 418 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+| 1,000,000 | Active | 476 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 1,000,000 | Resolved | 476 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+| 10,000,000 | Active | 544 | 93 | 1,927 | 28,738 | 7 | 5 | 460 |
+| 10,000,000 | Resolved | 544 | 93 | 1,927 | 28,738 | 7 | 7 | 2,750 |
+
+`preview_work` excludes typed workspace history, ancestry, candidate construction, commit work, storage-health operations and the tree paths underlying point probes. `audit_steps` counts endpoint ancestry plus workspace revision visits, and `audit_bytes` counts returned typed history payload bytes. These counters do not add up to total CPU, physical I/O or process allocation. No inner parent-closure counters are inferred from them.
+
+### Complete scans, migration and process memory
+
+| Initial Elements | Full import s | Explicit migration s | Facade base opening s | Ours base opening s | Theirs base opening s | Cold convenience retry s | Whole-process peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.324 | 1.186 | 0.390 | 0.390 | 0.388 | 0.434 | 137,844 |
+| 500,000 | 7.080 | 8.108 | 2.287 | 2.346 | 2.547 | 2.383 | 607,580 |
+| 1,000,000 | 14.612 | 18.126 | 5.073 | 5.067 | 5.075 | 5.007 | 1,193,580 |
+| 10,000,000 | 183.594 | 266.861 | 114.015 | 114.169 | 116.490 | 83.704 | 9,646,400 |
+
+Migration includes a complete retained-content inspection and its guarded format publication. It is not a constant-time metadata-only operation. There are three complete baseline openings before inspection samples; the later cold convenience finalize retry performs a fourth after reopening the repository in the same process. This is a fresh handle/facade, not cold filesystem or device caches. Separate ordinary CLI invocations also repeat complete baseline opening.
+
+GNU peak RSS covers the whole process: fixture/import, migration and parent-proof scratch/cache use, all complete baseline scans, bounded workflow work, four materialized selected snapshots, full-planner structures, an independently reconstructed complete result, oracles and cleanup. It is not isolated preview memory, a facade allocation result or a logical-budget-to-RSS conversion. The public facade has no measured pending-occupancy gauge; only setup native-session leases are checked exactly for release.
+
+### Fresh DAG finalization and retained outcomes
+
+| Initial Elements | Workspace start ms | Two choices aggregate ms | Whole fresh DAG finalization s | Finalized inspection ms | Post-reopen ancestry checks ms |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 27.520 | 50.470 | 1.165 | 12.926 | 0.222 |
+| 500,000 | 26.899 | 44.163 | 7.919 | 15.299 | 0.286 |
+| 1,000,000 | 32.903 | 46.902 | 17.084 | 15.622 | 0.216 |
+| 10,000,000 | 31.036 | 65.201 | 274.566 | 19.824 | 0.218 |
+
+`dag_finalize_ms` measures the actual fresh facade finalization call, including typed history/candidate work, its complete selected-parent graph/model-closure proof, and the guarded atomic merge-plus-linear-completion pair. It is **not** an isolated native transaction or atomic-pair-only timer. The workload does not perform a duplicate diagnostic parent proof, expose separate inner-proof timing/counters or infer them by subtraction. Complete selected-parent closure can scale with retained parent history and model content even when the resolved delta is small.
+
+A later independent projected metadata publication advances the model head. Exact original start, resolution, finalization and setup-model retries return their original retained identities without rewinding that later head or changing the witness; a cold convenience finalization retry retains the same result. Five model plus four workspace revisions are retained. Eight parent edges, workspace genesis and the initial model genesis are checked after reopening. Independent graph queries confirm that both source revisions are ancestors of the result and that the alternate parent remains an ancestor of the later model head. These selected checks are not complete retained-graph verification.
+
+### Complete native and planner oracles at every size
+
+| Initial Elements | Initial load s | Ours load s | Theirs load s | Final load s | Full three-way plan s | Full resolved-snapshot oracle s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 0.415 | 0.422 | 0.422 | 0.420 | 0.246 | 0.293 |
+| 500,000 | 2.603 | 2.662 | 2.588 | 2.575 | 1.371 | 1.683 |
+| 1,000,000 | 5.782 | 5.875 | 5.771 | 5.773 | 2.724 | 3.370 |
+| 10,000,000 | 122.832 | 128.800 | 129.449 | 126.853 | 32.461 | 38.756 |
+
+At all four sizes, including 10M, complete initial/ours/theirs/final snapshots are checked against every generated key/value, row count, raw byte total and ordered digest. The complete legacy planner independently matches exact conflict alternatives/classes and automatic-change counts. Its complete resolved native snapshot must equal the DAG integration result. Revision identities, native snapshot commitments and profile-specific conflict IDs are distinct domains. The four generated-row/hash oracle durations remain separately recorded. These full checks run outside the inspection timers; none is omitted or sampled at the largest size.
+
+The latest external metadata revision is point-checked, not a fifth full selected-state oracle. A complete final retained-graph maintenance pass, backup/restore and crash recovery are outside this harness. The migration and selected-parent closure checks have their separately stated scopes.
+
+### Explicit benchmark-only budgets and limits
+
+The raw report retains every configured allowance. The parent graph uses 1,000 revisions, 8,000 edges, 8 MiB encoded revision bytes, 1,000 pending tasks, 100,000 work units, 8 MiB logical scratch and a 3,600-second cooperative deadline. Complete parent-closure verification and explicit migration use `2*N + 10,000` model objects, 1,000 branches, 1,000 transactions, 2 MiB + 64 bytes per object, 16 GiB aggregate bytes, 8,000 revision edges and a 3,600-second maintenance deadline. Remaining per-stage scratch/resource/descriptor/shape allowances are recorded verbatim. These explicit library settings exceed some ordinary CLI defaults; success does not establish availability under the default CLI parent-proof limits.
+
+Native/preview/candidate/history budgets are recorded separately. Maximum staging reservation and accepted logical staging charges are not total process memory. Allocator slack, parser scratch, native caches, structural paths, caller inputs and temporary disk have separate costs. Reported database file length is apparent metadata length, excluding guard/redo evidence, allocated-block accounting and transient files. No hard elapsed-time, disk-reservation or general capacity guarantee follows from the quotas.
+
+This is one serial local clean-saved synthetic workload per size, with two fixed conflicts and a short history. It does not qualify arbitrary wide changes, deep or adversarial histories, real geometry, permanent identity, dependency/semantic integration, editor feeds/undo/overlays, signed merge authority, network/shared admission, CPU-parallel execution, platform/power-loss behavior or production stability. It provides no controlled causal timing comparison against earlier single-parent or other named measurements. Rebase and the complete collaboration specification remain unfinished.
 
 ## Reusable incremental native integration (2026-10-23)
 
