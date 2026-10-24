@@ -13,6 +13,7 @@ use crate::{
     AdapterLimits, Error, NativeState, RecordKey, Result,
     delta_merge::{self, DeltaMergePlan, LogicalVersions},
     merge::{MergeAlternative, MergeKey, MergeResolution},
+    reference_index::IndexChange,
     resolution::{RecordResolution, RecordResolutionChoice, validate_record_key},
 };
 use gitb_core::{Change, CommitRequest, ContentId, TransactionId};
@@ -546,6 +547,30 @@ impl PreparedNativeIntegration {
     ) -> Result<RebaseIntegrationCandidate> {
         self.prepare_candidate_inner(session, resolutions, transaction, message, false)
     }
+    /// Observe only the actual mapped/ours-to-result native delta, after all
+    /// candidate validation. The caller reserves the full index allowance and
+    /// max_candidate_changes * size_of::<IndexChange>() before invoking this
+    /// private path. Borrowed metadata lives only through the callback.
+    pub(crate) fn prepare_rebase_candidate_observed<T>(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[MergeResolution],
+        transaction: TransactionId,
+        message: &str,
+        observe: impl FnOnce(&[IndexChange<'_>]) -> Result<T>,
+    ) -> Result<(RebaseIntegrationCandidate, T)> {
+        self.prepare_candidate_inner_observed(
+            session,
+            resolutions,
+            transaction,
+            message,
+            CandidateMode {
+                retain_empty_revision: false,
+                observe_delta: true,
+            },
+            observe,
+        )
+    }
     /// Bind the exact validated original endpoint before the core completion.
     /// Historical retries must use their own matching temporary session rather
     /// than moving a newer reusable cursor backwards.
@@ -576,6 +601,28 @@ impl PreparedNativeIntegration {
         message: &str,
         retain_empty_revision: bool,
     ) -> Result<RebaseIntegrationCandidate> {
+        self.prepare_candidate_inner_observed(
+            session,
+            resolutions,
+            transaction,
+            message,
+            CandidateMode {
+                retain_empty_revision,
+                observe_delta: false,
+            },
+            |_| Ok(()),
+        )
+        .map(|(candidate, ())| candidate)
+    }
+    fn prepare_candidate_inner_observed<T>(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[MergeResolution],
+        transaction: TransactionId,
+        message: &str,
+        mode: CandidateMode,
+        observe: impl FnOnce(&[IndexChange<'_>]) -> Result<T>,
+    ) -> Result<(RebaseIntegrationCandidate, T)> {
         session.ready()?;
         if !Arc::ptr_eq(&self.association, &session.association) {
             return Err(Error::Invalid(
@@ -635,6 +682,7 @@ impl PreparedNativeIntegration {
             .collect();
         let mut conflicts = self.plan.conflicts.iter().peekable();
         let mut changes = Vec::new();
+        let mut observed = mode.observe_delta.then(Vec::new);
         let mut counts = self.ours;
         for row in &self.rows {
             let choice = if conflicts
@@ -692,6 +740,12 @@ impl PreparedNativeIntegration {
                             value: None,
                         },
                     )?;
+                    observe_change(
+                        &mut observed,
+                        self.limits.max_candidate_changes,
+                        &old.key,
+                        None,
+                    )?;
                 }
             }
             if let Some(chosen) = chosen {
@@ -736,6 +790,12 @@ impl PreparedNativeIntegration {
                         value: Some(chosen.value.envelope.clone()),
                     },
                 )?;
+                observe_change(
+                    &mut observed,
+                    self.limits.max_candidate_changes,
+                    &chosen.key,
+                    Some(chosen.value.raw()),
+                )?;
             }
         }
         if counts.records > session.limits.adapter.max_records
@@ -743,10 +803,12 @@ impl PreparedNativeIntegration {
         {
             return Err(Error::Limit("integration candidate native totals"));
         }
-        if changes.is_empty() && !retain_empty_revision {
+        if changes.is_empty() && !mode.retain_empty_revision {
             session.ready()?;
-            return Ok(RebaseIntegrationCandidate::Empty(
-                PreparedEmptyIntegration { _lease: lease },
+            let observation = observe(&[])?;
+            return Ok((
+                RebaseIntegrationCandidate::Empty(PreparedEmptyIntegration { _lease: lease }),
+                observation,
             ));
         }
         // An unchanged resolved model still gets a genuine integration revision,
@@ -808,8 +870,9 @@ impl PreparedNativeIntegration {
         hash.update(bytes);
         let commitment = ContentId::from_bytes(hash.finalize().into());
         session.ready()?;
-        Ok(RebaseIntegrationCandidate::Changed(
-            PreparedIntegrationCandidate {
+        let observation = observe(observed.as_deref().unwrap_or_default())?;
+        Ok((
+            RebaseIntegrationCandidate::Changed(PreparedIntegrationCandidate {
                 _lease: lease,
                 request,
                 commitment,
@@ -818,7 +881,8 @@ impl PreparedNativeIntegration {
                 theirs: self.theirs.revision,
                 plan: self.plan.id,
                 charged_bytes: used,
-            },
+            }),
+            observation,
         ))
     }
     /// Validate a partial owned-resolution set before a durable decision is
@@ -935,6 +999,30 @@ impl PreparedNativeIntegration {
     ) -> Result<RebaseIntegrationCandidate> {
         self.prepare_record_candidate_inner(session, resolutions, transaction, message, false)
     }
+    /// Observe only the actual mapped/ours-to-result native delta, after all
+    /// candidate validation. The caller reserves the full index allowance and
+    /// max_candidate_changes * size_of::<IndexChange>() before invoking this
+    /// private path. Borrowed metadata lives only through the callback.
+    pub(crate) fn prepare_edited_rebase_candidate_observed<T>(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[RecordResolution],
+        transaction: TransactionId,
+        message: &str,
+        observe: impl FnOnce(&[IndexChange<'_>]) -> Result<T>,
+    ) -> Result<(RebaseIntegrationCandidate, T)> {
+        self.prepare_record_candidate_inner_observed(
+            session,
+            resolutions,
+            transaction,
+            message,
+            CandidateMode {
+                retain_empty_revision: false,
+                observe_delta: true,
+            },
+            observe,
+        )
+    }
     fn prepare_record_candidate_inner(
         &self,
         session: &NativeEditSession<'_>,
@@ -943,6 +1031,28 @@ impl PreparedNativeIntegration {
         message: &str,
         retain_empty_revision: bool,
     ) -> Result<RebaseIntegrationCandidate> {
+        self.prepare_record_candidate_inner_observed(
+            session,
+            resolutions,
+            transaction,
+            message,
+            CandidateMode {
+                retain_empty_revision,
+                observe_delta: false,
+            },
+            |_| Ok(()),
+        )
+        .map(|(candidate, ())| candidate)
+    }
+    fn prepare_record_candidate_inner_observed<T>(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[RecordResolution],
+        transaction: TransactionId,
+        message: &str,
+        mode: CandidateMode,
+        observe: impl FnOnce(&[IndexChange<'_>]) -> Result<T>,
+    ) -> Result<(RebaseIntegrationCandidate, T)> {
         session.ready()?;
         if !Arc::ptr_eq(&self.association, &session.association) {
             return Err(Error::Invalid(
@@ -1007,6 +1117,7 @@ impl PreparedNativeIntegration {
             .collect();
         let mut conflicts = self.plan.conflicts.iter().peekable();
         let mut changes = Vec::new();
+        let mut observed = mode.observe_delta.then(Vec::new);
         let mut counts = self.ours;
         for row in &self.rows {
             let choice = if conflicts
@@ -1058,6 +1169,12 @@ impl PreparedNativeIntegration {
                             value: None,
                         },
                     )?;
+                    observe_change(
+                        &mut observed,
+                        self.limits.max_candidate_changes,
+                        &old.key,
+                        None,
+                    )?;
                 }
             }
             if let Some(chosen) = chosen {
@@ -1097,6 +1214,12 @@ impl PreparedNativeIntegration {
                         value: Some(chosen.envelope()?),
                     },
                 )?;
+                observe_change(
+                    &mut observed,
+                    self.limits.max_candidate_changes,
+                    chosen.key(),
+                    Some(chosen.raw()),
+                )?;
             }
         }
         if counts.records > session.limits.adapter.max_records
@@ -1104,10 +1227,12 @@ impl PreparedNativeIntegration {
         {
             return Err(Error::Limit("integration candidate native totals"));
         }
-        if changes.is_empty() && !retain_empty_revision {
+        if changes.is_empty() && !mode.retain_empty_revision {
             session.ready()?;
-            return Ok(RebaseIntegrationCandidate::Empty(
-                PreparedEmptyIntegration { _lease: lease },
+            let observation = observe(&[])?;
+            return Ok((
+                RebaseIntegrationCandidate::Empty(PreparedEmptyIntegration { _lease: lease }),
+                observation,
             ));
         }
         // An unchanged resolved model still gets a genuine integration revision,
@@ -1177,8 +1302,9 @@ impl PreparedNativeIntegration {
         }
         let commitment = ContentId::from_bytes(hash.finalize().into());
         session.ready()?;
-        Ok(RebaseIntegrationCandidate::Changed(
-            PreparedIntegrationCandidate {
+        let observation = observe(observed.as_deref().unwrap_or_default())?;
+        Ok((
+            RebaseIntegrationCandidate::Changed(PreparedIntegrationCandidate {
                 _lease: lease,
                 request,
                 commitment,
@@ -1187,22 +1313,55 @@ impl PreparedNativeIntegration {
                 theirs: self.theirs.revision,
                 plan: self.plan.id,
                 charged_bytes: used,
-            },
+            }),
+            observation,
         ))
     }
 }
+struct CandidateMode {
+    retain_empty_revision: bool,
+    observe_delta: bool,
+}
+
+fn observe_change<'a>(
+    changes: &mut Option<Vec<IndexChange<'a>>>,
+    max_changes: usize,
+    key: &'a RecordKey,
+    replacement: Option<&'a [u8]>,
+) -> Result<()> {
+    let Some(changes) = changes else {
+        return Ok(());
+    };
+    // The caller has reserved the complete metadata bound. Check before the
+    // first allocation and every push; ordinary candidate paths never allocate
+    // this vector or copy any native key/value for observation.
+    if changes.len() >= max_changes {
+        return Err(Error::Limit("integration observed changes"));
+    }
+    if changes.capacity() == 0 {
+        max_changes
+            .checked_mul(size_of::<IndexChange<'_>>())
+            .ok_or(Error::Limit("integration observed change bytes"))?;
+        changes
+            .try_reserve_exact(max_changes)
+            .map_err(|_| Error::Limit("integration observed change bytes"))?;
+    }
+    changes.push(IndexChange { key, replacement });
+    Ok(())
+}
+
 enum SelectedRecord<'a> {
     Stored(&'a StoredRow),
     Edited { key: &'a RecordKey, raw: &'a [u8] },
 }
-impl SelectedRecord<'_> {
-    fn key(&self) -> &RecordKey {
+impl<'a> SelectedRecord<'a> {
+    fn key(&self) -> &'a RecordKey {
         match self {
             Self::Stored(row) => &row.key,
             Self::Edited { key, .. } => key,
         }
     }
-    fn raw(&self) -> &[u8] {
+    fn raw(&self) -> &'a [u8] {
         match self {
             Self::Stored(row) => row.value.raw(),
             Self::Edited { raw, .. } => raw,
@@ -2194,5 +2353,217 @@ mod tests {
             assert_eq!(session.pending().unwrap().batches, 1);
             assert_eq!(fixture.repository.head("main").unwrap(), Some(fixture.ours));
         }
+    }
+
+    #[test]
+    fn observed_legacy_delta_is_mapped_ours_relative_and_preserves_request_identity() {
+        let mut ours = snapshot();
+        ours.records.insert(RecordKey::Element(7), element(2));
+        let mut theirs = snapshot();
+        theirs.records.remove(&RecordKey::Element(7));
+        theirs.records.insert(RecordKey::Type(7), element(3));
+        theirs
+            .records
+            .insert(RecordKey::Meta("beta".into()), vec![3]);
+        let fixture = Fixture::from(ours, theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let _metadata_lease = session
+            .reserve_rebase_bytes(
+                preview.limits.max_candidate_changes * size_of::<IndexChange<'_>>(),
+            )
+            .unwrap();
+        let choices = [MergeResolution {
+            conflict: preview.plan().conflicts[0].id,
+            choice: ResolutionChoice::Theirs,
+        }];
+        let ordinary = preview
+            .prepare_rebase_candidate(&session, &choices, tx(4), "Observed mapped candidate")
+            .unwrap();
+        let RebaseIntegrationCandidate::Changed(ordinary) = ordinary else {
+            panic!("placement must produce a changed candidate");
+        };
+        let expected_request = gitb_core::draft::request_bytes(
+            fixture.repository.project(),
+            ordinary.request(),
+            session.core_limits,
+        )
+        .unwrap();
+        let expected_commitment = ordinary.commitment();
+        drop(ordinary);
+        let (candidate, observed) = preview
+            .prepare_rebase_candidate_observed(
+                &session,
+                &choices,
+                tx(4),
+                "Observed mapped candidate",
+                |changes| {
+                    Ok(changes
+                        .iter()
+                        .map(|change| (change.key.clone(), change.replacement.map(<[u8]>::to_vec)))
+                        .collect::<BTreeMap<_, _>>())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            observed,
+            BTreeMap::from([
+                (RecordKey::Element(7), None),
+                (RecordKey::Type(7), Some(element(3))),
+                (RecordKey::Meta("beta".into()), Some(vec![3])),
+            ])
+        );
+        let RebaseIntegrationCandidate::Changed(candidate) = candidate else {
+            panic!("observed placement must remain changed");
+        };
+        assert_eq!(candidate.commitment(), expected_commitment);
+        assert_eq!(
+            gitb_core::draft::request_bytes(
+                fixture.repository.project(),
+                candidate.request(),
+                session.core_limits,
+            )
+            .unwrap(),
+            expected_request
+        );
+        assert_eq!(candidate.request().expected_head, Some(fixture.ours));
+        assert_eq!(session.baseline().revision, fixture.base);
+        assert_eq!(fixture.repository.head("main").unwrap(), Some(fixture.ours));
+    }
+
+    #[test]
+    fn observed_edited_delta_borrows_owned_raw_and_empty_has_no_native_change() {
+        let mut ours = snapshot();
+        ours.records.insert(RecordKey::Element(7), element(2));
+        let mut theirs = snapshot();
+        theirs.records.insert(RecordKey::Element(7), element(3));
+        let fixture = Fixture::from(ours, theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let _metadata_lease = session
+            .reserve_rebase_bytes(
+                preview.limits.max_candidate_changes * size_of::<IndexChange<'_>>(),
+            )
+            .unwrap();
+        let conflict = preview.plan().conflicts[0].id;
+        let choices = [RecordResolution {
+            conflict,
+            choice: RecordResolutionChoice::Edited {
+                key: RecordKey::Type(7),
+                raw: element(4),
+            },
+        }];
+        let RecordResolutionChoice::Edited { key, raw } = &choices[0].choice else {
+            unreachable!();
+        };
+        let (candidate, ()) = preview
+            .prepare_edited_rebase_candidate_observed(
+                &session,
+                &choices,
+                tx(4),
+                "Borrow selected alternative",
+                |changes| {
+                    assert_eq!(changes.len(), 2);
+                    assert_eq!(changes[0].key, &RecordKey::Element(7));
+                    assert!(changes[0].replacement.is_none());
+                    assert!(std::ptr::eq(changes[1].key, key));
+                    assert!(std::ptr::eq(
+                        changes[1].replacement.unwrap(),
+                        raw.as_slice()
+                    ));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(matches!(candidate, RebaseIntegrationCandidate::Changed(_)));
+        drop(candidate);
+        let unchanged = [RecordResolution {
+            conflict,
+            choice: RecordResolutionChoice::Edited {
+                key: RecordKey::Element(7),
+                raw: element(2),
+            },
+        }];
+        let (candidate, count) = preview
+            .prepare_edited_rebase_candidate_observed(
+                &session,
+                &unchanged,
+                tx(5),
+                "Genuine empty",
+                |changes| Ok(changes.len()),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        assert!(matches!(candidate, RebaseIntegrationCandidate::Empty(_)));
+        drop(candidate);
+        assert_eq!(session.pending().unwrap().batches, 2);
+    }
+
+    #[test]
+    fn candidate_observer_runs_after_validation_and_failure_releases_candidate_lease() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let _metadata_lease = session
+            .reserve_rebase_bytes(
+                preview.limits.max_candidate_changes * size_of::<IndexChange<'_>>(),
+            )
+            .unwrap();
+        let before = session.pending().unwrap();
+        let called = std::cell::Cell::new(false);
+        let invalid = [MergeResolution {
+            conflict: ContentId::from_bytes([255; 32]),
+            choice: ResolutionChoice::Theirs,
+        }];
+        assert!(
+            preview
+                .prepare_rebase_candidate_observed(
+                    &session,
+                    &invalid,
+                    tx(4),
+                    "Rejected before observation",
+                    |_| {
+                        called.set(true);
+                        Ok(())
+                    },
+                )
+                .is_err()
+        );
+        assert!(!called.get());
+        let failed = preview.prepare_rebase_candidate_observed(
+            &session,
+            &[],
+            tx(4),
+            "Observer refuses staged patch",
+            |changes| {
+                called.set(true);
+                assert_eq!(changes.len(), 2);
+                Err::<(), _>(Error::Limit("test index allowance"))
+            },
+        );
+        assert!(matches!(failed, Err(Error::Limit("test index allowance"))));
+        assert!(called.get());
+        assert_eq!(session.pending().unwrap().batches, before.batches);
+        assert_eq!(session.pending().unwrap().bytes, before.bytes);
+        assert_eq!(session.baseline().revision, fixture.base);
+        assert_eq!(fixture.repository.head("main").unwrap(), Some(fixture.ours));
     }
 }

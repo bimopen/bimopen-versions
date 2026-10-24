@@ -11,12 +11,14 @@ use crate::{
     Error, Result,
     delta_merge::DeltaMergePlan,
     rebase_edited_decision as rebase_decision,
+    reference_index::{IndexLimits, ReferenceIndex},
     repository::session::{
         BaselineSummary, NativeEditSession, PendingLease, PendingUsage, SessionLimits,
         integration::{
             IntegrationPreviewLimits, IntegrationPreviewWork, PreparedNativeIntegration,
             RebaseIntegrationCandidate,
         },
+        rebase_index::MappedRebaseIndex,
     },
     resolution::RecordResolution,
 };
@@ -109,6 +111,7 @@ pub struct NativeRebaseSession<'repo> {
     plan: ContentId,
     next_index: u32,
     native: NativeEditSession<'repo>,
+    mapped: Option<MappedRebaseIndex>,
     association: Arc<Association>,
     limits: NativeRebaseLimits,
 }
@@ -137,6 +140,29 @@ impl<'repo> NativeRebaseSession<'repo> {
         checkpoint: ContentId,
         limits: NativeRebaseLimits,
     ) -> Result<Self> {
+        Self::open_inner(repository, genesis, checkpoint, limits, None)
+    }
+
+    fn open_inner(
+        repository: &'repo Repository,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        mut limits: NativeRebaseLimits,
+        mut indexed: Option<IndexLimits>,
+    ) -> Result<Self> {
+        if let Some(index) = indexed.as_mut() {
+            let native = limits.session.adapter;
+            let reference = index.references.adapter;
+            let effective = crate::AdapterLimits {
+                max_records: native.max_records.min(reference.max_records),
+                max_record_bytes: native.max_record_bytes.min(reference.max_record_bytes),
+                max_total_bytes: native.max_total_bytes.min(reference.max_total_bytes),
+                max_key_bytes: native.max_key_bytes.min(reference.max_key_bytes),
+                max_file_bytes: native.max_file_bytes.min(reference.max_file_bytes),
+            };
+            limits.session.adapter = effective;
+            index.references.adapter = effective;
+        }
         if limits.max_decision_choices > rebase_decision::MAX_CHOICES
             || limits.max_decision_bytes > rebase_decision::MAX_PAYLOAD_BYTES
         {
@@ -152,12 +178,16 @@ impl<'repo> NativeRebaseSession<'repo> {
             limits.session,
         )?;
         native.check_rebase_ready()?;
+        let mapped = indexed
+            .map(|index| MappedRebaseIndex::open(&native, context.mapped_parent, index))
+            .transpose()?;
         Ok(Self {
             repository,
             genesis,
             plan: context.plan,
             next_index: context.index,
             native,
+            mapped,
             association: Arc::new(Association),
             limits,
         })
@@ -422,6 +452,10 @@ impl<'repo> NativeRebaseSession<'repo> {
         let expected = core.step_context(ContentId::from_bytes([0; 32]))?;
         let decoded = self.decode_retained(&core)?;
         let advance_main = expected.index == self.next_index;
+        // A historical retry proves its own immutable result without staging an
+        // old patch against this facade's newer mapped candidate. A reopened
+        // owner at the retained predecessor still advances its logical step once.
+        let mapped = self.mapped.as_ref().filter(|_| advance_main);
         let mut historical = if advance_main {
             None
         } else {
@@ -439,12 +473,37 @@ impl<'repo> NativeRebaseSession<'repo> {
         if decoded.plan != preview.plan().id {
             return Err(Error::Invalid("native rebase retained plan mismatch"));
         }
-        let candidate = preview.prepare_edited_rebase_candidate(
-            session,
-            &decoded.resolutions,
-            model_transaction,
-            &message,
-        )?;
+        // Endpoint producers finish under the owning preview's retained lease.
+        // Reserve index work separately before its borrowed delta metadata;
+        // core, choices, preview and candidate retain their own shared charges.
+        let _index_lease = mapped
+            .map(|index| {
+                index.reserve(
+                    session,
+                    expected.mapped_parent,
+                    self.limits.preview.max_candidate_changes,
+                )
+            })
+            .transpose()?;
+        let (candidate, patch) = if let Some(index) = mapped {
+            preview.prepare_edited_rebase_candidate_observed(
+                session,
+                &decoded.resolutions,
+                model_transaction,
+                &message,
+                |changes| index.stage(changes).map(Some),
+            )?
+        } else {
+            (
+                preview.prepare_edited_rebase_candidate(
+                    session,
+                    &decoded.resolutions,
+                    model_transaction,
+                    &message,
+                )?,
+                None,
+            )
+        };
         let advance = preview.prepare_rebase_advance(session)?;
         let result: Result<NativeRebaseOutcome> = match candidate {
             RebaseIntegrationCandidate::Changed(candidate) => {
@@ -485,8 +544,109 @@ impl<'repo> NativeRebaseSession<'repo> {
         // private handoff carries exact endpoint evidence, not public summaries.
         advance.acknowledge();
         if advance_main {
+            if let (Some(patch), Some(model)) = (patch, &result.model) {
+                self.mapped
+                    .as_mut()
+                    .expect("indexed main step owns its mapped index")
+                    .acknowledge(patch, model.revision);
+            }
+            // A genuine Skip does not create a model revision or change
+            // the mapped source. Its staged empty overlay is discarded.
             self.next_index += 1;
         }
         Ok(result)
+    }
+}
+
+/// Guarded replay with a diagnostic recognized-reference index of the mapped
+/// candidate. The original source cursor and the candidate are distinct model
+/// lineages. No mutable native escape or public imported proof is exposed.
+pub struct IndexedNativeRebaseSession<'repo> {
+    inner: NativeRebaseSession<'repo>,
+}
+impl<'repo> IndexedNativeRebaseSession<'repo> {
+    /// Open an Active logical checkpoint. Both original-parent and mapped-parent
+    /// snapshots are fully validated; the candidate index is built only once.
+    /// Historical checkpoints support exact retained completion recognition.
+    pub fn open(
+        repository: &'repo Repository,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        limits: NativeRebaseLimits,
+        index: IndexLimits,
+    ) -> Result<Self> {
+        Ok(Self {
+            inner: NativeRebaseSession::open_inner(
+                repository,
+                genesis,
+                checkpoint,
+                limits,
+                Some(index),
+            )?,
+        })
+    }
+    /// Original-parent baseline used to reconstruct the next source change.
+    pub fn source_baseline(&self) -> BaselineSummary {
+        self.inner.baseline()
+    }
+    /// Exact mapped candidate acknowledged by this logical owner, without a
+    /// promise of continuous physical branch-head freshness.
+    pub fn candidate_revision(&self) -> Result<ContentId> {
+        self.inner.native.check_rebase_ready()?;
+        Ok(self
+            .inner
+            .mapped
+            .as_ref()
+            .expect("indexed rebase owner")
+            .revision())
+    }
+    /// Incomplete dependency diagnostics; this does not certify model semantics.
+    pub fn candidate_index(&self) -> Result<&ReferenceIndex> {
+        self.inner.native.check_rebase_ready()?;
+        Ok(self
+            .inner
+            .mapped
+            .as_ref()
+            .expect("indexed rebase owner")
+            .index())
+    }
+    pub fn pending(&self) -> Result<PendingUsage> {
+        self.inner.pending()
+    }
+    pub fn prepare_step(&self, checkpoint: ContentId) -> Result<PreparedNativeRebaseStep<'repo>> {
+        self.inner.prepare_step(checkpoint)
+    }
+    pub fn record_decision(
+        &self,
+        prepared: &PreparedNativeRebaseStep<'repo>,
+        resolutions: &[RecordResolution],
+        transaction: TransactionId,
+    ) -> Result<Receipt> {
+        self.inner
+            .record_decision(prepared, resolutions, transaction)
+    }
+    pub fn retained_choices(
+        &self,
+        prepared: &PreparedNativeRebaseStep<'repo>,
+    ) -> Result<Option<PreparedNativeRebaseChoices>> {
+        self.inner.retained_choices(prepared)
+    }
+    /// Stage the complete resolved candidate's index before atomic Apply/Skip.
+    /// Native cursor and index handoffs after acknowledgment are infallible.
+    pub fn complete_step(
+        &mut self,
+        checkpoint: ContentId,
+        model_transaction: TransactionId,
+        completion_transaction: TransactionId,
+        message: String,
+        allow_unvalidated: bool,
+    ) -> Result<NativeRebaseOutcome> {
+        self.inner.complete_step(
+            checkpoint,
+            model_transaction,
+            completion_transaction,
+            message,
+            allow_unvalidated,
+        )
     }
 }

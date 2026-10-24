@@ -9,6 +9,7 @@
 pub mod comparison;
 pub mod indexed;
 pub mod integration;
+pub(crate) mod rebase_index;
 
 #[cfg(test)]
 mod opening_tests;
