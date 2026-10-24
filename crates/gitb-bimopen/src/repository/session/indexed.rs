@@ -419,6 +419,24 @@ impl<'repo> IndexedNativeSession<'repo> {
             _lease: lease,
         })
     }
+    /// Verify an exact historical batch without a fresh write or index change.
+    /// Consumed index patches remain eligible for retained verification; this
+    /// method never borrows, consumes or restores their derived roots.
+    /// `None` is observed absence, not a reservation or cancellation permission.
+    /// The returned session revision remains this owner's cached cursor, and
+    /// preparation counters do not describe total lookup/replay work.
+    pub fn retained_receipt(
+        &self,
+        prepared: &PreparedIndexedBatch,
+    ) -> Result<Option<BatchReceipt>> {
+        self.ready()?;
+        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+            return Err(Error::Invalid(
+                "indexed operation belongs to another native session",
+            ));
+        }
+        self.session.retained_receipt(&prepared.native)
+    }
     pub fn commit(&mut self, prepared: &PreparedIndexedBatch) -> Result<BatchReceipt> {
         self.ready()?;
         if !Arc::ptr_eq(&self.session.association, &prepared.association) {

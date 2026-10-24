@@ -19,6 +19,10 @@ The prepared native request and private index roots share session association an
 
 Exact retained retries use the original native request and retained transition verification. They return the historical receipt without applying an older index or rewinding the current cursor. A fresh operation cannot publish with a consumed or foreign patch. Read-only index access checks health and captured format when borrowed; it reports its exact immutable source, rather than continuous selected-branch freshness.
 
+## Read-only retained operation lookup
+
+`retained_receipt(&PreparedIndexedBatch)` checks the owning session and verifies the exact retained native transition through the [typed native lookup](INCREMENTAL-NATIVE-SESSIONS.md#read-only-retained-batch-verification). It performs no fresh write on a miss, no comparison adoption and no index/source update. An already consumed patch is accepted for historical verification without being restored or borrowed. The returned cached session revision stays separate from the historical receipt. A hit is not an editor-consumption acknowledgment; a miss does not reserve the model transaction or authorize cancellation.
+
 ## Explicit comparison and adoption
 
 `prepare_comparison(target, IndexedComparisonLimits)` derives a complete Saved-only [native comparison](NATIVE-COMPARISON.md) from the owned private baseline and stages its index transition. The target may be historical or unrelated by ancestry; preparation does not publish a branch or advance either cursor. The index receives every private raw event, including unknown metadata/resources and placement changes. Display samples, public summaries and caller-provided graphs cannot replace those events. Saved comparison mode alone does not prove cleanliness: dirty Journal/header evidence is separately refused before index staging.

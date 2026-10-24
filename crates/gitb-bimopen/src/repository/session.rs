@@ -13,6 +13,8 @@ pub(crate) mod rebase_index;
 
 #[cfg(test)]
 mod opening_tests;
+#[cfg(test)]
+mod receipt_tests;
 
 #[cfg(test)]
 use super::validate_snapshot;
@@ -847,24 +849,24 @@ impl<'repo> NativeEditSession<'repo> {
         let observed = observe(&batch.changes)?;
         Ok((prepared, observed))
     }
-    pub fn commit(&mut self, prepared: &PreparedNativeBatch) -> Result<BatchReceipt> {
-        self.commit_observed(prepared, || Ok(()))
-    }
-    /// Private owners may require already-staged derived state before a fresh
-    /// writer call. Exact retained success and transition verification precede
-    /// this callback, so consumption of derived state cannot hide an old ACK.
-    fn commit_observed(
-        &mut self,
-        prepared: &PreparedNativeBatch,
-        before_fresh: impl FnOnce() -> Result<()>,
-    ) -> Result<BatchReceipt> {
+    /// Look up an exact completed batch without publishing a missing operation.
+    /// The batch must belong to this in-process session; reopening requires
+    /// preparing its original input at the original immutable base again.
+    /// Current branch heads and the cached cursor do not constrain a retained
+    /// result, and neither cursor nor evidence is advanced by this method.
+    ///
+    /// A matching receipt is independently checked against the exact request,
+    /// preconditions and reconstructed result. Untouched inherited closure is
+    /// covered by the privately validated baseline, not rescanned here. Both a
+    /// hit and a miss finish with a health/full-format check. Returned work is
+    /// the original batch preparation work, not total lookup/replay work.
+    pub fn retained_receipt(&self, prepared: &PreparedNativeBatch) -> Result<Option<BatchReceipt>> {
         self.ready()?;
         if !Arc::ptr_eq(&self.association, &prepared.association) {
             return Err(Error::Invalid(
                 "prepared operation belongs to another native session",
             ));
         }
-        // Exact retained success is checked BEFORE a current-cursor/head guard.
         let retained = match self
             .repository
             .retained_draft_receipt_capabilities(&prepared.request, self.capabilities)
@@ -877,7 +879,7 @@ impl<'repo> NativeEditSession<'repo> {
                 return Err(error.into());
             }
         };
-        if let Some(receipt) = retained {
+        let result = if let Some(receipt) = retained {
             if let Err(error) = self.repository.verify_draft_revision(
                 receipt.revision,
                 &prepared.request,
@@ -886,13 +888,35 @@ impl<'repo> NativeEditSession<'repo> {
                 self.invalidated.set(true);
                 return Err(error.into());
             }
-            return Ok(BatchReceipt {
+            Some(BatchReceipt {
                 receipt,
                 session_revision: self.current.revision,
                 declared_records: prepared.request.changes.len(),
                 changed_records: prepared.changed_records,
                 work: prepared.work,
-            });
+            })
+        } else {
+            None
+        };
+        self.ready()?;
+        Ok(result)
+    }
+    pub fn commit(&mut self, prepared: &PreparedNativeBatch) -> Result<BatchReceipt> {
+        self.commit_observed(prepared, || Ok(()))
+    }
+    /// Private owners may require already-staged derived state before a fresh
+    /// writer call. Exact retained success and transition verification precede
+    /// this callback, so consumption of derived state cannot hide an old ACK.
+    fn commit_observed(
+        &mut self,
+        prepared: &PreparedNativeBatch,
+        before_fresh: impl FnOnce() -> Result<()>,
+    ) -> Result<BatchReceipt> {
+        // Exact retained success is checked BEFORE a current-cursor/head guard
+        // or the private fresh-write callback. A miss leaves publication to
+        // the guarded fresh path below; the lookup itself performs no write.
+        if let Some(receipt) = self.retained_receipt(prepared)? {
+            return Ok(receipt);
         }
         if prepared.base != self.current {
             return Err(gitb_core::Error::HeadChanged.into());
