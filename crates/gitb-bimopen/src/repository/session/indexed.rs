@@ -6,8 +6,15 @@
 //! validation of the same immutable revision. Later
 //! preparations inspect only their validated declared delta and affected index
 //! neighborhoods. The index is diagnostic, not a native or semantic writer proof.
-//! There is no mutable escape to the contained session and no comparison,
-//! rebase or implicit following/adoption API on this initial indexed facade.
+//! Explicit Saved-only comparison/adoption stages the complete diagnostic
+//! delta before advancing either private cursor. There is no mutable inner
+//! escape, rebase integration, implicit following, or automatic publication.
+#[cfg(test)]
+mod tests;
+
+use super::comparison::{
+    AdoptionReport, ComparisonLimits, ComparisonWork, PreparedNativeComparison, RawRecordChange,
+};
 use super::{
     Association, BaselineSummary, BatchReceipt, BatchWork, NativeBatch, NativeEditSession,
     OpenObserver, PendingLease, PendingUsage, PreparedNativeBatch, RecordPreview, SessionLimits,
@@ -15,6 +22,7 @@ use super::{
 };
 use crate::{
     Error, RecordKey, Result,
+    compare::{DiffReport, NativeState},
     reference_index::{
         IndexBuilder, IndexChange, IndexLimits, IndexWork, PreparedIndex, ReferenceIndex,
     },
@@ -29,6 +37,62 @@ pub struct IndexedSessionLimits {
     /// opening; neither configured family silently widens the other.
     pub session: SessionLimits,
     pub index: IndexLimits,
+}
+
+/// Comparison staging and index staging share the native pending ledger.
+/// The explicit smaller comparison default leaves room for the existing index
+/// update reservation under the unchanged 128 MiB default pending allowance.
+#[derive(Clone, Copy, Debug)]
+pub struct IndexedComparisonLimits {
+    pub comparison: ComparisonLimits,
+}
+impl Default for IndexedComparisonLimits {
+    fn default() -> Self {
+        Self {
+            comparison: ComparisonLimits {
+                max_staged_bytes: 32 << 20,
+                ..ComparisonLimits::default()
+            },
+        }
+    }
+}
+
+/// Complete private native comparison and a derived staged index transition.
+/// Display samples never replace the full raw delta. No imported report,
+/// constructor, Clone or mutable derived-root access is exposed.
+pub struct PreparedIndexedComparison {
+    native: PreparedNativeComparison,
+    association: Arc<Association>,
+    base: BaselineSummary,
+    patch: RefCell<Option<PreparedIndex>>,
+    work: IndexWork,
+    _lease: PendingLease,
+}
+impl PreparedIndexedComparison {
+    pub fn raw_events(&self) -> &[RawRecordChange] {
+        self.native.raw_events()
+    }
+    pub fn report(&self) -> &DiffReport {
+        self.native.report()
+    }
+    pub fn native_work(&self) -> ComparisonWork {
+        self.native.work()
+    }
+    pub fn index_work(&self) -> IndexWork {
+        self.work
+    }
+    pub fn target(&self) -> BaselineSummary {
+        self.native.target()
+    }
+}
+impl std::fmt::Debug for PreparedIndexedComparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedIndexedComparison")
+            .field("base", &self.base.revision)
+            .field("target", &self.target().revision)
+            .field("raw_events", &self.raw_events().len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// An actual native prepared request and its precomputed index update. No
@@ -200,6 +264,110 @@ impl<'repo> IndexedNativeSession<'repo> {
         self.ready()?;
         Ok(&self.index)
     }
+    /// Prepare a complete Saved-only native delta and its diagnostic index
+    /// update. The target need not be the selected head until explicit adoption.
+    /// Unknown depth or any quota failure refuses without a hidden full scan.
+    pub fn prepare_comparison(
+        &self,
+        target: ContentId,
+        limits: IndexedComparisonLimits,
+    ) -> Result<PreparedIndexedComparison> {
+        self.ready()?;
+        let native =
+            self.session
+                .prepare_comparison(target, NativeState::Saved, limits.comparison)?;
+        // Saved selects comparison semantics, not cleanliness. Retain the
+        // private complete-target evidence; a public report cannot prove this.
+        if !native.target_evidence.clean.is_clean() {
+            return Err(Error::Invalid(
+                "indexed references require clean saved snapshots",
+            ));
+        }
+        let metadata = native
+            .raw_events()
+            .len()
+            .checked_mul(size_of::<IndexChange<'_>>())
+            .ok_or(Error::Limit("indexed native comparison bytes"))?;
+        let reservation = add(
+            add(
+                size_of::<PreparedIndexedComparison>(),
+                metadata,
+                "indexed native comparison bytes",
+            )?,
+            self.limits.index.max_update_bytes,
+            "indexed native comparison bytes",
+        )?;
+        // The native comparison already owns its full staging lease. Reserve
+        // the additional index allowance before copying even borrowed metadata.
+        let lease = self.session.ledger.reserve(reservation)?;
+        let mut changes = Vec::new();
+        changes
+            .try_reserve_exact(native.raw_events().len())
+            .map_err(|_| Error::Limit("indexed native comparison allocation"))?;
+        for event in native.raw_events() {
+            changes.push(IndexChange {
+                key: &event.key,
+                replacement: event.after.as_ref().map(|value| value.raw()),
+            });
+        }
+        let patch = self.index.prepare(&changes)?;
+        if patch.staged_bytes() > self.limits.index.max_update_bytes {
+            return Err(Error::Limit("indexed native comparison bytes"));
+        }
+        drop(changes);
+        self.ready()?;
+        let work = patch.work();
+        Ok(PreparedIndexedComparison {
+            native,
+            association: Arc::clone(&self.session.association),
+            base: self.session.current,
+            patch: RefCell::new(Some(patch)),
+            work,
+            _lease: lease,
+        })
+    }
+    /// Explicitly acknowledge the privately staged target. The native owner
+    /// checks exact base/evidence and observes the selected branch head. That
+    /// observation is not continuous freshness or model publication.
+    /// Every successful token is consumed, even for an equal-revision target;
+    /// repeated adoption is refused rather than promised idempotent.
+    pub fn adopt_comparison(
+        &mut self,
+        prepared: &PreparedIndexedComparison,
+    ) -> Result<AdoptionReport> {
+        self.ready()?;
+        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+            return Err(Error::Invalid(
+                "indexed comparison belongs to another native session",
+            ));
+        }
+        let mut patch = prepared
+            .patch
+            .try_borrow_mut()
+            .map_err(|_| Error::Invalid("indexed comparison is already borrowed"))?;
+        if patch.is_none() {
+            return Err(Error::Invalid("indexed comparison patch already consumed"));
+        }
+        if prepared.base != self.session.current || self.indexed_revision != prepared.base.revision
+        {
+            return Err(gitb_core::Error::HeadChanged.into());
+        }
+        let result = self.session.adopt_comparison(&prepared.native)?;
+        // All fallible guards precede the native cursor change. The complete
+        // staged index is consumed on EVERY success, including no-op adoption.
+        let staged = patch
+            .take()
+            .expect("checked indexed comparison owns its patch");
+        self.index.adopt(
+            staged,
+            ReferenceSource::Revision {
+                project: self.session.current.project,
+                revision: result.target_revision,
+            },
+        );
+        self.indexed_revision = result.target_revision;
+        Ok(result)
+    }
     pub fn prepare(&self, batch: NativeBatch) -> Result<PreparedIndexedBatch> {
         self.ready()?;
         let metadata = batch
@@ -264,13 +432,15 @@ impl<'repo> IndexedNativeSession<'repo> {
             .patch
             .try_borrow_mut()
             .map_err(|_| Error::Invalid("indexed operation is already borrowed"))?;
-        if prepared.base == self.session.current && patch.is_none() {
-            return Err(Error::Invalid("indexed operation patch already consumed"));
-        }
-        // The inner native operation checks exact retained success BEFORE its
-        // cursor/head guard. A previous success can therefore replay after later
-        // index advances without consuming an old patch or rewinding roots.
-        let result = self.session.commit(&prepared.native)?;
+        // Exact retained success precedes the fresh-patch guard as well as the
+        // native cursor/head guard. Explicit adoption can return to this old
+        // base after the operation succeeded; its historical ACK still replays.
+        let result = self.session.commit_observed(&prepared.native, || {
+            if patch.is_none() {
+                return Err(Error::Invalid("indexed operation patch already consumed"));
+            }
+            Ok(())
+        })?;
         if !result.receipt.replayed {
             let staged = patch
                 .take()

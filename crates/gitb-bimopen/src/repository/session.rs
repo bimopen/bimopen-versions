@@ -847,6 +847,16 @@ impl<'repo> NativeEditSession<'repo> {
         Ok((prepared, observed))
     }
     pub fn commit(&mut self, prepared: &PreparedNativeBatch) -> Result<BatchReceipt> {
+        self.commit_observed(prepared, || Ok(()))
+    }
+    /// Private owners may require already-staged derived state before a fresh
+    /// writer call. Exact retained success and transition verification precede
+    /// this callback, so consumption of derived state cannot hide an old ACK.
+    fn commit_observed(
+        &mut self,
+        prepared: &PreparedNativeBatch,
+        before_fresh: impl FnOnce() -> Result<()>,
+    ) -> Result<BatchReceipt> {
         self.ready()?;
         if !Arc::ptr_eq(&self.association, &prepared.association) {
             return Err(Error::Invalid(
@@ -886,6 +896,7 @@ impl<'repo> NativeEditSession<'repo> {
         if prepared.base != self.current {
             return Err(gitb_core::Error::HeadChanged.into());
         }
+        before_fresh()?;
         let receipt = match self
             .repository
             .commit_in_local_draft_capabilities(&prepared.request, self.capabilities)
