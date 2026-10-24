@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Format-independent adapter contract
 
-Status: **contract version 1 design baseline, accepted on 2026-10-24; implementation pending**. The user resolved A-01 through A-04 and added GUID-keyed BIMopen projection 2, an optional future field-merge proposal capability and scoped incremental validation. The Rust sketch expresses those responsibilities; it is not an implemented API or frozen binary encoding. The next steps are the core contract/conformance suite, opaque adapter and in-repository adapter refactor. Existing implementation and measurements remain described in [implementation status](IMPLEMENTATION.md).
+Status: **contract version 1 design baseline, accepted on 2026-10-24; initial portable implementation available**. The user resolved A-01 through A-04 and added GUID-keyed BIMopen projection 2, an optional future field-merge proposal capability and scoped incremental validation. The [public Rust module](../crates/gitb-core/src/adapter/mod.rs) implements the record boundary, bounded canonical declaration/record codecs, reusable conformance checks and opaque adapter. The sketch below explains responsibilities rather than replacing the actual API. The in-repository BIMopen refactor, reusable session extraction and host integration remain unfinished. Executed qualification and measurements are recorded in [implementation status](IMPLEMENTATION.md).
 
 ## Ownership and scope
 
@@ -34,9 +34,9 @@ The first contract covers one adapter/model per model revision, with its declara
 
 The adapter must not introduce a second original BIMopen container copy or reconstruction capsule. Its current raw-row preservation is the relevant starting point, while native-file layout remains an implementation detail of the host codec. Hashes alone do not prove that a reconstructed structured file contains the expected records: conformance independently decomposes the output and compares the complete address/value set. Structured record preservation still does not imply semantic validity or that an external host preserves unknown data through its own load/edit/save cycle.
 
-## Proposed small Rust surface
+## Small Rust surface
 
-The following sketch specifies responsibilities, not compilable API or an accepted wire encoding. Supporting types are bounded contract types; none is a full materialized `NativeSnapshot` or an application database handle.
+The following sketch specifies responsibilities, not compilable signatures or a wire encoding. Supporting types are bounded contract types; none is a full materialized `NativeSnapshot` or an application database handle. The source API and its canonical codec have separate fixed-vector tests; this sketch is not a serializer specification.
 
 ```rust,ignore
 pub trait ModelAdapter {
@@ -103,7 +103,7 @@ The adapter owns the affected-closure rules, including deleted/replaced relation
 
 ## Incremental sessions
 
-Generalize the existing session mechanism into a core-owned `RecordEditSession`: validate a complete baseline once, capture exact project/branch/revision/declaration and accept bounded batches thereafter. An adapter or editor supplies generic `RecordBatch` entries; no complete model reread is required for each batch. Additional adapter checks may inspect bounded dependencies and must report their cost and coverage.
+Generalize the existing session mechanism into a core-owned `RecordEditSession`: validate a complete baseline once, capture exact project/branch/revision/declaration and accept bounded batches thereafter. An adapter or editor supplies generic `RecordBatch` entries; no complete model reread is required for each batch. Additional adapter checks may inspect bounded dependencies and must report their cost and coverage. The initial native bridge implements a fully checked `NativeRecordSnapshot` and stateless batch preparation/commit against that baseline. It does not yet provide the reusable advancing session, pending leases or editor acknowledgment; those must be extracted from the existing session mechanism rather than duplicated.
 
 Each batch binds its transaction ID, original base/declaration and exact present/absent preimages. Replacement bytes and deletion are distinct. The commitment being checked must be explicitly named: existing BIMopen `expected_record` commits the projected core BLOB, not merely raw native payload bytes. Retrying the same transaction returns the original outcome; changed input under that transaction refuses. A stale, foreign or format-mismatched baseline does not gain authority from a public summary.
 
@@ -111,7 +111,7 @@ An editor change feed, consumption acknowledgment, save artifact and working jou
 
 ## Core-owned conformance suite and opaque adapter
 
-The suite will live in `gitb-core` and exercise adapters through the public contract. It is **not implemented by this document**. Every adapter must prove exact declared record preservation and its supported identity/version behavior. Optional capabilities have mandatory corresponding tests when advertised; an in-memory-only adapter explicitly declares file I/O unavailable and cannot claim file reconstruction. Each advertised supported version is tested within these declared capabilities:
+The reusable suite lives in `gitb_core::adapter::conformance` and exercises adapters through the public contract. Every adapter must prove exact declared record preservation and its supported identity/version behavior. Reports distinguish passed checks from `NotSupported` and `NotExercised`; they are evidence for supplied fixtures, not an aggregate certificate. Optional capabilities have mandatory corresponding tests when advertised; an in-memory-only adapter explicitly declares file I/O unavailable and cannot claim file reconstruction. Each advertised supported version is tested within these declared capabilities:
 
 | Requirement | Required evidence |
 |---|---|
@@ -126,9 +126,15 @@ The suite will live in `gitb-core` and exercise adapters through the public cont
 | Version compatibility | Literal fixtures written by previous supported versions; exact old addresses, manifests, request bytes and record values; unsupported versions preserved opaquely but not interpreted. |
 | Actual retained history | Real repository commit/read/full verification/backup/restore with original source removed; exact retry and unchanged active heads on refusal. |
 
+For structured output, `check_file_case_with_oracle` requires a caller-supplied independent `RecordReconstructionOracle`; its decoded output must match the complete literal record oracle. Merely reusing the adapter's own decoder can hide paired encoder/decoder faults. The convenience self-roundtrip `check_file_case` therefore leaves structured record reconstruction `NotExercised`. For opaque files, independent whole-input/output byte equality establishes exact-file reconstruction. Supplying a second trait object alone does not prove implementation independence. Retained-history, real incremental sessions and optional validators need their own qualification; file-only checks explicitly leave them unexercised.
+
 The opaque adapter uses deterministic bounded byte chunks, an explicit empty-file manifest, original length and complete file digest. Chunking policy is versioned. Addressing by chunk position/content is representation identity, not stable model-object identity. The approved first implementation uses fixed-size chunking; insertions may change many later chunks and no content-defined reuse or performance result is promised.
 
 Recomposition must verify every required chunk/order/length and the complete artifact digest. Missing data cannot become an empty file. Diff reports binary/chunk changes. References are `NotInspected`; model validation is `NotValidated`. The approved initial conflict policy is whole-artifact base/ours/theirs/explicit replacement, with no automatic concurrent binary or semantic merge.
+
+The initial opaque codec writes `GBOF` profile 1 with fixed ordinal chunks, a versioned chunk size, original length/count and SHA-256 digest. Its default chunk size is 256 KiB. Reading uses the stored chunk size; a different current write preference does not reinterpret existing chunks. Decomposition grows one bounded chunk buffer geometrically; reconstruction verifies the complete inventory before streaming ordered bytes and checking the final digest. Output remains provisional until success. Preferred chunk size must fit the caller's value cap even for empty input.
+
+`opaque_diff::compare_files` verifies both complete files before emitting differences and retains only fixed-block fingerprints. Diff block size follows the current adapter preference and may differ from stored chunk boundaries. It scans both files, uses staging proportional to the number of comparison blocks and debits both reconstructed streams from the shared output budget; it is not a sparse changed-only comparison. A callback error, cancellation or deadline invalidates the call's diagnostics. These library operations do not add opaque-file CLI commands, automatic conflict resolution or model semantics.
 
 ## Historical readability and one future workflow
 
@@ -171,4 +177,4 @@ Every actual external adapter, codec, SDK, binding and redistributed asset still
 | A-03 | How are opaque files stored and conflicts handled initially? | Deterministic fixed-size chunks for storage/binary diff; whole-artifact resolution and no automatic concurrent binary/semantic merge. Representation-only identity and insertion costs stay explicit. |
 | A-04 | How do new and old paths coexist? | The generic writer may coexist with explicit legacy readers/handlers. Prepare the verified migration/deprecation plan before deleting routes; preserve historical bytes, signatures, defaults and explicit capability activation. |
 
-Final Rust signatures, bounded canonical declaration bytes and adapter-ID naming will be qualified by the conformance prototype under these decisions. Host GUID/schema/batch integration and projection 2 remain future coordinated work, not already available or implemented interfaces. The field-merge capability is a reserved form only; its implementation is explicitly deferred. Any new ambiguity affecting data preservation, identity or history migration must be reported before choosing behavior. This document does not resolve existing C-01–C-04 or D-01–D-10 contracts by implication.
+The initial Rust surface, bounded canonical declaration bytes and adapter-ID naming are exercised by the conformance prototype under these decisions. Host GUID/schema/batch integration and projection 2 remain future coordinated work, not already available or implemented interfaces. The field-merge capability is a reserved form only; its implementation is explicitly deferred. Any new ambiguity affecting data preservation, identity or history migration must be reported before choosing behavior. This document does not resolve existing C-01–C-04 or D-01–D-10 contracts by implication.

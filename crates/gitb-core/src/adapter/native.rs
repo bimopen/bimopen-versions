@@ -1,0 +1,524 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Native storage of generic adapter records. No format interpretation occurs.
+//!
+//! Opening verifies a complete model once. Point reads and batch preparation
+//! then inspect only selected records; they do not certify application semantics.
+//! Returned ordinary core requests still require the guarded native writer.
+use super::{
+    AdapterDeclaration, OperationContext, OperationLimits, OperationScope, RecordAddressRef,
+    RecordBatch, RecordRef, RecordSink, RecordSource, codec,
+};
+use crate::{
+    Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
+    RecordReadLimits, Repository, Result, TransactionId,
+};
+use std::{collections::BTreeMap, mem::size_of};
+
+fn invalid(message: &'static str) -> Error {
+    Error::Invalid(message.into())
+}
+fn check_scope(cx: &OperationContext<'_>, expected: &OperationScope) -> Result<()> {
+    if !cx.same_scope(expected) {
+        return Err(invalid("adapter native callback replaced its context"));
+    }
+    cx.check()
+}
+fn add(a: usize, b: usize) -> Result<usize> {
+    a.checked_add(b).ok_or(Error::Limit("adapter native bytes"))
+}
+fn envelope_len(namespace: usize, key: usize, value: usize) -> Result<usize> {
+    add(30, add(namespace, add(key, value)?)?)
+}
+fn envelope_cap(cx: &OperationContext<'_>) -> Result<usize> {
+    let l = cx.limits();
+    Ok(
+        envelope_len(l.max_namespace_bytes, l.max_key_bytes, l.max_value_bytes)?
+            .max(l.max_metadata_bytes)
+            .min(cx.remaining_input_bytes()),
+    )
+}
+fn check_captured_lengths(
+    limits: OperationLimits,
+    address: RecordAddressRef<'_>,
+    value: usize,
+) -> Result<()> {
+    if address.namespace.len() > limits.max_namespace_bytes {
+        return Err(Error::Limit("captured adapter namespace bytes"));
+    }
+    if address.key.len() > limits.max_key_bytes {
+        return Err(Error::Limit("captured adapter key bytes"));
+    }
+    if value > limits.max_value_bytes {
+        return Err(Error::Limit("captured adapter value bytes"));
+    }
+    Ok(())
+}
+fn read_limits(cx: &OperationContext<'_>) -> Result<RecordReadLimits> {
+    Ok(RecordReadLimits {
+        max_records: add(cx.remaining_records(), 1)?,
+        max_value_bytes: envelope_cap(cx)?,
+        max_total_bytes: cx.remaining_input_bytes(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotSummary {
+    pub records: usize,
+    /// Complete namespace, key and raw value bytes, excluding core framing.
+    pub record_bytes: usize,
+}
+impl SnapshotSummary {
+    fn observe(&mut self, record: RecordRef<'_>) -> Result<()> {
+        self.records = add(self.records, 1)?;
+        self.record_bytes = add(self.record_bytes, record_bytes(record)?)?;
+        Ok(())
+    }
+}
+fn record_bytes(record: RecordRef<'_>) -> Result<usize> {
+    add(
+        record.address.namespace.len(),
+        add(record.address.key.len(), record.value.len())?,
+    )
+}
+
+/// Privately captured complete generic-record baseline, not a semantic proof.
+/// Historical revisions are allowed; this does not establish branch freshness.
+pub struct NativeRecordSnapshot<'repo> {
+    repository: &'repo Repository,
+    revision: ContentId,
+    declaration: AdapterDeclaration,
+    declaration_id: ContentId,
+    capabilities: LocalDraftCapabilities,
+    summary: SnapshotSummary,
+    limits: OperationLimits,
+    core_limits: Limits,
+}
+impl<'repo> NativeRecordSnapshot<'repo> {
+    pub fn open(
+        repository: &'repo Repository,
+        revision: ContentId,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        cx.check()?;
+        repository.check_storage_health()?;
+        let capabilities = repository.local_draft_capabilities()?;
+        let mut declaration = None;
+        let mut summary = SnapshotSummary::default();
+        repository.visit_records(revision, read_limits(cx)?, |id, bytes| {
+            if id == codec::manifest_id() {
+                if declaration.is_some() {
+                    return Err(invalid("duplicate adapter declaration"));
+                }
+                let decoded = codec::decode_declaration(bytes, cx)?;
+                if decoded.project != repository.project() {
+                    return Err(invalid("adapter declaration belongs to another project"));
+                }
+                declaration = Some((decoded, ContentId::hash(bytes)));
+            } else {
+                summary.observe(codec::decode_record(id, bytes, cx)?)?;
+            }
+            Ok(())
+        })?;
+        let (declaration, declaration_id) =
+            declaration.ok_or_else(|| invalid("missing generic adapter declaration"))?;
+        repository.check_local_draft_capabilities(capabilities)?;
+        repository.check_storage_health()?;
+        cx.check()?;
+        Ok(Self {
+            repository,
+            revision,
+            declaration,
+            declaration_id,
+            capabilities,
+            summary,
+            limits: cx.limits(),
+            core_limits: repository.draft_limits(),
+        })
+    }
+    pub fn declaration(&self) -> &AdapterDeclaration {
+        &self.declaration
+    }
+    pub fn declaration_id(&self) -> ContentId {
+        self.declaration_id
+    }
+    pub fn revision(&self) -> ContentId {
+        self.revision
+    }
+    pub fn summary(&self) -> SnapshotSummary {
+        self.summary
+    }
+    fn ready(&self, cx: &OperationContext<'_>) -> Result<()> {
+        cx.check()?;
+        self.repository.check_storage_health()?;
+        self.repository
+            .check_local_draft_capabilities(self.capabilities)
+    }
+    fn value(&self, id: ElementId, cx: &mut OperationContext<'_>) -> Result<Option<Vec<u8>>> {
+        self.ready(cx)?;
+        cx.charge_work(crate::tree::MAX_DEPTH + 2)?;
+        // The provider checks this bound before hashing/copying stored bytes.
+        let cap = envelope_len(
+            self.limits.max_namespace_bytes,
+            self.limits.max_key_bytes,
+            self.limits.max_value_bytes,
+        )?
+        .min(envelope_cap(cx)?)
+        .min(cx.remaining_staging_bytes());
+        let value = self.repository.value_bounded(self.revision, id, cap)?;
+        if let Some(bytes) = &value {
+            cx.reserve_staging(bytes.len())?;
+        }
+        Ok(value)
+    }
+}
+impl RecordSource for NativeRecordSnapshot<'_> {
+    fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> Result<()> {
+        self.ready(cx)?;
+        let scope = cx.scope();
+        let mut found = false;
+        self.repository
+            .visit_records(self.revision, read_limits(cx)?, |id, bytes| {
+                if id == codec::manifest_id() {
+                    cx.charge_input(bytes.len())?;
+                    cx.charge_work(bytes.len())?;
+                    if found || ContentId::hash(bytes) != self.declaration_id {
+                        return Err(invalid("adapter declaration changed"));
+                    }
+                    found = true;
+                } else {
+                    out.record(codec::decode_record(id, bytes, cx)?, cx)?;
+                    check_scope(cx, &scope)?;
+                }
+                Ok(())
+            })?;
+        if !found {
+            return Err(invalid("missing generic adapter declaration"));
+        }
+        check_scope(cx, &scope)?;
+        self.ready(cx)
+    }
+    fn read(
+        &self,
+        address: RecordAddressRef<'_>,
+        out: &mut dyn RecordSink,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<bool> {
+        let scope = cx.scope();
+        let id = codec::record_id(address, cx)?;
+        let Some(bytes) = self.value(id, cx)? else {
+            self.ready(cx)?;
+            return Ok(false);
+        };
+        let result = (|| {
+            let record = codec::decode_record(id, &bytes, cx)?;
+            if record.address != address {
+                return Err(invalid("adapter projected address collision"));
+            }
+            out.record(record, cx)?;
+            check_scope(cx, &scope)?;
+            self.ready(cx)
+        })();
+        let released = if cx.same_scope(&scope) {
+            cx.release_staging(bytes.len())
+        } else {
+            Err(invalid("adapter native callback replaced its context"))
+        };
+        result?;
+        released?;
+        Ok(true)
+    }
+}
+
+pub struct ImportModel<'a> {
+    pub branch: &'a str,
+    pub transaction: TransactionId,
+    pub declaration: &'a AdapterDeclaration,
+    pub message: &'a str,
+}
+struct ImportSink {
+    scope: OperationScope,
+    limits: Limits,
+    bytes: usize,
+    changes: BTreeMap<ElementId, Change>,
+    failed: bool,
+}
+impl RecordSink for ImportSink {
+    fn record(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+        if self.failed {
+            return Err(invalid("adapter import collector already refused"));
+        }
+        let result = self.collect(record, cx);
+        self.failed |= result.is_err();
+        result
+    }
+}
+impl ImportSink {
+    fn collect(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+        if !cx.same_scope(&self.scope) {
+            return Err(invalid("adapter callback reset its context"));
+        }
+        let id = codec::record_id(record.address, cx)?;
+        if self.changes.contains_key(&id) {
+            return Err(invalid("duplicate or colliding adapter address"));
+        }
+        if self.changes.len() >= self.limits.max_changes {
+            return Err(Error::Limit("adapter import changes"));
+        }
+        let len = envelope_len(
+            record.address.namespace.len(),
+            record.address.key.len(),
+            record.value.len(),
+        )?;
+        if len > self.limits.max_value_bytes {
+            return Err(Error::Limit("adapter projected value bytes"));
+        }
+        self.bytes = add(self.bytes, len)?;
+        if self.bytes > self.limits.max_commit_bytes {
+            return Err(Error::Limit("adapter projected commit bytes"));
+        }
+        // Includes retained envelope and conservative logical map metadata.
+        // This is not an allocator/native-cache/RSS reservation.
+        cx.reserve_staging(add(len, size_of::<Change>() + size_of::<ElementId>() + 64)?)?;
+        let value = codec::encode_record(record, cx)?;
+        self.changes.insert(
+            id,
+            Change {
+                element: id,
+                expected: None,
+                value: Some(value),
+            },
+        );
+        Ok(())
+    }
+}
+/// Import a complete model into an empty branch, or acknowledge its exact retry.
+/// All records are staged before one ordinary atomic native commit. Retained
+/// request buffers remain charged for this operation's context lifetime.
+/// Initial import is bounded but not a constant-memory or sparse operation.
+pub fn import_new_model(
+    repository: &Repository,
+    request: &ImportModel<'_>,
+    source: &dyn RecordSource,
+    cx: &mut OperationContext<'_>,
+) -> Result<Receipt> {
+    cx.check()?;
+    repository.check_storage_health()?;
+    let capabilities = repository.local_draft_capabilities()?;
+    crate::draft::branch_name(request.branch)?;
+    if request.declaration.project != repository.project() {
+        return Err(invalid("adapter import project mismatch"));
+    }
+    let limits = repository.draft_limits();
+    if request.message.len() > limits.max_message_bytes {
+        return Err(Error::Limit("adapter commit message"));
+    }
+    let manifest = codec::encode_declaration(request.declaration, cx)?;
+    if manifest.len() > limits.max_value_bytes
+        || manifest.len() > limits.max_commit_bytes
+        || limits.max_changes == 0
+    {
+        return Err(Error::Limit("adapter declaration writer limits"));
+    }
+    cx.reserve_staging(add(manifest.len(), size_of::<Change>() + 64)?)?;
+    let mut sink = ImportSink {
+        scope: cx.scope(),
+        limits,
+        bytes: manifest.len(),
+        changes: BTreeMap::new(),
+        failed: false,
+    };
+    sink.changes.insert(
+        codec::manifest_id(),
+        Change {
+            element: codec::manifest_id(),
+            expected: None,
+            value: Some(manifest),
+        },
+    );
+    source.visit(&mut sink, cx)?;
+    check_scope(cx, &sink.scope)?;
+    if sink.failed {
+        return Err(invalid("adapter source ignored a collector refusal"));
+    }
+    cx.check()?;
+    cx.reserve_staging(
+        sink.changes
+            .len()
+            .checked_mul(size_of::<Change>())
+            .ok_or(Error::Limit("adapter import staging"))?,
+    )?;
+    cx.reserve_staging(add(request.branch.len(), request.message.len())?)?;
+    let core = CommitRequest {
+        branch: request.branch.into(),
+        transaction: request.transaction,
+        expected_head: None,
+        changes: sink.changes.into_values().collect(),
+        message: request.message.into(),
+    };
+    cx.check()?;
+    // No fallible callback, allocation or deadline check follows a fresh ACK.
+    let receipt = repository.commit_in_local_draft_capabilities(&core, capabilities)?;
+    if receipt.replayed {
+        repository.verify_draft_revision(receipt.revision, &core, limits)?;
+    }
+    Ok(receipt)
+}
+
+/// Prepare an ordinary core request against a privately verified generic
+/// baseline. This does not write, authorize, or move a session/editor cursor.
+/// Reusable cursor ownership is to be extracted from the existing session
+/// engine during adapter consolidation, rather than duplicated here.
+pub fn prepare_record_batch(
+    snapshot: &NativeRecordSnapshot<'_>,
+    batch: &RecordBatch,
+    cx: &mut OperationContext<'_>,
+) -> Result<CommitRequest> {
+    snapshot.ready(cx)?;
+    if batch.project != snapshot.repository.project()
+        || batch.base != snapshot.revision
+        || batch.declaration != snapshot.declaration_id
+    {
+        return Err(invalid("adapter batch baseline or declaration mismatch"));
+    }
+    crate::draft::branch_name(&batch.branch)?;
+    let limits = snapshot.core_limits;
+    if batch.changes.is_empty() || batch.changes.len() > limits.max_changes {
+        return Err(Error::Limit("adapter batch changes"));
+    }
+    if batch.message.len() > limits.max_message_bytes {
+        return Err(Error::Limit("adapter commit message"));
+    }
+    let mut encoded_bytes = 0;
+    // Complete cheap preflight before retaining keys, reading or copying values.
+    for change in &batch.changes {
+        cx.charge_work(1)?;
+        check_captured_lengths(snapshot.limits, change.address.as_ref(), 0)?;
+        cx.check_address(change.address.as_ref())?;
+        if let Some(value) = &change.value {
+            check_captured_lengths(snapshot.limits, change.address.as_ref(), value.len())?;
+            cx.check_record_lengths(
+                change.address.namespace.len(),
+                change.address.key.len(),
+                value.len(),
+            )?;
+            let len = envelope_len(
+                change.address.namespace.len(),
+                change.address.key.len(),
+                value.len(),
+            )?;
+            if len > limits.max_value_bytes {
+                return Err(Error::Limit("adapter projected value bytes"));
+            }
+            encoded_bytes = add(encoded_bytes, len)?;
+        }
+    }
+    if encoded_bytes > limits.max_commit_bytes {
+        return Err(Error::Limit("adapter projected commit bytes"));
+    }
+    let overhead = batch
+        .changes
+        .len()
+        .checked_mul(size_of::<Change>() + size_of::<ElementId>() + 64)
+        .ok_or(Error::Limit("adapter batch staging"))?;
+    cx.reserve_staging(add(
+        encoded_bytes,
+        add(overhead, add(batch.branch.len(), batch.message.len())?)?,
+    )?)?;
+    let mut staged = BTreeMap::new();
+    let mut next = snapshot.summary;
+    for change in &batch.changes {
+        let address = change.address.as_ref();
+        let id = codec::record_id(address, cx)?;
+        if staged.contains_key(&id) {
+            return Err(invalid("duplicate or colliding adapter batch address"));
+        }
+        let old = snapshot.value(id, cx)?;
+        let checked = (|| {
+            let actual = old.as_ref().map(|value| crate::draft::blob_id(value));
+            if actual != change.expected_blob {
+                return Err(Error::Precondition("adapter record preimage".into()));
+            }
+            if let Some(bytes) = &old {
+                let record = codec::decode_record(id, bytes, cx)?;
+                if record.address != address {
+                    return Err(invalid("adapter projected address collision"));
+                }
+                next.records = next
+                    .records
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid("adapter baseline record count"))?;
+                next.record_bytes = next
+                    .record_bytes
+                    .checked_sub(record_bytes(record)?)
+                    .ok_or_else(|| invalid("adapter baseline record bytes"))?;
+            }
+            if let Some(value) = &change.value {
+                next.observe(RecordRef { address, value })?;
+            }
+            Ok(())
+        })();
+        let released = old
+            .as_ref()
+            .map(|bytes| cx.release_staging(bytes.len()))
+            .transpose();
+        checked?;
+        released?;
+        let value = change
+            .value
+            .as_ref()
+            .map(|value| codec::encode_record(RecordRef { address, value }, cx))
+            .transpose()?;
+        staged.insert(
+            id,
+            Change {
+                element: id,
+                expected: change.expected_blob,
+                value,
+            },
+        );
+    }
+    if next.records > snapshot.limits.max_records
+        || next.record_bytes > snapshot.limits.max_record_bytes
+    {
+        return Err(Error::Limit("adapter resulting model bounds"));
+    }
+    cx.reserve_staging(
+        staged
+            .len()
+            .checked_mul(size_of::<Change>())
+            .ok_or(Error::Limit("adapter batch staging"))?,
+    )?;
+    let request = CommitRequest {
+        branch: batch.branch.clone(),
+        transaction: batch.transaction,
+        expected_head: Some(batch.base),
+        changes: staged.into_values().collect(),
+        message: batch.message.clone(),
+    };
+    snapshot.ready(cx)?;
+    Ok(request)
+}
+
+/// Atomically apply a generic batch with the baseline's full captured format.
+/// This stateless helper does not advance an editor/session cursor or claim
+/// semantic validity. Historical exact retries use the original baseline.
+pub fn commit_record_batch(
+    snapshot: &NativeRecordSnapshot<'_>,
+    batch: &RecordBatch,
+    cx: &mut OperationContext<'_>,
+) -> Result<Receipt> {
+    let request = prepare_record_batch(snapshot, batch, cx)?;
+    snapshot.ready(cx)?;
+    let receipt = snapshot
+        .repository
+        .commit_in_local_draft_capabilities(&request, snapshot.capabilities)?;
+    if receipt.replayed {
+        snapshot.repository.verify_draft_revision(
+            receipt.revision,
+            &request,
+            snapshot.core_limits,
+        )?;
+    }
+    Ok(receipt)
+}

@@ -26,6 +26,8 @@ The [archive transfer/cache lifecycle](RESUMABLE-TRANSFER.md), [native inventori
 
 A browser implementation needs a qualified asynchronous persistence and recovery backend, capacity/eviction handling, and real restart tests. An in-memory tree cannot be advertised as a complete durable replica. It must not inherit the native backend's storage guarantees merely because model logic compiles.
 
+The [adapter contract](ADAPTER-CONTRACT.md), canonical declaration/record codecs, reusable conformance harness, opaque file codec and binary-difference diagnostic compile without `native-store`, including for WebAssembly. Byte/record access, a monotonic clock and cancellation are supplied by the caller; these modules do not open host paths or create a browser persistence backend. `adapter::native` separately requires the native repository and provides checked snapshots and stateless batch preparation/commit. Host codec, editor and filesystem qualification remains specific to each adapter/backend.
+
 ## Qualification requirements
 
 - Keep canonical byte order, lengths, IDs, and content hashes platform-independent; verify shared vectors.

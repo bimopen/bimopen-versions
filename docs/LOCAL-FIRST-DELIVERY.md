@@ -22,7 +22,7 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 
 ## Roadmap and current boundary
 
-Current priority is the accepted [generic adapter contract](ADAPTER-CONTRACT.md), its Rust implementation and core conformance/opaque-adapter proof before further feature growth. The existing in-repository BIMopen adapter must then use that contract; one generic integration/rebase path is proposed before deleting old routes. This changes ownership and delivery order, without claiming that the refactor or future host integration is already implemented.
+Current priority is qualifying the initial [generic adapter contract](ADAPTER-CONTRACT.md), core conformance harness and opaque adapter, then extracting one reusable session engine and making the existing in-repository BIMopen adapter use that contract. One generic integration/rebase path is proposed before deleting old routes. This changes ownership and delivery order, without claiming that the refactor or future host integration is already implemented. The new opaque library does not yet add user-facing file commands or editor integration.
 
 | Phase | Current status | Remaining user-visible outcome |
 |---|---|---|

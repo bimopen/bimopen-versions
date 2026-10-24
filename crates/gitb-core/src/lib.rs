@@ -5,6 +5,8 @@
 //! Signed local realization binds exact opaque intent and retained content.
 //! Neither local durability nor a valid signature is shared quorum admission.
 
+pub mod adapter;
+
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod authority_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
