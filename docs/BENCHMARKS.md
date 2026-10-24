@@ -866,3 +866,110 @@ Unchanged default limits are probed separately. A refusal returns no successful 
 | 10,000,000 | refused: MessagePack navigation work | 0.964898 | 0.000291 |
 
 One raw observation per full audit and ordinary OS caching do not establish full-audit percentiles, sustained throughput or another platform's runtime behavior. Complete resource/reference/identity semantics, geometry, edited conflict consequences, maintained incremental indexes, editor integration, network collaboration and long-history/platform/power-loss qualification remain open.
+
+## Incremental recognized-reference index through ten million saved objects
+
+The [raw index qualification](benchmarks/native-reference-index-2026-10-24.json) matches signed implementation `fa3a25aaaf801841408706fdcf570fb2e0367610` and 220 unchanged Rust/Cargo inputs. Four separate release native processes run serially at 100k, 500k, 1M and 10M synthetic saved objects. One binary, the full source inventory and all three measurement/verifier scripts remain fixed. Raw counters, configured bounds, complete stage timings, source/binary/tool hashes, hardware and process evidence remain in the report.
+
+`N` includes two Level anchors, a WallType and an OpeningType; equal contiguous Wall/Opening cohorts produce `5 * (N - 4) / 2 + 3` recognized occurrences, including header pins `[5, 5, N]`. Three metadata rows and a one-MiB opaque resource produce `N + 4` raw rows. These minimal named envelopes are native-archive-valid synthetic reference fixtures, not editor-loadable buildings or geometry qualification. Both completeness/semantic flags remain false. The baseline canonical revision and root match the historical full-reference fixture at every size; this is identity continuity, not a timing comparison.
+
+Opening includes complete native baseline validation plus a second pinned complete index-building traversal. The unmodified-default probe, a separately opened zero-affected-edge probe and the main configured opening are distinct operations. A new index is not a cold OS/storage cache. Raised native/parser/index/build/update/pending allowances are explicit per case; defaults are not widened. Zero affected-edge preparation refuses before publication and preserves the original head, witness, cursor, summary and pending usage.
+
+| Saved objects | Initial import s | Unmodified-default opening | Default probe s | Quota-probe opening s | Main configured opening s |
+| --- | --- | --- | --- | --- | --- |
+| 100,000 | 1.532335 | refused: MessagePack navigation work | 0.868185 | 1.763177 | 1.767923 |
+| 500,000 | 7.990785 | refused: MessagePack navigation work | 3.107451 | 9.905144 | 9.591863 |
+| 1,000,000 | 16.034726 | refused: record count | 5.271587 | 20.591346 | 20.024699 |
+| 10,000,000 | 223.638710 | refused: record count | 12.149135 | 375.486811 | 368.167447 |
+
+Five acknowledged edits follow the baseline: `hot_raw` changes only an ordinary integer on the heavily referenced Level 1; `outgoing_host` reroutes the first Opening from Wall 5 to Wall 6; `placement` moves Level 1 from Element to View under the same local ID; `wrong_kind` replaces that node with DraftingView; `deleted` removes it. The latter two reclassify unchanged incoming references, with `(N - 4) / 2` wrong-kind or missing occurrences respectively. No unchanged record is inferred valid from a diagnostic report.
+
+Preview timers include bounded point reads to obtain exact preimages and construct the request. Preparation includes native validation and staged index work. Commit timers cover actual protected native model publication and the in-memory root swap. Complete state oracles and previews are outside preparation/commit timers. Earlier scans warm later operations; each cell is one raw observation, not a latency percentile or live editor measurement.
+
+| Saved objects | Update | Preview ms | Preparation ms | Protected commit ms |
+| --- | --- | --- | --- | --- |
+| 100,000 | hot_raw | 0.424446 | 0.784598 | 26.178366 |
+| 100,000 | outgoing_host | 0.434688 | 0.798451 | 25.276176 |
+| 100,000 | placement | 0.763944 | 0.944013 | 25.780727 |
+| 100,000 | wrong_kind | 0.587294 | 23.557438 | 9.210375 |
+| 100,000 | deleted | 0.415546 | 24.258784 | 8.369826 |
+| 500,000 | hot_raw | 0.388514 | 0.807124 | 22.476602 |
+| 500,000 | outgoing_host | 0.445111 | 0.781712 | 21.599425 |
+| 500,000 | placement | 1.168397 | 0.818349 | 24.484389 |
+| 500,000 | wrong_kind | 0.392013 | 123.530850 | 25.238757 |
+| 500,000 | deleted | 0.391650 | 118.751153 | 20.773417 |
+| 1,000,000 | hot_raw | 0.427841 | 0.811447 | 10.983812 |
+| 1,000,000 | outgoing_host | 0.414531 | 0.849812 | 26.733671 |
+| 1,000,000 | placement | 0.861441 | 0.821674 | 28.403955 |
+| 1,000,000 | wrong_kind | 0.476079 | 247.639076 | 22.609965 |
+| 1,000,000 | deleted | 0.483027 | 238.057114 | 8.198685 |
+| 10,000,000 | hot_raw | 0.630702 | 1.386756 | 23.155765 |
+| 10,000,000 | outgoing_host | 0.506686 | 1.029940 | 28.844566 |
+| 10,000,000 | placement | 0.984835 | 0.878241 | 31.070301 |
+| 10,000,000 | wrong_kind | 0.564442 | 3146.990123 | 25.761449 |
+| 10,000,000 | deleted | 0.493194 | 3095.508556 | 26.764204 |
+
+Counters describe actual work, not unique dependencies, RAM or latency. Equal target presence/kind avoids unchanged incoming-neighborhood visits; kind/removal edits visit both old and new incoming neighborhoods. Tree path copies and newly admitted facts are charged separately from retained logical storage. Caller inputs, allocator/Arc overhead, spare capacity, caches and RSS remain separate.
+
+| Saved objects | Update | Parsed records | Edge visits | Copied tree nodes | Charged update bytes |
+| --- | --- | --- | --- | --- | --- |
+| 100,000 | hot_raw | 1 | 0 | 69 | 4,511 |
+| 100,000 | outgoing_host | 1 | 8 | 139 | 10,731 |
+| 100,000 | placement | 1 | 0 | 69 | 4,543 |
+| 100,000 | wrong_kind | 1 | 99,996 | 69 | 4,498 |
+| 100,000 | deleted | 0 | 99,996 | 32 | 1,971 |
+| 500,000 | hot_raw | 1 | 0 | 75 | 4,834 |
+| 500,000 | outgoing_host | 1 | 8 | 158 | 12,179 |
+| 500,000 | placement | 1 | 0 | 78 | 5,101 |
+| 500,000 | wrong_kind | 1 | 499,996 | 77 | 4,978 |
+| 500,000 | deleted | 0 | 499,996 | 36 | 2,211 |
+| 1,000,000 | hot_raw | 1 | 0 | 79 | 5,074 |
+| 1,000,000 | outgoing_host | 1 | 8 | 167 | 12,859 |
+| 1,000,000 | placement | 1 | 0 | 82 | 5,341 |
+| 1,000,000 | wrong_kind | 1 | 999,996 | 81 | 5,218 |
+| 1,000,000 | deleted | 0 | 999,996 | 38 | 2,331 |
+| 10,000,000 | hot_raw | 1 | 0 | 94 | 5,975 |
+| 10,000,000 | outgoing_host | 1 | 8 | 191 | 14,683 |
+| 10,000,000 | placement | 1 | 0 | 94 | 6,013 |
+| 10,000,000 | wrong_kind | 1 | 9,999,996 | 94 | 5,962 |
+| 10,000,000 | deleted | 0 | 9,999,996 | 46 | 2,811 |
+
+All six acknowledged states receive complete streaming checks of every native raw row, every node, every recognized occurrence and every direct reverse ID from 1 through `N + 1`. Native raw checks bind the exact project/projection/manifest and finite expected key set plus cardinality. The modular row-SHA256 sum is diagnostic evidence, not a general membership or authentication proof. A separate Python audit independently regenerates four distinct node sets and two distinct edge/reverse sets, reusing identical expected content between states. It derives six exact raw bags from one complete generated baseline and five algebraically checked row deltas. All six native scans must match their correctly associated state, revision, root and request; all five small request fingerprints and linear revision IDs are independently reconstructed. Nineteen miniature report-tamper probes were refused before qualification.
+
+| Saved objects | State | Indexed nodes | Occurrences | Missing | Wrong kind | Complete index oracle s | Complete native payload oracle s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 100,000 | baseline | 100,000 | 249,993 | 0 | 0 | 0.195934 | 0.515922 |
+| 100,000 | hot_raw | 100,000 | 249,993 | 0 | 0 | 0.186907 | 0.501164 |
+| 100,000 | outgoing_host | 100,000 | 249,993 | 0 | 0 | 0.191559 | 0.513036 |
+| 100,000 | placement | 100,000 | 249,993 | 0 | 0 | 0.190542 | 0.497953 |
+| 100,000 | wrong_kind | 100,000 | 249,993 | 0 | 49,998 | 0.193533 | 0.521293 |
+| 100,000 | deleted | 99,999 | 249,993 | 49,998 | 0 | 0.196469 | 0.501304 |
+| 500,000 | baseline | 500,000 | 1,249,993 | 0 | 0 | 0.973229 | 2.884543 |
+| 500,000 | hot_raw | 500,000 | 1,249,993 | 0 | 0 | 0.971669 | 2.785963 |
+| 500,000 | outgoing_host | 500,000 | 1,249,993 | 0 | 0 | 1.005710 | 2.753169 |
+| 500,000 | placement | 500,000 | 1,249,993 | 0 | 0 | 1.008594 | 2.787795 |
+| 500,000 | wrong_kind | 500,000 | 1,249,993 | 0 | 249,998 | 1.008123 | 2.792924 |
+| 500,000 | deleted | 499,999 | 1,249,993 | 249,998 | 0 | 1.022448 | 2.822698 |
+| 1,000,000 | baseline | 1,000,000 | 2,499,993 | 0 | 0 | 2.062292 | 6.285514 |
+| 1,000,000 | hot_raw | 1,000,000 | 2,499,993 | 0 | 0 | 2.208214 | 6.297884 |
+| 1,000,000 | outgoing_host | 1,000,000 | 2,499,993 | 0 | 0 | 2.268887 | 6.210668 |
+| 1,000,000 | placement | 1,000,000 | 2,499,993 | 0 | 0 | 2.211796 | 5.866161 |
+| 1,000,000 | wrong_kind | 1,000,000 | 2,499,993 | 0 | 499,998 | 1.992570 | 5.682055 |
+| 1,000,000 | deleted | 999,999 | 2,499,993 | 499,998 | 0 | 2.110319 | 6.109544 |
+| 10,000,000 | baseline | 10,000,000 | 24,999,993 | 0 | 0 | 22.426077 | 130.281804 |
+| 10,000,000 | hot_raw | 10,000,000 | 24,999,993 | 0 | 0 | 22.775056 | 125.718492 |
+| 10,000,000 | outgoing_host | 10,000,000 | 24,999,993 | 0 | 0 | 22.615977 | 123.544564 |
+| 10,000,000 | placement | 10,000,000 | 24,999,993 | 0 | 0 | 21.955802 | 122.706949 |
+| 10,000,000 | wrong_kind | 10,000,000 | 24,999,993 | 0 | 4,999,998 | 21.959727 | 122.412334 |
+| 10,000,000 | deleted | 9,999,999 | 24,999,993 | 4,999,998 | 0 | 22.318018 | 121.333994 |
+
+The historical first successful token is retried only after all later ACKs and returns its original revision without rewinding the index/cursor. After a successful commit its staged old patch is consumed; the retained token keeps its canonical request and outstanding reservations. This short six-revision path does not constitute separate final all-history maintenance, backup, recovery or network qualification.
+
+| Saved objects | Whole native process s | Whole native peak RSS KiB | Late exact retry s |
+| --- | --- | --- | --- |
+| 100,000 | 10.53 | 190,804 | 0.000611 |
+| 500,000 | 54.92 | 942,748 | 0.000551 |
+| 1,000,000 | 114.13 | 1,872,880 | 0.000627 |
+| 10,000,000 | 1893.17 | 14,836,532 | 0.000816 |
+
+Whole-process RSS includes fixture/import/native caches, sequential default/quota/main openings, staged roots during preparation, the retained first successful token/request/reservations and complete streaming native oracles. It excludes release compilation and the later separate Python audit. It is not isolated index overhead, steady-state memory or sustained production capacity. Comparison/rebase index adoption, automatic following, complete resource/dependency semantics, geometry, editor integration and broader reliability/platform/power-loss qualification remain unfinished. Historical measurements retain their named source and scope.
