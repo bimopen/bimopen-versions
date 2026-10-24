@@ -1,0 +1,174 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Format-independent adapter contract
+
+Status: **contract version 1 design baseline, accepted on 2026-10-24; implementation pending**. The user resolved A-01 through A-04 and added GUID-keyed BIMopen projection 2, an optional future field-merge proposal capability and scoped incremental validation. The Rust sketch expresses those responsibilities; it is not an implemented API or frozen binary encoding. The next steps are the core contract/conformance suite, opaque adapter and in-repository adapter refactor. Existing implementation and measurements remain described in [implementation status](IMPLEMENTATION.md).
+
+## Ownership and scope
+
+GitB owns opaque records, canonical trees, revisions, branches, multi-parent history, record-level three-way comparison/conflicts, explicit integration, exchange, limits and durability. It must not interpret application field names, object placement, file headers, working journals, geometry or native numeric IDs.
+
+An adapter owns its file codec, schema, migrations, record identities, recognized references, document-wide rules, descriptions and optional model validation. BIMopen knowledge will ultimately belong to a `bimopen-gitb` crate in its host repository. It remains in `gitb-bimopen` inside this repository while proving the contract. Shared format adapters may later live in a separate repository, one crate per format. Other applications may own their adapters. **No crate transfer or new adapter repository is authorized by this plan; both require the user's later go-ahead and host coordination.**
+
+The opaque adapter belongs in `gitb-core`. It must have no dependency on a format adapter. External adapters should depend only on the published portable contract and receive core services through that contract, rather than importing private repository internals. The initial implementation location is proposed as a public portable `gitb_core::adapter` module; extracting a small separate contract crate is an explicit packaging decision, not a prerequisite for the design.
+
+The contract is a versioned Rust source interface. It does not promise a stable Rust binary ABI or dynamically load code named by a manifest. Stable foreign-language bindings or IPC need their own explicit, versioned boundary when required. Native file access and editor event bindings remain outside the portable record layer.
+
+## Records, declaration and reconstruction
+
+A record has `RecordAddress { namespace: bytes, key: bytes }` and opaque value bytes. Namespace and key are length-framed, compared bytewise and bounded independently. They are not implicitly UTF-8, paths, field names or integers. Present empty bytes differ from deletion. Duplicate addresses within a snapshot or batch are errors, never last-write-wins. Equal payload bytes at different addresses do not merge object identities. Core projection must check collisions against the complete original address, including any truncation into existing internal key widths.
+
+Every new contract-managed model revision must commit an adapter declaration through its authoritative model root. The declaration includes:
+
+- Stable adapter ID and implementation version.
+- Contract version, record projection version and native payload/read/write version.
+- Identity scheme/version and caller-established document lineage, with its limitations.
+- Reconstruction capability, reference-schema identifier/version/fingerprint and declared coverage.
+- Optional description, incremental-input, scoped candidate-validation and field-merge proposal capabilities.
+
+These version axes are independent of repository storage capability, integration history encoding and rebase decision encoding. A display name cannot choose a decoder or identity policy. Unknown versions may remain stored, backed up and exchanged as opaque history; interpretation, migration and model materialization must refuse without a registered compatible reader. No silent downgrade or import-time plugin execution is allowed.
+
+The first contract covers one adapter/model per model revision, with its declaration committed through the model root, preserving existing core revision encodings. Workflow/catalog revisions retain their own metadata. A literal new field in old revision bytes would change IDs and signed/request preimages and is not an in-place refactor. Multi-artifact model revisions are outside this first scope.
+
+**Structured adapters preserve exact records: the same addresses and the same bytes for every record. Only the opaque adapter promises exact original file bytes.** A structured file's physical container framing, page layout and unused bytes are outside the record guarantee. Export followed by independent decomposition must reproduce the exact supported record view without dropping unknown supported records or resources. An in-memory adapter supplies the same record contract directly; it need not create an intermediate file.
+
+The adapter must not introduce a second original BIMopen container copy or reconstruction capsule. Its current raw-row preservation is the relevant starting point, while native-file layout remains an implementation detail of the host codec. Hashes alone do not prove that a reconstructed structured file contains the expected records: conformance independently decomposes the output and compares the complete address/value set. Structured record preservation still does not imply semantic validity or that an external host preserves unknown data through its own load/edit/save cycle.
+
+## Proposed small Rust surface
+
+The following sketch specifies responsibilities, not compilable API or an accepted wire encoding. Supporting types are bounded contract types; none is a full materialized `NativeSnapshot` or an application database handle.
+
+```rust,ignore
+pub trait ModelAdapter {
+    fn descriptor(&self) -> AdapterDescriptor;
+    fn identity(&self, record: RecordRef<'_>,
+                cx: &mut OperationContext) -> Result<IdentityClaim>;
+    fn references(&self, record: RecordRef<'_>, out: &mut dyn EdgeSink,
+                  cx: &mut OperationContext) -> Result<ReferenceCoverage>;
+    fn describe(&self, record: RecordRef<'_>, out: &mut dyn DescriptionSink,
+                cx: &mut OperationContext) -> Result<()>;
+    fn validate_candidate(&self, records: &dyn RecordSource,
+                          cx: &mut OperationContext) -> Result<ValidationOutcome>;
+}
+
+pub trait FileAdapter: ModelAdapter {
+    fn decompose(&self, input: &mut dyn ByteSource, out: &mut dyn RecordSink,
+                 cx: &mut OperationContext) -> Result<DecompositionReport>;
+    fn recompose(&self, records: &dyn RecordSource, out: &mut dyn ByteSink,
+                 cx: &mut OperationContext) -> Result<ReconstructionReport>;
+}
+
+pub trait IncrementalAdapter: ModelAdapter {
+    fn validate_batch(&self, base: &dyn RecordSource, batch: &RecordBatch,
+                      cx: &mut OperationContext) -> Result<ValidationOutcome>;
+}
+
+// Reserved optional shape only; no field-merge implementation in this step.
+pub trait FieldMergeProposer: ModelAdapter {
+    fn propose_fields(&self, base: RecordAlternativeRef<'_>,
+                      ours: RecordAlternativeRef<'_>,
+                      theirs: RecordAlternativeRef<'_>,
+                      out: &mut dyn ProposalSink,
+                      cx: &mut OperationContext) -> Result<FieldMergeOutcome>;
+}
+```
+
+`ModelAdapter`'s optional operations have explicit default outcomes: references `NotInspected`, description a bounded generic address/hash label, validation `NotValidated`. Neither an empty edge list nor `Ok(())` establishes complete references or semantic validity. Capability declarations are checked against actual operation results. `FileAdapter` and `IncrementalAdapter` are optional capabilities; an in-memory host need not invent a file parser, and a file-only codec need not pretend to produce a live document change feed.
+
+`FieldMergeProposer` is reserved as an optional capability and is **not to be implemented in the initial contract/conformance/opaque-adapter work**. Its absence means `NotSupported`. `RecordAlternativeRef` explicitly represents present records versus absence at the same logical address, without conflating an empty value with deletion. A future proposal binds the exact base/ours/theirs inputs, address, adapter/schema versions and bounded proposed record bytes. Every proposal is `NotValidated`, even if a heuristic found no field collision. It becomes a selected conflict resolution only through an explicit user choice bound to those exact inputs/proposal and current guards. It must never be automatically accepted, written or used to label a candidate semantically valid. A later independent validation result remains separate evidence; it does not retroactively validate the proposal operation itself.
+
+`OperationContext` shares one caller-owned cancellation/deadline and cumulative record, key/value, input/output, edge, traversal and staging limits across callbacks. Lengths are checked before allocating or retaining caller-controlled data. Streams permit bounded borrowed reads and output; repeated seeks/decoding consume work budgets. Limits do not certify a third-party adapter's total RSS or preempt arbitrary host calls. Adapters execute trusted host code in the initial Rust integration, not a sandbox.
+
+Adapters propose data and diagnostic results. Core-owned staging, private prepared evidence, exact guards, receipts, reference movement and durability remain necessary for publication. A public validation report, descriptor, hash, signature or adapter name is not writer authorization. No adapter directly mutates a branch or bypasses storage health checks.
+
+## Identity, references and validation
+
+`IdentityClaim` distinguishes permanent birth identity, lineage-scoped identity that may be reused, and representation-only addressing with no object identity. Claims state the scheme/version and reuse/delete-recreate limitations. Repeated imports of the same source under the same declared lineage and versions must give identical record addresses; this does not prove that unrelated files with equal numeric IDs contain the same objects. Automatic cross-document identity reconciliation is not supplied by hashing record keys.
+
+OBJ/STL indices and opaque chunk offsets must not be promoted to permanent object identity. A format adapter must either retain host-provided identity/lineage evidence or declare the limitation and retain ambiguous concurrent additions as conflicts. Display labels do not establish identity.
+
+Typed reference occurrences contain source address, target address or explicit unresolved external target, bounded adapter-owned relation tag and occurrence/path evidence. Repeated occurrences are preserved deterministically. The core treats relation/path tags as opaque. Coverage explicitly distinguishes `NotInspected`, `Partial` and complete coverage within a named schema/scope; unsupported kinds, unknown versions and unresolved external resources remain visible. A partial extractor must never gate publication as if it proved complete dependency closure.
+
+The BIMopen host will supply permanent per-element GUIDs, its generated reference schema with version/fingerprint, and batches from the document in memory. GitB must consume those host-owned declarations and must not invent permanent identity, infer GUIDs from local numbers, or generate a competing reference schema. The GUID format and the old-numeric-to-GUID correspondence come from the host integration, not a guessed engine migration. Historical local-numeric identities remain explicitly limited in their existing encoding.
+
+**BIMopen projection 2 uses the permanent element GUID as the element record key.** The adapter/host supplies its canonical key representation and the mapping needed to read old local-ID state; the engine treats that key as opaque identity bytes. Renumbering local numeric IDs after a merge, rewriting local references and assigning native table placement belong to BIMopen. The engine must not allocate or infer replacement local IDs. Projection 1 remains readable with its original address mapping, bytes and identity limitations; reading it never silently converts it to GUID keys. Header/resource/other non-element addresses remain adapter-defined, not automatically GUID-shaped.
+
+The future BIMopen adapter must receive that generated schema instead of a second handwritten truth in GitB. A host-schema mismatch or unsupported schema refuses a complete-coverage claim. The current recognized-path catalog remains legacy adapter knowledge until a coordinated host export exists; moving it into a generic trait does not fix drift by itself.
+
+`ValidationOutcome` distinguishes `NotValidated`, `Invalid` with bounded diagnostics, and validation within an explicitly named version/scope. Structural checks and semantic validation are separate. Existing `semantically_validated: false` and incomplete-reference observations remain false through wrappers, rebases, export and exchange. Semantic checks cannot be inferred from clean record-level merging. A validator must consume the exact staged candidate and declared dependencies; serialized reports do not become reusable private proof.
+
+Post-merge validation **may inspect only touched elements and their affected dependents** when the adapter declares incremental-validation capability and the reference schema/coverage required to determine that scope. Its report must name the candidate and baseline, touched set, affected dependency scope, adapter/validator version, schema version/fingerprint, and coverage actually checked. This is scoped validation, not an implicit complete-model certificate.
+
+The adapter owns the affected-closure rules, including deleted/replaced relationships from the before state, new relationships in the candidate and any document-wide invalidation. If its schema or coverage cannot justify the affected scope, it must explicitly require broader validation or report the unvalidated remainder; it cannot return empty dependents as proof that no other element is affected. The core must not infer application dependency semantics or turn partial scoped success into `semantically_validated: true` for the whole model. Existing adapters retain their current false/unvalidated status until a real qualified validator is provided.
+
+## Incremental sessions
+
+Generalize the existing session mechanism into a core-owned `RecordEditSession`: validate a complete baseline once, capture exact project/branch/revision/declaration and accept bounded batches thereafter. An adapter or editor supplies generic `RecordBatch` entries; no complete model reread is required for each batch. Additional adapter checks may inspect bounded dependencies and must report their cost and coverage.
+
+Each batch binds its transaction ID, original base/declaration and exact present/absent preimages. Replacement bytes and deletion are distinct. The commitment being checked must be explicitly named: existing BIMopen `expected_record` commits the projected core BLOB, not merely raw native payload bytes. Retrying the same transaction returns the original outcome; changed input under that transaction refuses. A stale, foreign or format-mismatched baseline does not gain authority from a public summary.
+
+An editor change feed, consumption acknowledgment, save artifact and working journal are adapter/host responsibilities. The generic engine must not encode Element/Type/View placement, native header prerequisites or journal-clearing rules. The conformance oracle compares incremental results with complete independent decomposition; benchmarking only the incremental path cannot establish correctness or end-to-end latency.
+
+## Core-owned conformance suite and opaque adapter
+
+The suite will live in `gitb-core` and exercise adapters through the public contract. It is **not implemented by this document**. Every adapter must prove exact declared record preservation and its supported identity/version behavior. Optional capabilities have mandatory corresponding tests when advertised; an in-memory-only adapter explicitly declares file I/O unavailable and cannot claim file reconstruction. Each advertised supported version is tested within these declared capabilities:
+
+| Requirement | Required evidence |
+|---|---|
+| Exact record recomposition for structured adapters | Independent literal records/files, empty/binary/unknown payloads; decompose the reconstructed file and compare every original address/value/count. Container-file layout is not compared. In-memory-only adapters prove the same exact record preservation directly. |
+| Exact file recomposition for the opaque adapter | Complete output length and hash equal every original byte, including empty files. Record equality alone is insufficient for this capability. |
+| Stable declared identity | Two independent imports under the same lineage/versions; equal address sets, explicit reuse/identity limitations and no fabricated cross-document identity. |
+| No missing/duplicate records | Independent expected key/value/count oracle; duplicate addresses, projected-key collisions, deletion and present-empty cases. |
+| Deterministic references | Repeated runs/order perturbations preserve typed occurrence results and coverage; unknown data never upgrades partial coverage. |
+| Declared validation scope | Optional validators bind the exact candidate and their actual full or incremental scope; touched/deleted relationships, dependents, schema mismatch and uncovered remainders cannot become a false whole-model validity claim. |
+| Limits | Exact/one-below count, namespace/key/value/total/input/output/edge/work/staging bounds; cancellation and deadlines; refusal before publication and before oversized allocation. |
+| Incremental equivalence | Full independent decomposition equals baseline plus batches; stale/foreign inputs, exact retry and changed same-transaction input refuse correctly. |
+| Version compatibility | Literal fixtures written by previous supported versions; exact old addresses, manifests, request bytes and record values; unsupported versions preserved opaquely but not interpreted. |
+| Actual retained history | Real repository commit/read/full verification/backup/restore with original source removed; exact retry and unchanged active heads on refusal. |
+
+The opaque adapter uses deterministic bounded byte chunks, an explicit empty-file manifest, original length and complete file digest. Chunking policy is versioned. Addressing by chunk position/content is representation identity, not stable model-object identity. The approved first implementation uses fixed-size chunking; insertions may change many later chunks and no content-defined reuse or performance result is promised.
+
+Recomposition must verify every required chunk/order/length and the complete artifact digest. Missing data cannot become an empty file. Diff reports binary/chunk changes. References are `NotInspected`; model validation is `NotValidated`. The approved initial conflict policy is whole-artifact base/ours/theirs/explicit replacement, with no automatic concurrent binary or semantic merge.
+
+## Historical readability and one future workflow
+
+Current histories are actual compatibility inputs, even while the project is experimental:
+
+| Existing encoding | Preserved interpretation |
+|---|---|
+| BIMopen projection 1 | Existing project-bound manifest, `gbbr` envelope, namespaced key mapping and exact raw bytes. Native numeric identity remains caller-lineage-scoped. |
+| BIMopen projection 2, future writer | Permanent host-supplied element GUID keys; local-ID renumbering/reference rewriting remains in the host. This new projection is not an in-place rewrite of projection 1. |
+| Integration histories 1 and 2 | Original complete/delta workflow records and request domains; existing single-parent outcomes remain single-parent. |
+| Integration histories 3 and 4 | Original DAG parents and edited alternatives, including retained replacement bytes and historical receipts. |
+| Native rebase adapters 1 and 2 | Original decision/context domains, mappings, empty-result skips, edited bytes and original transaction/retry semantics. |
+| Core linear/DAG revisions | Original canonical bytes, IDs, parent order, request commitments and signatures. |
+
+Dispatch legacy readers using actual committed format evidence, never a current CLI flag or a guessed latest adapter. A bounded legacy reader may return a generic record view while retaining the original IDs and bytes. It must not insert a new manifest into an old root or claim previously absent metadata was originally stored. A new representation requires an explicit new revision with retained parents/provenance and a verified old-to-new mapping; no history rewrite, silent migration on open or pruning.
+
+Consolidation proposal, before removing anything:
+
+1. Freeze the contract and its declaration rules; add core conformance and the opaque adapter.
+2. Make the in-repository BIMopen implementation use the contract while running existing literal projection/workflow/rebase fixtures unchanged.
+3. Provide one generic start/inspect/resolve/finalize and rebase orchestration path; adapters supply record interpretation and optional validation, not separate copies of branch/history engines.
+4. Route old workspace/decision encodings through explicit legacy readers. Test old-to-new boundaries and preserve original request/receipt meanings; do not auto-publish migrations or upgrades.
+5. Propose which experimental CLI switches/writers can be deprecated, with equivalent new behavior and verified recovery/export paths. Obtain the migration decision before deleting any route or codec.
+6. Prepare the coordinated host transfer only after the in-repository adapter passes conformance. Repository moves and shared format-adapter creation remain separately gated by the user.
+
+The current internal CLI mode/preflight cleanup is preparatory consolidation only. It does not deliver the generic path, remove formats or change old defaults. Unrelated feature growth remains stopped while the ordered contract/conformance/adapter consolidation proceeds. Steps are reviewed in batches with green tests before each signed commit; no commit count or automated/agent review is presented as independent human review.
+
+## Licensing boundary
+
+GitB-owned contract, suite and opaque implementation use `AGPL-3.0-or-later`, matching the package manifests and the [LICENSE](../LICENSE) file. An adapter can be maintained and licensed separately where the AGPL allows it.
+
+Every actual external adapter, codec, SDK, binding and redistributed asset still needs its own compatibility/notice review. No external codec has been selected or cleared by this proposal. Separate repositories or IPC are not automatic licensing exemptions. Existing third-party notices remain; the project's dual license is not a claim that all current dependencies have that exact license. The source-code license does not relicense imported models, embedded resources or other user/third-party content retained as artifacts.
+
+## Decisions resolved by the user on 2026-10-24
+
+| ID | Question | Accepted decision |
+|---|---|---|
+| A-01 | What must reconstruct exactly? | Structured adapters preserve exact record addresses and bytes. Only the opaque adapter preserves the whole file byte-for-byte. No second BIMopen container copy. |
+| A-02 | What does one declaration cover? | One adapter/model per model revision, declaration in its root; workflow/catalog metadata remains separate. Old core revision bytes stay unchanged. |
+| A-03 | How are opaque files stored and conflicts handled initially? | Deterministic fixed-size chunks for storage/binary diff; whole-artifact resolution and no automatic concurrent binary/semantic merge. Representation-only identity and insertion costs stay explicit. |
+| A-04 | How do new and old paths coexist? | The generic writer may coexist with explicit legacy readers/handlers. Prepare the verified migration/deprecation plan before deleting routes; preserve historical bytes, signatures, defaults and explicit capability activation. |
+
+Final Rust signatures, bounded canonical declaration bytes and adapter-ID naming will be qualified by the conformance prototype under these decisions. Host GUID/schema/batch integration and projection 2 remain future coordinated work, not already available or implemented interfaces. The field-merge capability is a reserved form only; its implementation is explicitly deferred. Any new ambiguity affecting data preservation, identity or history migration must be reported before choosing behavior. This document does not resolve existing C-01–C-04 or D-01–D-10 contracts by implication.
