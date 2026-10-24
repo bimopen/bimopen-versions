@@ -74,6 +74,8 @@ pub(crate) enum RebaseCommand {
         request_json: PathBuf,
         #[arg(long)]
         completion_transaction: TransactionId,
+        #[command(flatten)]
+        cpu: crate::CpuArgs,
     },
     /// Record a declared generic skip; this does not prove a native no-op.
     Skip {
@@ -202,6 +204,7 @@ pub(crate) fn run(command: RebaseCommand) -> Result<Value> {
             workspace,
             request_json,
             completion_transaction,
+            cpu,
         } => {
             let request: CommitRequest = json_input(
                 &request_json,
@@ -222,7 +225,8 @@ pub(crate) fn run(command: RebaseCommand) -> Result<Value> {
                 )
                 .into());
             }
-            let repository = Repository::open(workspace.path)?;
+            let mut repository = Repository::open(workspace.path)?;
+            cpu.configure(&mut repository);
             let prepared = repository.prepare_rebase_workspace(
                 workspace.genesis,
                 workspace.checkpoint,

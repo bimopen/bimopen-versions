@@ -11,6 +11,8 @@ mod authority_store;
 mod authority_verification;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod backup;
+mod blob_hashing;
+pub use blob_hashing::{CpuExecution, CpuHashingStats};
 mod codec;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod credential_store;

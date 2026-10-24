@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+use crate::blob_hashing::{self, CpuExecution, CpuHashingStats, HashedBlob, MAX_HASH_BATCH_VALUES};
 use crate::codec::{self, Reader};
 pub(crate) use crate::draft::branch_name;
 use crate::native_write::{LoggedTable, NativeDatabase, NativeWrite};
@@ -41,6 +42,9 @@ pub struct WriteStats {
     pub objects_read: u64,
     pub objects_inserted: u64,
     pub bytes_inserted: u64,
+    /// In-process independent-value hashing observations; never stored identity data.
+    #[serde(default)]
+    pub cpu_hashing: CpuHashingStats,
 }
 
 /// A local draft receipt has no verified attribution or shared admission claim.
@@ -80,6 +84,42 @@ struct WriteObjects<'a> {
     table: LoggedTable<'a, &'static [u8]>,
     stats: WriteStats,
     budget: Option<crate::rebase_writer_limits::WriterBudget>,
+}
+impl WriteObjects<'_> {
+    /// Only the private hashing module can mint this borrowed-byte proof.
+    /// Native lookup, collision comparison, logging and statistics stay here.
+    fn put_prehashed_blob(&mut self, blob: &HashedBlob<'_>) -> Result<ContentId> {
+        if let Some(budget) = &self.budget {
+            budget.delta_work(1)?;
+            budget.fetch(0)?;
+        }
+        let mut bytes = codec::header(codec::BLOB);
+        bytes
+            .try_reserve_exact(blob.value().len())
+            .map_err(|_| Error::Limit("parallel BLOB buffer allocation"))?;
+        bytes.extend_from_slice(blob.value());
+        let id = blob.id();
+        if let Some(old) = self.table.get(id.as_bytes().as_slice())? {
+            if let Some(budget) = &self.budget {
+                budget.immutable_bytes(old.value().len() as u64)?;
+            }
+            if old.value() != bytes {
+                return Err(Error::Integrity(
+                    "content collision or storage corruption".into(),
+                ));
+            }
+            return Ok(id);
+        }
+        if let Some(budget) = &self.budget {
+            budget.rows(1)?;
+            budget.immutable_bytes(bytes.len() as u64)?;
+        }
+        self.table
+            .insert(id.as_bytes().as_slice(), bytes.as_slice())?;
+        self.stats.objects_inserted += 1;
+        self.stats.bytes_inserted += bytes.len() as u64;
+        Ok(id)
+    }
 }
 impl Objects for WriteObjects<'_> {
     fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
@@ -170,6 +210,7 @@ pub struct Repository {
     pub(crate) db: NativeDatabase,
     pub(crate) project: ProjectId,
     pub(crate) limits: Limits,
+    pub(crate) cpu_execution: CpuExecution,
     pub(crate) authority_cache: std::sync::Mutex<crate::authority_store::AuthorityCache>,
 }
 
@@ -249,6 +290,7 @@ impl Repository {
             db,
             project,
             limits: Limits::default(),
+            cpu_execution: CpuExecution::default(),
             authority_cache: Default::default(),
         })
     }
@@ -298,9 +340,20 @@ impl Repository {
             db,
             project: preflight.project,
             limits: Limits::default(),
+            cpu_execution: CpuExecution::default(),
             authority_cache: Default::default(),
         })
     }
+    /// CPU policy for this open handle; opening/restoring another handle starts serially.
+    pub fn cpu_execution(&self) -> CpuExecution {
+        self.cpu_execution
+    }
+    /// Select bounded independent BLOB hashing. No native format, stored byte,
+    /// attribution or request identity changes, and this option is not persisted.
+    pub fn set_cpu_execution(&mut self, execution: CpuExecution) {
+        self.cpu_execution = execution;
+    }
+
     /// Observe event capability in one healthy pinned schema/project read.
     /// Unknown format markers and incomplete inventories remain refused.
     pub fn supports_ref_events(&self) -> Result<bool> {
@@ -725,28 +778,73 @@ impl Repository {
             changes.sort_unstable_by_key(|c| c.element);
             let mut initial = Vec::new();
             let empty = root.is_none();
-            for change in changes {
-                let value = match &change.value {
-                    None => None,
-                    Some(value) => {
-                        let mut bytes = codec::header(codec::BLOB);
-                        bytes.extend_from_slice(value);
-                        Some(store.put(&bytes)?)
-                    }
-                };
-                if empty {
-                    if let Some(value) = value {
-                        initial.push((change.element, value));
-                    }
+            for chunk in changes.chunks(MAX_HASH_BATCH_VALUES) {
+                // Keep budget ownership and all native state on this thread.
+                // Worker metadata is reserved before any parallel allocation.
+                let parallel = blob_hashing::batch_eligible(chunk, self.cpu_execution)?;
+                let scratch = if parallel {
+                    blob_hashing::metadata_scratch(chunk.len())?
                 } else {
-                    root = tree::set_with_proofs(
-                        &mut store,
-                        root,
-                        change.element,
-                        value,
-                        shape_budget,
-                        &mut shape_proofs,
-                    )?;
+                    0
+                };
+                if let Some(budget) = budget {
+                    budget.checkpoint()?;
+                    if scratch != 0 {
+                        budget.reserve(scratch)?;
+                    }
+                }
+                let hashed = blob_hashing::prepare_batch(chunk, self.cpu_execution)?;
+                if let Some(batch) = &hashed {
+                    store.stats.cpu_hashing.merge(batch.stats())?;
+                }
+                if let Some(budget) = budget {
+                    budget.checkpoint()?;
+                }
+                for (index, change) in chunk.iter().enumerate() {
+                    let value = match &change.value {
+                        None => None,
+                        Some(value) => {
+                            if let Some(batch) = &hashed {
+                                let proof = batch.get(index).ok_or_else(|| {
+                                    Error::Integrity(
+                                        "private parallel hash is missing its replacement value"
+                                            .into(),
+                                    )
+                                })?;
+                                if !std::ptr::eq(proof.value(), value.as_slice()) {
+                                    return Err(Error::Integrity(
+                                        "private parallel hash belongs to another value".into(),
+                                    ));
+                                }
+                                Some(store.put_prehashed_blob(proof)?)
+                            } else {
+                                // Preserve the original serial encoding/storage path.
+                                let mut bytes = codec::header(codec::BLOB);
+                                bytes.extend_from_slice(value);
+                                Some(store.put(&bytes)?)
+                            }
+                        }
+                    };
+                    if empty {
+                        if let Some(value) = value {
+                            initial.push((change.element, value));
+                        }
+                    } else {
+                        root = tree::set_with_proofs(
+                            &mut store,
+                            root,
+                            change.element,
+                            value,
+                            shape_budget,
+                            &mut shape_proofs,
+                        )?;
+                    }
+                }
+                drop(hashed);
+                if let Some(budget) = budget
+                    && scratch != 0
+                {
+                    budget.release(scratch)?;
                 }
             }
             if empty {
@@ -1094,6 +1192,7 @@ mod io_failure_tests {
             db: NativeDatabase::from_database(db),
             project: ProjectId::from_bytes([1; 16]),
             limits: Limits::default(),
+            cpu_execution: CpuExecution::default(),
             authority_cache: Default::default(),
         };
         (repo, control, failures)

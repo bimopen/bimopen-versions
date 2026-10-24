@@ -1113,6 +1113,7 @@ mod tests {
                 db: crate::native_write::NativeDatabase::from_database(db),
                 project: source.project,
                 limits: crate::Limits::default(),
+                cpu_execution: crate::CpuExecution::serial(),
                 authority_cache: Default::default(),
             };
             control.store(mode, Ordering::SeqCst);

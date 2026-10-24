@@ -151,6 +151,7 @@ fn read_only(database: Database, floor: &Floor) -> Result<Repository> {
         db: NativeDatabase::from_legacy(database),
         project: floor.project,
         limits: crate::Limits::default(),
+        cpu_execution: crate::CpuExecution::serial(),
         authority_cache: Default::default(),
     })
 }

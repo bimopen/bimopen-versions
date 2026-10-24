@@ -187,6 +187,8 @@ enum Command {
         path: PathBuf,
         #[arg(long)]
         request: PathBuf,
+        #[command(flatten)]
+        cpu: CpuArgs,
     },
     /// Create a local branch without copying model contents.
     Branch {
@@ -266,6 +268,28 @@ fn public_json<T: serde::de::DeserializeOwned>(
         return Err("public evidence input exceeds its byte limit".into());
     }
     Ok(serde_json::from_slice(&bytes)?)
+}
+fn parse_cpu_execution(value: &str) -> Result<gitb_core::CpuExecution, String> {
+    if value == "auto" {
+        return Ok(gitb_core::CpuExecution::automatic());
+    }
+    value
+        .parse::<usize>()
+        .map_err(|_| "hash workers must be auto or an integer from 1 to 32".to_owned())
+        .and_then(|workers| {
+            gitb_core::CpuExecution::bounded(workers).map_err(|error| error.to_string())
+        })
+}
+#[derive(clap::Args)]
+struct CpuArgs {
+    /// Independent value-hash workers: auto or 1..32; small batches stay serial.
+    #[arg(long, default_value = "1", value_parser = parse_cpu_execution)]
+    hash_workers: gitb_core::CpuExecution,
+}
+impl CpuArgs {
+    fn configure(&self, repository: &mut Repository) {
+        repository.set_cpu_execution(self.hash_workers);
+    }
 }
 #[derive(clap::Args)]
 struct MaintenanceArgs {
@@ -394,13 +418,14 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements", "guarded-generic-linear-source-rebase", "local-rebase-cancellation"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements", "guarded-generic-linear-source-rebase", "local-rebase-cancellation", "bounded-parallel-blob-hashing"],
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5","gitb-local-draft-dag-ref-events-v6","gitb-authority-journal-dag-ref-events-v6","gitb-signed-realization-dag-ref-events-v6","gitb-credential-lifecycle-dag-ref-events-v6"],
             "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"incremental_integration_profile":2,"dag_integration_profile":3,"bounded_delta_integration":true,"structural_integration":true,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
             "offline_exchange":{"local_draft_only":true,"stable_advertisements":true,"model_head_updates":false,"authenticated_origins":false,"automatic_initialization":false},
-            "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"preserve_merges_rebase":false,"cpu_parallel_engine":false},
+            "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"preserve_merges_rebase":false,"parallel_graph_traversal":false},
             "reference_events":{"explicit_dag_prerequisite":true,"explicit_upgrade":true,"all_base_roles_retain_history":true,"fresh_publication_local_draft_only":true,"exchange_profile":3,"received_events_executed":false},
-            "local_controlled_rebase":{"generic_linear_source":true,"cli":true,"cancellation":true,"preserve_merges":false,"native_replay":false,"signed_reapplication":false,"cpu_parallel_engine":false},
+            "local_controlled_rebase":{"generic_linear_source":true,"cli":true,"cancellation":true,"preserve_merges":false,"native_replay":false,"signed_reapplication":false,"parallel_value_hashing":true,"parallel_audit":false},
+            "local_cpu_execution":{"independent_blob_hashes":true,"opt_in":true,"default_serial":true,"maximum_participants":32,"automatic_cap":8,"maximum_batch_changes":4096,"minimum_batch_bytes":1048576,"parallel_native_writers":false,"parallel_full_verification":false,"network_jobs":false},
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),
@@ -598,7 +623,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         Command::Head { path, branch } => {
             json!({"branch": branch, "head": Repository::open(path)?.head(&branch)?})
         }
-        Command::Commit { path, request } => {
+        Command::Commit { path, request, cpu } => {
             let mut bytes = Vec::new();
             File::open(request)?
                 .take((32 << 20) + 1)
@@ -607,7 +632,9 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
                 return Err("request file exceeds 32 MiB".into());
             }
             let request: CommitRequest = serde_json::from_slice(&bytes)?;
-            serde_json::to_value(Repository::open(path)?.commit(&request)?)?
+            let mut repository = Repository::open(path)?;
+            cpu.configure(&mut repository);
+            serde_json::to_value(repository.commit(&request)?)?
         }
         Command::Branch { path, name, from } => {
             Repository::open(path)?.create_branch(&name, from)?;

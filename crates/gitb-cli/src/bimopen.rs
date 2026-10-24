@@ -45,6 +45,8 @@ pub(crate) enum BimopenCommand {
         message: String,
         #[command(flatten)]
         limits: NativeLimits,
+        #[command(flatten)]
+        cpu: crate::CpuArgs,
     },
     /// List local version metadata, newest first, with bounded pagination.
     History {
@@ -473,11 +475,13 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
             expected_empty,
             message,
             limits,
+            cpu,
         } => {
             let limits = limits.adapter();
             // Read-only opening never repairs or recovers the supplied native copy.
             let snapshot = native::read_exported_copy(source, limits)?;
             let mut repo = Repository::open(path)?;
+            cpu.configure(&mut repo);
             let expected_head = if expected_empty {
                 None
             } else {

@@ -26,6 +26,8 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 
 ## Documentation
 
+- [Local CPU execution](docs/PARALLEL-EXECUTION.md): opt-in bounded value hashing, serial fallback, unchanged identities and measured qualification boundaries.
+
 - [Offline exchange](docs/OFFLINE-EXCHANGE.md): complete history, stable received references, exact guards and experimental limits.
 - [Multiple-parent local history](docs/MERGE-DAG.md): explicit capability migration, true merge parents, bounded graph queries and integration profile 3.
 - [Local integration](docs/LOCAL-INTEGRATION.md): three-way alternatives, persistent conflicts, retry and atomic finalization.

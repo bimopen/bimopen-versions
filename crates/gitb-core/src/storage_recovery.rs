@@ -328,6 +328,7 @@ impl Repository {
             db: NativeDatabase::from_guarded(database, files.clone(), witness.clone())?,
             project: target.project,
             limits: crate::Limits::default(),
+            cpu_execution: crate::CpuExecution::serial(),
             authority_cache: Default::default(),
         };
         let archive = staging.path().join("verified.backup");
