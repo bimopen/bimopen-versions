@@ -78,6 +78,8 @@ impl Floor {
                 "invalid storage floor delta report".into(),
             ));
         }
+        // Declared v6 inventories can be identified in retained evidence before
+        // native operations are enabled. schema::require_operational is separate.
         let profile = crate::schema::Profile::from_marker(self.logical_profile.as_bytes())
             .map_err(|_| Error::Integrity("unknown storage floor logical profile".into()))?;
         if self.sequence == 0 && self.tables.is_empty() {
@@ -869,5 +871,50 @@ mod tests {
         let (_, mut report) = encoder.finish().unwrap();
         report.sets = 1;
         assert!(next(&base, &report).validate().is_err());
+    }
+
+    #[test]
+    fn staged_reference_floor_requires_exact_new_inventory_and_no_empty_genesis() {
+        for base in [
+            crate::schema::Profile::Draft,
+            crate::schema::Profile::Journal,
+            crate::schema::Profile::Realization,
+            crate::schema::Profile::CredentialLifecycle,
+        ] {
+            let profile = base.with_dag().with_ref_events().unwrap();
+            let mut floor = genesis();
+            floor.logical_profile = std::str::from_utf8(profile.marker()).unwrap().into();
+            floor.tables = profile
+                .tables()
+                .iter()
+                .map(|name| TableCount {
+                    name: (*name).into(),
+                    rows: if *name == "metadata" { 2 } else { 0 },
+                })
+                .collect();
+            floor.validate().unwrap();
+            assert_eq!(
+                Floor::decode(&floor.canonical_bytes().unwrap()).unwrap(),
+                floor
+            );
+            let mut missing = floor.clone();
+            missing
+                .tables
+                .retain(|table| table.name != crate::schema::REF_EVENTS_NAME);
+            assert!(missing.validate().is_err());
+            let mut downgrade = floor.clone();
+            downgrade.logical_profile = std::str::from_utf8(base.with_dag().marker())
+                .unwrap()
+                .into();
+            assert!(downgrade.validate().is_err());
+            let mut wrong_order = floor.clone();
+            wrong_order.tables.swap(0, 1);
+            assert!(wrong_order.validate().is_err());
+            floor.tables.clear();
+            assert!(
+                floor.validate().is_err(),
+                "v6 is never an implicit empty genesis"
+            );
+        }
     }
 }

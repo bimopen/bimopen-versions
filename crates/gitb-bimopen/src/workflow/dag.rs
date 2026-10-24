@@ -697,7 +697,9 @@ fn start_with_session(
     };
     let caps = workspace_limits(repository, limits)?;
     preflight(repository, &commit, caps)?;
-    if let Some(receipt) = repository.retained_draft_receipt(&commit)? {
+    if let Some(receipt) = repository
+        .retained_draft_receipt_capabilities(&commit, integration.session.capabilities())?
+    {
         repository.verify_draft_revision(receipt.revision, &commit, caps)?;
         return Ok(receipt);
     }
@@ -705,14 +707,18 @@ fn start_with_session(
         return Err(Error::Invalid("DAG integration target head changed"));
     }
     match repository.head(&request.workspace) {
-        Err(gitb_core::Error::BranchMissing(_)) => {
-            repository.create_branch(&request.workspace, None)?
-        }
+        Err(gitb_core::Error::BranchMissing(_)) => repository
+            .create_branch_in_local_draft_capabilities(
+                &request.workspace,
+                None,
+                integration.session.capabilities(),
+            )?,
         Ok(None) => {}
         Ok(Some(_)) => return Err(Error::Invalid("integration workspace already has content")),
         Err(error) => return Err(error.into()),
     }
-    Ok(repository.commit_in_local_draft_profile(&commit)?)
+    Ok(repository
+        .commit_in_local_draft_capabilities(&commit, integration.session.capabilities())?)
 }
 fn inspect_with_session(
     integration: &DagIntegrationSession<'_>,
@@ -835,7 +841,9 @@ fn resolve_with_session(
     };
     let caps = workspace_limits(repository, limits)?;
     preflight(repository, &commit, caps)?;
-    if let Some(receipt) = repository.retained_draft_receipt(&commit)? {
+    if let Some(receipt) = repository
+        .retained_draft_receipt_capabilities(&commit, integration.session.capabilities())?
+    {
         repository.verify_draft_revision(receipt.revision, &commit, caps)?;
         return Ok(receipt);
     }
@@ -849,7 +857,8 @@ fn resolve_with_session(
         .and_then(|n| n.checked_add(commit.changes[0].value.as_ref().map_or(0, Vec::len)))
         .ok_or(Error::Limit("integration history bytes"))?;
     history_room(&loaded, history_extra, limits)?;
-    let receipt = repository.commit_in_local_draft_profile(&commit)?;
+    let receipt = repository
+        .commit_in_local_draft_capabilities(&commit, integration.session.capabilities())?;
     if receipt.replayed {
         repository.verify_draft_revision(receipt.revision, &commit, caps)?;
     }
@@ -973,7 +982,10 @@ fn finalize_with_session(
         limits,
     )?;
     pair_preflight(repository, prepared.request(), &placeholder, limits)?;
-    if let Some(target) = repository.retained_merge_receipt(prepared.request())? {
+    if let Some(target) = repository.retained_merge_receipt_capabilities(
+        prepared.request(),
+        integration.session.capabilities(),
+    )? {
         let followup = completion_request(
             &loaded,
             request,
@@ -983,7 +995,7 @@ fn finalize_with_session(
             limits,
         )?;
         let workspace = repository
-            .retained_draft_receipt(&followup)?
+            .retained_draft_receipt_capabilities(&followup, integration.session.capabilities())?
             .ok_or(gitb_core::Error::TransactionReused)?;
         repository.verify_merge_revision(
             target.revision,
@@ -1010,10 +1022,11 @@ fn finalize_with_session(
         .ok_or(Error::Limit("integration history bytes"))?;
     history_room(&loaded, history_extra, limits)?;
     let mut followup_request = None;
-    let parents = repository.prepare_merge_parents(
+    let parents = repository.prepare_merge_parents_capabilities(
         prepared.request().expected_head,
         &prepared.request().additional_parents,
         limits.parents,
+        integration.session.capabilities(),
     )?;
     let (target, workspace) =
         repository.commit_merge_pair(prepared.request(), &parents, |result| {

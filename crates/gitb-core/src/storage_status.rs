@@ -201,6 +201,78 @@ mod tests {
     }
 
     #[test]
+    fn protected_future_v6_is_quarantined_without_repair_or_witness_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("future-format");
+        let repository = Repository::create(&path, project()).unwrap();
+        let future = crate::schema::Profile::DagDraft.with_ref_events().unwrap();
+        // Test-only crate-private construction of a coherent protected future
+        // image. This is not a public migration or an operational v6 writer.
+        let mut write = repository.db.begin_write().unwrap();
+        write.set_durability(redb::Durability::Immediate).unwrap();
+        write.open_table(crate::schema::REF_EVENTS).unwrap();
+        write
+            .open_table(META)
+            .unwrap()
+            .insert("format", future.marker())
+            .unwrap();
+        write.commit().unwrap();
+        drop(repository);
+
+        let (_, witness) = GuardFiles::load(&path).unwrap();
+        let Witness::Completed { floor } = witness else {
+            panic!("the synthetic protected fixture must be complete");
+        };
+        assert_eq!(floor.logical_profile.as_bytes(), future.marker());
+        floor.validate().unwrap();
+        // Prove this is an exact marker/count/witness match rather than an
+        // unrelated malformed-floor refusal, before testing the public gates.
+        {
+            let database = ReadOnlyDatabase::open(path.join("repository.redb")).unwrap();
+            let pinned = database.begin_read().unwrap();
+            crate::native_write::validate_read(&pinned, &floor, true).unwrap();
+            assert!(
+                crate::schema::read_profile(&pinned)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("not operational")
+            );
+        }
+        // All database owners are closed before byte reads, including on
+        // systems whose native backend takes mandatory file locks.
+        let database_path = path.join("repository.redb");
+        let witness_path = path.join(".gitb-storage/witness.json");
+        let database_before = fs::read(&database_path).unwrap();
+        let witness_before = fs::read(&witness_path).unwrap();
+        let status = Repository::storage_status(&path).unwrap();
+        assert_eq!(status.state, "quarantined");
+        assert!(status.diagnostic_read_only);
+        assert!(status.project.is_none());
+        assert!(status.profile.is_none());
+        assert!(status.floor.is_none());
+        assert!(
+            status
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("not operational"))
+        );
+        assert_eq!(fs::read(&database_path).unwrap(), database_before);
+        assert_eq!(fs::read(&witness_path).unwrap(), witness_before);
+        let error = match Repository::open(&path) {
+            Ok(_) => panic!("future v6 must not become an operational repository"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, Error::StorageQuarantined(_)));
+        assert!(error.to_string().contains("not operational"));
+        assert_eq!(fs::read(&database_path).unwrap(), database_before);
+        assert_eq!(fs::read(&witness_path).unwrap(), witness_before);
+        assert_eq!(
+            GuardFiles::load(&path).unwrap().1,
+            Witness::Completed { floor }
+        );
+    }
+
+    #[test]
     fn missing_independent_evidence_never_downgrades_a_protected_database() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("repository");

@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     repository::{FORMAT, FORMAT_V2, FORMAT_V3, FORMAT_V4, META},
 };
-use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableHandle};
+use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
@@ -17,26 +17,71 @@ pub(crate) enum Profile {
     DagJournal,
     DagRealization,
     DagCredentialLifecycle,
+    RefDraft,
+    RefJournal,
+    RefRealization,
+    RefCredentialLifecycle,
 }
 pub(crate) const FORMAT_DAG_DRAFT: &[u8] = b"gitb-local-draft-dag-v5";
 pub(crate) const FORMAT_DAG_JOURNAL: &[u8] = b"gitb-authority-journal-dag-v5";
 pub(crate) const FORMAT_DAG_REALIZATION: &[u8] = b"gitb-signed-realization-dag-v5";
 pub(crate) const FORMAT_DAG_LIFECYCLE: &[u8] = b"gitb-credential-lifecycle-dag-v5";
+/// Declared event storage; no native v6 handler is enabled in phase A.
+pub(crate) const REF_EVENTS_NAME: &str = "ref_events";
+pub(crate) const REF_EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new(REF_EVENTS_NAME);
+pub(crate) const FORMAT_REF_DRAFT: &[u8] = b"gitb-local-draft-dag-ref-events-v6";
+pub(crate) const FORMAT_REF_JOURNAL: &[u8] = b"gitb-authority-journal-dag-ref-events-v6";
+pub(crate) const FORMAT_REF_REALIZATION: &[u8] = b"gitb-signed-realization-dag-ref-events-v6";
+pub(crate) const FORMAT_REF_LIFECYCLE: &[u8] = b"gitb-credential-lifecycle-dag-ref-events-v6";
 impl Profile {
     /// Stable base role, kept distinct from revision-graph capability.
     pub(crate) fn base(self) -> Self {
         match self {
-            Self::DagDraft => Self::Draft,
-            Self::DagJournal => Self::Journal,
-            Self::DagRealization => Self::Realization,
-            Self::DagCredentialLifecycle => Self::CredentialLifecycle,
+            Self::DagDraft | Self::RefDraft => Self::Draft,
+            Self::DagJournal | Self::RefJournal => Self::Journal,
+            Self::DagRealization | Self::RefRealization => Self::Realization,
+            Self::DagCredentialLifecycle | Self::RefCredentialLifecycle => {
+                Self::CredentialLifecycle
+            }
             linear => linear,
         }
     }
     pub(crate) fn has_dag(self) -> bool {
         self.base() != self
     }
+    pub(crate) fn has_ref_events(self) -> bool {
+        matches!(
+            self,
+            Self::RefDraft | Self::RefJournal | Self::RefRealization | Self::RefCredentialLifecycle
+        )
+    }
+    pub(crate) fn with_ref_events(self) -> Result<Self> {
+        if !self.has_dag() {
+            return Err(Error::Invalid(
+                "reference events require explicit DAG capability".into(),
+            ));
+        }
+        Ok(match self.base() {
+            Self::Draft => Self::RefDraft,
+            Self::Journal => Self::RefJournal,
+            Self::Realization => Self::RefRealization,
+            Self::CredentialLifecycle => Self::RefCredentialLifecycle,
+            _ => unreachable!("base role is linear"),
+        })
+    }
+    /// Phase-B barrier: remove only when every native handler preserves events.
+    pub(crate) fn require_operational(self) -> Result<Self> {
+        if self.has_ref_events() {
+            return Err(Error::Integrity(
+                "reference-event native capability is not operational".into(),
+            ));
+        }
+        Ok(self)
+    }
     pub(crate) fn with_dag(self) -> Self {
+        if self.has_ref_events() {
+            return self;
+        }
         match self.base() {
             Self::Draft => Self::DagDraft,
             Self::Journal => Self::DagJournal,
@@ -46,6 +91,15 @@ impl Profile {
         }
     }
     pub(crate) fn with_base(self, base: Self) -> Self {
+        if self.has_ref_events() {
+            return match base.base() {
+                Self::Draft => Self::RefDraft,
+                Self::Journal => Self::RefJournal,
+                Self::Realization => Self::RefRealization,
+                Self::CredentialLifecycle => Self::RefCredentialLifecycle,
+                _ => unreachable!("base role is linear"),
+            };
+        }
         if self.has_dag() {
             base.with_dag()
         } else {
@@ -62,6 +116,10 @@ impl Profile {
             Self::DagJournal => FORMAT_DAG_JOURNAL,
             Self::DagRealization => FORMAT_DAG_REALIZATION,
             Self::DagCredentialLifecycle => FORMAT_DAG_LIFECYCLE,
+            Self::RefDraft => FORMAT_REF_DRAFT,
+            Self::RefJournal => FORMAT_REF_JOURNAL,
+            Self::RefRealization => FORMAT_REF_REALIZATION,
+            Self::RefCredentialLifecycle => FORMAT_REF_LIFECYCLE,
         }
     }
     pub(crate) fn base_tag(self) -> u8 {
@@ -97,6 +155,17 @@ impl Profile {
                 return Ok(profile);
             }
         }
+        for dag in [
+            Self::DagDraft,
+            Self::DagJournal,
+            Self::DagRealization,
+            Self::DagCredentialLifecycle,
+        ] {
+            let profile = dag.with_ref_events()?;
+            if marker == profile.marker() {
+                return Ok(profile);
+            }
+        }
         Err(Error::Integrity("unsupported repository format".into()))
     }
     pub(crate) fn has_journal(self) -> bool {
@@ -110,6 +179,55 @@ impl Profile {
     }
     pub(crate) fn tables(self) -> &'static [&'static str] {
         match self {
+            Self::RefCredentialLifecycle => &[
+                "authority_actions",
+                "authority_anchors",
+                "authority_controls",
+                "branch_identities",
+                "branches",
+                "edit_descriptors",
+                "edit_realizations",
+                "edit_resources",
+                "enrollment_challenges",
+                "metadata",
+                "objects",
+                "project_credentials",
+                "realization_transactions",
+                REF_EVENTS_NAME,
+                "transactions",
+            ],
+            Self::RefRealization => &[
+                "authority_actions",
+                "authority_anchors",
+                "authority_controls",
+                "branch_identities",
+                "branches",
+                "edit_descriptors",
+                "edit_realizations",
+                "edit_resources",
+                "metadata",
+                "objects",
+                "realization_transactions",
+                REF_EVENTS_NAME,
+                "transactions",
+            ],
+            Self::RefJournal => &[
+                "authority_actions",
+                "authority_anchors",
+                "authority_controls",
+                "branches",
+                "metadata",
+                "objects",
+                REF_EVENTS_NAME,
+                "transactions",
+            ],
+            Self::RefDraft => &[
+                "branches",
+                "metadata",
+                "objects",
+                REF_EVENTS_NAME,
+                "transactions",
+            ],
             Self::Draft | Self::DagDraft => &["branches", "metadata", "objects", "transactions"],
             Self::Journal | Self::DagJournal => &[
                 "authority_actions",
@@ -186,7 +304,7 @@ macro_rules! profile_check {
                 ));
             }
         }
-        let profile = Profile::from_marker(marker.value())?;
+        let profile = Profile::from_marker(marker.value())?.require_operational()?;
         let mut names = $tx
             .list_tables()?
             .map(|table| table.name().to_owned())
@@ -205,4 +323,110 @@ pub(crate) fn read_profile(tx: &ReadTransaction) -> Result<Profile> {
 }
 pub(crate) fn write_profile(tx: &crate::native_write::NativeWrite) -> Result<Profile> {
     Ok(profile_check!(tx))
+}
+
+#[cfg(test)]
+mod staged_reference_tests {
+    use super::*;
+    const BASES: [Profile; 4] = [
+        Profile::Draft,
+        Profile::Journal,
+        Profile::Realization,
+        Profile::CredentialLifecycle,
+    ];
+    #[test]
+    fn all_twelve_markers_are_exact_and_old_families_keep_their_inventories() {
+        let old = [
+            (Profile::Draft, b"gitb-local-draft-v1".as_slice(), 4),
+            (Profile::Journal, b"gitb-authority-journal-v2".as_slice(), 7),
+            (
+                Profile::Realization,
+                b"gitb-signed-realization-v3".as_slice(),
+                12,
+            ),
+            (
+                Profile::CredentialLifecycle,
+                b"gitb-credential-lifecycle-v4".as_slice(),
+                14,
+            ),
+            (Profile::DagDraft, b"gitb-local-draft-dag-v5".as_slice(), 4),
+            (
+                Profile::DagJournal,
+                b"gitb-authority-journal-dag-v5".as_slice(),
+                7,
+            ),
+            (
+                Profile::DagRealization,
+                b"gitb-signed-realization-dag-v5".as_slice(),
+                12,
+            ),
+            (
+                Profile::DagCredentialLifecycle,
+                b"gitb-credential-lifecycle-dag-v5".as_slice(),
+                14,
+            ),
+        ];
+        let mut markers = std::collections::BTreeSet::new();
+        for (profile, marker, count) in old {
+            assert_eq!(profile.marker(), marker);
+            assert_eq!(Profile::from_marker(marker).unwrap(), profile);
+            assert_eq!(profile.tables().len(), count);
+            assert!(!profile.tables().contains(&REF_EVENTS_NAME));
+            assert_eq!(profile.require_operational().unwrap(), profile);
+            assert!(markers.insert(marker.to_vec()));
+        }
+        assert_eq!(REF_EVENTS.name(), REF_EVENTS_NAME);
+        for (base, count) in BASES.into_iter().zip([5, 8, 13, 15]) {
+            let profile = base.with_dag().with_ref_events().unwrap();
+            assert!(markers.insert(profile.marker().to_vec()));
+            assert_eq!(Profile::from_marker(profile.marker()).unwrap(), profile);
+            assert_eq!(profile.tables().len(), count);
+            assert!(profile.tables().windows(2).all(|pair| pair[0] < pair[1]));
+            let without: Vec<_> = profile
+                .tables()
+                .iter()
+                .copied()
+                .filter(|name| *name != REF_EVENTS_NAME)
+                .collect();
+            assert_eq!(without, base.tables());
+            assert_eq!(profile.base_tag(), base.base_tag());
+            assert!(
+                profile.require_operational().is_err(),
+                "phase A must not expose a half-supported native format"
+            );
+            let mut malformed = profile.marker().to_vec();
+            malformed.push(0);
+            assert!(Profile::from_marker(&malformed).is_err());
+        }
+        assert_eq!(markers.len(), 12);
+    }
+    #[test]
+    fn capability_conversions_preserve_ref_events_across_every_role() {
+        for base in BASES {
+            assert!(
+                base.with_ref_events().is_err(),
+                "the DAG transition is explicit"
+            );
+            let dag = base.with_dag();
+            let reference = dag.with_ref_events().unwrap();
+            assert!(reference.has_dag() && reference.has_ref_events());
+            assert_eq!(reference.base(), base);
+            assert_eq!(reference.with_dag(), reference);
+            assert_eq!(reference.with_ref_events().unwrap(), reference);
+            for next in BASES {
+                let upgraded = reference.with_base(next);
+                assert_eq!(upgraded, next.with_dag().with_ref_events().unwrap());
+                assert_eq!(upgraded.with_dag(), upgraded);
+                assert!(upgraded.has_ref_events());
+                assert_eq!(upgraded.has_journal(), next.has_journal());
+                assert_eq!(upgraded.has_realizations(), next.has_realizations());
+                assert_eq!(
+                    upgraded.has_credential_lifecycle(),
+                    next.has_credential_lifecycle()
+                );
+                assert!(!dag.with_base(next).has_ref_events());
+                assert!(!base.with_base(next).has_ref_events());
+            }
+        }
+    }
 }

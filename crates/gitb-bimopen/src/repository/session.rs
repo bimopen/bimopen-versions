@@ -252,7 +252,7 @@ impl PreparedNativeBatch {
 /// No native read transaction survives an individual method call.
 pub struct NativeEditSession<'repo> {
     repository: &'repo Repository,
-    merge_dag: bool,
+    capabilities: gitb_core::LocalDraftCapabilities,
     branch: String,
     current: BaselineSummary,
     evidence: RevisionEvidence,
@@ -363,12 +363,24 @@ impl<'repo> NativeEditSession<'repo> {
         revision: ContentId,
         limits: SessionLimits,
     ) -> Result<Self> {
+        Self::open_with_capture_observer(repository, branch, revision, limits, || Ok(()))
+    }
+    // The production observer is empty. This private seam makes capture/walk
+    // ordering deterministic in tests, without exposing a host callback API.
+    fn open_with_capture_observer(
+        repository: &'repo Repository,
+        branch: String,
+        revision: ContentId,
+        limits: SessionLimits,
+        after_capture: impl FnOnce() -> Result<()>,
+    ) -> Result<Self> {
         repository.check_storage_health()?;
         if repository.profile()? != RepositoryProfile::LocalDraft {
             return Err(Error::Invalid(
                 "native sessions require local draft profile",
             ));
         }
+        let capabilities = repository.local_draft_capabilities()?;
         repository.head(&branch)?;
         if limits.max_batch_changes == 0
             || limits.max_batch_bytes == 0
@@ -376,8 +388,9 @@ impl<'repo> NativeEditSession<'repo> {
         {
             return Err(Error::Invalid("zero native session work limit"));
         }
+        after_capture()?;
         let validated = validate_snapshot(repository, revision, limits.adapter)?;
-        let merge_dag = repository.supports_merge_dag()?;
+        repository.check_local_draft_capabilities(capabilities)?;
         let counts = validated.counts;
         let current = BaselineSummary {
             project: validated.project,
@@ -390,7 +403,7 @@ impl<'repo> NativeEditSession<'repo> {
         let core_limits = core_limits(limits, repository.draft_limits())?;
         Ok(Self {
             repository,
-            merge_dag,
+            capabilities,
             branch,
             current,
             evidence: RevisionEvidence {
@@ -415,6 +428,10 @@ impl<'repo> NativeEditSession<'repo> {
     /// invalidation; copying its public fields cannot mint a valid baseline.
     pub fn baseline(&self) -> BaselineSummary {
         self.current
+    }
+    /// Format expectation only; private model/session evidence remains separate.
+    pub(crate) fn capabilities(&self) -> gitb_core::LocalDraftCapabilities {
+        self.capabilities
     }
     pub fn pending(&self) -> Result<PendingUsage> {
         self.ledger
@@ -444,18 +461,12 @@ impl<'repo> NativeEditSession<'repo> {
                 return Err(error.into());
             }
         }
-        match self.repository.supports_merge_dag() {
-            Ok(capability) if capability == self.merge_dag => {}
-            Ok(_) => {
-                self.invalidated.set(true);
-                return Err(Error::Invalid(
-                    "native session capability changed; reopening required",
-                ));
-            }
-            Err(error) => {
-                self.invalidated.set(true);
-                return Err(error.into());
-            }
+        if let Err(error) = self
+            .repository
+            .check_local_draft_capabilities(self.capabilities)
+        {
+            self.invalidated.set(true);
+            return Err(error.into());
         }
         if self.evidence.revision != self.current.revision
             || self
@@ -747,7 +758,7 @@ impl<'repo> NativeEditSession<'repo> {
         // Exact retained success is checked BEFORE a current-cursor/head guard.
         let retained = match self
             .repository
-            .retained_draft_receipt_capability(&prepared.request, self.merge_dag)
+            .retained_draft_receipt_capabilities(&prepared.request, self.capabilities)
         {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -779,7 +790,7 @@ impl<'repo> NativeEditSession<'repo> {
         }
         let receipt = match self
             .repository
-            .commit_in_local_draft_capability(&prepared.request, self.merge_dag)
+            .commit_in_local_draft_capabilities(&prepared.request, self.capabilities)
         {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -1259,5 +1270,50 @@ mod depth_evidence_tests {
             "retained observations are descriptive, not active eligibility"
         );
         assert!(session.prepare(batch(&session, 3, vec![])).is_err());
+    }
+    #[test]
+    fn profile_upgrade_during_real_baseline_open_cannot_mint_a_new_session() {
+        let (directory, repository, revision, _) = fixture();
+        let mut upgraded = None;
+        let opened = NativeEditSession::open_with_capture_observer(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+            || {
+                repository
+                    .upgrade_merge_dag(gitb_core::MaintenanceLimits::default())
+                    .unwrap();
+                let mut archive = Vec::new();
+                repository
+                    .write_backup(&mut archive, gitb_core::MaintenanceLimits::default())
+                    .unwrap();
+                let witness =
+                    std::fs::read(directory.path().join("repo/.gitb-storage/witness.json"))
+                        .unwrap();
+                upgraded = Some((archive, witness));
+                Ok(())
+            },
+        );
+        let error = match opened {
+            Ok(_) => panic!("a changed format must retire opening evidence"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("capability changed"), "{error}");
+        let mut archive = Vec::new();
+        repository
+            .write_backup(&mut archive, gitb_core::MaintenanceLimits::default())
+            .unwrap();
+        let witness =
+            std::fs::read(directory.path().join("repo/.gitb-storage/witness.json")).unwrap();
+        assert_eq!(Some((archive, witness)), upgraded);
+        let reopened = NativeEditSession::open(
+            &repository,
+            "main".into(),
+            revision,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(reopened.baseline().revision, revision);
     }
 }

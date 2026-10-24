@@ -9,7 +9,7 @@ impl Repository {
     /// branch heads or applying any changes. A retained receipt proves this
     /// request's immutable revision context, not pair origin or authorship.
     pub fn retained_draft_receipt(&self, request: &CommitRequest) -> Result<Option<Receipt>> {
-        self.retained_draft_receipt_for_capability(request, None)
+        self.retained_draft_receipt_for_capability(request, None, None)
     }
     /// Read a session receipt only in a pinned snapshot with the observed
     /// revision capability. A separately checked role is insufficient when an
@@ -19,12 +19,22 @@ impl Repository {
         request: &CommitRequest,
         expected_merge_dag: bool,
     ) -> Result<Option<Receipt>> {
-        self.retained_draft_receipt_for_capability(request, Some(expected_merge_dag))
+        self.retained_draft_receipt_for_capability(request, Some(expected_merge_dag), None)
+    }
+    /// Compare the exact observed format in the SAME pinned snapshot as the
+    /// retained lookup, before either a historical acknowledgment or a miss.
+    pub fn retained_draft_receipt_capabilities(
+        &self,
+        request: &CommitRequest,
+        expected: crate::LocalDraftCapabilities,
+    ) -> Result<Option<Receipt>> {
+        self.retained_draft_receipt_for_capability(request, None, Some(expected))
     }
     fn retained_draft_receipt_for_capability(
         &self,
         request: &CommitRequest,
         expected_merge_dag: Option<bool>,
+        expected_capabilities: Option<crate::LocalDraftCapabilities>,
     ) -> Result<Option<Receipt>> {
         let fingerprint =
             ContentId::hash(&draft::request_bytes(self.project, request, self.limits)?);
@@ -39,6 +49,9 @@ impl Repository {
             return Err(Error::Invalid(
                 "native revision capability changed; reopening required".into(),
             ));
+        }
+        if let Some(expected) = expected_capabilities {
+            expected.check(self.project, profile)?;
         }
         let metadata = tx.open_table(crate::repository::META)?;
         if metadata
@@ -113,15 +126,37 @@ impl Repository {
         request: &CommitRequest,
         followup: impl FnOnce(ContentId) -> Result<CommitRequest>,
     ) -> Result<(Receipt, Receipt)> {
+        self.commit_pair_for_capabilities(request, None, followup)
+    }
+    /// Preserve the pair contract while guarding the captured complete local
+    /// format inside the writer, before both fresh and historical outcomes.
+    pub fn commit_pair_in_local_draft_capabilities(
+        &self,
+        request: &CommitRequest,
+        expected: crate::LocalDraftCapabilities,
+        followup: impl FnOnce(ContentId) -> Result<CommitRequest>,
+    ) -> Result<(Receipt, Receipt)> {
+        self.commit_pair_for_capabilities(request, Some(expected), followup)
+    }
+    fn commit_pair_for_capabilities(
+        &self,
+        request: &CommitRequest,
+        expected: Option<crate::LocalDraftCapabilities>,
+        followup: impl FnOnce(ContentId) -> Result<CommitRequest>,
+    ) -> Result<(Receipt, Receipt)> {
         let fingerprint =
             ContentId::hash(&draft::request_bytes(self.project, request, self.limits)?);
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         tx.set_two_phase_commit(true);
-        if crate::schema::write_profile(&tx)?.base() != crate::schema::Profile::Draft {
+        let profile = crate::schema::write_profile(&tx)?;
+        if profile.base() != crate::schema::Profile::Draft {
             return Err(Error::Invalid(
                 "paired commits require local draft profile".into(),
             ));
+        }
+        if let Some(expected) = expected {
+            expected.check(self.project, profile)?;
         }
         {
             let metadata = tx.open_table(crate::repository::META)?;

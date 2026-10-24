@@ -31,6 +31,8 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Incremental clean-saved integration](docs/INCREMENTAL-INTEGRATION.md): bounded profile-2 previews, persistent whole-record choices, explicit unvalidated finalization and complete-base costs.
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
 - [Incremental native sessions](docs/INCREMENTAL-NATIVE-SESSIONS.md): validated local record batches, exact preimages/retries and bounded outstanding operations.
+- [Exact session format guards](docs/SESSION-FORMAT-GUARDS.md): captured local format expectations, transaction boundaries and future-format refusal.
+- [Portable rebase records](docs/REBASE-DATA-CODEC.md): bounded typed data and pure completion templates; native rebase remains unfinished.
 - [Native comparison and adoption](docs/NATIVE-COMPARISON.md): complete bounded raw changes, Saved/Recovered summaries, private evidence and explicit in-memory acknowledgment.
 - [Incremental identity comparison](docs/INCREMENTAL-COMPARISON.md): bounded library traversal, unchanged-subtree skips and integrity limits; editor feeds remain pending.
 - [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.

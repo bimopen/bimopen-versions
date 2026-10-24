@@ -20,6 +20,10 @@ mod credential_verification;
 mod dag_upgrade;
 pub mod draft;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod draft_profile;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use draft_profile::LocalDraftCapabilities;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod draft_pair;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod draft_replay;
@@ -41,6 +45,7 @@ pub mod realization_data;
 mod realization_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod realization_verification;
+pub mod rebase_data;
 pub mod record_read;
 pub mod ref_event;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

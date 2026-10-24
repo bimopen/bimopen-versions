@@ -291,10 +291,40 @@ impl Repository {
         read_head(value.value())
     }
     pub fn create_branch(&self, branch: &str, from: Option<ContentId>) -> Result<()> {
+        self.create_branch_for_capabilities(branch, from, None)
+    }
+    /// Create a branch only under the observed complete local format.
+    pub fn create_branch_in_local_draft_capabilities(
+        &self,
+        branch: &str,
+        from: Option<ContentId>,
+        expected: crate::LocalDraftCapabilities,
+    ) -> Result<()> {
+        self.create_branch_for_capabilities(branch, from, Some(expected))
+    }
+    fn create_branch_for_capabilities(
+        &self,
+        branch: &str,
+        from: Option<ContentId>,
+        expected: Option<crate::LocalDraftCapabilities>,
+    ) -> Result<()> {
         branch_name(branch)?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
-        if crate::schema::write_profile(&tx)?.has_realizations() {
+        let profile = crate::schema::write_profile(&tx)?;
+        if let Some(expected) = expected {
+            expected.check(self.project, profile)?;
+            let metadata = tx.open_table(META)?;
+            if metadata
+                .get("project")?
+                .is_none_or(|row| row.value() != self.project.as_bytes())
+            {
+                return Err(Error::Integrity(
+                    "repository project identity changed".into(),
+                ));
+            }
+        }
+        if profile.has_realizations() {
             return Err(Error::Invalid(
                 "signed realization repositories require create_branch_with_identity".into(),
             ));
@@ -371,7 +401,7 @@ impl Repository {
     /// Atomically save an unattributed local draft with idempotent retry.
     /// A transaction ID is project-scoped and cannot be reused for changed input.
     pub fn commit(&self, request: &CommitRequest) -> Result<Receipt> {
-        self.commit_for_profile(request, false, None)
+        self.commit_for_profile(request, false, None, None)
     }
     /// Save a local draft only while the repository still has the LocalDraft
     /// profile. Check the profile inside the same native writer transaction as
@@ -379,7 +409,7 @@ impl Repository {
     /// read-only profile observation. Canonical request/revision bytes are the
     /// same as commit; this adds no attribution or shared admission.
     pub fn commit_in_local_draft_profile(&self, request: &CommitRequest) -> Result<Receipt> {
-        self.commit_for_profile(request, true, None)
+        self.commit_for_profile(request, true, None, None)
     }
     /// Guard a native session's observed local revision capability inside the
     /// writer, including exact retries. Old request/revision bytes are unchanged.
@@ -388,13 +418,23 @@ impl Repository {
         request: &CommitRequest,
         expected_merge_dag: bool,
     ) -> Result<Receipt> {
-        self.commit_for_profile(request, true, Some(expected_merge_dag))
+        self.commit_for_profile(request, true, Some(expected_merge_dag), None)
+    }
+    /// Guard every operational format capability in the writer, including exact
+    /// retries. The expectation is not an ownership or model-validity proof.
+    pub fn commit_in_local_draft_capabilities(
+        &self,
+        request: &CommitRequest,
+        expected: crate::LocalDraftCapabilities,
+    ) -> Result<Receipt> {
+        self.commit_for_profile(request, true, None, Some(expected))
     }
     fn commit_for_profile(
         &self,
         request: &CommitRequest,
         require_local_draft: bool,
         expected_merge_dag: Option<bool>,
+        expected_capabilities: Option<crate::LocalDraftCapabilities>,
     ) -> Result<Receipt> {
         let fingerprint = self.fingerprint(request)?;
         let mut tx = self.db.begin_write()?;
@@ -409,6 +449,9 @@ impl Repository {
             return Err(Error::Invalid(
                 "native revision capability changed; reopening required".into(),
             ));
+        }
+        if let Some(expected) = expected_capabilities {
+            expected.check(self.project, profile)?;
         }
         if profile.has_realizations()
             && tx

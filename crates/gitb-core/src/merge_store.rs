@@ -199,6 +199,31 @@ impl Repository {
         additional: &[ContentId],
         limits: MergeParentLimits,
     ) -> Result<VerifiedMergeParents<'_>> {
+        self.prepare_merge_parents_for_capabilities(expected_head, additional, limits, None)
+    }
+    /// Bind the same pinned full parent proof to a session's observed complete
+    /// format. The resulting exact-profile proof also guards the merge writer.
+    pub fn prepare_merge_parents_capabilities(
+        &self,
+        expected_head: ContentId,
+        additional: &[ContentId],
+        limits: MergeParentLimits,
+        expected: crate::LocalDraftCapabilities,
+    ) -> Result<VerifiedMergeParents<'_>> {
+        self.prepare_merge_parents_for_capabilities(
+            expected_head,
+            additional,
+            limits,
+            Some(expected),
+        )
+    }
+    fn prepare_merge_parents_for_capabilities(
+        &self,
+        expected_head: ContentId,
+        additional: &[ContentId],
+        limits: MergeParentLimits,
+        expected: Option<crate::LocalDraftCapabilities>,
+    ) -> Result<VerifiedMergeParents<'_>> {
         merge_commit::validate_parents(expected_head, additional)?;
         let started = Instant::now();
         let tx = self.db.begin_read()?;
@@ -207,6 +232,9 @@ impl Repository {
             return Err(Error::Invalid(
                 "merge parent preparation requires explicit local DAG capability".into(),
             ));
+        }
+        if let Some(expected) = expected {
+            expected.check(self.project, profile)?;
         }
         project(&tx.open_table(META)?, self)?;
         let mut parents = Vec::with_capacity(additional.len() + 1);
@@ -297,6 +325,21 @@ impl Repository {
         Ok(receipt)
     }
     pub fn retained_merge_receipt(&self, request: &MergeCommitRequest) -> Result<Option<Receipt>> {
+        self.retained_merge_receipt_for_capabilities(request, None)
+    }
+    /// Compare the full observed format in the retained receipt's own read.
+    pub fn retained_merge_receipt_capabilities(
+        &self,
+        request: &MergeCommitRequest,
+        expected: crate::LocalDraftCapabilities,
+    ) -> Result<Option<Receipt>> {
+        self.retained_merge_receipt_for_capabilities(request, Some(expected))
+    }
+    fn retained_merge_receipt_for_capabilities(
+        &self,
+        request: &MergeCommitRequest,
+        expected: Option<crate::LocalDraftCapabilities>,
+    ) -> Result<Option<Receipt>> {
         let fingerprint = ContentId::hash(&merge_commit::request_bytes(
             self.project,
             request,
@@ -308,6 +351,9 @@ impl Repository {
             return Err(Error::Invalid(
                 "merge receipt requires local DAG capability".into(),
             ));
+        }
+        if let Some(expected) = expected {
+            expected.check(self.project, profile)?;
         }
         project(&tx.open_table(META)?, self)?;
         let table = tx.open_table(TRANSACTIONS)?;

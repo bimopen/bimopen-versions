@@ -53,14 +53,18 @@ pub struct RecoveryReport {
 fn integrity(message: &str) -> Error {
     Error::StorageQuarantined(message.into())
 }
-// DAG capability families retain their base table/key inventory. Redo remains
-// mechanical; final schema and complete revision-family inspection validate the result.
+// Replay permits the declared table/key union, including a table created before
+// its same-transaction format update. Every next floor still has an exact
+// inventory, and the phase-A operational barrier denies incomplete v6 support.
 fn encoding(table: &str) -> Result<KeyEncoding> {
-    if !crate::schema::Profile::CredentialLifecycle
+    if !crate::schema::Profile::RefCredentialLifecycle
         .tables()
         .contains(&table)
     {
         return Err(integrity("redo names an unsupported native table"));
+    }
+    if table == crate::schema::REF_EVENTS.name() {
+        return Ok(KeyEncoding::Binary);
     }
     Ok(
         if matches!(table, "metadata" | "branches" | "branch_identities") {
@@ -396,6 +400,7 @@ mod recovery_tests {
         Change, CommitRequest, ElementId, TransactionId, storage_delta::Encoder,
         storage_floor::TableCount,
     };
+    use redb::ReadableTableMetadata;
     use std::{collections::BTreeMap, path::PathBuf};
     fn request(
         transaction: u8,
@@ -814,5 +819,88 @@ mod recovery_tests {
         );
         assert!(!target.exists());
         assert_eq!(snapshot(&fixture.source), before);
+    }
+
+    #[test]
+    fn mechanical_reference_table_creation_precedes_marker_but_does_not_enable_native_v6() {
+        assert_eq!(
+            encoding(crate::schema::REF_EVENTS_NAME).unwrap(),
+            KeyEncoding::Binary
+        );
+        assert!(encoding("ref_events_future").is_err());
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::create(directory.path().join("synthetic.redb")).unwrap();
+        let tx = database.begin_write().unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert(
+                "project",
+                ProjectId::from_bytes([1; 16]).as_bytes().as_slice(),
+            )
+            .unwrap();
+        tx.open_table(META)
+            .unwrap()
+            .insert("format", crate::schema::FORMAT_DAG_DRAFT)
+            .unwrap();
+        tx.open_table(TableDefinition::<&str, &[u8]>::new("branches"))
+            .unwrap();
+        for name in ["objects", "transactions"] {
+            tx.open_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap();
+        }
+        assert!(
+            apply(
+                &tx,
+                Event::CreateTable {
+                    table: crate::schema::REF_EVENTS_NAME,
+                    key: KeyEncoding::Utf8
+                }
+            )
+            .is_err()
+        );
+        apply(
+            &tx,
+            Event::CreateTable {
+                table: crate::schema::REF_EVENTS_NAME,
+                key: KeyEncoding::Binary,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            tx.open_table(META)
+                .unwrap()
+                .get("format")
+                .unwrap()
+                .unwrap()
+                .value(),
+            crate::schema::FORMAT_DAG_DRAFT
+        );
+        let profile = crate::schema::Profile::DagDraft.with_ref_events().unwrap();
+        apply(
+            &tx,
+            Event::Set {
+                table: "metadata",
+                key_encoding: KeyEncoding::Utf8,
+                key: b"format",
+                before: Some(crate::schema::FORMAT_DAG_DRAFT),
+                after: Some(profile.marker()),
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let read = database.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(crate::schema::REF_EVENTS)
+                .unwrap()
+                .len()
+                .unwrap(),
+            0
+        );
+        assert!(
+            crate::schema::read_profile(&read)
+                .unwrap_err()
+                .to_string()
+                .contains("not operational")
+        );
     }
 }
