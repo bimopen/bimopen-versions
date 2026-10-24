@@ -820,3 +820,49 @@ Separately timed phases are outside the protected-commit timer. Full payload ora
 | 1,024 | 1,048,576 | auto | 0.318790 | 9.457830 | 4.640473 | 9.281123 |
 
 Peak RSS is a whole-process high-water mark and includes the request and independent replay structures; it is neither isolated worker overhead nor a managed-cache limit. No default-policy change or generalized speedup is inferred from these observations.
+
+## Recognized native-reference inspection through ten million saved objects
+
+The [raw reference measurements](benchmarks/native-references-2026-10-24.json) match signed implementation `92533eaba05a61cbd9dbcbadcdae8938482f6b9a` and 201 verified Rust/Cargo inputs. One release binary runs four separate native processes serially on Linux x86_64 with Rust 1.99.0 and Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz. Every case completes with all nodes, every recognized reference occurrence, every reverse-reference ID and all native raw bytes checked. A separate streaming Python oracle independently regenerates all ordered node/edge/reverse and payload commitments after each native process, outside its timings. Source, binary and both driver hashes remain fixed. All raw samples, counters, source hashes, quota configurations and separate stage times are retained in the report.
+
+`N` includes four anchors: two Level, one WallType and one OpeningType. The remaining objects form equal contiguous Wall and Opening cohorts. Every Wall references the type and both levels; every Opening references its type and corresponding Wall. The header pins `[5, 5, N]`, retaining duplicate occurrences. One one-MiB opaque resource and three metadata rows produce `N + 4` raw rows and `5 * (N - 4) / 2 + 3` recognized occurrences. Ordinary numeric fields deliberately create no inferred edges. These minimal reference-shaped envelopes are synthetic archive-valid fixtures, not editor-loadable buildings or geometry qualification. Every summary retains `complete_reference_coverage: false` and `semantically_validated: false`.
+
+Full audit times include the existing complete validation plus graph construction, checking and ordering. The portable path also computes the native snapshot commitment; the revision path binds a complete pinned revision. A new native handle is measured separately from a second full audit on the same handle; both rebuild the graph. Neither denotes cold OS/storage caches or an incrementally maintained reverse index. Graph-oracle and payload-oracle timers are separate.
+
+| Saved objects | Recognized occurrences | Portable audit s | New-handle native audit s | Same-handle native audit s | Charged graph MiB |
+| --- | --- | --- | --- | --- | --- |
+| 100,000 | 249,993 | 0.428830 | 0.843152 | 0.833728 | 24.557 |
+| 500,000 | 1,249,993 | 2.186069 | 4.575313 | 4.560806 | 122.785 |
+| 1,000,000 | 2,499,993 | 4.388593 | 9.690961 | 9.395114 | 245.571 |
+| 10,000,000 | 24,999,993 | 43.752723 | 133.246040 | 135.470470 | 2455.711 |
+
+Graph allowances are explicit per case: `N` elements, exactly the expected occurrence count, zero diagnostic samples and `512 * N + 64 MiB` logical staging. Parser limits are `2048 * N` nodes, `16384 * N` bytes/work and depth 64. Native raw-record limits are `N + 4` rows, one MiB per row and `256 * N + 1 MiB + 4096` total raw bytes. All other bounds are included verbatim in the raw report. Charged graph bytes exclude BTreeMap node overhead, allocator slack, vector spare capacity, native validator identities, caller snapshots and core caches; they are not RSS.
+
+Initial import creates one model revision; the exact retained retry inserts no objects. Complete payload preservation is checked before and after native storage. The native payload-oracle timer includes full loading/validation, expected-byte regeneration and hashing. Whole native-process time/RSS also includes setup, import/retry, three audit/graph-oracle passes, both payload checks and quota probes. It excludes the later Python oracle process. It does not represent isolated graph memory, steady-state editing, long retained history, recovery or backup cost.
+
+| Saved objects | Initial import s | Retained import retry s | Native full payload oracle s | Whole native process s | Whole native peak RSS KiB |
+| --- | --- | --- | --- | --- | --- |
+| 100,000 | 1.534116 | 0.260948 | 0.628827 | 5.45 | 167,476 |
+| 500,000 | 7.674636 | 1.456399 | 3.605889 | 27.48 | 702,820 |
+| 1,000,000 | 15.425331 | 2.959369 | 7.936057 | 56.36 | 1,388,748 |
+| 10,000,000 | 213.666176 | 33.386088 | 122.359221 | 747.48 | 10,065,188 |
+
+The following quantiles describe only 101 mixed-target lookups plus JSON serialization of at most 64 dependent occurrences on an already checked graph, with no native reads. Targets cycle through IDs `1, 2, 3, 4, 5, N, N + 1`; the first three have 15 observations each, the rest 14. They mix concentrated incoming references and tiny/empty results; these are not per-target quantiles, full-fanout report timings or full-audit percentiles. The complete reverse-reference oracle separately checks every ID from 1 through `N + 1`.
+
+| Saved objects | First ms | Mixed p50 ms | Mixed p95 ms | Mixed p99 ms | Maximum ms |
+| --- | --- | --- | --- | --- | --- |
+| 100,000 | 0.051509 | 0.036661 | 0.069041 | 0.086616 | 0.099697 |
+| 500,000 | 0.073945 | 0.041547 | 0.093990 | 0.118277 | 0.136966 |
+| 1,000,000 | 0.081214 | 0.046494 | 0.083959 | 0.111112 | 0.119629 |
+| 10,000,000 | 0.179682 | 0.068198 | 0.103084 | 0.159744 | 0.179682 |
+
+Unchanged default limits are probed separately. A refusal returns no successful partial graph. A successful default probe would include a complete graph oracle inside that probe timer. A second explicit zero-edge-cap probe refuses at every size. Both paths preserve the original head, root and storage witness; no default or production policy is widened by this measurement.
+
+| Saved objects | Unmodified-default native probe | Default probe s | Zero-edge refusal s |
+| --- | --- | --- | --- |
+| 100,000 | refused: MessagePack navigation work | 0.301840 | 0.000156 |
+| 500,000 | refused: MessagePack navigation work | 0.328338 | 0.000208 |
+| 1,000,000 | refused: MessagePack navigation work | 0.343131 | 0.000168 |
+| 10,000,000 | refused: MessagePack navigation work | 0.964898 | 0.000291 |
+
+One raw observation per full audit and ordinary OS caching do not establish full-audit percentiles, sustained throughput or another platform's runtime behavior. Complete resource/reference/identity semantics, geometry, edited conflict consequences, maintained incremental indexes, editor integration, network collaboration and long-history/platform/power-loss qualification remain open.

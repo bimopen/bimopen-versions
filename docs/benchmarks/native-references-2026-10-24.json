@@ -1,0 +1,4332 @@
+{
+  "date": "2026-10-24",
+  "profile": "recognized-native-reference-scale-v1",
+  "matching_implementation_commit": "92533eaba05a61cbd9dbcbadcdae8938482f6b9a",
+  "signature_verified": true,
+  "source_hashes_verified_against_commit": true,
+  "source_sha256": {
+    "Cargo.lock": "da3d3a6af828d67b0009e827b107147543726de318f5704bb2580c6bb701e411",
+    "Cargo.toml": "a72112933c5a54dbe1eb509788b72ee5c35570defe72f7b87585147f9584c224",
+    "crates/gitb-bimopen/Cargo.toml": "8a059eb84a7e9d6ca8806bffa9975850ffddc8d4874d3842a7bb139d9c311072",
+    "crates/gitb-bimopen/examples/dag_integration_scale.rs": "4de2d4fe059f55eeffd707fd65875d78ce587ea92a7c6a7dedc491a83b64ca30",
+    "crates/gitb-bimopen/examples/incremental_integration_scale.rs": "75c80cc2d6a95eddb5bde5871fa00800ab1503988f9c0560c69fb93361f4d079",
+    "crates/gitb-bimopen/examples/incremental_native_scale.rs": "9414630dc1e7f820afd97c82ce869a89068d477e6d33f553ca2e60cd9d47f933",
+    "crates/gitb-bimopen/examples/local_integration_scale.rs": "16ba14ed010aad2570377a5825edffdb06fc8d537fe8d343b91ec34261e822e5",
+    "crates/gitb-bimopen/examples/native_comparison_scale.rs": "b28ea54fd1ac51c396812f3f65d03a69bb26db8bf97152ed5ba97016880aab7f",
+    "crates/gitb-bimopen/examples/native_record_scale.rs": "e6d2a2e0fd6fc1bcf0f77f2475d99f3a0be8118b27f5533214da4694fa1bb36e",
+    "crates/gitb-bimopen/examples/native_reference_scale.rs": "1ae9aab6b241425c5a1c46a48e9c330ff8eb8f6694dfcda734f7a9d9f015aea3",
+    "crates/gitb-bimopen/src/compare.rs": "d99938e22720852c343b45d97fd08247fa880d72c5ba61b19c370e6dd925fe3d",
+    "crates/gitb-bimopen/src/delta_merge.rs": "b89c48c32c76f890bbc37edac0218cb88797758b08b1b4a31fbaf5ee6a0af5aa",
+    "crates/gitb-bimopen/src/lib.rs": "5e3c44191a61c24ef2f8bae228195242c9b76409d43ed4642ad831fd76c90972",
+    "crates/gitb-bimopen/src/merge.rs": "3d710a20733d56e2dbe032adf2711f80aa663f2e27eb61734a4df9bf16a09ffa",
+    "crates/gitb-bimopen/src/msgpack.rs": "57cc2c666a332c23cdcff0f18b4cd20a76adef0b42949fcc5273d7b55e75889b",
+    "crates/gitb-bimopen/src/msgpack_view.rs": "eef1f2ff8202f24a25001f31a98b4f5dc92954516bfd6c25888779c837165610",
+    "crates/gitb-bimopen/src/native.rs": "28d198743414aff124d1d5445585005791ff22cdda8194483aca17bef8333dd6",
+    "crates/gitb-bimopen/src/rebase.rs": "65a776a484b0d316589c7d3d29bfe82f454638e3e2d003d3f98d6984b4d598b9",
+    "crates/gitb-bimopen/src/rebase_decision.rs": "d0a1ba75c6ce8cc15912c088319ddc70a6d6448479b6615fdce7ef3e04d63495",
+    "crates/gitb-bimopen/src/references/rules.rs": "220af4f811a35b46977d44d2dd01be911775b4c9ceab83ae445790b2c4911c6e",
+    "crates/gitb-bimopen/src/references.rs": "6700cfcdb07afa828c70bd1cd4c0384ca47ea4c5e4abf227448ffe4738509429",
+    "crates/gitb-bimopen/src/repository/session/comparison.rs": "28e0fe5cd7aec5c80444a71a950452990d982ce2d975c9202531fede3a4788b4",
+    "crates/gitb-bimopen/src/repository/session/integration.rs": "d8938ea31f48141493f42795e95e29c7a44ea0d47018cf03a568aa090e368b34",
+    "crates/gitb-bimopen/src/repository/session.rs": "e1619078f702be9afff59e1d410501c69089bdd5ea182e137aeaf9aa6f68de8c",
+    "crates/gitb-bimopen/src/repository.rs": "c61c02099cd94170cf26c0db6013c3e241d3558e289a085cd278e4dca523c904",
+    "crates/gitb-bimopen/src/validation.rs": "d4c3e06969a7062c94b80b7f2494ee5237fe9d9e3ca6a7ce7b75e3b144790a1b",
+    "crates/gitb-bimopen/src/workflow/dag.rs": "ee9dc6f5fbc2be6a9457036f976ab1f17c3983bec2db0c094140ada9397ef6b4",
+    "crates/gitb-bimopen/src/workflow/incremental.rs": "447a22094cefb8a14f591d2aa5fc1cddfb7a2ced3257a5607365c0d0dc18b41c",
+    "crates/gitb-bimopen/src/workflow.rs": "0dfbfdb38dc2a05f66ed9e685aadd1528e079084155ef57f0f39a56145fb4819",
+    "crates/gitb-bimopen/tests/dag_workflow.rs": "4741eb307731c63f2470717362885713c4fe16a1bdf2ed0767de59776661da2c",
+    "crates/gitb-bimopen/tests/hostile_storage.rs": "f323ba7dea80f0731db14578f3c4172a057624368b5d813d7dc972eb7cf3f903",
+    "crates/gitb-bimopen/tests/incremental_session.rs": "f08a7c549cf0fbcbca4ead2380c0cfcbcd325fd3da174aeb1de15feb0378ee59",
+    "crates/gitb-bimopen/tests/incremental_workflow.rs": "becd406a58f89e54d49b4a871785d5422c0bf894878d49318cfd596121f932db",
+    "crates/gitb-bimopen/tests/incremental_workflow_adversarial.rs": "f66150ca5a170d6e357f4d9456ba7b7ff54fffcfc3f758b42f0423d5f9f9911a",
+    "crates/gitb-bimopen/tests/local_workflow.rs": "d35100c73b44c80ddbc42ad506c4a29ef518d46002f2f29659a2e4ecc66102bc",
+    "crates/gitb-bimopen/tests/merge.rs": "9ea122cabf93c7703029e08439e65ed28344f5c8bf13375fed87c7259670e480",
+    "crates/gitb-bimopen/tests/native_comparison.rs": "187b9fe96968816db2faa392feb0579cf7b53ff3afa61e07ccb2949f3297363c",
+    "crates/gitb-bimopen/tests/native_comparison_safety.rs": "09e4418620286da7df97d076d5e09cc40d98423ff12016c2cbde2e61f1b32588",
+    "crates/gitb-bimopen/tests/native_rebase.rs": "82341b7cf5bbadb5413e5071c5877e46664ddcf0aa35547ccfec2f4c1cac9f67",
+    "crates/gitb-bimopen/tests/native_references.rs": "55fe3ec5da0eb3a95fbf0a9bc8afde80b4c837b1312d31010c0e738a73dbfa80",
+    "crates/gitb-bimopen/tests/portable_compare.rs": "6800ed63172b6bae0ae7d365b7876150c52eacd34c87315633f9919710454464",
+    "crates/gitb-bimopen/tests/reference_catalog_vectors.rs": "0399906156aa3ec0f37436030618cbbc8a0f516838e8f49cbea807ddfe9855ff",
+    "crates/gitb-bimopen/tests/reference_scale_vectors.rs": "0fd92de4088769748a994331fa56764b49a78110028b7b22f7e852efb93c17d9",
+    "crates/gitb-bimopen/tests/streaming_baseline.rs": "9f2e5928b7fb13d1f5ad900d9d54a07ec22337721d6ecf44c1f91480f49bbf7d",
+    "crates/gitb-bimopen/tests/support/incremental_workflow_fixtures.rs": "675b39a9f364c9f477b5753af441052f828e6b43a98980b702fdc9e2564afd59",
+    "crates/gitb-bimopen/tests/support/native_comparison_fixtures.rs": "475b1151d5902c4a52af33e26bf57a7d20bb37fe95a811626705b50fec33539c",
+    "crates/gitb-bimopen/tests/workflow_adversarial.rs": "0d02e48d32408c78ae003f2d34e7785b06e7bfa0c8b18d3cbabdef065a82a2c7",
+    "crates/gitb-cli/Cargo.toml": "03109012475183c5f4c5755585c54885d4fe3207c7ac0989b5de7a10811b99d2",
+    "crates/gitb-cli/examples/prepared_recovery_scale.rs": "56f8caf4911032b215c73b990f96aa155709096d424108eab12ef4e8d66d2a52",
+    "crates/gitb-cli/src/bimopen.rs": "8ae5a2c0ba44164010a6c15ad9636f0e91c45a0045db3e48f331cf808a0b656b",
+    "crates/gitb-cli/src/bimopen_rebase.rs": "860e68c0b165fdaee61f9211f2cdaaccd3b281da51508039f8d02d9a8eb3e56c",
+    "crates/gitb-cli/src/bimopen_references.rs": "e416fed22d7fcc7de44b73bb478dc5824445cb0a07478eaa7e49651557e6628b",
+    "crates/gitb-cli/src/credentials.rs": "d88a20b89e1c14864d081083667b8ead44de432a9d5e37f165c3682e58c80432",
+    "crates/gitb-cli/src/exchange.rs": "28022b1c15679f6589839fba2ad5c63917645b3f93e22d2ef001781784695e10",
+    "crates/gitb-cli/src/main.rs": "39c5e41b14532bf9cc142141e6f9cde419053a8f7b7bab415a95841ce1dc2f7e",
+    "crates/gitb-cli/src/rebase.rs": "3e90e68367f5dd75381d960fb68e9760111042bb1844bb10f0b8abc1e4597bc5",
+    "crates/gitb-cli/src/storage.rs": "e34d957ed82b29651bc85d74135b6e72b3102a55ecc62b902b37a5858146b086",
+    "crates/gitb-cli/src/trust.rs": "c992012feee5dce3521a322988c778fc082642c003c0bada37ba9f2b40325b6d",
+    "crates/gitb-cli/tests/bimopen.rs": "f77c87dea4d354a64d19ae96e5a786f00659102a5424b24ab464686977028ea4",
+    "crates/gitb-cli/tests/bimopen_integration.rs": "d3e71c7b7a9300d3952e9a336686c6f07f08a812e119ba7ebf94f48dce319151",
+    "crates/gitb-cli/tests/bimopen_rebase.rs": "f3a9197d1ab9cea218a632a211dcea28ee9ec3b62583ea6dd09842c90053da0a",
+    "crates/gitb-cli/tests/bimopen_references.rs": "d37b3844775db4c854b4fdc34d90209644b62dc96378a1189f4b35eb69cbb26c",
+    "crates/gitb-cli/tests/cli.rs": "5efe4704d0e6cbc87f49d45818a9665163507c29249fe5c8adc1766b21e6581a",
+    "crates/gitb-cli/tests/common/mod.rs": "c9a8beee4db08efdab63272b0f003b29b807fc1e1d6e0cf9aeb93b6b12a27720",
+    "crates/gitb-cli/tests/credentials.rs": "d95494dfdd7c43d866edc0af99bb7b4b7f74833c8723132e39a4e0e798cf7fb3",
+    "crates/gitb-cli/tests/dag_integration.rs": "0dbc6eb33997e5fa424161eff03395705b2b91806c3870201429547743e1fc0e",
+    "crates/gitb-cli/tests/exchange.rs": "d7edde9d5641687969c773c27086c336b9dbcbe5f0ff33009ada13c45abefe3a",
+    "crates/gitb-cli/tests/identity.rs": "3334b39afffca4f93a87d503dfc78f0c49ebbfc3820dfc9af2daf0146f85c798",
+    "crates/gitb-cli/tests/incremental_integration.rs": "05c3459fbcb2995ac0e8f4afd4c93b99f801963ae5857a5d9a642eb38607955f",
+    "crates/gitb-cli/tests/journal.rs": "21bc01c919621af538942cdf343d9704af7bb3d51e8a0bbe108e67e2670fbaab",
+    "crates/gitb-cli/tests/parallel.rs": "5c8f0606a8be7af73d7f0e05c78aaf565177fd1278e0aa9b96737ae58ea51209",
+    "crates/gitb-cli/tests/realize.rs": "582fd625c4d622c395ff0b3a49f08d6edede12f36361cd3cfb835d1d9181b929",
+    "crates/gitb-cli/tests/rebase.rs": "9360ab5690af6216424e22a32db9af32be821b8ff28bcc6106bfd86a056c8c97",
+    "crates/gitb-cli/tests/ref_events.rs": "8d8e115c5ea500ae8caa24494eccf0a238c4e2e6bc94416f50f7d42e7cbabc67",
+    "crates/gitb-cli/tests/storage_pending.rs": "42b0004802713d1bf1c86a428c91084d5aa63b3af107000dd00dad63aebb34fe",
+    "crates/gitb-cli/tests/trust.rs": "9a2e8ad33848ed7ce0537952dac89436c601bc6200dccf2eda54ecd0141b717e",
+    "crates/gitb-core/Cargo.toml": "d9711238a3dbb39d7745c061e402f3ad2a79dcd4ef98a21a06c217daaf35d1b9",
+    "crates/gitb-core/examples/authority_scale.rs": "fceac740fafc514265372ab9a15a21e199cecf4fab37a82c501edf575480b93b",
+    "crates/gitb-core/examples/cached_structural_edit_scale.rs": "c66de81a604a0936012a0c39b52708cef2a6e4dfa028101fb4af41779b53ad09",
+    "crates/gitb-core/examples/incremental_compare_scale.rs": "d41756515473e97d030226073385582881c97a0864646175c95831331b5359bd",
+    "crates/gitb-core/examples/local_scale.rs": "9054671eaaa07a8604aecfd8437da1a2af0d4fee22482dbd728366cc6584de8c",
+    "crates/gitb-core/examples/maintenance_scale.rs": "3fc7811adee8cc3975541739563a6c266babf337a0f6b9b65de2dbdf319a37da",
+    "crates/gitb-core/examples/parallel_write_scale.rs": "7786142e6e0781d9b694d3b802ea8921caea08d3e9e0b88e315679577614c4cb",
+    "crates/gitb-core/examples/signed_scale.rs": "8aa05d7105cd85575fe600a760fb13697b3224bdb70c67a26bb7387b4e49814d",
+    "crates/gitb-core/examples/structural_edit_scale.rs": "ea041879004205510b93aaab63f65f84482db6c256458b6078db25d2edb256fc",
+    "crates/gitb-core/src/authority_store.rs": "472257d3cc9e09a0b2049ce0ae9c54eb5f66edfd70309681a8bd10ec1ffbe6fc",
+    "crates/gitb-core/src/authority_verification.rs": "efa08c2d6b1dcab8b373f5b71db90d1cb81328f5b77dffaf4236e96d4ae9fa65",
+    "crates/gitb-core/src/backup.rs": "c1615a8c8473e041bd622b323f7428a9bfa49fc04ee4ae97f430212fed78230a",
+    "crates/gitb-core/src/blob_hashing.rs": "73462dfc1821b34cdee581d301ad166dcadaa5bd7c6d923f00c3232e07180dcb",
+    "crates/gitb-core/src/codec.rs": "3db030bc1318f6508f4ca46f496e83c35cc3ff9e92a2d6044f6df84e174a6659",
+    "crates/gitb-core/src/credential_store.rs": "359deec3bda4b7287e3a91cd72a7b4ed0818069243c1b482e71f62c7216572d0",
+    "crates/gitb-core/src/credential_verification.rs": "005c401442abffb9aa9c1ea7694d585aa50bb5a81fae0f78c0430d5c22b24e7d",
+    "crates/gitb-core/src/dag_upgrade.rs": "6fe1f269d81bc9c0dde0353c9e81dd60590b74dd4bf9f1b1e428240fd2fd1d10",
+    "crates/gitb-core/src/draft.rs": "881c2708b690ffb30175a481a53a2f636577e22c95ae068c707a10c71979137d",
+    "crates/gitb-core/src/draft_pair.rs": "1661566ea3ab2c6d47dbd74defd7f6e4a2f22833148a68faef6eb715a30dcbf2",
+    "crates/gitb-core/src/draft_profile.rs": "6e042a384fed3f981134902552060319686b8da8946e83bb9cb06b6425e65c70",
+    "crates/gitb-core/src/draft_replay.rs": "e488207e8ea426eb4b81c5f40fc48f09818bfbe5c17e6b61c67b1d8b5964cec6",
+    "crates/gitb-core/src/edit.rs": "0141c1faa61741f4f741d139a4cdda373e09e2ac09ed4e38371f6cc44255d760",
+    "crates/gitb-core/src/error.rs": "76e04bb47f51beae83a559fbead628e32b01e0bb900630ae1bd9ad434f40a977",
+    "crates/gitb-core/src/id.rs": "c6c10073d97ecc03eed31d790149bfdf3b953c7a431acb6283afcc404b2c9c1e",
+    "crates/gitb-core/src/identity/action.rs": "0be264aa9c056c661cfa37a4f3f507f57f3b382dbe2c208f59f08dfb88991dd6",
+    "crates/gitb-core/src/identity/crypto.rs": "3d8d9e823a5390c5836eabbe9159d3249f54cd183192bea200545ebc55cccbd0",
+    "crates/gitb-core/src/identity/dossier.rs": "2e2b6eabdf88c0a0450cc6097d9ad092cc575e0cdca58f2857ed32dd7b8c45f1",
+    "crates/gitb-core/src/identity/enrollment.rs": "2ab9cbb9aa650a3a3d50170599fd716ba4dd07654551ba45359607edcec95c15",
+    "crates/gitb-core/src/identity/mod.rs": "6ec798674444076520afa0b9f40151c10d445ace18b56ee92211b83873ca1c6f",
+    "crates/gitb-core/src/identity/policy.rs": "2cfe7dc6da7935b89562cbb98f7bc2ef84c7e728baf3f6224972df3b37898937",
+    "crates/gitb-core/src/identity/trust.rs": "7c9ca60ee24ad2adb78543d0f6209196308bc4ab118b5927c83ea106bca0737e",
+    "crates/gitb-core/src/lib.rs": "4891321c69cb17cef9f75d08ceb768de29b743e63225664fd5fd7ec1f4595440",
+    "crates/gitb-core/src/merge_commit.rs": "355183c82dedf91f91787e9b8200c34c53b3842ee5fae9b7661f1a6b92f9ee95",
+    "crates/gitb-core/src/merge_store.rs": "38939ab4ad1c4b6c7d74d919859ba39031a4bc28b477187d9a85879df04a6298",
+    "crates/gitb-core/src/native_write.rs": "408011ec4761c1dd621f02bca2cfc17050ee0257adf79295d48019882a49b456",
+    "crates/gitb-core/src/policy_write.rs": "962266565ce36bf4e730c7cbfa61b3647b03d2ea124de5442cc23879e5e1a0f2",
+    "crates/gitb-core/src/private_temp.rs": "1c8927ba99f353de968e0f33fd003ab6288444b93b456c33f0d7cf5c26c9b65b",
+    "crates/gitb-core/src/realization_data.rs": "718528d431c8f98cb5017307b511b4f1d4b381ef2a5a5607dad629ed1355e451",
+    "crates/gitb-core/src/realization_store.rs": "baebe7f383303b561b5a90f3435e07189720e4459f2dfc6bdac0230691038037",
+    "crates/gitb-core/src/realization_verification.rs": "cd44d7b0f7440c84ae21194dea37823bacde0a72fb6aad405ee46e816e18be44",
+    "crates/gitb-core/src/rebase_audit_limits.rs": "d7d1fd2a2211bcde28e7a32a230962ac05d8af0cec8464ea41a8ee0f889f635e",
+    "crates/gitb-core/src/rebase_data.rs": "b77cc4d771032b2d2030e70c677f5e8b92a8742c24c9be519593f802414c4474",
+    "crates/gitb-core/src/rebase_guarded.rs": "43c91c6aa61f5433c65ac8a84508eeddcb94ba5ebfd516afcded6a64835bb571",
+    "crates/gitb-core/src/rebase_request.rs": "8d39f5535b3c5dc7b65aac04ed6e638afe62fcb3e9e296714db56f2bfd5eec7e",
+    "crates/gitb-core/src/rebase_store.rs": "a2b5a80ddd9de47d5fc1b121137f4ddb5259adc7883bdba1d4a09113cec4b9c3",
+    "crates/gitb-core/src/rebase_store_tests.rs": "0fe7de9c7ad6af5274645e45fb1c0621cc0fc78b716603315e5e75e086ad0db8",
+    "crates/gitb-core/src/rebase_verification.rs": "c248ed39a7f845de062219831d020bf9a442f5ffa404e7f027ea5acfdd2362c4",
+    "crates/gitb-core/src/rebase_verification_tests.rs": "b8fc785f5c3c3a3eb515892956726921915b2f42b3159a019c376347622ff97a",
+    "crates/gitb-core/src/rebase_writer_limits.rs": "856038484ef27b806f9aa3f5bf0a242fcff4d98d4a163a202bc979a431d67af7",
+    "crates/gitb-core/src/record_read.rs": "c09beb6aa46af0d24273e4db653741c8b2587ea36530aea1dfc068b90fb4d9dc",
+    "crates/gitb-core/src/ref_event.rs": "bce4bc1699e68e39464c4160be925130f446aa981a1ffb5c3a45b6055ae8afc2",
+    "crates/gitb-core/src/ref_namespace.rs": "3c0b35c581ed281e28f22038ea18d0e1f7846fce5b8950b54860368518876b53",
+    "crates/gitb-core/src/ref_store.rs": "a7269777c9eb5b3bcc0e372cfb5d909917443daed956e0f7b73a2a794cf8da65",
+    "crates/gitb-core/src/ref_upgrade.rs": "6e13f70281fc0d3bf9a8acd2a4f216a230d0d926e3f594638e7bd3223cee7fa3",
+    "crates/gitb-core/src/ref_verification.rs": "20ed90aeeabe8bbe9e77bcbcca0101d20f6be6706fae4014e769adb5eba52415",
+    "crates/gitb-core/src/ref_verification_fixture.rs": "d2376a22d0e90b163b03dbf6c93b7f652f6dc3c241f74a04ed67d20e3f70f5c1",
+    "crates/gitb-core/src/ref_verification_tests.rs": "200a75fae8e940dc1fd26508d0f2bed4f041252a14d1d1614d0965e9bb6c1b06",
+    "crates/gitb-core/src/replica_intake.rs": "a7696e445bf8cff474f79ccbbd736acd2cdf59d80aa6155d0229da54f5b55a1d",
+    "crates/gitb-core/src/repository.rs": "9e9e2f11a928a7136dd7cffa540293af11c42ed7a4d39f73d6a6bba426055cbd",
+    "crates/gitb-core/src/revision.rs": "61726f54dbdd4bd2b0b49ede6f3babd0b7a046f191953fd2f10549019c9116c6",
+    "crates/gitb-core/src/revision_graph.rs": "773783fe7e423380ce2bfd743b9c8d6d4f14f124c64f2b24cc29741e3aa9e775",
+    "crates/gitb-core/src/schema.rs": "742df1a4bb22431b370b80e7547bf1d6d4d1de9d0508d657142f07b0eadb175a",
+    "crates/gitb-core/src/shape_cache.rs": "add31777a210b48b5e3ae7124aa94cc10d765bc75ead2df54dfe46ba2edbfdaf",
+    "crates/gitb-core/src/storage_delta.rs": "502fa40e4ade67a653eb5ebaefe42c956247fcf4c9b3cba71c365004b18c3977",
+    "crates/gitb-core/src/storage_floor.rs": "d942ded129a3c9cd781eead9297dea51d8db299b1bf9abae6b196722491e9e58",
+    "crates/gitb-core/src/storage_pending.rs": "5d9a64de595a56a42d600e3b6b5bffd327dd3645ba64a8a31ddb41d56a819cac",
+    "crates/gitb-core/src/storage_pending_crash.rs": "db19c3e3418b565a0aa0d09dd45de6379540d469bdff1a6563c6f8b58c3a835d",
+    "crates/gitb-core/src/storage_recovery.rs": "8336cda92265b5ed670a4cfb975427b555ed28b0994f62d0aef628bfcceb1770",
+    "crates/gitb-core/src/storage_status.rs": "133fcd4cbeac8b7e40ef2471008ab28f1e7d921a0b640594fc31206b2d54b324",
+    "crates/gitb-core/src/tree.rs": "6a8f14bb982dcca7d59c4f9f0f07978bb2c5354043c8251b0a6d1875d4149449",
+    "crates/gitb-core/src/tree_changes.rs": "5bf27a18a30088a01f20cbe532da77d253fa32600481fb4a5c0ef41e1d145d7b",
+    "crates/gitb-core/src/verification.rs": "289ce9c54fddab6cb52d2d6a66b2e69fc122916004886e539fed6c7c845694cd",
+    "crates/gitb-core/tests/authority_backup.rs": "2bf31da352b333d8c2d23a061b90a2453ebd3d377ab7072f6dcf85b858f8a507",
+    "crates/gitb-core/tests/authority_crash.rs": "e8e69cd8133446fa38df0ec62fc366600727e4ce7fe5ba8a9dfd73bd72514b61",
+    "crates/gitb-core/tests/backup.rs": "40126ed942a05b4121a41444f7da0291ea8782d6fe4787374d12c3a504af3eb8",
+    "crates/gitb-core/tests/credential_crash.rs": "0c2f20c301162a144165dc42488024755ab78709278b0f3475986f592e60d002",
+    "crates/gitb-core/tests/credential_lifecycle.rs": "82cde293834005fcc7ae75298772afefd603577e62f0c0de7143e50b4cf96e34",
+    "crates/gitb-core/tests/dag_storage.rs": "7c713d75c7c0dc910ba3f7036962bc020c41f7e31aede074b2fb31fb2b76a01b",
+    "crates/gitb-core/tests/identity_dossier.rs": "cf914bfb0c781aeea006c31122a3009e3ff4cbd977fb12fc544d29f3bd138f9b",
+    "crates/gitb-core/tests/merge_request_vectors.rs": "bbef21c3a7bd0e3919b187e4eeb56610905a0c84c353d67aa56c2a7148ac38e5",
+    "crates/gitb-core/tests/parallel_rebase.rs": "0d5f3bd10c241c32cd70465faf5af798dee200f4333749dcc808b88edb922189",
+    "crates/gitb-core/tests/parallel_writes.rs": "69bf270b969389973a7ce49b390c19e1bbc784275c56d0585fa9f4e3c9ae5824",
+    "crates/gitb-core/tests/rebase_audit.rs": "0fd9753642fb48bc5d63edcfc4a04c5750e4705b0d6e099f43f5ffc9a65f3ebb",
+    "crates/gitb-core/tests/rebase_cancel.rs": "135f8dac83d049745abc93c0f3416b683ce053f6626424a00254556e22965f49",
+    "crates/gitb-core/tests/rebase_cancellation_vectors.rs": "e952f02887236ca3398125fd8e2a689c9aecb792159d2bbdf4ac9c077e8d436f",
+    "crates/gitb-core/tests/rebase_data_vectors.rs": "136d428a22a98e60fb3aecd0bddabe80088aea30e70b627c13691649d0d382d7",
+    "crates/gitb-core/tests/rebase_guarded_vectors.rs": "b47caa429b46bbe9400b01c005ebd022ec1f1b792c42eb5a0fa74ac3516ea907",
+    "crates/gitb-core/tests/rebase_native.rs": "44b3b53d77fe271fb00d513ac82dffde80ec4fb15edd0bbd652e9d8a14f84962",
+    "crates/gitb-core/tests/rebase_request_vectors.rs": "725dcfbbf35d932c8bf58ae04674325380772eed5779d09efdab1df9f50741d4",
+    "crates/gitb-core/tests/ref_event_vectors.rs": "5855d3d9eed6646c047db48763c0ee706e23a3b1e25b017ad8ff90cc5a164cd7",
+    "crates/gitb-core/tests/ref_events_lifecycle.rs": "dba5bfd8c5bbe4f77aa8561bc1883906237a85116e60c725f2960e8e111c32cf",
+    "crates/gitb-core/tests/ref_namespace_operations.rs": "382ae18eea9122de8b564d824089bfc0a8d469cd6bf79c49f5d767f9cff62bbe",
+    "crates/gitb-core/tests/ref_publication.rs": "0f8bb0aa6b997abd41b0311c3bfed6f8d4d38a141725581713064d8d4007728b",
+    "crates/gitb-core/tests/repository.rs": "3a50ab72941b3c79e0a5d604851f8db72788350ffd2e7fc39db00255735baae4",
+    "crates/gitb-core/tests/revision_graph_differential.rs": "92b9180bc415ddfed6e6376da30eee0174d15222bc263513af1582ab73eef9fa",
+    "crates/gitb-core/tests/shape_cache.rs": "f3e66d9d444f844d8c2f3cf9f60d9ca71535d50d83ecd3baf73db8bf1debd040",
+    "crates/gitb-core/tests/signed_realization.rs": "3cad506905da85efb30bb1c94d004bd260ffe371bfcba2507973c4f84dfc0f24",
+    "crates/gitb-core/tests/signed_realization_crash.rs": "14b6c1af6b4df7ed5c06a1a60d97014d1ae8f10c7b7d6068f668189d82ffbbbf",
+    "crates/gitb-core/tests/storage_crash.rs": "94d5563051611a0198a49ecc8e5a1388493a91b65c27aeec3e4d36b3487ed4f5",
+    "crates/gitb-core/tests/tree_depth.rs": "7e440d8137a27217cd743c00be7feaa5cda84356dcf846181dd8cdd5ef029727",
+    "crates/gitb-credentials/Cargo.toml": "fb5db6be895227cbe2176568eca91e39194f68ad9d6e9ca6d7d20daf5b224b46",
+    "crates/gitb-credentials/examples/native_probe.rs": "8b39b2069b5f71117e16f877f1b751323523916a75917de97471bd99b27e6e6a",
+    "crates/gitb-credentials/src/lib.rs": "042c21155e7b89bdb45934a89bc76d6b5d97c713554a09779cf8ae899efd6464",
+    "crates/gitb-credentials/src/native.rs": "456d1481e4f12e15bab69340af11b698c28fa7b60dc2e66e2318f48f579f4908",
+    "crates/gitb-credentials/tests/native_disposable.rs": "bc6758e0f04de303b994a3b6cfdee5335de692e0b64fa8539c5dd140164f734e",
+    "crates/gitb-exchange/Cargo.toml": "68898143a8c76c17b174725ff0a559e727cebf1556c8b9f478fa0238e4143934",
+    "crates/gitb-exchange/examples/offline_scale.rs": "859ecf3a1f52965c947a8fd2741d11e48614a023267dd362b752b6ca4f40bc8b",
+    "crates/gitb-exchange/src/bundle.rs": "ccb8807b6cff5bf6185e2975adf7abd8e94d713414a33d5f64116644b3fd0119",
+    "crates/gitb-exchange/src/catalog.rs": "87ae8b23409d026e88b0a9839f380c0d9b03e29abf3bd3786eb8a4af3845fc74",
+    "crates/gitb-exchange/src/lib.rs": "8b8b2f7b49c4b9e85c2e8f99bef1aa458a34ec125ec0b37d85b1d15a5290da06",
+    "crates/gitb-exchange/tests/bundle.rs": "64d103d54526a9a122c2e47b36bd618580f565cf5a5cfea49aad7cff469d3fd1",
+    "crates/gitb-exchange/tests/catalog_hostile.rs": "909350e3804a6dc26a9a04366e875ad8dd5c5458427a4cded25e03fde0ce571b",
+    "crates/gitb-exchange/tests/catalog_review.rs": "1864803f86ebf28b401da31c2220e5f255584bad7b1e3bd31a53fc492b9cdc4f",
+    "crates/gitb-exchange/tests/dag_exchange.rs": "f4cb12805d22d58c5ff91b9064a3d5c380cf534ce3a3e5d22720cf102ea1178e",
+    "crates/gitb-exchange/tests/ref_event_exchange.rs": "f28fa8a3ee3220d18d6a657bbcfcfdd72b8383bee32de13f11d839fe779076aa",
+    "crates/gitb-trust/Cargo.toml": "81495840569c97cbc22393caf9c587700df6b47d2249c378ae8a8c5be711ac5c",
+    "crates/gitb-trust/examples/host_trust_scale.rs": "e3a8152d797e5cb7d80be81ffd54f22decaacc71465fe95263a10524a72e3b1a",
+    "crates/gitb-trust/src/lib.rs": "2dbaa6dc003a4249f4b8db8b63ff6eb047a8e9aa775a8897625ef4debb1a667d",
+    "crates/gitb-trust/src/protection.rs": "e45eb047bb3c55fe52f20c77574fe1b28b0f798f5a71b3fe5223ecd2d881f1e9",
+    "crates/gitb-trust/src/repository.rs": "d955803f0b93f9bab529ad0124d1811cf9aa3d7bbad517ed3749d6bf19cf0a6b",
+    "crates/gitb-trust/src/storage_recovery.rs": "ffcb2ef148a8e0f1a1233e76be686ebff7ee229f08e4c63a684d10663b7eae25",
+    "crates/gitb-trust/src/witness.rs": "ba29210d894b155c573699ea71486d878f7a82777b45305f5c2c87c7c93cb2e7",
+    "crates/gitb-trust/tests/protected_aliases.rs": "86d8b8393fb3e81e84cb6f73815fdbc54f1ae308ae9c54241d899f3034d04120",
+    "crates/gitb-trust/tests/repository.rs": "d0bdf9907c11f3df5d90f1238cedcc00149e2c49a6e96cfb8e0c989e9f5a7e47",
+    "crates/gitb-trust/tests/storage_recovery.rs": "20c4d72a94ce673b082271b4148121f405b6ebb58ccf17d2aa3ac9ab87e3522b"
+  },
+  "measurement_driver_sha256": {
+    "run.py": "73cdee4f8b2c1fd58b6bdb526109cb534dad567eaddfabf020b5391d2262a30b",
+    "oracle.py": "a2e974f738bca1eb445209e182f606051ec014cb4358ff86e5874617f9131db1"
+  },
+  "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1",
+  "environment": {
+    "os": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 16,
+    "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "initial_memory": {
+      "MemTotal": "64474356 kB",
+      "MemAvailable": "50775804 kB",
+      "SwapTotal": "33554428 kB",
+      "SwapFree": "33554428 kB"
+    }
+  },
+  "measurement_start_utc": "2026-10-24T04:51:48.201026+00:00",
+  "planned_counts": [
+    100000,
+    500000,
+    1000000,
+    10000000
+  ],
+  "safety_timeouts_seconds": {
+    "native_case": 7200,
+    "independent_oracle": 3600,
+    "release_build": 1800
+  },
+  "measurement_scope": {
+    "model": "Synthetic saved named native envelopes, one resource, four anchors, contiguous Wall and Opening cohorts; not valid geometry or complete dependency coverage.",
+    "audits": "Whole portable snapshot validation/commitment/graph and whole pinned native revision validation/graph. New native handle is not cold OS or storage cache.",
+    "oracles": "All graph nodes, all reference occurrences, every reverse ID and every native raw row. Independent Python streaming oracle runs after each native process, outside native timings.",
+    "queries": "101 reused graph lookup plus bounded JSON serialization samples; only these samples have quantiles; no native reads or graph rebuild.",
+    "limits": "Explicitly raised per-case bounds recorded; separate unmodified-default and zero-edge native refusal probes.",
+    "rss": "Whole native process peak including setup/import/request/native cache, graphs and its full payload/graph oracles. Excludes the later independent Python process; not isolated graph, live editor, long-history or steady-state memory.",
+    "samples": "One full audit observation per mode per size, serial cases on this host; no full-audit percentiles or platform guarantee."
+  },
+  "cases": [
+    {
+      "case": 0,
+      "saved_objects": 100000,
+      "start_utc": "2026-10-24T04:51:49.458692+00:00",
+      "finish_utc": "2026-10-24T04:51:56.638040+00:00",
+      "exit_code": 0,
+      "observed_native_wall_seconds": 5.5719704080001975,
+      "raw_metrics_sha256": "e3948a58d23a92cd84ea81d8b7f7f3dd0a3a1d9458ef896cee811f109f631d67",
+      "raw_time_sha256": "a630ecf7e05453fa6e5bc30114c2176b6309b9277a4574219077c9fa6a63c65c",
+      "raw_log_sha256": "70b78ff0d50c24d7cb76e21342c64e509c9f32ce8364caccb086c5d969dddb52",
+      "gnu_time": {
+        "wall_seconds": 5.45,
+        "peak_rss_kib": 167476,
+        "user_cpu_seconds": 5.22,
+        "system_cpu_seconds": 0.15
+      },
+      "preflight_free_bytes": 551462338560,
+      "metrics": {
+        "abi_sizes": {
+          "edge_entry": 72,
+          "node_entry": 72
+        },
+        "checks": {
+          "all_nodes_edges_reverse_ids": true,
+          "complete_payload_preserved": true,
+          "head_root_witness_unchanged": true,
+          "partial_dependency_coverage_explicit": true,
+          "retained_import_retry": true,
+          "same_snapshot_revision_graph": true,
+          "zero_edge_refusal_no_partial_success": true
+        },
+        "configuration": {
+          "adapter": {
+            "max_file_bytes": 8589934592,
+            "max_key_bytes": 4096,
+            "max_record_bytes": 1048576,
+            "max_records": 100004,
+            "max_total_bytes": 26652672
+          },
+          "max_diagnostics": 0,
+          "max_edges": 249993,
+          "max_elements": 100000,
+          "max_kind_bytes": 64,
+          "max_staged_bytes": 118308864,
+          "parser": {
+            "max_bytes": 1638400000,
+            "max_depth": 64,
+            "max_nodes": 204800000,
+            "max_work": 1638400000
+          }
+        },
+        "default_quota_probe": {
+          "completed": false,
+          "configuration": {
+            "adapter": {
+              "max_file_bytes": 8589934592,
+              "max_key_bytes": 4096,
+              "max_record_bytes": 67108864,
+              "max_records": 1000000,
+              "max_total_bytes": 536870912
+            },
+            "max_diagnostics": 1000,
+            "max_edges": 4000000,
+            "max_elements": 1000000,
+            "max_kind_bytes": 256,
+            "max_staged_bytes": 268435456,
+            "parser": {
+              "max_bytes": 1073741824,
+              "max_depth": 64,
+              "max_nodes": 10000000,
+              "max_work": 50000000
+            }
+          },
+          "limit": "MessagePack navigation work",
+          "partial_success": false
+        },
+        "graph_oracle": {
+          "all_reverse_counts_sha256": "2e0226051b6430aee0cf6fe5e6f699807fab7e6bd85a953cdd8d672551585234",
+          "edges": 249993,
+          "nodes": 100000,
+          "ordered_edge_sha256": "92daac45075295f48ba5ba6edcef767e9c33a29e4da6fdf2c91bb6f460959c44",
+          "ordered_node_sha256": "9d908827a9dd9244e16d80fb0668e74a897182707253fe424ca2f31aa323fda4",
+          "reverse_ids_checked": 100001
+        },
+        "initial_payload_oracle": {
+          "native_snapshot_commitment": "dc5a1dcc913a6c0048b5283c3bac5b47146d73dfb065c4bb76671172e0b144e0",
+          "ordered_payload_sha256": "96d7bda976cb2c283949a349396e8d859d69bbfef46a105c7d71f893830ebcfe",
+          "raw_key_value_bytes": 13198448,
+          "records": 100004,
+          "saved_objects": 100000
+        },
+        "initial_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": false,
+          "revision": "23d0c912647aa1aa6ae8ea69325d632c13cba8555399475ced8dc364efcc6176",
+          "stats": {
+            "bytes_inserted": 23199130,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 200011,
+            "objects_read": 0
+          }
+        },
+        "initial_revision": {
+          "message": "Synthetic recognized-reference model",
+          "parent": null,
+          "project": "dddddddddddddddddddddddddddddddd",
+          "request": "8f53b2d1a1255be5a4db87040916e559ef7cc5bda962be69669958186aae6377",
+          "root": "2457259e4a6100b609999f4fac49763f1ab7dd441cb00464f29669b93b169623",
+          "transaction": "dededededededededededededededede"
+        },
+        "native_cold_summary": {
+          "complete_reference_coverage": false,
+          "edges": 249993,
+          "elements": 100000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 113998975,
+            "max_depth": 3,
+            "nodes": 14999874,
+            "work": 131898812
+          },
+          "profile": 1,
+          "records": 100004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "23d0c912647aa1aa6ae8ea69325d632c13cba8555399475ced8dc364efcc6176"
+          },
+          "staging_bytes_charged": 25749521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 100003,
+          "unsupported_records": 100002,
+          "unsupported_samples_truncated": true
+        },
+        "native_payload_oracle": {
+          "native_snapshot_commitment": "dc5a1dcc913a6c0048b5283c3bac5b47146d73dfb065c4bb76671172e0b144e0",
+          "ordered_payload_sha256": "96d7bda976cb2c283949a349396e8d859d69bbfef46a105c7d71f893830ebcfe",
+          "raw_key_value_bytes": 13198448,
+          "records": 100004,
+          "saved_objects": 100000
+        },
+        "native_warm_summary": {
+          "complete_reference_coverage": false,
+          "edges": 249993,
+          "elements": 100000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 113998975,
+            "max_depth": 3,
+            "nodes": 14999874,
+            "work": 131898812
+          },
+          "profile": 1,
+          "records": 100004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "23d0c912647aa1aa6ae8ea69325d632c13cba8555399475ced8dc364efcc6176"
+          },
+          "staging_bytes_charged": 25749521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 100003,
+          "unsupported_records": 100002,
+          "unsupported_samples_truncated": true
+        },
+        "openings": 49998,
+        "portable_summary": {
+          "complete_reference_coverage": false,
+          "edges": 249993,
+          "elements": 100000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 113998975,
+            "max_depth": 3,
+            "nodes": 14999874,
+            "work": 131898812
+          },
+          "profile": 1,
+          "records": 100004,
+          "semantically_validated": false,
+          "source": {
+            "commitment": "dc5a1dcc913a6c0048b5283c3bac5b47146d73dfb065c4bb76671172e0b144e0",
+            "kind": "snapshot"
+          },
+          "staging_bytes_charged": 25749521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 100003,
+          "unsupported_records": 100002,
+          "unsupported_samples_truncated": true
+        },
+        "query_reports": {
+          "sample_limit": 64,
+          "samples": [
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.051509,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.039480999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.038772,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037898999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0057729999999999995,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003721,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0029289999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037282,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036981,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037408,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.069041,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.019137,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.01704,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002577,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037166000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.035982,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036737,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.03697,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0050420000000000005,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033629999999999997,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002675,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036872999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.035970999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036173000000000004,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.084174,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004947,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003343,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002706,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.040159,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.08168299999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.086616,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037294,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004943,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003404,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002597,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036705999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.03759,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.06977,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037743,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0051329999999999995,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003353,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0026249999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036257000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037450000000000004,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036309,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037334,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004849,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0032689999999999998,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0024779999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036398,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036661,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036393,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037265000000000006,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0048969999999999994,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003375,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002666,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037011,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037043,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036608,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.038055,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0050799999999999994,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003375,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002679,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.05741,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.09969700000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037173,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.038193,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005008,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033280000000000002,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002744,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037222,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037947,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.03712,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.038474,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005025,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003364,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002683,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037174,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037547,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036872,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.038172,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005183,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0034070000000000003,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002706,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037642999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037606,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.036962999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.038114999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0050030000000000005,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003415,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002706,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037041,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.062845,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037017,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.03738,
+              "sample_count": 64,
+              "serialized_bytes": 7041,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0052120000000000005,
+              "sample_count": 3,
+              "serialized_bytes": 946,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003298,
+              "sample_count": 1,
+              "serialized_bytes": 792,
+              "target": "100000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0026699999999999996,
+              "sample_count": 0,
+              "serialized_bytes": 708,
+              "target": "100001"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037232,
+              "sample_count": 64,
+              "serialized_bytes": 6332,
+              "target": "1"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037727,
+              "sample_count": 64,
+              "serialized_bytes": 6652,
+              "target": "2"
+            },
+            {
+              "dependent_count": 49998,
+              "elapsed_ms": 0.037288,
+              "sample_count": 64,
+              "serialized_bytes": 6460,
+              "target": "3"
+            }
+          ],
+          "timing": {
+            "count": 101,
+            "first_ms": 0.051509,
+            "maximum_ms": 0.09969700000000001,
+            "minimum_ms": 0.0024779999999999997,
+            "p50_ms": 0.036661,
+            "p95_ms": 0.069041,
+            "p99_ms": 0.086616,
+            "total_ms": 2.7123499999999985
+          }
+        },
+        "raw_records": 100004,
+        "recognized_edges": 249993,
+        "resource_bytes": 1048576,
+        "retained_import_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": true,
+          "revision": "23d0c912647aa1aa6ae8ea69325d632c13cba8555399475ced8dc364efcc6176",
+          "stats": {
+            "bytes_inserted": 0,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 0,
+            "objects_read": 1
+          }
+        },
+        "revision": "23d0c912647aa1aa6ae8ea69325d632c13cba8555399475ced8dc364efcc6176",
+        "root": "2457259e4a6100b609999f4fac49763f1ab7dd441cb00464f29669b93b169623",
+        "saved_objects": 100000,
+        "scope": {
+          "audits": "whole snapshot commitment/validation/graph versus whole pinned revision validation/graph; no edited model or semantic certificate",
+          "cold": "new native handle and new graph, not cold OS/storage caches",
+          "default_probe": "complete default-limits native audit plus full graph oracle if it succeeds; limit refusal returns no graph",
+          "history": "one initial model revision and exact retry, not long-history/full backup/recovery qualification",
+          "queries": "101 lookups plus bounded JSON report serialization over a reused graph, after the full graph oracle; no native reads",
+          "rss": "whole process includes fixture/import/request/native caches, one graph at a time, full payload loads and independent oracles; not isolated graph or steady-state memory"
+        },
+        "stages": {
+          "cold_graph_oracle_ms": 109.58894,
+          "default_quota_probe_ms": 301.840022,
+          "fixture_ms": 48.502966,
+          "initial_payload_oracle_ms": 151.165884,
+          "native_cold_audit_ms": 843.1518249999999,
+          "native_import_ms": 1534.1157170000001,
+          "native_payload_oracle_ms": 628.827226,
+          "native_warm_audit_ms": 833.728032,
+          "portable_audit_ms": 428.830433,
+          "portable_graph_oracle_ms": 109.498473,
+          "repository_create_ms": 16.506435,
+          "repository_reopen_ms": 0.515224,
+          "retained_import_retry_ms": 260.947864,
+          "reused_graph_reports_ms": 3.879407,
+          "warm_graph_oracle_ms": 112.684913,
+          "zero_edge_quota_probe_ms": 0.156001
+        },
+        "walls": 49998,
+        "workload": "recognized-native-reference-scale-v1"
+      },
+      "independent_oracle": {
+        "saved_objects": 100000,
+        "recognized_edges": 249993,
+        "nodes": 100000,
+        "reverse_ids_checked": 100001,
+        "graph": {
+          "nodes": 100000,
+          "edges": 249993,
+          "reverse_ids_checked": 100001,
+          "ordered_node_sha256": "9d908827a9dd9244e16d80fb0668e74a897182707253fe424ca2f31aa323fda4",
+          "ordered_edge_sha256": "92daac45075295f48ba5ba6edcef767e9c33a29e4da6fdf2c91bb6f460959c44",
+          "all_reverse_counts_sha256": "2e0226051b6430aee0cf6fe5e6f699807fab7e6bd85a953cdd8d672551585234"
+        },
+        "payload": {
+          "records": 100004,
+          "saved_objects": 100000,
+          "raw_key_value_bytes": 13198448,
+          "native_snapshot_commitment": "dc5a1dcc913a6c0048b5283c3bac5b47146d73dfb065c4bb76671172e0b144e0",
+          "ordered_payload_sha256": "96d7bda976cb2c283949a349396e8d859d69bbfef46a105c7d71f893830ebcfe"
+        },
+        "query_timing": {
+          "count": 101,
+          "first_ms": 0.051509,
+          "minimum_ms": 0.0024779999999999997,
+          "p50_ms": 0.036661,
+          "p95_ms": 0.069041,
+          "p99_ms": 0.086616,
+          "maximum_ms": 0.09969700000000001,
+          "total_ms": 2.71235
+        },
+        "staging_bytes_charged": 25749521,
+        "initial_revision_framing_checked": true,
+        "core_tree_and_request_reconstructed": false,
+        "parser_counter_scope": "bounds and cross-path equality, not an independently reimplemented parser",
+        "complete_reference_coverage": false,
+        "semantically_validated": false
+      },
+      "independent_oracle_metrics_sha256": "2dbbf14e019fa5e9daa34a92e7ddd36cae28e7d63b965c39d83d5ac123f72f56",
+      "independent_oracle_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "independent_oracle_wall_seconds": 1.529983522999828
+    },
+    {
+      "case": 1,
+      "saved_objects": 500000,
+      "start_utc": "2026-10-24T04:51:56.681983+00:00",
+      "finish_utc": "2026-10-24T04:52:29.983097+00:00",
+      "exit_code": 0,
+      "observed_native_wall_seconds": 27.685995044001174,
+      "raw_metrics_sha256": "8147afe02689eb75986d7b7a70fbba95d552a4d3931d9a5323eee7f2289dea3a",
+      "raw_time_sha256": "a5ab0de9856d956b31a66950666d1e12098d52162c3395cf774b90d658478061",
+      "raw_log_sha256": "499de43ff7d2bd3267047e0f1d2b13de18140f076ca72ae64d7036ca8f4a496e",
+      "gnu_time": {
+        "wall_seconds": 27.48,
+        "peak_rss_kib": 702820,
+        "user_cpu_seconds": 26.37,
+        "system_cpu_seconds": 0.82
+      },
+      "preflight_free_bytes": 551462191104,
+      "metrics": {
+        "abi_sizes": {
+          "edge_entry": 72,
+          "node_entry": 72
+        },
+        "checks": {
+          "all_nodes_edges_reverse_ids": true,
+          "complete_payload_preserved": true,
+          "head_root_witness_unchanged": true,
+          "partial_dependency_coverage_explicit": true,
+          "retained_import_retry": true,
+          "same_snapshot_revision_graph": true,
+          "zero_edge_refusal_no_partial_success": true
+        },
+        "configuration": {
+          "adapter": {
+            "max_file_bytes": 8589934592,
+            "max_key_bytes": 4096,
+            "max_record_bytes": 1048576,
+            "max_records": 500004,
+            "max_total_bytes": 129052672
+          },
+          "max_diagnostics": 0,
+          "max_edges": 1249993,
+          "max_elements": 500000,
+          "max_kind_bytes": 64,
+          "max_staged_bytes": 323108864,
+          "parser": {
+            "max_bytes": 8192000000,
+            "max_depth": 64,
+            "max_nodes": 1024000000,
+            "max_work": 8192000000
+          }
+        },
+        "default_quota_probe": {
+          "completed": false,
+          "configuration": {
+            "adapter": {
+              "max_file_bytes": 8589934592,
+              "max_key_bytes": 4096,
+              "max_record_bytes": 67108864,
+              "max_records": 1000000,
+              "max_total_bytes": 536870912
+            },
+            "max_diagnostics": 1000,
+            "max_edges": 4000000,
+            "max_elements": 1000000,
+            "max_kind_bytes": 256,
+            "max_staged_bytes": 268435456,
+            "parser": {
+              "max_bytes": 1073741824,
+              "max_depth": 64,
+              "max_nodes": 10000000,
+              "max_work": 50000000
+            }
+          },
+          "limit": "MessagePack navigation work",
+          "partial_success": false
+        },
+        "graph_oracle": {
+          "all_reverse_counts_sha256": "93c10e6320222afb738690050023d0af3a56c633e3661d65cd2f6ab4d92b75d3",
+          "edges": 1249993,
+          "nodes": 500000,
+          "ordered_edge_sha256": "8f162eccaf4f8e2b09bf4a44208087e6b933c8b08cf5e5e26944472cfa9b6423",
+          "ordered_node_sha256": "51a88f04a841c73725a410821765cea4b9a42c9ece42374d5c36a7e95305ce0e",
+          "reverse_ids_checked": 500001
+        },
+        "initial_payload_oracle": {
+          "native_snapshot_commitment": "9a499b5d61d72ea7ebdc5b298cc96807ca844a3f9b83e8d13487b8404b840ad4",
+          "ordered_payload_sha256": "2e29ee38387a860ac5a634e528cca378a336b521b32e869c1fcc49d8ac06e9a5",
+          "raw_key_value_bytes": 61798448,
+          "records": 500004,
+          "saved_objects": 500000
+        },
+        "initial_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": false,
+          "revision": "e3107fc6cbf3cb9921cf657310222fcdfb6f897dff0ef8bf153605e96073a111",
+          "stats": {
+            "bytes_inserted": 111799130,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 1000011,
+            "objects_read": 0
+          }
+        },
+        "initial_revision": {
+          "message": "Synthetic recognized-reference model",
+          "parent": null,
+          "project": "dddddddddddddddddddddddddddddddd",
+          "request": "abbedceb575f9cc1d72ff3d30adc11cd9c7781785c5d226d3fa8649ec6989a9e",
+          "root": "c734e1f01f06c83de4f293b8b0d10feac4f78b7da64ea19cd4b58f5b24e7eda9",
+          "transaction": "dededededededededededededededede"
+        },
+        "native_cold_summary": {
+          "complete_reference_coverage": false,
+          "edges": 1249993,
+          "elements": 500000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 569998975,
+            "max_depth": 3,
+            "nodes": 74999874,
+            "work": 659498812
+          },
+          "profile": 1,
+          "records": 500004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "e3107fc6cbf3cb9921cf657310222fcdfb6f897dff0ef8bf153605e96073a111"
+          },
+          "staging_bytes_charged": 128749521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 500003,
+          "unsupported_records": 500002,
+          "unsupported_samples_truncated": true
+        },
+        "native_payload_oracle": {
+          "native_snapshot_commitment": "9a499b5d61d72ea7ebdc5b298cc96807ca844a3f9b83e8d13487b8404b840ad4",
+          "ordered_payload_sha256": "2e29ee38387a860ac5a634e528cca378a336b521b32e869c1fcc49d8ac06e9a5",
+          "raw_key_value_bytes": 61798448,
+          "records": 500004,
+          "saved_objects": 500000
+        },
+        "native_warm_summary": {
+          "complete_reference_coverage": false,
+          "edges": 1249993,
+          "elements": 500000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 569998975,
+            "max_depth": 3,
+            "nodes": 74999874,
+            "work": 659498812
+          },
+          "profile": 1,
+          "records": 500004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "e3107fc6cbf3cb9921cf657310222fcdfb6f897dff0ef8bf153605e96073a111"
+          },
+          "staging_bytes_charged": 128749521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 500003,
+          "unsupported_records": 500002,
+          "unsupported_samples_truncated": true
+        },
+        "openings": 249998,
+        "portable_summary": {
+          "complete_reference_coverage": false,
+          "edges": 1249993,
+          "elements": 500000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 569998975,
+            "max_depth": 3,
+            "nodes": 74999874,
+            "work": 659498812
+          },
+          "profile": 1,
+          "records": 500004,
+          "semantically_validated": false,
+          "source": {
+            "commitment": "9a499b5d61d72ea7ebdc5b298cc96807ca844a3f9b83e8d13487b8404b840ad4",
+            "kind": "snapshot"
+          },
+          "staging_bytes_charged": 128749521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 500003,
+          "unsupported_records": 500002,
+          "unsupported_samples_truncated": true
+        },
+        "query_reports": {
+          "sample_limit": 64,
+          "samples": [
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.073945,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.102133,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.047969,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.048597,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.00609,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0038720000000000004,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002679,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.046158,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.044916000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.045738999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.09399,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.018642,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0034879999999999998,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002593,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.045557,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.04437,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.04416,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.10513099999999999,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005704,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003618,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0027140000000000003,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.106947,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.044440999999999994,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.076171,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.085561,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005422,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003584,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002798,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.059499,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.045055000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.07962300000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.059311,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005285000000000001,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0035329999999999997,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002748,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.078375,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.057696,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.136966,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.044538,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004916,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003434,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002574,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.09027299999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.044538,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.07663299999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.08886,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.019341999999999998,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003464,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.015795999999999998,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.043856,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.04273,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042697,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042392,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005015,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003242,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002519,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.043662000000000006,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.11827700000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042514,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042168,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005084999999999999,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033060000000000003,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0025210000000000002,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042622,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041629,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041683,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042259000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004999,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003284,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002532,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042741999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041693999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041802,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042191000000000006,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005061,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033629999999999997,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002622,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041547,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.040818,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.04056,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.044323999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0056,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003398,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0026019999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.056037,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.042030000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041853,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.040996,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005098,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003387,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.016457,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.061331,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.053866000000000004,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.040027999999999994,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.040868999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 7108,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.00485,
+              "sample_count": 3,
+              "serialized_bytes": 949,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003267,
+              "sample_count": 1,
+              "serialized_bytes": 794,
+              "target": "500000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0026479999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 710,
+              "target": "500001"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.041285,
+              "sample_count": 64,
+              "serialized_bytes": 6335,
+              "target": "1"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.039863,
+              "sample_count": 64,
+              "serialized_bytes": 6655,
+              "target": "2"
+            },
+            {
+              "dependent_count": 249998,
+              "elapsed_ms": 0.040590999999999995,
+              "sample_count": 64,
+              "serialized_bytes": 6463,
+              "target": "3"
+            }
+          ],
+          "timing": {
+            "count": 101,
+            "first_ms": 0.073945,
+            "maximum_ms": 0.136966,
+            "minimum_ms": 0.002519,
+            "p50_ms": 0.041547,
+            "p95_ms": 0.09399,
+            "p99_ms": 0.11827700000000001,
+            "total_ms": 3.5512199999999994
+          }
+        },
+        "raw_records": 500004,
+        "recognized_edges": 1249993,
+        "resource_bytes": 1048576,
+        "retained_import_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": true,
+          "revision": "e3107fc6cbf3cb9921cf657310222fcdfb6f897dff0ef8bf153605e96073a111",
+          "stats": {
+            "bytes_inserted": 0,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 0,
+            "objects_read": 1
+          }
+        },
+        "revision": "e3107fc6cbf3cb9921cf657310222fcdfb6f897dff0ef8bf153605e96073a111",
+        "root": "c734e1f01f06c83de4f293b8b0d10feac4f78b7da64ea19cd4b58f5b24e7eda9",
+        "saved_objects": 500000,
+        "scope": {
+          "audits": "whole snapshot commitment/validation/graph versus whole pinned revision validation/graph; no edited model or semantic certificate",
+          "cold": "new native handle and new graph, not cold OS/storage caches",
+          "default_probe": "complete default-limits native audit plus full graph oracle if it succeeds; limit refusal returns no graph",
+          "history": "one initial model revision and exact retry, not long-history/full backup/recovery qualification",
+          "queries": "101 lookups plus bounded JSON report serialization over a reused graph, after the full graph oracle; no native reads",
+          "rss": "whole process includes fixture/import/request/native caches, one graph at a time, full payload loads and independent oracles; not isolated graph or steady-state memory"
+        },
+        "stages": {
+          "cold_graph_oracle_ms": 595.240222,
+          "default_quota_probe_ms": 328.337575,
+          "fixture_ms": 172.609128,
+          "initial_payload_oracle_ms": 708.4835860000001,
+          "native_cold_audit_ms": 4575.312875,
+          "native_import_ms": 7674.636293,
+          "native_payload_oracle_ms": 3605.889278,
+          "native_warm_audit_ms": 4560.80582,
+          "portable_audit_ms": 2186.0685900000003,
+          "portable_graph_oracle_ms": 556.3053719999999,
+          "repository_create_ms": 35.15939,
+          "repository_reopen_ms": 0.6328590000000001,
+          "retained_import_retry_ms": 1456.398709,
+          "reused_graph_reports_ms": 4.998032,
+          "warm_graph_oracle_ms": 600.058439,
+          "zero_edge_quota_probe_ms": 0.208011
+        },
+        "walls": 249998,
+        "workload": "recognized-native-reference-scale-v1"
+      },
+      "independent_oracle": {
+        "saved_objects": 500000,
+        "recognized_edges": 1249993,
+        "nodes": 500000,
+        "reverse_ids_checked": 500001,
+        "graph": {
+          "nodes": 500000,
+          "edges": 1249993,
+          "reverse_ids_checked": 500001,
+          "ordered_node_sha256": "51a88f04a841c73725a410821765cea4b9a42c9ece42374d5c36a7e95305ce0e",
+          "ordered_edge_sha256": "8f162eccaf4f8e2b09bf4a44208087e6b933c8b08cf5e5e26944472cfa9b6423",
+          "all_reverse_counts_sha256": "93c10e6320222afb738690050023d0af3a56c633e3661d65cd2f6ab4d92b75d3"
+        },
+        "payload": {
+          "records": 500004,
+          "saved_objects": 500000,
+          "raw_key_value_bytes": 61798448,
+          "native_snapshot_commitment": "9a499b5d61d72ea7ebdc5b298cc96807ca844a3f9b83e8d13487b8404b840ad4",
+          "ordered_payload_sha256": "2e29ee38387a860ac5a634e528cca378a336b521b32e869c1fcc49d8ac06e9a5"
+        },
+        "query_timing": {
+          "count": 101,
+          "first_ms": 0.073945,
+          "minimum_ms": 0.002519,
+          "p50_ms": 0.041547,
+          "p95_ms": 0.09399,
+          "p99_ms": 0.11827700000000001,
+          "maximum_ms": 0.136966,
+          "total_ms": 3.55122
+        },
+        "staging_bytes_charged": 128749521,
+        "initial_revision_framing_checked": true,
+        "core_tree_and_request_reconstructed": false,
+        "parser_counter_scope": "bounds and cross-path equality, not an independently reimplemented parser",
+        "complete_reference_coverage": false,
+        "semantically_validated": false
+      },
+      "independent_oracle_metrics_sha256": "ed83d066be60c77920192ce75df8612d4a3fa2dd23e7c44b8feef80d1201f744",
+      "independent_oracle_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "independent_oracle_wall_seconds": 5.572900765000668
+    },
+    {
+      "case": 2,
+      "saved_objects": 1000000,
+      "start_utc": "2026-10-24T04:52:30.043098+00:00",
+      "finish_utc": "2026-10-24T04:53:37.852143+00:00",
+      "exit_code": 0,
+      "observed_native_wall_seconds": 56.68410780100021,
+      "raw_metrics_sha256": "c2f2ae1f440c12f89636c92b8468b0d45c8e9f3aef02b79d5df97a9137d58493",
+      "raw_time_sha256": "e5a28fa3122536c4c492c9dacf2ac09835eecb88be1f2cf19837d86ef8541ac0",
+      "raw_log_sha256": "3d140ea72103bc0b90267fb6830b02da9d1f18cf764b15941678ff80d3dcf7bf",
+      "gnu_time": {
+        "wall_seconds": 56.36,
+        "peak_rss_kib": 1388748,
+        "user_cpu_seconds": 54.41,
+        "system_cpu_seconds": 1.52
+      },
+      "preflight_free_bytes": 551461515264,
+      "metrics": {
+        "abi_sizes": {
+          "edge_entry": 72,
+          "node_entry": 72
+        },
+        "checks": {
+          "all_nodes_edges_reverse_ids": true,
+          "complete_payload_preserved": true,
+          "head_root_witness_unchanged": true,
+          "partial_dependency_coverage_explicit": true,
+          "retained_import_retry": true,
+          "same_snapshot_revision_graph": true,
+          "zero_edge_refusal_no_partial_success": true
+        },
+        "configuration": {
+          "adapter": {
+            "max_file_bytes": 8589934592,
+            "max_key_bytes": 4096,
+            "max_record_bytes": 1048576,
+            "max_records": 1000004,
+            "max_total_bytes": 257052672
+          },
+          "max_diagnostics": 0,
+          "max_edges": 2499993,
+          "max_elements": 1000000,
+          "max_kind_bytes": 64,
+          "max_staged_bytes": 579108864,
+          "parser": {
+            "max_bytes": 16384000000,
+            "max_depth": 64,
+            "max_nodes": 2048000000,
+            "max_work": 16384000000
+          }
+        },
+        "default_quota_probe": {
+          "completed": false,
+          "configuration": {
+            "adapter": {
+              "max_file_bytes": 8589934592,
+              "max_key_bytes": 4096,
+              "max_record_bytes": 67108864,
+              "max_records": 1000000,
+              "max_total_bytes": 536870912
+            },
+            "max_diagnostics": 1000,
+            "max_edges": 4000000,
+            "max_elements": 1000000,
+            "max_kind_bytes": 256,
+            "max_staged_bytes": 268435456,
+            "parser": {
+              "max_bytes": 1073741824,
+              "max_depth": 64,
+              "max_nodes": 10000000,
+              "max_work": 50000000
+            }
+          },
+          "limit": "MessagePack navigation work",
+          "partial_success": false
+        },
+        "graph_oracle": {
+          "all_reverse_counts_sha256": "4d78c8f6b399ccbe15b7b55e5b0cb58727cbd19f5eaef6c5bee4558e09f17e32",
+          "edges": 2499993,
+          "nodes": 1000000,
+          "ordered_edge_sha256": "0411b88669e8e40f8ef0d1a03721e045e24c62d31e1f932692c64f84fe1ad9e7",
+          "ordered_node_sha256": "17c8656661c898080c9f91a13112eb4997368eb08d45c55afc520c0f1498d8c5",
+          "reverse_ids_checked": 1000001
+        },
+        "initial_payload_oracle": {
+          "native_snapshot_commitment": "70d597dcc45e91d7351928b88bce2ee39a33b38652dba6bfa279901e87c3dc62",
+          "ordered_payload_sha256": "787200e42e81d963cb246d31f06364d07fb9881fbaa8ced484499182c189891e",
+          "raw_key_value_bytes": 122548448,
+          "records": 1000004,
+          "saved_objects": 1000000
+        },
+        "initial_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": false,
+          "revision": "9c5df3e41ba9850cb0fb04e86ef1f5a13fc248530d4580c561dc5b1abd481b0c",
+          "stats": {
+            "bytes_inserted": 222549130,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 2000011,
+            "objects_read": 0
+          }
+        },
+        "initial_revision": {
+          "message": "Synthetic recognized-reference model",
+          "parent": null,
+          "project": "dddddddddddddddddddddddddddddddd",
+          "request": "459750a609a990c3c45e66df85ae6fcb0f8b93738e7269b53e0966c7ce5634ee",
+          "root": "2bc768cb2a7bf1cba63579de9db80e46ddb84cd9ba6ec094c9dccded6c518ddc",
+          "transaction": "dededededededededededededededede"
+        },
+        "native_cold_summary": {
+          "complete_reference_coverage": false,
+          "edges": 2499993,
+          "elements": 1000000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 1139998975,
+            "max_depth": 3,
+            "nodes": 149999874,
+            "work": 1318998812
+          },
+          "profile": 1,
+          "records": 1000004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "9c5df3e41ba9850cb0fb04e86ef1f5a13fc248530d4580c561dc5b1abd481b0c"
+          },
+          "staging_bytes_charged": 257499521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 1000003,
+          "unsupported_records": 1000002,
+          "unsupported_samples_truncated": true
+        },
+        "native_payload_oracle": {
+          "native_snapshot_commitment": "70d597dcc45e91d7351928b88bce2ee39a33b38652dba6bfa279901e87c3dc62",
+          "ordered_payload_sha256": "787200e42e81d963cb246d31f06364d07fb9881fbaa8ced484499182c189891e",
+          "raw_key_value_bytes": 122548448,
+          "records": 1000004,
+          "saved_objects": 1000000
+        },
+        "native_warm_summary": {
+          "complete_reference_coverage": false,
+          "edges": 2499993,
+          "elements": 1000000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 1139998975,
+            "max_depth": 3,
+            "nodes": 149999874,
+            "work": 1318998812
+          },
+          "profile": 1,
+          "records": 1000004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "9c5df3e41ba9850cb0fb04e86ef1f5a13fc248530d4580c561dc5b1abd481b0c"
+          },
+          "staging_bytes_charged": 257499521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 1000003,
+          "unsupported_records": 1000002,
+          "unsupported_samples_truncated": true
+        },
+        "openings": 499998,
+        "portable_summary": {
+          "complete_reference_coverage": false,
+          "edges": 2499993,
+          "elements": 1000000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 1139998975,
+            "max_depth": 3,
+            "nodes": 149999874,
+            "work": 1318998812
+          },
+          "profile": 1,
+          "records": 1000004,
+          "semantically_validated": false,
+          "source": {
+            "commitment": "70d597dcc45e91d7351928b88bce2ee39a33b38652dba6bfa279901e87c3dc62",
+            "kind": "snapshot"
+          },
+          "staging_bytes_charged": 257499521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 1000003,
+          "unsupported_records": 1000002,
+          "unsupported_samples_truncated": true
+        },
+        "query_reports": {
+          "sample_limit": 64,
+          "samples": [
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.081214,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.060765,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.103453,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.054265,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005998,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.004566,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002804,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.051248,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049527,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049641000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.051442,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005337,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.00368,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002778,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.051567999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.050401,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049662,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049358,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0048,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003479,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002665,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049225,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049005,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.052645000000000004,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.079807,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0048319999999999995,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033610000000000003,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002548,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.068381,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.061756,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.074877,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049101000000000006,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004612,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003296,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0026,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.049654000000000004,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046918,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.047519,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.048449000000000006,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004615,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003378,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0025239999999999998,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.048738,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046491,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046847,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.08212699999999999,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.00502,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003564,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002666,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.083959,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.048852,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.08273,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.094919,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004678,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0034479999999999997,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0025629999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.08388799999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.119629,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.050829,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.07964600000000001,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005331000000000001,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.019738,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002738,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.080178,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.07632,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.111112,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.095871,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0053879999999999996,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.00365,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.017779,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.063985,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.067697,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.07914199999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.048279,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004714,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003287,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002615,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.047710999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046407,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.045718,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.048143000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.004725,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033060000000000003,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0025689999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046957,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046685,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.04663,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.045544,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0049570000000000005,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0033770000000000002,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002574,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046889,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046017999999999996,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.045513000000000005,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046494,
+              "sample_count": 64,
+              "serialized_bytes": 7115,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005034,
+              "sample_count": 3,
+              "serialized_bytes": 956,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.036111,
+              "sample_count": 1,
+              "serialized_bytes": 803,
+              "target": "1000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002845,
+              "sample_count": 0,
+              "serialized_bytes": 718,
+              "target": "1000001"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.07782599999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6342,
+              "target": "1"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.045665,
+              "sample_count": 64,
+              "serialized_bytes": 6662,
+              "target": "2"
+            },
+            {
+              "dependent_count": 499998,
+              "elapsed_ms": 0.046094,
+              "sample_count": 64,
+              "serialized_bytes": 6470,
+              "target": "3"
+            }
+          ],
+          "timing": {
+            "count": 101,
+            "first_ms": 0.081214,
+            "maximum_ms": 0.119629,
+            "minimum_ms": 0.0025239999999999998,
+            "p50_ms": 0.046494,
+            "p95_ms": 0.083959,
+            "p99_ms": 0.111112,
+            "total_ms": 3.8199639999999997
+          }
+        },
+        "raw_records": 1000004,
+        "recognized_edges": 2499993,
+        "resource_bytes": 1048576,
+        "retained_import_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": true,
+          "revision": "9c5df3e41ba9850cb0fb04e86ef1f5a13fc248530d4580c561dc5b1abd481b0c",
+          "stats": {
+            "bytes_inserted": 0,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 0,
+            "objects_read": 1
+          }
+        },
+        "revision": "9c5df3e41ba9850cb0fb04e86ef1f5a13fc248530d4580c561dc5b1abd481b0c",
+        "root": "2bc768cb2a7bf1cba63579de9db80e46ddb84cd9ba6ec094c9dccded6c518ddc",
+        "saved_objects": 1000000,
+        "scope": {
+          "audits": "whole snapshot commitment/validation/graph versus whole pinned revision validation/graph; no edited model or semantic certificate",
+          "cold": "new native handle and new graph, not cold OS/storage caches",
+          "default_probe": "complete default-limits native audit plus full graph oracle if it succeeds; limit refusal returns no graph",
+          "history": "one initial model revision and exact retry, not long-history/full backup/recovery qualification",
+          "queries": "101 lookups plus bounded JSON report serialization over a reused graph, after the full graph oracle; no native reads",
+          "rss": "whole process includes fixture/import/request/native caches, one graph at a time, full payload loads and independent oracles; not isolated graph or steady-state memory"
+        },
+        "stages": {
+          "cold_graph_oracle_ms": 1201.409721,
+          "default_quota_probe_ms": 343.13068200000004,
+          "fixture_ms": 334.74109699999997,
+          "initial_payload_oracle_ms": 1445.999361,
+          "native_cold_audit_ms": 9690.960528,
+          "native_import_ms": 15425.331475,
+          "native_payload_oracle_ms": 7936.056962000001,
+          "native_warm_audit_ms": 9395.113899,
+          "portable_audit_ms": 4388.592613,
+          "portable_graph_oracle_ms": 1126.6276189999999,
+          "repository_create_ms": 28.221014999999998,
+          "repository_reopen_ms": 0.964981,
+          "retained_import_retry_ms": 2959.369145,
+          "reused_graph_reports_ms": 5.581637000000001,
+          "warm_graph_oracle_ms": 1192.521025,
+          "zero_edge_quota_probe_ms": 0.167932
+        },
+        "walls": 499998,
+        "workload": "recognized-native-reference-scale-v1"
+      },
+      "independent_oracle": {
+        "saved_objects": 1000000,
+        "recognized_edges": 2499993,
+        "nodes": 1000000,
+        "reverse_ids_checked": 1000001,
+        "graph": {
+          "nodes": 1000000,
+          "edges": 2499993,
+          "reverse_ids_checked": 1000001,
+          "ordered_node_sha256": "17c8656661c898080c9f91a13112eb4997368eb08d45c55afc520c0f1498d8c5",
+          "ordered_edge_sha256": "0411b88669e8e40f8ef0d1a03721e045e24c62d31e1f932692c64f84fe1ad9e7",
+          "all_reverse_counts_sha256": "4d78c8f6b399ccbe15b7b55e5b0cb58727cbd19f5eaef6c5bee4558e09f17e32"
+        },
+        "payload": {
+          "records": 1000004,
+          "saved_objects": 1000000,
+          "raw_key_value_bytes": 122548448,
+          "native_snapshot_commitment": "70d597dcc45e91d7351928b88bce2ee39a33b38652dba6bfa279901e87c3dc62",
+          "ordered_payload_sha256": "787200e42e81d963cb246d31f06364d07fb9881fbaa8ced484499182c189891e"
+        },
+        "query_timing": {
+          "count": 101,
+          "first_ms": 0.081214,
+          "minimum_ms": 0.0025239999999999998,
+          "p50_ms": 0.046494,
+          "p95_ms": 0.083959,
+          "p99_ms": 0.111112,
+          "maximum_ms": 0.119629,
+          "total_ms": 3.819964
+        },
+        "staging_bytes_charged": 257499521,
+        "initial_revision_framing_checked": true,
+        "core_tree_and_request_reconstructed": false,
+        "parser_counter_scope": "bounds and cross-path equality, not an independently reimplemented parser",
+        "complete_reference_coverage": false,
+        "semantically_validated": false
+      },
+      "independent_oracle_metrics_sha256": "b15dc100d5289edc98a30ae014c35263bd25dc8883b0ce1d2f8b9c4051565044",
+      "independent_oracle_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "independent_oracle_wall_seconds": 11.078926989997854
+    },
+    {
+      "case": 3,
+      "saved_objects": 10000000,
+      "start_utc": "2026-10-24T04:53:37.884721+00:00",
+      "finish_utc": "2026-10-24T05:07:50.898389+00:00",
+      "exit_code": 0,
+      "observed_native_wall_seconds": 747.7905759409987,
+      "raw_metrics_sha256": "5e9fa585df9d6b80cde37780e388eb6e5497e876674680420008bfb156c98198",
+      "raw_time_sha256": "39d804e3b3d45080fdec1445e7d198f4cb6edf3be6c7dd68e821fa40cbda15b0",
+      "raw_log_sha256": "54a45aba915b204838d566559821866ad8d9feb70453b2b5413adf240aa5923a",
+      "gnu_time": {
+        "wall_seconds": 747.48,
+        "peak_rss_kib": 10065188,
+        "user_cpu_seconds": 661.36,
+        "system_cpu_seconds": 82.25
+      },
+      "preflight_free_bytes": 551466344448,
+      "metrics": {
+        "abi_sizes": {
+          "edge_entry": 72,
+          "node_entry": 72
+        },
+        "checks": {
+          "all_nodes_edges_reverse_ids": true,
+          "complete_payload_preserved": true,
+          "head_root_witness_unchanged": true,
+          "partial_dependency_coverage_explicit": true,
+          "retained_import_retry": true,
+          "same_snapshot_revision_graph": true,
+          "zero_edge_refusal_no_partial_success": true
+        },
+        "configuration": {
+          "adapter": {
+            "max_file_bytes": 8589934592,
+            "max_key_bytes": 4096,
+            "max_record_bytes": 1048576,
+            "max_records": 10000004,
+            "max_total_bytes": 2561052672
+          },
+          "max_diagnostics": 0,
+          "max_edges": 24999993,
+          "max_elements": 10000000,
+          "max_kind_bytes": 64,
+          "max_staged_bytes": 5187108864,
+          "parser": {
+            "max_bytes": 163840000000,
+            "max_depth": 64,
+            "max_nodes": 20480000000,
+            "max_work": 163840000000
+          }
+        },
+        "default_quota_probe": {
+          "completed": false,
+          "configuration": {
+            "adapter": {
+              "max_file_bytes": 8589934592,
+              "max_key_bytes": 4096,
+              "max_record_bytes": 67108864,
+              "max_records": 1000000,
+              "max_total_bytes": 536870912
+            },
+            "max_diagnostics": 1000,
+            "max_edges": 4000000,
+            "max_elements": 1000000,
+            "max_kind_bytes": 256,
+            "max_staged_bytes": 268435456,
+            "parser": {
+              "max_bytes": 1073741824,
+              "max_depth": 64,
+              "max_nodes": 10000000,
+              "max_work": 50000000
+            }
+          },
+          "limit": "MessagePack navigation work",
+          "partial_success": false
+        },
+        "graph_oracle": {
+          "all_reverse_counts_sha256": "833f1f549c4d80d4f607dd52083bf123ef25733012d30466a4796df142557b2a",
+          "edges": 24999993,
+          "nodes": 10000000,
+          "ordered_edge_sha256": "73ce0a31c6a55ceec43b1a5f66fe87d691c802cf064fc515e89157967584da53",
+          "ordered_node_sha256": "a1e14a08353ae4cc8db20a86d6dffdeea19dd3061cfe5f9956664df1cc5534c4",
+          "reverse_ids_checked": 10000001
+        },
+        "initial_payload_oracle": {
+          "native_snapshot_commitment": "a7071d640a9a8ffa373d6bec740cc7ab84e5cd1df2b9a26019bb63a5efb33b06",
+          "ordered_payload_sha256": "446ab484843837a61acda04ced0afb885ed0b0794ad9f299a41d154de822d31a",
+          "raw_key_value_bytes": 1216048448,
+          "records": 10000004,
+          "saved_objects": 10000000
+        },
+        "initial_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": false,
+          "revision": "073a401e6184f5655155cfaa734396b682c96c8ec263b651f635eb68e433120c",
+          "stats": {
+            "bytes_inserted": 2216049130,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 20000011,
+            "objects_read": 0
+          }
+        },
+        "initial_revision": {
+          "message": "Synthetic recognized-reference model",
+          "parent": null,
+          "project": "dddddddddddddddddddddddddddddddd",
+          "request": "68f6faae64a586d178e74a37b31c46d46dcfe4eb2cac5517316f7da253dfe972",
+          "root": "b5e64d1641498b0366e43a2bf455cd1e1d2fb72b9598e2954408ec049496baec",
+          "transaction": "dededededededededededededededede"
+        },
+        "native_cold_summary": {
+          "complete_reference_coverage": false,
+          "edges": 24999993,
+          "elements": 10000000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 11399998975,
+            "max_depth": 3,
+            "nodes": 1499999874,
+            "work": 13189998812
+          },
+          "profile": 1,
+          "records": 10000004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "073a401e6184f5655155cfaa734396b682c96c8ec263b651f635eb68e433120c"
+          },
+          "staging_bytes_charged": 2574999521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 10000003,
+          "unsupported_records": 10000002,
+          "unsupported_samples_truncated": true
+        },
+        "native_payload_oracle": {
+          "native_snapshot_commitment": "a7071d640a9a8ffa373d6bec740cc7ab84e5cd1df2b9a26019bb63a5efb33b06",
+          "ordered_payload_sha256": "446ab484843837a61acda04ced0afb885ed0b0794ad9f299a41d154de822d31a",
+          "raw_key_value_bytes": 1216048448,
+          "records": 10000004,
+          "saved_objects": 10000000
+        },
+        "native_warm_summary": {
+          "complete_reference_coverage": false,
+          "edges": 24999993,
+          "elements": 10000000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 11399998975,
+            "max_depth": 3,
+            "nodes": 1499999874,
+            "work": 13189998812
+          },
+          "profile": 1,
+          "records": 10000004,
+          "semantically_validated": false,
+          "source": {
+            "kind": "revision",
+            "project": "dddddddddddddddddddddddddddddddd",
+            "revision": "073a401e6184f5655155cfaa734396b682c96c8ec263b651f635eb68e433120c"
+          },
+          "staging_bytes_charged": 2574999521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 10000003,
+          "unsupported_records": 10000002,
+          "unsupported_samples_truncated": true
+        },
+        "openings": 4999998,
+        "portable_summary": {
+          "complete_reference_coverage": false,
+          "edges": 24999993,
+          "elements": 10000000,
+          "issue_samples_truncated": false,
+          "missing_targets": 0,
+          "parser_work": {
+            "bytes": 11399998975,
+            "max_depth": 3,
+            "nodes": 1499999874,
+            "work": 13189998812
+          },
+          "profile": 1,
+          "records": 10000004,
+          "semantically_validated": false,
+          "source": {
+            "commitment": "a7071d640a9a8ffa373d6bec740cc7ab84e5cd1df2b9a26019bb63a5efb33b06",
+            "kind": "snapshot"
+          },
+          "staging_bytes_charged": 2574999521,
+          "unexpected_target_kinds": 0,
+          "unsupported_observations": 10000003,
+          "unsupported_records": 10000002,
+          "unsupported_samples_truncated": true
+        },
+        "query_reports": {
+          "sample_limit": 64,
+          "samples": [
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.17968199999999998,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.159744,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.07576000000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.072816,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.006371,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0059499999999999996,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.003145,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.126385,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.072603,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.072548,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.09554900000000001,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.006729000000000001,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.004340999999999999,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.00299,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070453,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069639,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.07117,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069199,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005947,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003954,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.003055,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070344,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070365,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.07047500000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069021,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005503,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.004032,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002798,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069639,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.111001,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.07025999999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068544,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.006073,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.00407,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0028320000000000003,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070134,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06941,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06991900000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06839100000000001,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0055910000000000005,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.004069000000000001,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002835,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070385,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068474,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.073992,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.087191,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005698,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003827,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0028250000000000003,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.071921,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069669,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069097,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.067634,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.0060279999999999995,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003785,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002822,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06991,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068895,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069144,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.067809,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.027809,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003987999999999999,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0027879999999999997,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.10308400000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.112401,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06736,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06752100000000001,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005302,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003892,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.00268,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068296,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068283,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069483,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.067245,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005153,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003758,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0028320000000000003,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070062,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.072107,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06792999999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.067544,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005249,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003747,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.00278,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.07026500000000001,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06906799999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068017,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06884,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.00538,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.0036550000000000003,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.0027760000000000003,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.070424,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068652,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.068198,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.10241299999999999,
+              "sample_count": 64,
+              "serialized_bytes": 7189,
+              "target": "4"
+            },
+            {
+              "dependent_count": 3,
+              "elapsed_ms": 0.005536999999999999,
+              "sample_count": 3,
+              "serialized_bytes": 966,
+              "target": "5"
+            },
+            {
+              "dependent_count": 1,
+              "elapsed_ms": 0.003784,
+              "sample_count": 1,
+              "serialized_bytes": 814,
+              "target": "10000000"
+            },
+            {
+              "dependent_count": 0,
+              "elapsed_ms": 0.002803,
+              "sample_count": 0,
+              "serialized_bytes": 728,
+              "target": "10000001"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.07189899999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6352,
+              "target": "1"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.069212,
+              "sample_count": 64,
+              "serialized_bytes": 6672,
+              "target": "2"
+            },
+            {
+              "dependent_count": 4999998,
+              "elapsed_ms": 0.06934499999999999,
+              "sample_count": 64,
+              "serialized_bytes": 6480,
+              "target": "3"
+            }
+          ],
+          "timing": {
+            "count": 101,
+            "first_ms": 0.17968199999999998,
+            "maximum_ms": 0.17968199999999998,
+            "minimum_ms": 0.00268,
+            "p50_ms": 0.068198,
+            "p95_ms": 0.10308400000000001,
+            "p99_ms": 0.159744,
+            "total_ms": 4.764004000000001
+          }
+        },
+        "raw_records": 10000004,
+        "recognized_edges": 24999993,
+        "resource_bytes": 1048576,
+        "retained_import_receipt": {
+          "attribution": "unattributed-draft",
+          "durability": "local-durable",
+          "replayed": true,
+          "revision": "073a401e6184f5655155cfaa734396b682c96c8ec263b651f635eb68e433120c",
+          "stats": {
+            "bytes_inserted": 0,
+            "cpu_hashing": {
+              "batches": 0,
+              "max_workers": 0,
+              "parallel_bytes": 0,
+              "parallel_values": 0,
+              "spawn_fallbacks": 0
+            },
+            "objects_inserted": 0,
+            "objects_read": 1
+          }
+        },
+        "revision": "073a401e6184f5655155cfaa734396b682c96c8ec263b651f635eb68e433120c",
+        "root": "b5e64d1641498b0366e43a2bf455cd1e1d2fb72b9598e2954408ec049496baec",
+        "saved_objects": 10000000,
+        "scope": {
+          "audits": "whole snapshot commitment/validation/graph versus whole pinned revision validation/graph; no edited model or semantic certificate",
+          "cold": "new native handle and new graph, not cold OS/storage caches",
+          "default_probe": "complete default-limits native audit plus full graph oracle if it succeeds; limit refusal returns no graph",
+          "history": "one initial model revision and exact retry, not long-history/full backup/recovery qualification",
+          "queries": "101 lookups plus bounded JSON report serialization over a reused graph, after the full graph oracle; no native reads",
+          "rss": "whole process includes fixture/import/request/native caches, one graph at a time, full payload loads and independent oracles; not isolated graph or steady-state memory"
+        },
+        "stages": {
+          "cold_graph_oracle_ms": 12560.683442,
+          "default_quota_probe_ms": 964.89762,
+          "fixture_ms": 3515.305398,
+          "initial_payload_oracle_ms": 14391.203296,
+          "native_cold_audit_ms": 133246.040043,
+          "native_import_ms": 213666.17629,
+          "native_payload_oracle_ms": 122359.22146900001,
+          "native_warm_audit_ms": 135470.470396,
+          "portable_audit_ms": 43752.722944,
+          "portable_graph_oracle_ms": 11204.902414999999,
+          "repository_create_ms": 33.124577,
+          "repository_reopen_ms": 1.0648980000000001,
+          "retained_import_retry_ms": 33386.08797,
+          "reused_graph_reports_ms": 6.563193,
+          "warm_graph_oracle_ms": 12598.960152,
+          "zero_edge_quota_probe_ms": 0.290729
+        },
+        "walls": 4999998,
+        "workload": "recognized-native-reference-scale-v1"
+      },
+      "independent_oracle": {
+        "saved_objects": 10000000,
+        "recognized_edges": 24999993,
+        "nodes": 10000000,
+        "reverse_ids_checked": 10000001,
+        "graph": {
+          "nodes": 10000000,
+          "edges": 24999993,
+          "reverse_ids_checked": 10000001,
+          "ordered_node_sha256": "a1e14a08353ae4cc8db20a86d6dffdeea19dd3061cfe5f9956664df1cc5534c4",
+          "ordered_edge_sha256": "73ce0a31c6a55ceec43b1a5f66fe87d691c802cf064fc515e89157967584da53",
+          "all_reverse_counts_sha256": "833f1f549c4d80d4f607dd52083bf123ef25733012d30466a4796df142557b2a"
+        },
+        "payload": {
+          "records": 10000004,
+          "saved_objects": 10000000,
+          "raw_key_value_bytes": 1216048448,
+          "native_snapshot_commitment": "a7071d640a9a8ffa373d6bec740cc7ab84e5cd1df2b9a26019bb63a5efb33b06",
+          "ordered_payload_sha256": "446ab484843837a61acda04ced0afb885ed0b0794ad9f299a41d154de822d31a"
+        },
+        "query_timing": {
+          "count": 101,
+          "first_ms": 0.17968199999999998,
+          "minimum_ms": 0.00268,
+          "p50_ms": 0.068198,
+          "p95_ms": 0.10308400000000001,
+          "p99_ms": 0.159744,
+          "maximum_ms": 0.17968199999999998,
+          "total_ms": 4.764004
+        },
+        "staging_bytes_charged": 2574999521,
+        "initial_revision_framing_checked": true,
+        "core_tree_and_request_reconstructed": false,
+        "parser_counter_scope": "bounds and cross-path equality, not an independently reimplemented parser",
+        "complete_reference_coverage": false,
+        "semantically_validated": false
+      },
+      "independent_oracle_metrics_sha256": "6f6d9a0f9a127c4d159a20405dd2e9ff6d5195e81a5444d8cb2267d0a5cdbd7e",
+      "independent_oracle_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "independent_oracle_wall_seconds": 105.14145496399942
+    }
+  ],
+  "progress": {
+    "phase": "complete",
+    "at_utc": "2026-10-24T05:07:50.927995+00:00"
+  },
+  "binary_sha256": "d93ef7bc7053564c3d80f5f6bc590b421a5eec8bb58800649343189ea469a0ba",
+  "all_cases_completed": true,
+  "all_case_assertions_passed": true,
+  "measurement_finish_utc": "2026-10-24T05:07:50.927984+00:00",
+  "publisher_sha256": "2f6e2b7d7c3fd3ab82f3ebce92fb45f4e105b914af60bcd7c9b6be623cc140b1",
+  "license": "AGPL-3.0-or-later"
+}

@@ -41,6 +41,14 @@ CLI overrides are `--max-reference-elements`, `--max-reference-edges`, `--max-re
 
 Qualified resource/reference closure, incremental maintained reverse indexes, edit-impact/cascade rules, conflict-resolution gating, geometry checks and editor overlays remain unfinished. Existing archive/import/export and structural-only integration/rebase behavior are unchanged. The full collaboration and reliability requirements remain in the specification and roadmap.
 
+## Executed synthetic scale checks
+
+The [frozen-source reference measurements](benchmarks/native-references-2026-10-24.json) cover 100k, 500k, 1M and 10M saved objects, up to 24,999,993 recognized occurrences. Each case checks every graph node, occurrence, reverse-reference ID and native payload, with separate independent streaming regeneration after the native process. These are minimal named reference-shaped records with one opaque resource, not editor-loadable buildings or geometry qualification. All results retain `complete_reference_coverage: false` and `semantically_validated: false`.
+
+Explicit element/edge/staging/parser and raw-record allowances are recorded per case. The unmodified defaults refuse all four fixtures at the navigation-work cap; they return no successful partial graph. Larger measured cases therefore do not imply default availability. A zero-edge-cap refusal also preserves head, root and storage witness. No production limits or writer acceptance policy change.
+
+Full portable, reopened-native and reused-handle audits rebuild the graph and are timed separately from complete oracles. The 101 mixed-target lookup/JSON samples reuse an already checked graph and serialize at most 64 occurrences; their quantiles are not full-audit latency. Whole native-process RSS includes setup/import/caches and native oracles, excludes the later Python process and is not isolated graph memory. See [benchmark boundaries and tables](BENCHMARKS.md) for exact observations. Maintained incremental indexes, semantic admission and editor workflows remain unfinished.
+
 ## Executed real-copy checks
 
 Two retained native copies were imported into separate disposable repositories and inspected with the final CLI. Their original file hashes and repository witnesses remained unchanged. These are recognized-reference observations for those copies, not geometry or full dependency qualification:
