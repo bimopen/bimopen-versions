@@ -64,6 +64,14 @@ impl PreparedRebaseWorkspace<'_> {
     pub fn state(&self) -> &RebaseState {
         &self.state
     }
+    /// Borrow the audited current Active-step decision, when one exists.
+    /// Its workspace_predecessor is the historical introduction predecessor,
+    /// which can differ from this preparation's checkpoint. This public data
+    /// is not native validity or a prepared-operation certificate. Terminal and
+    /// Ready preparations have no current Active-step decision.
+    pub fn retained_decision(&self) -> Option<&RebaseDecision> {
+        self.decision.as_ref()
+    }
     pub fn genesis(&self) -> ContentId {
         self.genesis
     }

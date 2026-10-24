@@ -433,6 +433,40 @@ impl<'repo> NativeEditSession<'repo> {
     pub(crate) fn capabilities(&self) -> gitb_core::LocalDraftCapabilities {
         self.capabilities
     }
+    /// Rebase-owned bytes participate in the same per-session outstanding
+    /// count/byte ledger as native batches, comparisons and candidate leases.
+    pub(crate) fn reserve_rebase_bytes(&self, bytes: usize) -> Result<PendingLease> {
+        self.ready()?;
+        self.ledger.reserve(bytes)
+    }
+    pub(crate) fn check_rebase_ready(&self) -> Result<()> {
+        self.ready()?;
+        if !self.evidence.clean.is_clean() {
+            return Err(Error::Invalid(
+                "native rebase requires clean saved snapshots",
+            ));
+        }
+        Ok(())
+    }
+    /// Explicitly revalidate a historical original parent without escaping this
+    /// facade's shared outstanding-operation limits or captured exact format.
+    /// This is a complete cold baseline scan, not a delta-only historical retry.
+    pub(crate) fn open_rebase_history(
+        &self,
+        revision: ContentId,
+    ) -> Result<NativeEditSession<'repo>> {
+        self.check_rebase_ready()?;
+        let mut historical =
+            Self::open(self.repository, self.branch.clone(), revision, self.limits)?;
+        self.check_rebase_ready()?;
+        historical.capabilities = self.capabilities;
+        historical.ledger = Arc::clone(&self.ledger);
+        historical.check_rebase_ready()?;
+        Ok(historical)
+    }
+    pub(crate) fn retire_rebase(&self) {
+        self.invalidated.set(true);
+    }
     pub fn pending(&self) -> Result<PendingUsage> {
         self.ledger
             .usage

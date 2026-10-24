@@ -77,6 +77,7 @@ pub struct PreparedNativeIntegration {
     base_evidence: RevisionEvidence,
     ours: BaselineSummary,
     theirs: BaselineSummary,
+    theirs_evidence: RevisionEvidence,
     plan: DeltaMergePlan,
     rows: Vec<LogicalRow>,
     limits: IntegrationPreviewLimits,
@@ -149,6 +150,43 @@ impl PreparedIntegrationCandidate {
         self.charged_bytes
     }
 }
+/// Changed-only rebase result. Empty carries its own reservation and is not a
+/// synthetic model request; only the guarded rebase wrapper may turn it into Skip.
+// Keep this bounded private result on the stack: boxing Changed would introduce
+// a heap allocation on every existing public integration candidate path too.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum RebaseIntegrationCandidate {
+    Empty(PreparedEmptyIntegration),
+    Changed(PreparedIntegrationCandidate),
+}
+/// Private evidence that the complete selected overlay equals ours. The lease
+/// remains live across the caller's guarded completion, just as for Changed.
+pub(crate) struct PreparedEmptyIntegration {
+    _lease: PendingLease,
+}
+/// Prechecked private endpoint transfer. The mutable borrow excludes cursor
+/// mutation before acknowledgment; dropping the token leaves the baseline alone.
+/// This is separate from public selected-head comparison adoption.
+pub(crate) struct PreparedIntegrationAdvance<'session, 'repo> {
+    session: &'session mut NativeEditSession<'repo>,
+    next: BaselineSummary,
+    evidence: RevisionEvidence,
+}
+impl PreparedIntegrationAdvance<'_, '_> {
+    /// Call only after the intended guarded rebase step has completed. All
+    /// association, baseline and health checks happened before the writer call.
+    /// No I/O, allocation, decoding or fallible validation follows its ACK here.
+    pub(crate) fn acknowledge(self) {
+        self.session.current = self.next;
+        self.session.evidence = self.evidence;
+    }
+    /// A caller observing an uncertain core outcome may retire the cached proof
+    /// without performing any post-outcome I/O or reporting a false rollback.
+    pub(crate) fn retire(self) {
+        self.session.retire_rebase();
+    }
+}
+
 impl std::fmt::Debug for PreparedIntegrationCandidate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreparedIntegrationCandidate")
@@ -461,6 +499,7 @@ impl NativeEditSession<'_> {
             base_evidence: self.evidence,
             ours: left.target(),
             theirs: right.target(),
+            theirs_evidence: right.target_evidence,
             plan,
             rows,
             limits,
@@ -486,6 +525,54 @@ impl PreparedNativeIntegration {
         transaction: TransactionId,
         message: &str,
     ) -> Result<PreparedIntegrationCandidate> {
+        match self.prepare_candidate_inner(session, resolutions, transaction, message, true)? {
+            RebaseIntegrationCandidate::Changed(candidate) => Ok(candidate),
+            RebaseIntegrationCandidate::Empty(_) => {
+                Err(Error::Invalid("integration requires a model revision"))
+            }
+        }
+    }
+    /// Preserve the actual changed-only delta for guarded native-record replay.
+    /// An empty overlay does not mint a no-op manifest write or Applied request.
+    pub(crate) fn prepare_rebase_candidate(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[MergeResolution],
+        transaction: TransactionId,
+        message: &str,
+    ) -> Result<RebaseIntegrationCandidate> {
+        self.prepare_candidate_inner(session, resolutions, transaction, message, false)
+    }
+    /// Bind the exact validated original endpoint before the core completion.
+    /// Historical retries must use their own matching temporary session rather
+    /// than moving a newer reusable cursor backwards.
+    pub(crate) fn prepare_rebase_advance<'session, 'repo>(
+        &self,
+        session: &'session mut NativeEditSession<'repo>,
+    ) -> Result<PreparedIntegrationAdvance<'session, 'repo>> {
+        session.ready()?;
+        if !Arc::ptr_eq(&self.association, &session.association) {
+            return Err(Error::Invalid(
+                "integration belongs to another native session",
+            ));
+        }
+        if self.base != session.current || self.base_evidence != session.evidence {
+            return Err(gitb_core::Error::HeadChanged.into());
+        }
+        Ok(PreparedIntegrationAdvance {
+            session,
+            next: self.theirs,
+            evidence: self.theirs_evidence,
+        })
+    }
+    fn prepare_candidate_inner(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[MergeResolution],
+        transaction: TransactionId,
+        message: &str,
+        retain_empty_revision: bool,
+    ) -> Result<RebaseIntegrationCandidate> {
         session.ready()?;
         if !Arc::ptr_eq(&self.association, &session.association) {
             return Err(Error::Invalid(
@@ -653,6 +740,12 @@ impl PreparedNativeIntegration {
         {
             return Err(Error::Limit("integration candidate native totals"));
         }
+        if changes.is_empty() && !retain_empty_revision {
+            session.ready()?;
+            return Ok(RebaseIntegrationCandidate::Empty(
+                PreparedEmptyIntegration { _lease: lease },
+            ));
+        }
         // An unchanged resolved model still gets a genuine integration revision,
         // using the exact unchanged project-bound manifest as a nonempty request.
         if changes.is_empty() {
@@ -712,16 +805,18 @@ impl PreparedNativeIntegration {
         hash.update(bytes);
         let commitment = ContentId::from_bytes(hash.finalize().into());
         session.ready()?;
-        Ok(PreparedIntegrationCandidate {
-            _lease: lease,
-            request,
-            commitment,
-            base: self.base.revision,
-            ours: self.ours.revision,
-            theirs: self.theirs.revision,
-            plan: self.plan.id,
-            charged_bytes: used,
-        })
+        Ok(RebaseIntegrationCandidate::Changed(
+            PreparedIntegrationCandidate {
+                _lease: lease,
+                request,
+                commitment,
+                base: self.base.revision,
+                ours: self.ours.revision,
+                theirs: self.theirs.revision,
+                plan: self.plan.id,
+                charged_bytes: used,
+            },
+        ))
     }
 }
 fn preflight_change(
@@ -1339,5 +1434,210 @@ mod tests {
             Err(Error::Limit("integration candidate bytes"))
         ));
         assert_eq!(session.pending().unwrap().batches, 1);
+    }
+    #[test]
+    fn rebase_changed_candidate_preserves_existing_request_identity_and_real_delta() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let old = preview
+            .prepare_candidate(&session, &[], tx(4), "Changed replay")
+            .unwrap();
+        let RebaseIntegrationCandidate::Changed(changed) = preview
+            .prepare_rebase_candidate(&session, &[], tx(4), "Changed replay")
+            .unwrap()
+        else {
+            panic!("nonempty resolved overlay must remain Changed")
+        };
+        assert_eq!(old.commitment(), changed.commitment());
+        assert_eq!(
+            gitb_core::draft::request_bytes(
+                fixture.repository.project(),
+                old.request(),
+                session.core_limits
+            )
+            .unwrap(),
+            gitb_core::draft::request_bytes(
+                fixture.repository.project(),
+                changed.request(),
+                session.core_limits
+            )
+            .unwrap(),
+        );
+        assert_eq!(changed.request().changes.len(), 2);
+        assert!(changed.request().changes.iter().all(|change| {
+            change
+                .value
+                .as_ref()
+                .map(|value| Repository::blob_id(value))
+                != change.expected
+        }));
+        assert_eq!(session.pending().unwrap().batches, 3);
+        drop(changed);
+        drop(old);
+        drop(preview);
+        assert_eq!(session.pending().unwrap().batches, 0);
+    }
+
+    #[test]
+    fn empty_rebase_overlay_retains_lease_without_minting_manifest_request() {
+        let mut ours = snapshot();
+        ours.records.insert(RecordKey::Element(7), element(2));
+        let mut theirs = snapshot();
+        theirs.records.insert(RecordKey::Element(7), element(3));
+        let fixture = Fixture::from(ours, theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let choices = [MergeResolution {
+            conflict: preview.plan().conflicts[0].id,
+            choice: ResolutionChoice::Ours,
+        }];
+        let old = preview
+            .prepare_candidate(&session, &choices, tx(4), "Empty replay")
+            .unwrap();
+        assert_eq!(old.request().changes.len(), 1);
+        assert_eq!(
+            old.request().changes[0].element,
+            super::super::super::manifest_id()
+        );
+        drop(old);
+        let RebaseIntegrationCandidate::Empty(empty) = preview
+            .prepare_rebase_candidate(&session, &choices, tx(4), "Empty replay")
+            .unwrap()
+        else {
+            panic!("unchanged selected overlay must be Empty")
+        };
+        assert_eq!(session.pending().unwrap().batches, 2);
+        assert_eq!(fixture.repository.head("main").unwrap(), Some(fixture.ours));
+        drop(empty);
+        assert_eq!(session.pending().unwrap().batches, 1);
+        drop(preview);
+        assert_eq!(session.pending().unwrap().batches, 0);
+    }
+
+    #[test]
+    fn private_endpoint_transfer_checks_owner_and_only_advances_on_acknowledgment() {
+        let fixture = Fixture::new();
+        let mut session = fixture.open(SessionLimits::default());
+        let mut other = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert!(preview.prepare_rebase_advance(&mut other).is_err());
+        {
+            let _unacknowledged = preview.prepare_rebase_advance(&mut session).unwrap();
+        }
+        assert_eq!(session.baseline().revision, fixture.base);
+        let RebaseIntegrationCandidate::Changed(candidate) = preview
+            .prepare_rebase_candidate(&session, &[], tx(4), "Endpoint transfer")
+            .unwrap()
+        else {
+            panic!("expected real model changes")
+        };
+        let advance = preview.prepare_rebase_advance(&mut session).unwrap();
+        let receipt = fixture
+            .repository
+            .commit_in_local_draft_profile(candidate.request())
+            .unwrap();
+        assert!(!receipt.replayed);
+        advance.acknowledge();
+        assert_eq!(session.baseline(), preview.theirs);
+        assert_eq!(session.evidence, preview.theirs_evidence);
+        assert_eq!(
+            fixture.repository.head("main").unwrap(),
+            Some(receipt.revision)
+        );
+        // The old private preview cannot rewind the advanced original cursor.
+        assert!(preview.prepare_rebase_advance(&mut session).is_err());
+        let next = session
+            .prepare_integration(
+                receipt.revision,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(next.base(), fixture.theirs);
+    }
+
+    #[test]
+    fn historical_rebase_openings_share_original_pending_ledger_and_limits() {
+        let fixture = Fixture::new();
+        let session = fixture.open(SessionLimits {
+            max_pending_batches: 2,
+            ..Default::default()
+        });
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let historical = session.open_rebase_history(fixture.theirs).unwrap();
+        assert!(Arc::ptr_eq(&session.ledger, &historical.ledger));
+        assert!(!Arc::ptr_eq(&session.association, &historical.association));
+        let historical_preview = historical
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(session.pending().unwrap().batches, 2);
+        assert!(session.reserve_rebase_bytes(1).is_err());
+        assert!(historical.reserve_rebase_bytes(1).is_err());
+        drop(historical_preview);
+        let retained = historical.reserve_rebase_bytes(17).unwrap();
+        assert_eq!(session.pending().unwrap().batches, 2);
+        drop(retained);
+        drop(preview);
+        assert_eq!(session.pending().unwrap().batches, 0);
+    }
+
+    #[test]
+    fn dirty_historical_baselines_and_retired_rebase_sessions_are_refused() {
+        let mut dirty = snapshot();
+        dirty.records.insert(RecordKey::Journal(7), Vec::new());
+        let fixture = Fixture::from(dirty, snapshot());
+        let mut session = fixture.open(SessionLimits::default());
+        assert!(session.open_rebase_history(fixture.ours).is_err());
+        assert_eq!(session.pending().unwrap().batches, 0);
+        let dirty = NativeEditSession::open(
+            &fixture.repository,
+            "main".into(),
+            fixture.ours,
+            SessionLimits::default(),
+        )
+        .unwrap();
+        assert!(dirty.check_rebase_ready().is_err());
+        let preview = session
+            .prepare_integration(
+                fixture.base,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        preview
+            .prepare_rebase_advance(&mut session)
+            .unwrap()
+            .retire();
+        assert!(session.check_rebase_ready().is_err());
+        assert!(session.reserve_rebase_bytes(1).is_err());
     }
 }

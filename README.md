@@ -14,6 +14,7 @@ GitB is developed with the assistance of artificial intelligence. AI-assisted co
 - Retain conflict decisions and finalize explicit local record integrations with `bimopen integrate`.
 - Explicitly enable local merge history and retain both model parents with `storage enable-merge-dag` and `bimopen integrate --dag`.
 - Run explicitly prepared generic record rebases with `rebase start/status/decision/apply/skip/publish/cancel`; native semantic replay remains unfinished.
+- Replay clean BIMopen records with `bimopen rebase inspect/decide/apply`, retained whole-record choices and real empty-result skips; results require explicit structural-only acceptance.
 - Restore an archived model into a new file with `bimopen export`.
 - Exchange complete local-draft history with `exchange init/publish/export/import/list`; received model heads require explicit integration.
 - Verify, back up and restore complete retained repository history with `verify`, `backup` and `restore`.
@@ -36,6 +37,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [Incremental native sessions](docs/INCREMENTAL-NATIVE-SESSIONS.md): validated local record batches, exact preimages/retries and bounded outstanding operations.
 - [Exact session format guards](docs/SESSION-FORMAT-GUARDS.md): captured local format expectations, transaction boundaries and future-format refusal.
 - [Controlled local rebase](docs/CONTROLLED-REBASE.md): explicit event capability, guarded opaque replay, CLI scripting, retained cancellation and atomic publication with exact retries; native model semantics and broader rebase modes remain unfinished.
+- [Native-record rebase](docs/NATIVE-REBASE.md): clean replay, persisted choices, atomic completion, empty-result skips and historical retries.
 - [Retained reference-event foundations](docs/RETAINED-REFERENCE-EVENTS.md): shared request framing, verification and transfer mechanics.
 - [Retained rebase inspection](docs/REBASE-WORKSPACE-INSPECTION.md): exact legacy typed history correspondence and bounded read-only generic closure; private writer preparation is separate.
 - [Portable rebase records](docs/REBASE-DATA-CODEC.md): bounded typed data and pure completion templates used by the generic local rebase engine.
@@ -71,7 +73,7 @@ cargo run -p gitb-cli -- capabilities
 
 Hosted platform checks are opt-in through the **Rust checks** workflow's manual **Run workflow** action. Pushes and pull requests do not start hosted jobs automatically. Run the local checks above before publishing changes; manual hosted runs are a separate platform qualification step.
 
-The CLI supports `rebase start/status/decision/apply/skip/publish/cancel`, `exchange init/publish/export/import/list`, `bimopen import/history/diff/export`, local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Authenticated commands require an independently enrolled `--trust-store`; see [host trust](docs/HOST-TRUST.md). Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
+The CLI supports `rebase start/status/decision/apply/skip/publish/cancel`, `exchange init/publish/export/import/list`, `bimopen import/history/diff/export`, `bimopen rebase inspect/decide/apply`, local draft commands, integrity and backup/restore, public identity inspection, journal upgrade/control/proposal workflows, exact edit inspection, signed local realization, and explicit protected-credential/public-enrollment operations. Run `gitb --help` for arguments. `commit` saves **unattributed local drafts**; `realize-edit` separately applies verified signed intent to the local opaque model. Authenticated commands require an independently enrolled `--trust-store`; see [host trust](docs/HOST-TRUST.md). Shared admission remains unfinished. See the [implementation status](docs/IMPLEMENTATION.md) before integrating.
 
 ## Contributing
 

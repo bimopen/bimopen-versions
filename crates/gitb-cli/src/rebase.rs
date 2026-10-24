@@ -100,7 +100,7 @@ pub(crate) enum RebaseCommand {
     },
 }
 
-fn read_input(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_input(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     // Refuse known special files before opening: a FIFO must not block input
     // preparation. A later filesystem replacement is not a freshness guarantee.
     let before = fs::symlink_metadata(path)?;

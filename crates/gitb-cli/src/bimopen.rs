@@ -15,6 +15,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub(crate) enum BimopenCommand {
+    /// Replay clean native records with durable whole-record conflict choices.
+    Rebase {
+        #[command(subcommand)]
+        command: crate::bimopen_rebase::NativeRebaseCommand,
+    },
     /// Review a persistent local integration without advancing its target until finalization.
     Integrate {
         /// Use bounded profile-2 deltas after one complete baseline opening per command.
@@ -432,7 +437,7 @@ pub(crate) struct NativeLimits {
     max_file_bytes: u64,
 }
 impl NativeLimits {
-    fn adapter(&self) -> AdapterLimits {
+    pub(crate) fn adapter(&self) -> AdapterLimits {
         AdapterLimits {
             max_records: self.max_records,
             max_record_bytes: self.max_record_bytes,
@@ -461,6 +466,7 @@ fn record_totals(snapshot: &NativeSnapshot) -> Value {
 }
 pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
     Ok(match command {
+        BimopenCommand::Rebase { command } => crate::bimopen_rebase::run(command)?,
         BimopenCommand::Integrate {
             command,
             incremental,
