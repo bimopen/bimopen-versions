@@ -1217,3 +1217,583 @@ fn ordinary_dirty_journal_save_preserves_exact_archive_without_saved_materializa
         initial
     );
 }
+
+#[test]
+fn missing_journal_intent_is_a_readonly_observation_without_a_provisional_lease_leak() {
+    let initial = snapshot();
+    let target = mixed(&initial);
+    let f = Fixture::new(&initial);
+    lane(&f, "lookup/empty");
+    let n = native(&f);
+    let i = indexed(&f);
+    let np = n
+        .prepare(request(&initial, &target, f.revision, 200))
+        .unwrap();
+    let ip = i
+        .prepare(request(&initial, &target, f.revision, 200))
+        .unwrap();
+    let nj = n
+        .prepare_journal(
+            &np,
+            &request(&initial, &target, f.revision, 200),
+            plan("lookup/empty", 201, 202),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let ij = i
+        .prepare_journal(
+            &ip,
+            &request(&initial, &target, f.revision, 200),
+            plan("lookup/empty", 201, 202),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let evidence = f.evidence();
+    let nu = n.pending().unwrap();
+    let iu = i.pending().unwrap();
+    let graph = summary(&i);
+    for _ in 0..3 {
+        assert!(n.retained_journal_intent(&np, &nj).unwrap().is_none());
+        assert!(i.retained_journal_intent(&ip, &ij).unwrap().is_none());
+        assert_eq!(n.pending().unwrap(), nu);
+        assert_eq!(i.pending().unwrap(), iu);
+    }
+    assert!(n.retained_receipt(&np).unwrap().is_none());
+    assert!(i.retained_receipt(&ip).unwrap().is_none());
+    assert_eq!(n.baseline().revision, f.revision);
+    assert_eq!(i.baseline().revision, f.revision);
+    assert_eq!(summary(&i), graph);
+    assert_eq!(f.repo.head("lookup/empty").unwrap(), None);
+    assert_eq!(f.repo.head("main").unwrap(), Some(f.revision));
+    assert_eq!(f.evidence(), evidence);
+}
+
+#[test]
+fn queried_native_and_indexed_intents_are_opaque_leased_proofs_accepted_by_the_same_owner() {
+    let initial = snapshot();
+    let target = mixed(&initial);
+    let f = Fixture::new(&initial);
+    lane(&f, "lookup/admitted");
+    let mut n = native(&f);
+    let mut i = indexed(&f);
+    let np = n
+        .prepare(request(&initial, &target, f.revision, 210))
+        .unwrap();
+    let ip = i
+        .prepare(request(&initial, &target, f.revision, 210))
+        .unwrap();
+    let nj = n
+        .prepare_journal(
+            &np,
+            &request(&initial, &target, f.revision, 210),
+            plan("lookup/admitted", 211, 212),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let ij = i
+        .prepare_journal(
+            &ip,
+            &request(&initial, &target, f.revision, 210),
+            plan("lookup/admitted", 211, 212),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let admitted = n.admit_journal(&np, &nj).unwrap();
+    let original_intent = admitted.intent_revision();
+    drop(admitted);
+    let nu = n.pending().unwrap();
+    let iu = i.pending().unwrap();
+    let evidence = f.evidence();
+    let nt = n.retained_journal_intent(&np, &nj).unwrap().unwrap();
+    let it = i.retained_journal_intent(&ip, &ij).unwrap().unwrap();
+    assert_eq!(nt.intent_revision(), original_intent);
+    assert_eq!(it.intent_revision(), original_intent);
+    assert_eq!(nt.consumer(), [181; 16]);
+    assert_eq!(it.generation(), 7);
+    let token_bytes =
+        std::mem::size_of::<gitb_bimopen::repository::session::journal::VerifiedJournalIntent>();
+    assert_eq!(n.pending().unwrap().batches, nu.batches + 1);
+    assert_eq!(n.pending().unwrap().bytes, nu.bytes + token_bytes);
+    assert_eq!(i.pending().unwrap().batches, iu.batches + 1);
+    assert_eq!(i.pending().unwrap().bytes, iu.bytes + token_bytes);
+    assert_eq!(f.evidence(), evidence);
+    let result = i.commit_with_journal(&ip, &ij, &it).unwrap();
+    assert!(!result.model.receipt.replayed && !result.journal.replayed);
+    assert_graph(i.index().unwrap(), &target, result.model.receipt.revision);
+    let evidence = f.evidence();
+    let historical = n.commit_with_journal(&np, &nj, &nt).unwrap();
+    assert!(historical.model.receipt.replayed && historical.journal.replayed);
+    assert_eq!(
+        historical.model.receipt.revision,
+        result.model.receipt.revision
+    );
+    assert_eq!(historical.model.session_revision, f.revision);
+    assert_eq!(n.baseline().revision, f.revision);
+    assert_eq!(f.evidence(), evidence);
+    drop(nt);
+    drop(it);
+    assert_eq!(n.pending().unwrap(), nu);
+    assert_eq!(i.pending().unwrap(), iu);
+}
+
+#[test]
+fn stage_lookup_survives_completed_later_heads_and_consumed_index_patch_without_rewind() {
+    let initial = snapshot();
+    // Preserve exact depth evidence for the subsequent explicit comparison.
+    let mut target = initial.clone();
+    target.records.insert(RecordKey::Blob(vec![255, 0]), vec![]);
+    let f = Fixture::new(&initial);
+    lane(&f, "lookup/history");
+    let mut s = indexed(&f);
+    let p = s
+        .prepare(request(&initial, &target, f.revision, 220))
+        .unwrap();
+    let j = s
+        .prepare_journal(
+            &p,
+            &request(&initial, &target, f.revision, 220),
+            plan("lookup/history", 221, 222),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let admitted = s.admit_journal(&p, &j).unwrap();
+    let intent_revision = admitted.intent_revision();
+    let completed = s.commit_with_journal(&p, &j, &admitted).unwrap();
+    drop(admitted);
+    let mut later = target.clone();
+    later.records.insert(RecordKey::Family(91), vec![5]);
+    let latest = f.commit_snapshot(&target, &later, completed.model.receipt.revision, 223);
+    let comparison = s.prepare_comparison(latest, comparison()).unwrap();
+    s.adopt_comparison(&comparison).unwrap();
+    f.repo
+        .commit(&CommitRequest {
+            branch: "lookup/history".into(),
+            transaction: tx(224),
+            expected_head: Some(completed.journal.revision),
+            changes: vec![Change {
+                element: ElementId::from_bytes([186; 16]),
+                expected: None,
+                value: Some(vec![6]),
+            }],
+            message: "Later journal-lane record".into(),
+        })
+        .unwrap();
+    let evidence = f.evidence();
+    let usage = s.pending().unwrap();
+    let baseline = s.baseline();
+    let graph = summary(&s);
+    let queried = s.retained_journal_intent(&p, &j).unwrap().unwrap();
+    assert_eq!(queried.intent_revision(), intent_revision);
+    assert_eq!(s.baseline(), baseline);
+    assert_eq!(summary(&s), graph);
+    assert_graph(s.index().unwrap(), &later, latest);
+    let retained = s
+        .retained_journal_receipt(&p, &j, &queried)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained.model.receipt.revision,
+        completed.model.receipt.revision
+    );
+    assert_eq!(retained.model.session_revision, latest);
+    assert_eq!(f.evidence(), evidence);
+    drop(queried);
+    assert_eq!(s.pending().unwrap(), usage);
+}
+
+#[test]
+fn stage_lookup_requires_exact_plan_and_complete_batch_binding_not_a_matching_prefix() {
+    let initial = snapshot();
+    let target = mixed(&initial);
+    let f = Fixture::new(&initial);
+    lane(&f, "lookup/context");
+    lane(&f, "lookup/other");
+    let s = native(&f);
+    let p = s
+        .prepare(request(&initial, &target, f.revision, 230))
+        .unwrap();
+    let j = s
+        .prepare_journal(
+            &p,
+            &request(&initial, &target, f.revision, 230),
+            plan("lookup/context", 231, 232),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    drop(s.admit_journal(&p, &j).unwrap());
+    let evidence = f.evidence();
+    let usage = s.pending().unwrap();
+    for consumer_change in [false, true] {
+        let mut changed = plan("lookup/context", 231, 232);
+        if consumer_change {
+            changed.consumer[0] ^= 1;
+        } else {
+            changed.generation += 1;
+        }
+        let alternate = s
+            .prepare_journal(
+                &p,
+                &request(&initial, &target, f.revision, 230),
+                changed,
+                JournalLimits::default(),
+            )
+            .unwrap();
+        let held = s.pending().unwrap();
+        reused(s.retained_journal_intent(&p, &alternate));
+        assert_eq!(s.pending().unwrap(), held);
+        drop(alternate);
+        assert_eq!(s.pending().unwrap(), usage);
+    }
+    let other = s
+        .prepare_journal(
+            &p,
+            &request(&initial, &target, f.revision, 230),
+            plan("lookup/other", 233, 234),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    assert!(s.retained_journal_intent(&p, &other).unwrap().is_none());
+    drop(other);
+    for remove_row in [false, true] {
+        let mut altered = request(&initial, &target, f.revision, 230);
+        if remove_row {
+            altered.changes.pop();
+        } else {
+            altered
+                .changes
+                .iter_mut()
+                .find(|c| c.key == RecordKey::Blob(vec![255, 0]))
+                .unwrap()
+                .replacement = None;
+        }
+        assert!(
+            s.prepare_journal(
+                &p,
+                &altered,
+                plan("lookup/context", 231, 232),
+                JournalLimits::default()
+            )
+            .is_err()
+        );
+        assert_eq!(s.pending().unwrap(), usage);
+    }
+    let mut foreign_project = request(&initial, &target, f.revision, 230);
+    foreign_project.project = ProjectId::from_bytes([188; 16]);
+    assert!(
+        s.prepare_journal(
+            &p,
+            &foreign_project,
+            plan("lookup/context", 231, 232),
+            JournalLimits::default()
+        )
+        .is_err()
+    );
+    assert_eq!(s.pending().unwrap(), usage);
+    assert_eq!(f.evidence(), evidence);
+    let exact = s.retained_journal_intent(&p, &j).unwrap().unwrap();
+    drop(exact);
+    assert_eq!(s.pending().unwrap(), usage);
+}
+
+#[test]
+fn foreign_session_and_physical_tokens_cannot_query_retained_intents_with_identical_ids() {
+    let initial = snapshot();
+    let target = mixed(&initial);
+    let f = Fixture::new(&initial);
+    let sibling = Fixture::new(&initial);
+    assert_eq!(f.revision, sibling.revision);
+    lane(&f, "lookup/owner");
+    lane(&sibling, "lookup/owner");
+    let owner = native(&f);
+    let other = native(&f);
+    let physical = native(&sibling);
+    let p = owner
+        .prepare(request(&initial, &target, f.revision, 240))
+        .unwrap();
+    let j = owner
+        .prepare_journal(
+            &p,
+            &request(&initial, &target, f.revision, 240),
+            plan("lookup/owner", 241, 242),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    drop(owner.admit_journal(&p, &j).unwrap());
+    let indexed_owner = indexed(&f);
+    let indexed_other = indexed(&f);
+    let ip = indexed_owner
+        .prepare(request(&initial, &target, f.revision, 240))
+        .unwrap();
+    let ij = indexed_owner
+        .prepare_journal(
+            &ip,
+            &request(&initial, &target, f.revision, 240),
+            plan("lookup/owner", 241, 242),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let evidence = f.evidence();
+    let sibling_evidence = sibling.evidence();
+    assert!(other.retained_journal_intent(&p, &j).is_err());
+    assert!(physical.retained_journal_intent(&p, &j).is_err());
+    assert!(indexed_other.retained_journal_intent(&ip, &ij).is_err());
+    let own_other = other
+        .prepare(request(&initial, &target, f.revision, 240))
+        .unwrap();
+    assert!(other.retained_journal_intent(&own_other, &j).is_err());
+    assert_eq!(f.evidence(), evidence);
+    assert_eq!(sibling.evidence(), sibling_evidence);
+}
+
+#[test]
+fn stage_query_checks_full_capability_and_witness_for_hits_and_misses_without_writes() {
+    for retained in [false, true] {
+        for profile in [false, true] {
+            let initial = snapshot();
+            let target = mixed(&initial);
+            let f = Fixture::new(&initial);
+            lane(&f, "lookup/guard");
+            let n = native(&f);
+            let i = indexed(&f);
+            let np = n
+                .prepare(request(&initial, &target, f.revision, 250))
+                .unwrap();
+            let ip = i
+                .prepare(request(&initial, &target, f.revision, 250))
+                .unwrap();
+            let nj = n
+                .prepare_journal(
+                    &np,
+                    &request(&initial, &target, f.revision, 250),
+                    plan("lookup/guard", 251, 252),
+                    JournalLimits::default(),
+                )
+                .unwrap();
+            let ij = i
+                .prepare_journal(
+                    &ip,
+                    &request(&initial, &target, f.revision, 250),
+                    plan("lookup/guard", 251, 252),
+                    JournalLimits::default(),
+                )
+                .unwrap();
+            if retained {
+                drop(n.admit_journal(&np, &nj).unwrap());
+            }
+            if profile {
+                f.repo
+                    .upgrade_merge_dag(MaintenanceLimits::default())
+                    .unwrap();
+            } else {
+                fs::write(
+                    f.path.join(".gitb-storage/witness.json"),
+                    b"invalid independent witness",
+                )
+                .unwrap();
+            }
+            let database = fs::read(f.path.join("repository.redb")).unwrap();
+            let witness = fs::read(f.path.join(".gitb-storage/witness.json")).unwrap();
+            let nb = n.baseline();
+            let ib = i.baseline();
+            assert!(n.retained_journal_intent(&np, &nj).is_err());
+            assert!(i.retained_journal_intent(&ip, &ij).is_err());
+            assert_eq!(n.baseline(), nb);
+            assert_eq!(i.baseline(), ib);
+            assert!(i.index().is_err());
+            assert_eq!(fs::read(f.path.join("repository.redb")).unwrap(), database);
+            assert_eq!(
+                fs::read(f.path.join(".gitb-storage/witness.json")).unwrap(),
+                witness
+            );
+        }
+    }
+}
+
+#[test]
+fn retained_intent_query_obeys_exact_fixed_token_and_shared_pending_limits() {
+    let initial = snapshot();
+    let target = mixed(&initial);
+    let f = Fixture::new(&initial);
+    lane(&f, "lookup/budget");
+    let calibration = native(&f);
+    let p = calibration
+        .prepare(request(&initial, &target, f.revision, 260))
+        .unwrap();
+    let j = calibration
+        .prepare_journal(
+            &p,
+            &request(&initial, &target, f.revision, 260),
+            plan("lookup/budget", 261, 262),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    drop(calibration.admit_journal(&p, &j).unwrap());
+    let base = calibration.pending().unwrap();
+    let fixed =
+        std::mem::size_of::<gitb_bimopen::repository::session::journal::VerifiedJournalIntent>();
+    let exact = base.bytes.checked_add(fixed).unwrap();
+    let evidence = f.evidence();
+    for case in 0..3 {
+        let limits = SessionLimits {
+            max_pending_bytes: if case == 0 {
+                exact
+            } else if case == 1 {
+                exact - 1
+            } else {
+                SessionLimits::default().max_pending_bytes
+            },
+            max_pending_batches: if case == 2 {
+                base.batches
+            } else {
+                SessionLimits::default().max_pending_batches
+            },
+            ..SessionLimits::default()
+        };
+        let s = NativeEditSession::open(&f.repo, "main".into(), f.revision, limits).unwrap();
+        let p = s
+            .prepare(request(&initial, &target, f.revision, 260))
+            .unwrap();
+        let j = s
+            .prepare_journal(
+                &p,
+                &request(&initial, &target, f.revision, 260),
+                plan("lookup/budget", 261, 262),
+                JournalLimits::default(),
+            )
+            .unwrap();
+        let before = s.pending().unwrap();
+        assert_eq!(before, base);
+        match s.retained_journal_intent(&p, &j) {
+            Ok(Some(intent)) => {
+                assert_eq!(case, 0);
+                assert_eq!(s.pending().unwrap().bytes, exact);
+                assert_eq!(s.pending().unwrap().batches, base.batches + 1);
+                drop(intent);
+            }
+            Err(error) => {
+                assert!(case == 1 || case == 2);
+                assert!(matches!(error, Error::Limit(_)));
+            }
+            Ok(None) => panic!("known exact stage must not become absent at a quota boundary"),
+        }
+        assert_eq!(s.pending().unwrap(), before);
+        assert_eq!(f.evidence(), evidence);
+        drop(j);
+        drop(p);
+        assert_eq!(s.pending().unwrap().batches, 0);
+    }
+}
+
+#[test]
+fn real_close_reopen_queries_original_intent_without_calling_admission_or_any_writer() {
+    let initial = snapshot();
+    let target = mixed(&initial);
+    let f = Fixture::new(&initial);
+    lane(&f, "lookup/reopen");
+    let Fixture {
+        repo,
+        path,
+        revision,
+        _directory,
+    } = f;
+    let mut old =
+        IndexedNativeSession::open(&repo, "main".into(), revision, small_limits()).unwrap();
+    let p = old
+        .prepare(request(&initial, &target, revision, 270))
+        .unwrap();
+    let j = old
+        .prepare_journal(
+            &p,
+            &request(&initial, &target, revision, 270),
+            plan("lookup/reopen", 271, 272),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let admitted = old.admit_journal(&p, &j).unwrap();
+    let stage = admitted.intent_revision();
+    let saved = old.commit_with_journal(&p, &j, &admitted).unwrap();
+    let model = saved.model.receipt.revision;
+    let outcome = saved.journal.revision;
+    let envelope = j.envelope().to_vec();
+    drop(admitted);
+    drop(j);
+    drop(p);
+    drop(old);
+    drop(repo);
+    let repo = Repository::open(&path).unwrap();
+    let n =
+        NativeEditSession::open(&repo, "main".into(), revision, SessionLimits::default()).unwrap();
+    let i = IndexedNativeSession::open(&repo, "main".into(), revision, small_limits()).unwrap();
+    let np = n
+        .prepare(request(&initial, &target, revision, 270))
+        .unwrap();
+    let ip = i
+        .prepare(request(&initial, &target, revision, 270))
+        .unwrap();
+    let nj = n
+        .prepare_journal(
+            &np,
+            &request(&initial, &target, revision, 270),
+            plan("lookup/reopen", 271, 272),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    let ij = i
+        .prepare_journal(
+            &ip,
+            &request(&initial, &target, revision, 270),
+            plan("lookup/reopen", 271, 272),
+            JournalLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(nj.envelope(), envelope.as_slice());
+    assert_eq!(ij.envelope(), envelope.as_slice());
+    let database = fs::read(path.join("repository.redb")).unwrap();
+    let witness = fs::read(path.join(".gitb-storage/witness.json")).unwrap();
+    let mut backup = Vec::new();
+    repo.write_backup(&mut backup, MaintenanceLimits::default())
+        .unwrap();
+    let nu = n.pending().unwrap();
+    let iu = i.pending().unwrap();
+    // No admit_journal call occurs after reopening, even for the completed lane.
+    let ni = n.retained_journal_intent(&np, &nj).unwrap().unwrap();
+    let ii = i.retained_journal_intent(&ip, &ij).unwrap().unwrap();
+    assert_eq!(ni.intent_revision(), stage);
+    assert_eq!(ii.intent_revision(), stage);
+    let nr = n.retained_journal_receipt(&np, &nj, &ni).unwrap().unwrap();
+    let ir = i.retained_journal_receipt(&ip, &ij, &ii).unwrap().unwrap();
+    assert_eq!(
+        (nr.model.receipt.revision, nr.journal.revision),
+        (model, outcome)
+    );
+    assert_eq!(
+        (ir.model.receipt.revision, ir.journal.revision),
+        (model, outcome)
+    );
+    assert_eq!(nr.model.session_revision, revision);
+    assert_eq!(ir.model.session_revision, revision);
+    assert_graph(i.index().unwrap(), &initial, revision);
+    assert_eq!(repo.head("main").unwrap(), Some(model));
+    assert_eq!(repo.head("lookup/reopen").unwrap(), Some(outcome));
+    let mut after = Vec::new();
+    repo.write_backup(&mut after, MaintenanceLimits::default())
+        .unwrap();
+    assert_eq!(after, backup);
+    assert_eq!(fs::read(path.join("repository.redb")).unwrap(), database);
+    assert_eq!(
+        fs::read(path.join(".gitb-storage/witness.json")).unwrap(),
+        witness
+    );
+    drop(ni);
+    drop(ii);
+    assert_eq!(n.pending().unwrap(), nu);
+    assert_eq!(i.pending().unwrap(), iu);
+    drop(nj);
+    drop(ij);
+    drop(np);
+    drop(ip);
+    drop(n);
+    drop(i);
+    drop(repo);
+    drop(_directory);
+}

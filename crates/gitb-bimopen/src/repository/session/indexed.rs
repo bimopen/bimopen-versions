@@ -494,6 +494,20 @@ impl<'repo> IndexedNativeSession<'repo> {
             .prepare_journal(&prepared.native, batch, plan, limits)
     }
 
+    /// Verify an already retained intent without creating a missing one.
+    /// The returned private token owns a fixed pending reservation; dropping it
+    /// releases that reservation. Neither index nor native cursor advances.
+    pub fn retained_journal_intent(
+        &self,
+        prepared: &PreparedIndexedBatch,
+        journal: &PreparedJournal,
+    ) -> Result<Option<VerifiedJournalIntent>> {
+        self.ready()?;
+        self.journal_owner(prepared)?;
+        self.session
+            .retained_journal_intent(&prepared.native, journal)
+    }
+
     /// Persist the exact intent before model publication. This does not consume
     /// the prepared index, change either cursor, or acknowledge editor edits.
     pub fn admit_journal(

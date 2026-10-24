@@ -4,6 +4,9 @@
 //! lane ownership, semantic-validity or historical atomic-origin certification.
 #[path = "journal_codec.rs"]
 mod codec;
+#[cfg(test)]
+#[path = "journal_intent_tests.rs"]
+mod intent_tests;
 use super::{
     Association, BatchReceipt, NativeBatch, NativeEditSession, PendingLease, PreparedNativeBatch,
     add, fatal_core_error, validate_key,
@@ -444,22 +447,22 @@ impl NativeEditSession<'_> {
             _lease: lease,
         })
     }
-    pub fn admit_journal(
+    /// Read only: verify an exact previously admitted intent without creating
+    /// it on a miss. The token must bind this private prepared native operation;
+    /// public decoded journal fields and receipts cannot mint admission proof.
+    /// Neither model/journal heads nor the cached cursor constrain a historical
+    /// hit. Both hit and miss finish with a health/full-format check.
+    ///
+    /// A returned token owns one fixed shared pending lease. A miss or error
+    /// releases its provisional reservation. Observed absence is not a stage
+    /// transaction reservation, cancellation grant, or editor acknowledgment.
+    pub fn retained_journal_intent(
         &self,
         prepared: &PreparedNativeBatch,
         journal: &PreparedJournal,
-    ) -> Result<VerifiedJournalIntent> {
+    ) -> Result<Option<VerifiedJournalIntent>> {
         check_prepared(self, prepared, journal)?;
-        // Reserve and construct all fixed return state before a possible ACK.
-        let lease = self.ledger.reserve(size_of::<VerifiedJournalIntent>())?;
-        let mut token = VerifiedJournalIntent {
-            association: Arc::clone(&self.association),
-            binding: journal.binding,
-            intent_revision: ContentId::from_bytes([0; 32]),
-            consumer: journal.plan.consumer,
-            generation: journal.plan.generation,
-            _lease: lease,
-        };
+        let mut token = pending_intent_token(self, journal)?;
         let retained = self
             .repository
             .retained_draft_receipt_capabilities(&journal.stage, self.capabilities)
@@ -469,22 +472,50 @@ impl NativeEditSession<'_> {
                 }
                 Error::Core(error)
             })?;
-        let receipt = match retained {
-            Some(receipt) => receipt,
-            None => {
-                if self.repository.head(&journal.plan.branch)?.is_some() {
-                    return Err(gitb_core::Error::HeadChanged.into());
-                }
-                self.repository
-                    .commit_in_local_draft_capabilities(&journal.stage, self.capabilities)
-                    .map_err(|error| {
-                        if fatal_core_error(&error) {
-                            self.invalidated.set(true);
-                        }
-                        Error::Core(error)
-                    })?
-            }
+        let Some(receipt) = retained else {
+            self.ready()?;
+            return Ok(None);
         };
+        if let Err(error) = self.repository.verify_draft_revision(
+            receipt.revision,
+            &journal.stage,
+            self.repository.draft_limits(),
+        ) {
+            self.invalidated.set(true);
+            return Err(error.into());
+        }
+        self.ready()?;
+        token.intent_revision = receipt.revision;
+        Ok(Some(token))
+    }
+    /// Admit a missing intent only through the explicit fresh writer path.
+    /// Historical admission shares the read-only proof path above. No fallible
+    /// check, read or allocation follows a genuinely fresh durable stage ACK.
+    pub fn admit_journal(
+        &self,
+        prepared: &PreparedNativeBatch,
+        journal: &PreparedJournal,
+    ) -> Result<VerifiedJournalIntent> {
+        if let Some(token) = self.retained_journal_intent(prepared, journal)? {
+            return Ok(token);
+        }
+        // The missed lookup released its provisional lease. Reserve and build
+        // the fresh return token before any possible writer acknowledgment.
+        let mut token = pending_intent_token(self, journal)?;
+        if self.repository.head(&journal.plan.branch)?.is_some() {
+            return Err(gitb_core::Error::HeadChanged.into());
+        }
+        let receipt = self
+            .repository
+            .commit_in_local_draft_capabilities(&journal.stage, self.capabilities)
+            .map_err(|error| {
+                if fatal_core_error(&error) {
+                    self.invalidated.set(true);
+                }
+                Error::Core(error)
+            })?;
+        // Another exact writer can win after the read-only miss. That path
+        // applies no new state and requires actual transition verification.
         if receipt.replayed {
             if let Err(error) = self.repository.verify_draft_revision(
                 receipt.revision,
@@ -499,4 +530,21 @@ impl NativeEditSession<'_> {
         token.intent_revision = receipt.revision;
         Ok(token)
     }
+}
+
+/// Private fixed return state; callers establish the exact native/journal
+/// association first. No owned payload or canonical request is copied here.
+fn pending_intent_token(
+    session: &NativeEditSession<'_>,
+    journal: &PreparedJournal,
+) -> Result<VerifiedJournalIntent> {
+    let lease = session.ledger.reserve(size_of::<VerifiedJournalIntent>())?;
+    Ok(VerifiedJournalIntent {
+        association: Arc::clone(&session.association),
+        binding: journal.binding,
+        intent_revision: ContentId::from_bytes([0; 32]),
+        consumer: journal.plan.consumer,
+        generation: journal.plan.generation,
+        _lease: lease,
+    })
 }
