@@ -7,8 +7,8 @@ use gitb_core::{ContentId, Repository, TransactionId};
 use gitb_exchange::{
     ExchangeLimits,
     transfer::{
-        Limits, MaintenanceAction, MaintenanceLimits, MaintenanceRequest, Manifest, Receiver,
-        Sender, maintenance,
+        DiscoveryLimits, Limits, MaintenanceAction, MaintenanceLimits, MaintenanceRequest,
+        Manifest, Receiver, Sender, list_cache, maintenance, maintenance_status,
     },
 };
 use serde_json::{Value, json};
@@ -66,6 +66,28 @@ pub(crate) enum TransferCommand {
         after: Option<usize>,
         #[arg(long, default_value_t = 100)]
         limit: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Read a bounded page of retained transfer descriptors without changing cache state.
+    CacheList {
+        cache: PathBuf,
+        #[arg(long)]
+        after: Option<ContentId>,
+        #[command(flatten)]
+        discovery: CacheDiscoveryBudget,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Inspect retained maintenance claims without resuming or repairing them.
+    MaintenanceStatus {
+        cache: PathBuf,
+        #[command(flatten)]
+        discovery: CacheDiscoveryBudget,
         #[command(flatten)]
         native: ExchangeBudget,
         #[command(flatten)]
@@ -134,6 +156,34 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct CacheDiscoveryBudget {
+    #[arg(long = "limit", alias = "max-output-transfers", default_value_t = 100)]
+    max_output_transfers: usize,
+    #[arg(long = "max-discovery-output-bytes", alias = "max-output-bytes", default_value_t = 1_usize << 20)]
+    max_output_bytes: usize,
+    #[arg(long, default_value_t = 200_000)]
+    max_discovery_scanned_files: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    max_discovery_reference_edges: usize,
+    #[arg(long, default_value_t = 2_u64 << 30)]
+    max_discovery_hash_bytes: u64,
+    #[arg(long, default_value_t = 16_usize << 20)]
+    max_control_bytes: usize,
+}
+impl CacheDiscoveryBudget {
+    fn limits(&self) -> DiscoveryLimits {
+        DiscoveryLimits {
+            max_output_transfers: self.max_output_transfers,
+            max_output_bytes: self.max_output_bytes,
+            max_scanned_files: self.max_discovery_scanned_files,
+            max_reference_edges: self.max_discovery_reference_edges,
+            max_hash_bytes: self.max_discovery_hash_bytes,
+            max_control_bytes: self.max_control_bytes,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -338,7 +388,73 @@ fn page_limit(limit: usize) -> Result<()> {
         Err("transfer page limit must be between 1 and 1000".into())
     }
 }
+#[derive(serde::Serialize)]
+struct DiscoverySuccess<'a> {
+    api_version: u8,
+    ok: bool,
+    result: &'a Value,
+}
+struct OutputCounter {
+    used: usize,
+    maximum: usize,
+}
+impl Write for OutputCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.used = self
+            .used
+            .checked_add(bytes.len())
+            .filter(|used| *used <= self.maximum)
+            .ok_or_else(|| std::io::Error::other("discovery successful output byte limit"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+fn check_discovery_output(value: &Value, maximum: usize) -> Result<()> {
+    let mut counter = OutputCounter { used: 0, maximum };
+    serde_json::to_writer(
+        &mut counter,
+        &DiscoverySuccess {
+            api_version: 1,
+            ok: true,
+            result: value,
+        },
+    )?;
+    counter.write_all(b"\n")?;
+    Ok(())
+}
+fn finish_discovery_response(
+    value: &Value,
+    maximum: usize,
+    limits: Limits,
+    started: Instant,
+) -> Result<()> {
+    check_discovery_output(value, maximum)?;
+    // Read-only discovery has no authoritative ACK. Its CLI clock also covers
+    // wrapper construction and output counting after the library returns.
+    remaining(limits, started)?;
+    Ok(())
+}
 pub(super) fn run(command: TransferCommand) -> Result<Value> {
+    let output_limit = match &command {
+        TransferCommand::CacheList {
+            discovery,
+            native,
+            transfer,
+            ..
+        }
+        | TransferCommand::MaintenanceStatus {
+            discovery,
+            native,
+            transfer,
+            ..
+        } => Some((
+            discovery.max_output_bytes,
+            transfer.limits(native.exchange()),
+        )),
+        _ => None,
+    };
     let started = Instant::now();
     let mut value = match command {
         TransferCommand::Prepare {
@@ -437,6 +553,33 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             };
             json!({"transfer_id":transfer_id,"missing_chunks":missing.len(),"indices":indices,"next":next})
         }
+        TransferCommand::CacheList {
+            cache,
+            after,
+            discovery,
+            native,
+            transfer,
+        } => {
+            let limits = transfer.limits(native.exchange());
+            let report = list_cache(
+                &cache,
+                remaining(limits, started)?,
+                discovery.limits(),
+                after,
+            )?;
+            json!({"cache": report})
+        }
+        TransferCommand::MaintenanceStatus {
+            cache,
+            discovery,
+            native,
+            transfer,
+        } => {
+            let limits = transfer.limits(native.exchange());
+            let report =
+                maintenance_status(&cache, remaining(limits, started)?, discovery.limits())?;
+            json!({"maintenance": report})
+        }
         TransferCommand::Retire {
             cache,
             transfer_id,
@@ -528,6 +671,9 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
     };
     value["model_branches_updated"] = json!(false);
     value["verified_user_identity"] = json!(false);
+    if let Some((maximum, limits)) = output_limit {
+        finish_discovery_response(&value, maximum, limits, started)?;
+    }
     Ok(value)
 }
 
@@ -559,5 +705,17 @@ mod tests {
                 .is_zero()
         );
         assert!(native_remaining(native, Duration::from_secs(9)).is_err());
+    }
+    #[test]
+    fn readonly_discovery_finalization_preserves_the_original_deadline() {
+        let value = json!({"model_branches_updated": false, "verified_user_identity": false});
+        let limits = Limits {
+            max_duration: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        let expired = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        assert!(check_discovery_output(&value, 4096).is_ok());
+        assert!(finish_discovery_response(&value, 4096, limits, expired).is_err());
+        assert!(finish_discovery_response(&value, 4096, Limits::default(), Instant::now()).is_ok());
     }
 }

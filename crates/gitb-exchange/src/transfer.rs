@@ -4,6 +4,10 @@
 //! Source export and final native intake remain complete-history operations.
 mod maintenance;
 mod manifest;
+pub use maintenance::discovery::{
+    CacheListReport, CacheTransfer, DiscoveryLimits, MaintenanceObservation, MaintenancePhase,
+    MaintenanceStatus, list_cache, maintenance_status,
+};
 pub use maintenance::{
     MaintenanceAction, MaintenanceLimits, MaintenanceReport, MaintenanceRequest, maintenance,
 };
@@ -169,6 +173,28 @@ impl Deadline {
     }
     pub(crate) fn check(self) -> gitb_core::Result<()> {
         self.remaining().map(|_| ())
+    }
+}
+
+// A concurrent test worker's fork can retain another thread's flock descriptor
+// until exec closes it. Only quiescent fixtures retry that exact transient busy
+// result; production ownership and intentional busy-refusal tests are unchanged.
+#[cfg(test)]
+pub(crate) fn quiescent_cache<T>(
+    mut reopen: impl FnMut() -> gitb_core::Result<T>,
+) -> gitb_core::Result<T> {
+    let started = std::time::Instant::now();
+    loop {
+        match reopen() {
+            Err(gitb_core::Error::Invalid(message)) if message == "transfer cache is busy" => {
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "quiescent cache reopen remained busy"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
     }
 }
 

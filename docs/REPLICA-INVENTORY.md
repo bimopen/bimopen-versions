@@ -6,6 +6,8 @@
 
 The inventory includes all stored objects, references, transaction receipts and reference events, including historical objects unreachable from current heads and references that were never advertised. It is a native storage view, independent of application adapters. It neither grants intake authority nor establishes user identity.
 
+The [local comparison CLI](PAIRED-INVENTORY-CLI.md) captures two actual verified inventories and emits bounded redacted differences. Each invocation repeats full initial native verification; its stdout does not contain a durable navigation cursor.
+
 ## One captured snapshot
 
 `PinnedReplicaInventory<'repo>` borrows the repository and owns one actual native read transaction until dropped. Complete intrinsic verification, project/profile checks and protected storage-health checks precede exposure. A separate bounded reference-name preflight and a complete descriptor-commitment scan are also part of opening.

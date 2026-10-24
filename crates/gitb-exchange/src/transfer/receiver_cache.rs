@@ -642,28 +642,9 @@ impl CacheOwner {
 mod tests {
     use super::super::Receiver;
     use super::*;
-    use crate::transfer::{Chunk, ChunkKind};
+    use crate::transfer::{Chunk, ChunkKind, quiescent_cache as quiescent_reopen};
     use gitb_core::ProjectId;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    // Parallel process-worker tests may briefly inherit this thread's flock
-    // descriptor before exec closes its CLOEXEC copy. Production remains
-    // nonblocking; only a quiescent test reopen retries that precise error.
-    fn quiescent_reopen<T>(mut reopen: impl FnMut() -> Result<T>) -> Result<T> {
-        let started = std::time::Instant::now();
-        loop {
-            match reopen() {
-                Err(Error::Invalid(message)) if message == "transfer cache is busy" => {
-                    assert!(
-                        started.elapsed() < std::time::Duration::from_secs(2),
-                        "quiescent cache reopen remained busy"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                result => return result,
-            }
-        }
-    }
 
     #[test]
     fn id_only_resume_verifies_exact_interrupted_manifest_pair_before_cleanup() {

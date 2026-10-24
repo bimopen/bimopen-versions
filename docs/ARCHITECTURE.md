@@ -36,7 +36,7 @@ The local service is a process role, not a mandatory central BIMopen server. A w
 
 ## Common core and adapters
 
-The common core owns immutable content, revision DAGs, branch references, transaction identity, signatures, authorization and audit evidence, review records, delivery manifests, network/USB replication, and authority domains. The adapter owns native interpretation: persistent element identity, typed properties, dependency closure, coherent changesets, three-way comparison and integration rules, validation, and import/export.
+The common core owns immutable records/content, revision DAGs, branch references, transaction identity, generic record-level three-way comparison and integration, signatures, authorization and audit evidence, review records, delivery manifests, network/USB replication, and authority domains. The adapter owns native interpretation: identity claims and their limitations, typed properties/references, schema and dependency rules, coherent native changesets, optional model validation, descriptions and import/export. The proposed [versioned adapter contract](ADAPTER-CONTRACT.md) defines this boundary, conformity targets and historical-reader safeguards; it is not yet an implemented interface. New unrelated features remain stopped while its explicit decisions are settled.
 
 Three support levels must be advertised separately:
 

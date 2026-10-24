@@ -7,12 +7,19 @@ use gitb_core::{ContentId, NodeId, Repository, TransactionId};
 use gitb_exchange::{CatalogLimits, ExchangeLimits};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+#[path = "exchange_difference.rs"]
+mod difference;
 #[path = "exchange_transfer.rs"]
 mod transfer;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub(crate) enum ExchangeCommand {
+    /// Compare complete local replica inventories as bounded redacted observations.
+    Diff {
+        #[command(flatten)]
+        args: difference::DifferenceArgs,
+    },
     /// Resume bounded transfers of exported history without following model heads.
     Transfer {
         #[command(subcommand)]
@@ -130,6 +137,7 @@ fn staging(parent: Option<PathBuf>) -> Result<tempfile::TempDir> {
 }
 pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
     Ok(match command {
+        ExchangeCommand::Diff { args } => difference::run(args)?,
         ExchangeCommand::Transfer { command } => transfer::run(command)?,
         ExchangeCommand::Init {
             path,

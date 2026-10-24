@@ -63,3 +63,7 @@ For N guarded content files and E manifest descriptors, fresh planning conservat
 The plan retains file guards so large inventories may hit the plan limit before cache entry limits. Choose caps explicitly for the intended cache size. A limit refusal during initial preflight precedes deletion. A lower cap on a later retry can refuse continuation, retaining the pending plan and existing progress. No project history is pruned to satisfy these cache limits.
 
 See [implementation status](IMPLEMENTATION.md) for integrated executed checks and the distinction between process-exit fixtures and physical power loss.
+
+## Read-only operational discovery
+
+Use [cache listing and maintenance observations](TRANSFER-CACHE-DISCOVERY.md) to inspect existing transfers or recover the exact context of a retained plan without initializing, resuming or repairing cache state.

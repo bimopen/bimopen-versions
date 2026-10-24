@@ -12,6 +12,8 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
+#[path = "discovery.rs"]
+pub(super) mod discovery;
 const MARKER: &str = ".gitb-cache-maintenance.json";
 const PARTIAL: &str = ".gitb-cache-maintenance.partial";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -746,9 +748,26 @@ fn fault(_: &str) {}
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Chunk, ChunkKind, Receiver};
+    use super::super::{Chunk, ChunkKind, Receiver, quiescent_cache};
     use super::*;
     use std::process::Command;
+    // There is no intentional live owner in these private fixtures. Retrying
+    // only opener Busy cannot mask expected plan/guard/metadata refusals, and
+    // persistent contention panics rather than counting as a negative result.
+    fn maintenance(
+        root: &Path,
+        request: &MaintenanceRequest,
+        t: Limits,
+        l: MaintenanceLimits,
+    ) -> Result<MaintenanceReport> {
+        quiescent_cache(|| super::maintenance(root, request, t, l))
+    }
+    fn open_receiver(root: &Path, manifest: Manifest, t: Limits) -> Result<Receiver> {
+        quiescent_cache(|| Receiver::open(root, manifest.clone(), t))
+    }
+    fn reopen_receiver(root: &Path, id: ContentId, t: Limits) -> Result<Receiver> {
+        quiescent_cache(|| Receiver::open_existing(root, id, t))
+    }
     fn request() -> MaintenanceRequest {
         MaintenanceRequest {
             operation: ContentId::hash(b"crash-maintenance-operation"),
@@ -816,7 +835,7 @@ mod tests {
                 fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
             }
             let root = directory.path().join("cache");
-            let receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+            let receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
             let transfer = receiver.id();
             drop(receiver);
             let status = Command::new(std::env::current_exe().unwrap())
@@ -840,7 +859,7 @@ mod tests {
             let complete = matches!(phase, "after-done-write" | "after-done");
             assert_eq!(checkpoint.done, u8::from(complete));
             if !complete {
-                assert!(Receiver::open_existing(&root, transfer, Limits::default()).is_err());
+                assert!(reopen_receiver(&root, transfer, Limits::default()).is_err());
                 let unknown = root.join("unknown-preserved");
                 fs::write(&unknown, b"unrelated").unwrap();
                 let marker = fs::read(root.join(MARKER)).unwrap();
@@ -882,7 +901,7 @@ mod tests {
     fn completed_retry_resynchronizes_without_retiring_recreated_transfer() {
         let directory = private_directory();
         let root = directory.path().join("cache");
-        let receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+        let receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
         let transfer = receiver.id();
         drop(receiver);
         let first = maintenance(
@@ -897,7 +916,7 @@ mod tests {
 
         // A later owner may recreate the same immutable transfer. The old
         // completed request remains a historical receipt, not fresh eviction.
-        let mut receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+        let mut receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
         receiver.receive_chunk(0, &[1; 16]).unwrap();
         receiver.receive_chunk(1, &[2; 64]).unwrap();
         let assembled = receiver.reconstruct().unwrap();
@@ -955,7 +974,7 @@ mod tests {
         for (path, bytes) in &before {
             assert_eq!(&fs::read(path).unwrap(), bytes);
         }
-        let receiver = Receiver::open_existing(&root, transfer, Limits::default()).unwrap();
+        let receiver = reopen_receiver(&root, transfer, Limits::default()).unwrap();
         assert!(receiver.missing().unwrap().is_empty());
     }
 
@@ -968,7 +987,7 @@ mod tests {
             fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         }
         let root = directory.path().join("cache");
-        let receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+        let receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
         let transfer = receiver.id();
         drop(receiver);
         let request = MaintenanceRequest {
@@ -977,7 +996,7 @@ mod tests {
         };
         let limits = Limits::default();
         let d = Deadline::new(limits.max_duration);
-        let owner = CacheOwner::maintenance_open(&root, limits, d).unwrap();
+        let owner = quiescent_cache(|| CacheOwner::maintenance_open(&root, limits, d)).unwrap();
         let plan = prepare(
             &owner.root,
             &request,
@@ -1028,7 +1047,7 @@ mod tests {
         }
         let directory = builder.tempdir().unwrap();
         let root = directory.path().join("cache");
-        let receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+        let receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
         let transfer = receiver.id();
         drop(receiver);
         let request = MaintenanceRequest {
@@ -1072,7 +1091,7 @@ mod tests {
     fn complete_private_plan_before_rename_requires_exact_explicit_retry() {
         let directory = private_directory();
         let root = directory.path().join("cache");
-        let receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+        let receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
         let transfer = receiver.id();
         drop(receiver);
         let path = root
@@ -1102,7 +1121,7 @@ mod tests {
         .unwrap();
         assert_eq!(checkpoint.done, 0);
         assert_eq!(checkpoint.plan.request, request());
-        assert!(Receiver::open_existing(&root, transfer, Limits::default()).is_err());
+        assert!(reopen_receiver(&root, transfer, Limits::default()).is_err());
         let wrong = MaintenanceRequest {
             operation: ContentId::hash(b"unrelated-private-plan-retry"),
             ..request()
@@ -1154,7 +1173,7 @@ mod tests {
     fn truncated_successor_plan_refuses_without_discarding_prior_checkpoint() {
         let directory = private_directory();
         let root = directory.path().join("cache");
-        let receiver = Receiver::open(&root, manifest(), Limits::default()).unwrap();
+        let receiver = open_receiver(&root, manifest(), Limits::default()).unwrap();
         let transfer = receiver.id();
         drop(receiver);
         let first_request = MaintenanceRequest {
@@ -1181,7 +1200,8 @@ mod tests {
             ..request()
         };
         let d = Deadline::new(Limits::default().max_duration);
-        let owner = CacheOwner::maintenance_open(&root, Limits::default(), d).unwrap();
+        let owner =
+            quiescent_cache(|| CacheOwner::maintenance_open(&root, Limits::default(), d)).unwrap();
         let plan = prepare(
             &owner.root,
             &next,
@@ -1213,7 +1233,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(Receiver::open_existing(&root, transfer, Limits::default()).is_err());
+        assert!(reopen_receiver(&root, transfer, Limits::default()).is_err());
         assert!(
             maintenance(
                 &root,

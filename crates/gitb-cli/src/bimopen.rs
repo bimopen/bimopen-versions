@@ -229,6 +229,99 @@ pub(crate) enum IntegrationChoice {
     Delete,
     Edited,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntegrationMode {
+    Complete,
+    Incremental,
+    Dag,
+    Edited,
+}
+impl IntegrationMode {
+    fn from_flags(incremental: bool, dag: bool, edited: bool) -> Result<Self> {
+        match (incremental, dag, edited) {
+            (false, false, false) => Ok(Self::Complete),
+            (true, false, false) => Ok(Self::Incremental),
+            (false, true, false) => Ok(Self::Dag),
+            (false, false, true) => Ok(Self::Edited),
+            _ => Err("integration mode options are mutually exclusive".into()),
+        }
+    }
+    // Preserve existing machine-readable compatibility fields and histories.
+    fn compatibility_profile(self) -> u8 {
+        match self {
+            Self::Complete => 1,
+            Self::Incremental => 2,
+            Self::Dag => 3,
+            Self::Edited => 4,
+        }
+    }
+    fn validate_command(self, command: &IntegrationCommand) -> Result<()> {
+        let budget = command.budget();
+        if self != Self::Edited && budget.max_edited_decision_bytes.is_some() {
+            return Err("--max-edited-decision-bytes requires --edited".into());
+        }
+        if self == Self::Complete && budget.max_history_bytes.is_some() {
+            return Err("--max-history-bytes requires --incremental or --dag".into());
+        }
+        match command {
+            IntegrationCommand::Finalize { parent_closure, .. }
+                if parent_closure.supplied() && !matches!(self, Self::Dag | Self::Edited) =>
+            {
+                Err("parent closure overrides require --dag finalize".into())
+            }
+            IntegrationCommand::Inspect { limit, .. } if *limit > 1000 => {
+                Err("integration sample limit must not exceed 1000".into())
+            }
+            IntegrationCommand::Impact { .. } if self != Self::Edited => {
+                Err("impact requires --edited".into())
+            }
+            IntegrationCommand::Impact { limit, .. } if *limit > 1000 => {
+                Err("impact sample limit must not exceed 1000".into())
+            }
+            IntegrationCommand::Resolve {
+                choice,
+                record_key_json,
+                raw_file,
+                ..
+            } => {
+                let has_record_input = record_key_json.is_some() || raw_file.is_some();
+                if self != Self::Edited {
+                    if has_record_input {
+                        return Err(
+                            "edited record inputs require --edited and --choice edited".into()
+                        );
+                    }
+                    if matches!(choice, IntegrationChoice::Edited) {
+                        return Err("--choice edited requires --edited".into());
+                    }
+                } else if matches!(choice, IntegrationChoice::Edited) {
+                    if record_key_json.is_none() {
+                        return Err("edited choice requires --record-key-json".into());
+                    }
+                    if raw_file.is_none() {
+                        return Err("edited choice requires --raw-file".into());
+                    }
+                } else if has_record_input {
+                    return Err("record inputs require --choice edited".into());
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+impl IntegrationCommand {
+    fn budget(&self) -> &IntegrationBudget {
+        match self {
+            Self::Start { limits, .. }
+            | Self::Inspect { limits, .. }
+            | Self::Resolve { limits, .. }
+            | Self::Finalize { limits, .. }
+            | Self::Impact { limits, .. } => limits,
+        }
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct IntegrationBudget {
     #[command(flatten)]
@@ -295,44 +388,15 @@ impl IntegrationBudget {
         }
     }
 }
-fn integration(
-    command: IntegrationCommand,
-    incremental: bool,
-    dag: bool,
-    edited: bool,
-) -> Result<Value> {
-    if edited {
+fn integration(command: IntegrationCommand, mode: IntegrationMode) -> Result<Value> {
+    // A single pure preflight applies before all backends, including edited
+    // input-file parsing. Global option placement does not change its meaning.
+    mode.validate_command(&command)?;
+    if mode == IntegrationMode::Edited {
         return crate::bimopen_edited::run(command);
     }
-    // Validate across the parsed group: a global flag may precede or follow
-    // the nested subcommand and must have identical budget semantics.
-    let budget = match &command {
-        IntegrationCommand::Start { limits, .. }
-        | IntegrationCommand::Inspect { limits, .. }
-        | IntegrationCommand::Resolve { limits, .. }
-        | IntegrationCommand::Finalize { limits, .. }
-        | IntegrationCommand::Impact { limits, .. } => limits,
-    };
-    if budget.max_edited_decision_bytes.is_some() {
-        return Err("--max-edited-decision-bytes requires --edited".into());
-    }
-    if !incremental && !dag && budget.max_history_bytes.is_some() {
-        return Err("--max-history-bytes requires --incremental or --dag".into());
-    }
-    if let IntegrationCommand::Finalize { parent_closure, .. } = &command
-        && parent_closure.supplied()
-        && !dag
-    {
-        return Err("parent closure overrides require --dag finalize".into());
-    }
     use workflow::incremental as delta;
-    let profile = if dag {
-        3
-    } else if incremental {
-        2
-    } else {
-        1
-    };
+    let profile = mode.compatibility_profile();
     Ok(match command {
         IntegrationCommand::Start {
             path,
@@ -355,9 +419,9 @@ fn integration(
                 expected_target_head,
                 transaction,
             };
-            let receipt = if dag {
+            let receipt = if mode == IntegrationMode::Dag {
                 workflow::dag::start_dag_integration(&repo, &request, limits.dag())?
-            } else if incremental {
+            } else if mode == IntegrationMode::Incremental {
                 delta::start_incremental_integration(&repo, &request, limits.incremental())?
             } else {
                 workflow::start_integration(&mut repo, &request, limits.integration())?
@@ -371,11 +435,8 @@ fn integration(
             limit,
             limits,
         } => {
-            if limit > 1000 {
-                return Err("integration sample limit must not exceed 1000".into());
-            }
             let repo = Repository::open(path)?;
-            if dag {
+            if mode == IntegrationMode::Dag {
                 let mut report =
                     workflow::dag::inspect_dag_integration(&repo, &workspace, limits.dag())?;
                 let conflicts = report.plan.conflicts.len();
@@ -385,7 +446,7 @@ fn integration(
                 json!({"inspection":report,"conflict_count":conflicts,"resolution_count":resolutions,
                     "conflicts_truncated":conflicts>limit,"resolutions_truncated":resolutions>limit,
                     "integration_profile":profile})
-            } else if incremental {
+            } else if mode == IntegrationMode::Incremental {
                 let mut report = delta::inspect_incremental_integration(
                     &repo,
                     &workspace,
@@ -416,21 +477,18 @@ fn integration(
             expected_head,
             conflict,
             choice,
-            record_key_json,
-            raw_file,
+            record_key_json: _,
+            raw_file: _,
             transaction,
             limits,
         } => {
-            if record_key_json.is_some() || raw_file.is_some() {
-                return Err("edited record inputs require --edited and --choice edited".into());
-            }
             let mut repo = Repository::open(path)?;
             let choice = match choice {
                 IntegrationChoice::Ours => gitb_bimopen::merge::ResolutionChoice::Ours,
                 IntegrationChoice::Theirs => gitb_bimopen::merge::ResolutionChoice::Theirs,
                 IntegrationChoice::Base => gitb_bimopen::merge::ResolutionChoice::Base,
                 IntegrationChoice::Delete => gitb_bimopen::merge::ResolutionChoice::Delete,
-                IntegrationChoice::Edited => return Err("--choice edited requires --edited".into()),
+                IntegrationChoice::Edited => unreachable!("mode preflight rejects edited choices"),
             };
             let request = workflow::ResolveIntegration {
                 workspace: workspace.clone(),
@@ -439,9 +497,9 @@ fn integration(
                 choice,
                 transaction,
             };
-            let receipt = if dag {
+            let receipt = if mode == IntegrationMode::Dag {
                 workflow::dag::resolve_dag_integration(&repo, &request, limits.dag())?
-            } else if incremental {
+            } else if mode == IntegrationMode::Incremental {
                 delta::resolve_incremental_integration(&repo, &request, limits.incremental())?
             } else {
                 workflow::resolve_integration(&mut repo, &request, limits.integration())?
@@ -467,13 +525,13 @@ fn integration(
                 allow_unvalidated,
                 message,
             };
-            let receipt = if dag {
+            let receipt = if mode == IntegrationMode::Dag {
                 workflow::dag::finalize_dag_integration(
                     &repo,
                     &request,
                     parent_closure.apply(limits.dag()),
                 )?
-            } else if incremental {
+            } else if mode == IntegrationMode::Incremental {
                 delta::finalize_incremental_integration(&repo, &request, limits.incremental())?
             } else {
                 workflow::finalize_integration(&mut repo, &request, limits.integration())?
@@ -481,7 +539,7 @@ fn integration(
             json!({"integration":receipt,"attribution":"unattributed-draft",
                 "validation":"native-envelope-only","integration_profile":profile})
         }
-        IntegrationCommand::Impact { .. } => return Err("impact requires --edited".into()),
+        IntegrationCommand::Impact { .. } => unreachable!("edited mode is dispatched above"),
     })
 }
 #[derive(Clone, Copy, ValueEnum)]
@@ -539,7 +597,10 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
             incremental,
             dag,
             edited,
-        } => integration(command, incremental, dag, edited)?,
+        } => integration(
+            command,
+            IntegrationMode::from_flags(incremental, dag, edited)?,
+        )?,
         BimopenCommand::Import {
             path,
             source,
@@ -732,6 +793,285 @@ mod parent_closure_tests {
         assert_eq!(
             changed.preview.max_candidate_bytes,
             base.preview.max_candidate_bytes
+        );
+    }
+}
+
+#[cfg(test)]
+mod integration_dispatch_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn selected(extra: &[&str]) -> (IntegrationCommand, IntegrationMode) {
+        let mut arguments = vec!["gitb", "bimopen", "integrate"];
+        arguments.extend_from_slice(extra);
+        let cli = crate::Cli::try_parse_from(arguments).unwrap();
+        match cli.command {
+            crate::Command::Bimopen {
+                command:
+                    BimopenCommand::Integrate {
+                        command,
+                        incremental,
+                        dag,
+                        edited,
+                    },
+            } => (
+                command,
+                IntegrationMode::from_flags(incremental, dag, edited).unwrap(),
+            ),
+            _ => panic!("expected integration command"),
+        }
+    }
+    fn refusal(extra: &[&str], expected: &str) {
+        let (command, mode) = selected(extra);
+        // The path is deliberately nonexistent. The exact mode error must win
+        // over native opening and input-file access, without any I/O fallback.
+        let error = integration(command, mode).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+    #[test]
+    fn selectors_preserve_defaults_and_compatibility_numbers_and_refuse_combinations() {
+        for (flags, expected, profile) in [
+            ((false, false, false), IntegrationMode::Complete, 1),
+            ((true, false, false), IntegrationMode::Incremental, 2),
+            ((false, true, false), IntegrationMode::Dag, 3),
+            ((false, false, true), IntegrationMode::Edited, 4),
+        ] {
+            let mode = IntegrationMode::from_flags(flags.0, flags.1, flags.2).unwrap();
+            assert_eq!(mode, expected);
+            assert_eq!(mode.compatibility_profile(), profile);
+        }
+        for flags in [
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ] {
+            assert!(IntegrationMode::from_flags(flags.0, flags.1, flags.2).is_err());
+        }
+        let (_, default) = selected(&["inspect", "missing-integration-repository", "workspace"]);
+        assert_eq!(default, IntegrationMode::Complete);
+    }
+    #[test]
+    fn actual_global_flags_before_or_after_child_preserve_mode_and_limits() {
+        for flag in ["--incremental", "--dag", "--edited"] {
+            let (before, before_mode) = selected(&[
+                flag,
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+                "--limit",
+                "0",
+                "--max-history-bytes",
+                "123",
+            ]);
+            let (after, after_mode) = selected(&[
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+                flag,
+                "--limit",
+                "0",
+                "--max-history-bytes",
+                "123",
+            ]);
+            assert_eq!(before_mode, after_mode);
+            before_mode.validate_command(&before).unwrap();
+            after_mode.validate_command(&after).unwrap();
+            assert_eq!(before.budget().max_history_bytes, Some(123));
+            assert_eq!(after.budget().max_history_bytes, Some(123));
+            assert_eq!(before.budget().native.adapter().max_records, 1_000_000);
+            assert_eq!(after.budget().native.adapter().max_records, 1_000_000);
+        }
+    }
+    #[test]
+    fn unsupported_budgets_and_commands_refuse_before_repository_open() {
+        refusal(
+            &[
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+                "--max-history-bytes",
+                "1",
+            ],
+            "--max-history-bytes requires --incremental or --dag",
+        );
+        for flag in [None, Some("--incremental"), Some("--dag")] {
+            let mut arguments = Vec::new();
+            arguments.extend(flag);
+            arguments.extend([
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+                "--max-edited-decision-bytes",
+                "1",
+            ]);
+            refusal(&arguments, "--max-edited-decision-bytes requires --edited");
+            let mut arguments = Vec::new();
+            arguments.extend(flag);
+            arguments.extend([
+                "impact",
+                "missing-integration-repository",
+                "workspace",
+                "--dependents-of",
+                "7",
+            ]);
+            refusal(&arguments, "impact requires --edited");
+        }
+    }
+    #[test]
+    fn sample_bounds_are_shared_without_changing_zero_count_inspection() {
+        for flag in [None, Some("--incremental"), Some("--dag"), Some("--edited")] {
+            for limit in ["0", "1000"] {
+                let mut arguments = Vec::new();
+                arguments.extend(flag);
+                arguments.extend([
+                    "inspect",
+                    "missing-integration-repository",
+                    "workspace",
+                    "--limit",
+                    limit,
+                ]);
+                let (command, mode) = selected(&arguments);
+                mode.validate_command(&command).unwrap();
+            }
+            let mut arguments = Vec::new();
+            arguments.extend(flag);
+            arguments.extend([
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+                "--limit",
+                "1001",
+            ]);
+            refusal(&arguments, "integration sample limit must not exceed 1000");
+        }
+        refusal(
+            &[
+                "--edited",
+                "impact",
+                "missing-integration-repository",
+                "workspace",
+                "--dependents-of",
+                "7",
+                "--limit",
+                "1001",
+            ],
+            "impact sample limit must not exceed 1000",
+        );
+    }
+    #[test]
+    fn record_input_eligibility_is_checked_before_any_file_is_read() {
+        let head = "01".repeat(32);
+        let transaction = "02".repeat(16);
+        for flag in [None, Some("--incremental"), Some("--dag")] {
+            let mut arguments = Vec::new();
+            arguments.extend(flag);
+            arguments.extend([
+                "resolve",
+                "missing-integration-repository",
+                "workspace",
+                "--expected-head",
+                &head,
+                "--conflict",
+                &head,
+                "--transaction",
+                &transaction,
+                "--choice",
+                "edited",
+                "--record-key-json",
+                "missing-key.json",
+                "--raw-file",
+                "missing-record.raw",
+            ]);
+            refusal(
+                &arguments,
+                "edited record inputs require --edited and --choice edited",
+            );
+        }
+        refusal(
+            &[
+                "--edited",
+                "resolve",
+                "missing-integration-repository",
+                "workspace",
+                "--expected-head",
+                &head,
+                "--conflict",
+                &head,
+                "--transaction",
+                &transaction,
+                "--choice",
+                "ours",
+                "--record-key-json",
+                "missing-key.json",
+                "--raw-file",
+                "missing-record.raw",
+            ],
+            "record inputs require --choice edited",
+        );
+    }
+    #[test]
+    fn parent_overrides_remain_available_only_for_explicit_merge_result_modes() {
+        let head = "01".repeat(32);
+        let transaction = "02".repeat(16);
+        for flag in [None, Some("--incremental"), Some("--dag"), Some("--edited")] {
+            let mut arguments = Vec::new();
+            arguments.extend(flag);
+            arguments.extend([
+                "finalize",
+                "missing-integration-repository",
+                "workspace",
+                "--expected-head",
+                &head,
+                "--transaction",
+                &transaction,
+                "--max-parent-objects",
+                "1",
+            ]);
+            let (command, mode) = selected(&arguments);
+            if matches!(mode, IntegrationMode::Dag | IntegrationMode::Edited) {
+                mode.validate_command(&command).unwrap();
+            } else {
+                assert_eq!(
+                    integration(command, mode).unwrap_err().to_string(),
+                    "parent closure overrides require --dag finalize"
+                );
+            }
+        }
+    }
+    #[test]
+    fn actual_parser_keeps_mode_conflicts_and_parent_override_placement_rules() {
+        for flags in [
+            ["--incremental", "--dag"],
+            ["--incremental", "--edited"],
+            ["--dag", "--edited"],
+        ] {
+            let args = [
+                "gitb",
+                "bimopen",
+                "integrate",
+                flags[0],
+                flags[1],
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+            ];
+            assert!(crate::Cli::try_parse_from(args).is_err());
+        }
+        assert!(
+            crate::Cli::try_parse_from([
+                "gitb",
+                "bimopen",
+                "integrate",
+                "--dag",
+                "inspect",
+                "missing-integration-repository",
+                "workspace",
+                "--max-parent-objects",
+                "1"
+            ])
+            .is_err()
         );
     }
 }

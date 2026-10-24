@@ -6,6 +6,8 @@ Status: open. The English consolidation does not invent resolutions. A coherent 
 
 ## Important ambiguities
 
+The user resolved [adapter contract](ADAPTER-CONTRACT.md) decisions A-01 through A-04: structured exact-record preservation, opaque exact-file preservation, one adapter/model per model revision with a root-committed declaration, whole-artifact opaque conflicts and explicit historical coexistence/migration. BIMopen will supply permanent element GUIDs, a generated versioned/fingerprinted reference schema and in-memory batches; the engine must not invent them. These decisions do not close C-01 through C-04 or D-01 through D-10. Unrelated feature growth remains stopped during contract/conformance/adapter consolidation; external adapter transfers and new shared repositories still require the user's later go-ahead.
+
 ### C-01. Live following versus synchronization without implicit merge
 
 SYN-01 separates synchronization from integration, while COL-01 and COL-02 require confirmed shared operations to reach collaborators. Proposed clarification: fetching content and following a branch are separate actions. An editor following a compatible confirmed linear sequence may apply that sequence according to explicit preconditions. Receiving bytes must not silently merge divergent histories.
