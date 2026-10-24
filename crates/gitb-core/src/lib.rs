@@ -42,6 +42,7 @@ mod realization_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod realization_verification;
 pub mod record_read;
+pub mod ref_event;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod replica_intake;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -85,7 +86,7 @@ pub use draft::{Change, CommitRequest, Limits};
 pub use error::{Error, Result};
 pub use id::{
     ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, EnrollmentId, NodeId,
-    ProjectId, ServiceId, SessionId, TransactionId, UserId,
+    ProjectId, RebaseOperationId, ServiceId, SessionId, TransactionId, UserId,
 };
 pub use merge_commit::MergeCommitRequest;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
