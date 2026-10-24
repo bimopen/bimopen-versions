@@ -3,6 +3,7 @@
 //! Complete bounded native deltas and explicit in-memory adoption.
 //! ID skipping does not establish current retained closure or semantic validity.
 use super::super::{RECORD, decoded_record, encoded, manifest_id};
+use super::owner_error;
 use super::{
     Association, BaselineSummary, DepthEvidence, NativeEditSession, PendingLease, RevisionEvidence,
     add, fatal_core_error, read_limits, validate_replacement,
@@ -11,7 +12,7 @@ use crate::compare::{ChangeKind, DiffReport, ElementDifference, NativeState, Rec
 use crate::{Error, RecordKey, Result, check_element};
 use gitb_core::{ContentId, ElementId, tree};
 use serde::Serialize;
-use std::{collections::BTreeSet, mem::size_of, sync::Arc};
+use std::{collections::BTreeSet, mem::size_of};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ComparisonLimits {
@@ -76,7 +77,7 @@ pub struct RawRecordChange {
 }
 /// Opaque complete producer result, not a serialized validation certificate.
 pub struct PreparedNativeComparison {
-    association: Arc<Association>,
+    association: Association,
     _lease: Option<PendingLease>,
     base: BaselineSummary,
     base_evidence: RevisionEvidence,
@@ -161,13 +162,13 @@ impl Producer<'_, '_> {
         if fatal_core_error(&error)
             || matches!(&error, gitb_core::Error::Limit("persistent tree depth"))
         {
-            self.session.invalidated.set(true);
+            self.session.owner.retire();
         }
         Error::Core(error)
     }
     fn native_error(&self, side: Side, error: Error) -> Error {
         if matches!(side, Side::Before) && !matches!(&error, Error::Limit(_)) {
-            self.session.invalidated.set(true);
+            self.session.owner.retire();
         }
         error
     }
@@ -191,15 +192,17 @@ impl Producer<'_, '_> {
             .max_value_bytes
             .min(remaining)
             .min(self.staging.remaining());
-        let bytes = match self
-            .session
-            .repository
-            .value_bounded(self.revision(side), element, cap)
-        {
-            Ok(None) => return Ok(None),
-            Ok(Some(bytes)) => bytes,
-            Err(error) => return Err(self.core_error(error)),
-        };
+        let bytes =
+            match self
+                .session
+                .owner
+                .repository()
+                .value_bounded(self.revision(side), element, cap)
+            {
+                Ok(None) => return Ok(None),
+                Ok(Some(bytes)) => bytes,
+                Err(error) => return Err(self.core_error(error)),
+            };
         self.staging.charge(bytes.len())?;
         self.work.envelope_bytes = add(
             self.work.envelope_bytes,
@@ -263,7 +266,7 @@ impl Producer<'_, '_> {
             .probe(side, element)?
             .ok_or(Error::Invalid("native comparison event preimage missing"))?;
         if value.value.commitment != expected {
-            self.session.invalidated.set(true);
+            self.session.owner.retire();
             return Err(Error::Invalid(
                 "native comparison event commitment mismatch",
             ));
@@ -380,7 +383,7 @@ impl NativeEditSession<'_> {
             limits.max_staged_bytes,
             "native comparison pending bytes",
         )?;
-        let lease = self.ledger.reserve(reservation)?;
+        let lease = self.owner.reserve(reservation).map_err(owner_error)?;
         self.prepare_comparison_inner(target, state, limits, Some(lease))
     }
     // An integration owns a covering aggregate lease before calling this private
@@ -394,20 +397,22 @@ impl NativeEditSession<'_> {
     ) -> Result<PreparedNativeComparison> {
         self.ready()?;
         let before = self
-            .repository
+            .owner
+            .repository()
             .bounded_revision_envelope(self.current.revision)
             .map_err(|error| {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 Error::Core(error)
             })?;
         let after = self
-            .repository
+            .owner
+            .repository()
             .bounded_revision_envelope(target)
             .map_err(|error| {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 Error::Core(error)
             })?;
@@ -416,7 +421,7 @@ impl NativeEditSession<'_> {
             .root
             .is_some_and(|root| Some(root) != before.root())
         {
-            self.invalidated.set(true);
+            self.owner.retire();
             return Err(Error::Invalid("native comparison baseline root mismatch"));
         }
         let target_root = after
@@ -428,7 +433,7 @@ impl NativeEditSession<'_> {
         };
         let mut identities = Vec::new();
         let mut callback_limit = false;
-        let structural = self.repository.visit_changes(
+        let structural = self.owner.repository().visit_changes(
             self.current.revision,
             target,
             limits.core,
@@ -605,7 +610,7 @@ impl NativeEditSession<'_> {
         self.ready()?;
         producer.work.staging_bytes_charged = producer.staging.used;
         Ok(PreparedNativeComparison {
-            association: Arc::clone(&self.association),
+            association: self.owner.association(),
             _lease: lease,
             base: self.current,
             base_evidence: self.evidence,
@@ -629,7 +634,7 @@ impl NativeEditSession<'_> {
         prepared: &PreparedNativeComparison,
     ) -> Result<AdoptionReport> {
         self.ready()?;
-        if !Arc::ptr_eq(&self.association, &prepared.association) {
+        if !self.owner.matches(&prepared.association) {
             return Err(Error::Invalid(
                 "comparison belongs to another native session",
             ));
@@ -637,12 +642,16 @@ impl NativeEditSession<'_> {
         if self.current != prepared.base || self.evidence != prepared.base_evidence {
             return Err(gitb_core::Error::HeadChanged.into());
         }
-        let observed = self.repository.head(&self.branch).map_err(|error| {
-            if fatal_core_error(&error) {
-                self.invalidated.set(true);
-            }
-            Error::Core(error)
-        })?;
+        let observed = self
+            .owner
+            .repository()
+            .head(self.owner.branch())
+            .map_err(|error| {
+                if fatal_core_error(&error) {
+                    self.owner.retire();
+                }
+                Error::Core(error)
+            })?;
         if observed != Some(prepared.target.revision) {
             return Err(gitb_core::Error::HeadChanged.into());
         }

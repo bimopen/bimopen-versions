@@ -23,16 +23,13 @@ mod receipt_tests;
 use super::validate_snapshot;
 use super::{ValidatedRevision, encoded, import_limits, read_limits, visit_snapshot};
 use crate::{AdapterLimits, Error, RecordKey, Result, check_element, msgpack};
-use gitb_core::{
-    Change, CommitRequest, ContentId, ProjectId, Receipt, Repository, RepositoryProfile,
-    TransactionId,
-};
+use gitb_core::{Change, CommitRequest, ContentId, ProjectId, Receipt, Repository, TransactionId};
 use serde::Serialize;
+#[cfg(test)]
+use std::cell::Cell;
 use std::{
-    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     mem::size_of,
-    sync::{Arc, Mutex},
 };
 
 pub const PROJECTION: u32 = 1;
@@ -128,48 +125,41 @@ impl std::fmt::Debug for RecordPreview {
     }
 }
 
-struct Association;
-struct PendingLedger {
-    usage: Mutex<PendingUsage>,
-    max_batches: usize,
-    max_bytes: usize,
-}
-pub(crate) struct PendingLease {
-    ledger: Arc<PendingLedger>,
-    bytes: usize,
-}
-impl PendingLedger {
-    fn reserve(self: &Arc<Self>, bytes: usize) -> Result<PendingLease> {
-        let mut usage = self
-            .usage
-            .lock()
-            .map_err(|_| Error::Invalid("pending ledger poisoned"))?;
-        let batches = add(usage.batches, 1, "pending batch count")?;
-        let total = add(usage.bytes, bytes, "pending batch bytes")?;
-        if batches > self.max_batches || total > self.max_bytes {
-            return Err(Error::Limit("outstanding native batches"));
+pub(crate) use gitb_core::adapter::session::SessionLease as PendingLease;
+use gitb_core::adapter::session::{
+    SessionAssociation as Association, SessionOwner, SessionPendingLimits,
+};
+
+fn owner_error(error: gitb_core::Error) -> Error {
+    match error {
+        gitb_core::Error::Limit("session pending count overflow") => {
+            Error::Limit("pending batch count")
         }
-        *usage = PendingUsage {
-            batches,
-            bytes: total,
-        };
-        Ok(PendingLease {
-            ledger: Arc::clone(self),
-            bytes,
-        })
-    }
-}
-impl Drop for PendingLease {
-    fn drop(&mut self) {
-        // The private ledger is never reset by the public API. Even poison must
-        // not leak this reservation; future preparations still reject poison.
-        let mut usage = self
-            .ledger
-            .usage
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        usage.batches = usage.batches.saturating_sub(1);
-        usage.bytes = usage.bytes.saturating_sub(self.bytes);
+        gitb_core::Error::Limit("session pending byte overflow") => {
+            Error::Limit("pending batch bytes")
+        }
+        gitb_core::Error::Limit("session pending capacity") => {
+            Error::Limit("outstanding native batches")
+        }
+        gitb_core::Error::Invalid(message) if message == "session pending ledger poisoned" => {
+            Error::Invalid("pending ledger poisoned")
+        }
+        gitb_core::Error::Invalid(message)
+            if message == "session owner requires verified reopening" =>
+        {
+            Error::Invalid("native session requires verified reopening")
+        }
+        gitb_core::Error::Invalid(message)
+            if message == "session owner profile changed; reopening required" =>
+        {
+            Error::Invalid("native session profile changed; reopening required")
+        }
+        gitb_core::Error::Invalid(message)
+            if message == "session owner requires local draft profile" =>
+        {
+            Error::Invalid("native sessions require local draft profile")
+        }
+        other => Error::Core(other),
     }
 }
 
@@ -225,7 +215,7 @@ impl RevisionEvidence {
 /// Opaque in-process operation: no Clone, Deserialize or public constructor.
 /// Its RAII reservation remains charged across every borrowed retry.
 pub struct PreparedNativeBatch {
-    association: Arc<Association>,
+    association: Association,
     _lease: PendingLease,
     request: CommitRequest,
     base: BaselineSummary,
@@ -263,16 +253,11 @@ impl PreparedNativeBatch {
 /// Borrows one selected repository handle; no generic accessor is exposed.
 /// No native read transaction survives an individual method call.
 pub struct NativeEditSession<'repo> {
-    repository: &'repo Repository,
-    capabilities: gitb_core::LocalDraftCapabilities,
-    branch: String,
+    owner: SessionOwner<'repo>,
     current: BaselineSummary,
     evidence: RevisionEvidence,
-    association: Arc<Association>,
-    ledger: Arc<PendingLedger>,
     limits: SessionLimits,
     core_limits: gitb_core::Limits,
-    invalidated: Cell<bool>,
 }
 struct PriorRecord {
     commitment: ContentId,
@@ -417,14 +402,26 @@ impl<'repo> NativeEditSession<'repo> {
         after_capture: impl FnOnce() -> Result<()>,
         observer_factory: impl FnOnce() -> O,
     ) -> Result<(Self, O::Output)> {
-        repository.check_storage_health()?;
-        if repository.profile()? != RepositoryProfile::LocalDraft {
-            return Err(Error::Invalid(
-                "native sessions require local draft profile",
-            ));
-        }
-        let capabilities = repository.local_draft_capabilities()?;
-        repository.head(&branch)?;
+        let owner = SessionOwner::capture(
+            repository,
+            branch,
+            SessionPendingLimits {
+                max_leases: limits.max_pending_batches,
+                max_bytes: limits.max_pending_bytes,
+            },
+        )
+        .map_err(owner_error)?;
+        Self::open_captured(owner, revision, limits, after_capture, observer_factory)
+    }
+    fn open_captured<O: OpenObserver>(
+        owner: SessionOwner<'repo>,
+        revision: ContentId,
+        limits: SessionLimits,
+        after_capture: impl FnOnce() -> Result<()>,
+        observer_factory: impl FnOnce() -> O,
+    ) -> Result<(Self, O::Output)> {
+        let repository = owner.repository();
+        let capabilities = owner.capabilities();
         if limits.max_batch_changes == 0
             || limits.max_batch_bytes == 0
             || limits.max_point_reads == 0
@@ -457,9 +454,7 @@ impl<'repo> NativeEditSession<'repo> {
         repository.check_local_draft_capabilities(capabilities)?;
         Ok((
             Self {
-                repository,
-                capabilities,
-                branch,
+                owner,
                 current,
                 evidence: RevisionEvidence {
                     revision: validated.revision,
@@ -467,15 +462,8 @@ impl<'repo> NativeEditSession<'repo> {
                     depth: DepthEvidence::ObservedExact(validated.max_depth),
                     clean: counts.clean,
                 },
-                association: Arc::new(Association),
-                ledger: Arc::new(PendingLedger {
-                    usage: Mutex::new(PendingUsage::default()),
-                    max_batches: limits.max_pending_batches,
-                    max_bytes: limits.max_pending_bytes,
-                }),
                 limits,
                 core_limits,
-                invalidated: Cell::new(false),
             },
             observed,
         ))
@@ -488,13 +476,13 @@ impl<'repo> NativeEditSession<'repo> {
     }
     /// Format expectation only; private model/session evidence remains separate.
     pub(crate) fn capabilities(&self) -> gitb_core::LocalDraftCapabilities {
-        self.capabilities
+        self.owner.capabilities()
     }
     /// Rebase-owned bytes participate in the same per-session outstanding
     /// count/byte ledger as native batches, comparisons and candidate leases.
     pub(crate) fn reserve_rebase_bytes(&self, bytes: usize) -> Result<PendingLease> {
         self.ready()?;
-        self.ledger.reserve(bytes)
+        self.owner.reserve(bytes).map_err(owner_error)
     }
     pub(crate) fn check_rebase_ready(&self) -> Result<()> {
         self.ready()?;
@@ -513,52 +501,25 @@ impl<'repo> NativeEditSession<'repo> {
         revision: ContentId,
     ) -> Result<NativeEditSession<'repo>> {
         self.check_rebase_ready()?;
-        let mut historical =
-            Self::open(self.repository, self.branch.clone(), revision, self.limits)?;
+        let related = self.owner.related().map_err(owner_error)?;
+        let (historical, ()) =
+            Self::open_captured(related, revision, self.limits, || Ok(()), || ())?;
         self.check_rebase_ready()?;
-        historical.capabilities = self.capabilities;
-        historical.ledger = Arc::clone(&self.ledger);
         historical.check_rebase_ready()?;
         Ok(historical)
     }
     pub(crate) fn retire_rebase(&self) {
-        self.invalidated.set(true);
+        self.owner.retire();
     }
     pub fn pending(&self) -> Result<PendingUsage> {
-        self.ledger
-            .usage
-            .lock()
-            .map(|usage| *usage)
-            .map_err(|_| Error::Invalid("pending ledger poisoned"))
+        let usage = self.owner.pending().map_err(owner_error)?;
+        Ok(PendingUsage {
+            batches: usage.leases,
+            bytes: usage.bytes,
+        })
     }
     fn ready(&self) -> Result<()> {
-        if let Err(error) = self.repository.check_storage_health() {
-            self.invalidated.set(true);
-            return Err(error.into());
-        }
-        if self.invalidated.get() {
-            return Err(Error::Invalid("native session requires verified reopening"));
-        }
-        match self.repository.profile() {
-            Ok(RepositoryProfile::LocalDraft) => {}
-            Ok(_) => {
-                self.invalidated.set(true);
-                return Err(Error::Invalid(
-                    "native session profile changed; reopening required",
-                ));
-            }
-            Err(error) => {
-                self.invalidated.set(true);
-                return Err(error.into());
-            }
-        }
-        if let Err(error) = self
-            .repository
-            .check_local_draft_capabilities(self.capabilities)
-        {
-            self.invalidated.set(true);
-            return Err(error.into());
-        }
+        self.owner.ready().map_err(owner_error)?;
         if self.evidence.revision != self.current.revision
             || self
                 .evidence
@@ -566,7 +527,7 @@ impl<'repo> NativeEditSession<'repo> {
                 .bound()
                 .is_some_and(|depth| depth > gitb_core::tree::MAX_DEPTH)
         {
-            self.invalidated.set(true);
+            self.owner.retire();
             return Err(Error::Invalid("native session evidence context mismatch"));
         }
         Ok(())
@@ -579,13 +540,16 @@ impl<'repo> NativeEditSession<'repo> {
     ) -> Result<Option<PriorRecord>> {
         validate_key(key, self.limits.adapter)?;
         let (id, prefix) = encoded(key, &[])?;
-        let result = self.repository.value_bounded(revision, id, max_bytes);
+        let result = self
+            .owner
+            .repository()
+            .value_bounded(revision, id, max_bytes);
         let envelope = match result {
             Ok(None) => return Ok(None),
             Ok(Some(value)) => value,
             Err(error) => {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 return Err(error.into());
             }
@@ -668,7 +632,7 @@ impl<'repo> NativeEditSession<'repo> {
         if batch.projection != PROJECTION
             || batch.native_version != NATIVE_VERSION
             || batch.project != self.current.project
-            || batch.branch != self.branch
+            || batch.branch != self.owner.branch()
             || batch.expected_head != self.current.revision
         {
             return Err(Error::Invalid("native batch baseline/profile context"));
@@ -718,7 +682,7 @@ impl<'repo> NativeEditSession<'repo> {
                 return Err(Error::Limit("native batch bytes"));
             }
         }
-        let lease = self.ledger.reserve(reservation)?;
+        let lease = self.owner.reserve(reservation).map_err(owner_error)?;
         let mut keys = BTreeMap::new();
         let mut projected = BTreeSet::new();
         let mut touched = BTreeSet::new();
@@ -839,7 +803,7 @@ impl<'repo> NativeEditSession<'repo> {
         // Same canonical profile-1 request encoder and limits as the writer.
         gitb_core::draft::request_bytes(self.current.project, &request, self.core_limits)?;
         let prepared = PreparedNativeBatch {
-            association: Arc::clone(&self.association),
+            association: self.owner.association(),
             _lease: lease,
             request,
             base: self.current,
@@ -865,30 +829,31 @@ impl<'repo> NativeEditSession<'repo> {
     /// the original batch preparation work, not total lookup/replay work.
     pub fn retained_receipt(&self, prepared: &PreparedNativeBatch) -> Result<Option<BatchReceipt>> {
         self.ready()?;
-        if !Arc::ptr_eq(&self.association, &prepared.association) {
+        if !self.owner.matches(&prepared.association) {
             return Err(Error::Invalid(
                 "prepared operation belongs to another native session",
             ));
         }
         let retained = match self
-            .repository
-            .retained_draft_receipt_capabilities(&prepared.request, self.capabilities)
+            .owner
+            .repository()
+            .retained_draft_receipt_capabilities(&prepared.request, self.owner.capabilities())
         {
             Ok(receipt) => receipt,
             Err(error) => {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 return Err(error.into());
             }
         };
         let result = if let Some(receipt) = retained {
-            if let Err(error) = self.repository.verify_draft_revision(
+            if let Err(error) = self.owner.repository().verify_draft_revision(
                 receipt.revision,
                 &prepared.request,
                 self.core_limits,
             ) {
-                self.invalidated.set(true);
+                self.owner.retire();
                 return Err(error.into());
             }
             Some(BatchReceipt {
@@ -925,13 +890,14 @@ impl<'repo> NativeEditSession<'repo> {
         };
         let completion = journal::completion_request(journal, intent, model.receipt.revision)?;
         let retained = match self
-            .repository
-            .retained_draft_receipt_capabilities(&completion, self.capabilities)
+            .owner
+            .repository()
+            .retained_draft_receipt_capabilities(&completion, self.owner.capabilities())
         {
             Ok(receipt) => receipt,
             Err(error) => {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 return Err(error.into());
             }
@@ -942,12 +908,12 @@ impl<'repo> NativeEditSession<'repo> {
                 "native model retained without its exact journal outcome",
             ));
         };
-        if let Err(error) = self.repository.verify_draft_revision(
+        if let Err(error) = self.owner.repository().verify_draft_revision(
             recorded.revision,
             &completion,
-            self.repository.draft_limits(),
+            self.owner.repository().draft_limits(),
         ) {
-            self.invalidated.set(true);
+            self.owner.retire();
             return Err(error.into());
         }
         self.ready()?;
@@ -998,18 +964,21 @@ impl<'repo> NativeEditSession<'repo> {
         let consumer = intent.consumer();
         let generation = intent.generation();
         before_fresh()?;
-        let (model, recorded) = match self.repository.commit_pair_in_local_draft_capabilities(
-            &prepared.request,
-            self.capabilities,
-            move |revision| {
-                journal::stamp_model(&mut completion, revision);
-                Ok(completion)
-            },
-        ) {
+        let (model, recorded) = match self
+            .owner
+            .repository()
+            .commit_pair_in_local_draft_capabilities(
+                &prepared.request,
+                self.owner.capabilities(),
+                move |revision| {
+                    journal::stamp_model(&mut completion, revision);
+                    Ok(completion)
+                },
+            ) {
             Ok(receipts) => receipts,
             Err(error) => {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 return Err(error.into());
             }
@@ -1018,21 +987,21 @@ impl<'repo> NativeEditSession<'repo> {
             // Another writer may have retained both exact requests after our
             // miss. The core applied no new state, so fallible proof checks are
             // safe here and cannot turn a fresh ACK into an apparent failure.
-            if let Err(error) = self.repository.verify_draft_revision(
+            if let Err(error) = self.owner.repository().verify_draft_revision(
                 model.revision,
                 &prepared.request,
                 self.core_limits,
             ) {
-                self.invalidated.set(true);
+                self.owner.retire();
                 return Err(error.into());
             }
             journal::stamp_model(&mut verification, model.revision);
-            if let Err(error) = self.repository.verify_draft_revision(
+            if let Err(error) = self.owner.repository().verify_draft_revision(
                 recorded.revision,
                 &verification,
-                self.repository.draft_limits(),
+                self.owner.repository().draft_limits(),
             ) {
-                self.invalidated.set(true);
+                self.owner.retire();
                 return Err(error.into());
             }
             self.ready()?;
@@ -1080,13 +1049,14 @@ impl<'repo> NativeEditSession<'repo> {
         }
         before_fresh()?;
         let receipt = match self
-            .repository
-            .commit_in_local_draft_capabilities(&prepared.request, self.capabilities)
+            .owner
+            .repository()
+            .commit_in_local_draft_capabilities(&prepared.request, self.owner.capabilities())
         {
             Ok(receipt) => receipt,
             Err(error) => {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 return Err(error.into());
             }
@@ -1094,13 +1064,13 @@ impl<'repo> NativeEditSession<'repo> {
         // A concurrent exact retention between lookup and writer may return a
         // replay. It applied no new state but needs exact transition checking.
         if receipt.replayed
-            && let Err(error) = self.repository.verify_draft_revision(
+            && let Err(error) = self.owner.repository().verify_draft_revision(
                 receipt.revision,
                 &prepared.request,
                 self.core_limits,
             )
         {
-            self.invalidated.set(true);
+            self.owner.retire();
             return Err(error.into());
         }
         // No fallible post-commit I/O or allocation on NEW success: core success acknowledges
@@ -1272,7 +1242,8 @@ mod depth_evidence_tests {
         assert_eq!(session.evidence.revision, receipt.receipt.revision);
         assert_eq!(session.evidence.root, None);
         let actual_root = session
-            .repository
+            .owner
+            .repository()
             .bounded_revision(receipt.receipt.revision)
             .unwrap()
             .root;
@@ -1281,7 +1252,8 @@ mod depth_evidence_tests {
             "same topology does not imply the old content root"
         );
         let observed = session
-            .repository
+            .owner
+            .repository()
             .visit_records(
                 receipt.receipt.revision,
                 read_limits(AdapterLimits::default()).unwrap(),
@@ -1295,7 +1267,7 @@ mod depth_evidence_tests {
         expected.records.insert(key, replacement);
         assert_eq!(
             load_snapshot(
-                session.repository,
+                session.owner.repository(),
                 receipt.receipt.revision,
                 AdapterLimits::default()
             )
@@ -1343,7 +1315,7 @@ mod depth_evidence_tests {
         );
         expected.records.insert(key, vec![2]);
         assert_eq!(
-            load_snapshot(session.repository, latest, AdapterLimits::default()).unwrap(),
+            load_snapshot(session.owner.repository(), latest, AdapterLimits::default()).unwrap(),
             expected
         );
         drop(session);
@@ -1363,7 +1335,12 @@ mod depth_evidence_tests {
         );
         assert_eq!(
             reopened.evidence.root,
-            reopened.repository.bounded_revision(latest).unwrap().root
+            reopened
+                .owner
+                .repository()
+                .bounded_revision(latest)
+                .unwrap()
+                .root
         );
     }
     #[test]
@@ -1394,7 +1371,8 @@ mod depth_evidence_tests {
         assert_eq!(session.evidence.root, None);
         assert_eq!(
             session
-                .repository
+                .owner
+                .repository()
                 .bounded_revision(receipt.receipt.revision)
                 .unwrap()
                 .root,
@@ -1435,7 +1413,7 @@ mod depth_evidence_tests {
         snapshot.records.insert(RecordKey::Type(7), raw);
         assert_eq!(session.baseline().records, snapshot.records.len());
         assert_eq!(
-            load_snapshot(session.repository, latest, AdapterLimits::default()).unwrap(),
+            load_snapshot(session.owner.repository(), latest, AdapterLimits::default()).unwrap(),
             snapshot
         );
     }
@@ -1555,7 +1533,7 @@ mod depth_evidence_tests {
         let evidence = session.evidence;
         std::fs::remove_file(directory.path().join("repo/.gitb-storage/witness.json")).unwrap();
         assert!(session.commit(&prepared).is_err());
-        assert!(session.invalidated.get());
+        assert!(session.owner.is_retired());
         assert_eq!(
             session.evidence, evidence,
             "retained observations are descriptive, not active eligibility"

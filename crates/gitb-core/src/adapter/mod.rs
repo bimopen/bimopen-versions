@@ -12,6 +12,8 @@ mod context;
 pub mod native;
 pub mod opaque;
 pub mod opaque_diff;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub mod session;
 mod types;
 use crate::{ContentId, Result};
 pub use context::*;

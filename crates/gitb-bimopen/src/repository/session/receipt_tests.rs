@@ -172,7 +172,7 @@ fn foreign_session_cannot_query_a_private_batch_even_with_identical_public_conte
     let foreign = f.open();
     let prepared = session.prepare(batch(&session, 2, 2)).unwrap();
     f.repo
-        .commit_in_local_draft_capabilities(&prepared.request, session.capabilities)
+        .commit_in_local_draft_capabilities(&prepared.request, session.owner.capabilities())
         .unwrap();
     let before = f.evidence();
     let pending = foreign.pending().unwrap();
@@ -180,7 +180,7 @@ fn foreign_session_cannot_query_a_private_batch_even_with_identical_public_conte
         failed(foreign.retained_receipt(&prepared)),
         Error::Invalid("prepared operation belongs to another native session")
     ));
-    assert!(!foreign.invalidated.get());
+    assert!(!foreign.owner.is_retired());
     assert_eq!(foreign.pending().unwrap(), pending);
     assert_eq!(foreign.current.revision, f.base);
     assert_eq!(f.evidence(), before);
@@ -195,7 +195,7 @@ fn conflicting_transaction_is_an_error_not_a_miss_or_session_retirement() {
     let different = session.prepare(batch(&session, 2, 3)).unwrap();
     let written = f
         .repo
-        .commit_in_local_draft_capabilities(&original.request, session.capabilities)
+        .commit_in_local_draft_capabilities(&original.request, session.owner.capabilities())
         .unwrap();
     let before = f.evidence();
     let pending = session.pending().unwrap();
@@ -203,7 +203,7 @@ fn conflicting_transaction_is_an_error_not_a_miss_or_session_retirement() {
         failed(session.retained_receipt(&different)),
         Error::Core(gitb_core::Error::TransactionReused)
     ));
-    assert!(!session.invalidated.get());
+    assert!(!session.owner.is_retired());
     assert_eq!(session.pending().unwrap(), pending);
     assert_eq!(
         session
@@ -226,7 +226,7 @@ fn changed_full_capability_refuses_hits_and_misses_and_retires_the_owner() {
         let prepared = session.prepare(batch(&session, 2, 2)).unwrap();
         if retained {
             f.repo
-                .commit_in_local_draft_capabilities(&prepared.request, session.capabilities)
+                .commit_in_local_draft_capabilities(&prepared.request, session.owner.capabilities())
                 .unwrap();
         }
         let baseline = session.current;
@@ -238,7 +238,7 @@ fn changed_full_capability_refuses_hits_and_misses_and_retires_the_owner() {
         let before = f.evidence();
         let error = failed(session.retained_receipt(&prepared));
         assert!(error.to_string().contains("capability changed"), "{error}");
-        assert!(session.invalidated.get());
+        assert!(session.owner.is_retired());
         assert_eq!(session.current, baseline);
         assert_eq!(session.evidence, evidence);
         assert_eq!(session.pending().unwrap(), pending);
@@ -254,7 +254,7 @@ fn missing_live_witness_is_never_reported_as_a_hit_or_missing_receipt() {
         let prepared = session.prepare(batch(&session, 2, 2)).unwrap();
         if retained {
             f.repo
-                .commit_in_local_draft_capabilities(&prepared.request, session.capabilities)
+                .commit_in_local_draft_capabilities(&prepared.request, session.owner.capabilities())
                 .unwrap();
         }
         let baseline = session.current;
@@ -267,7 +267,7 @@ fn missing_live_witness_is_never_reported_as_a_hit_or_missing_receipt() {
             failed(session.retained_receipt(&prepared)),
             Error::Core(_)
         ));
-        assert!(session.invalidated.get());
+        assert!(session.owner.is_retired());
         assert_eq!(session.current, baseline);
         assert_eq!(session.pending().unwrap(), pending);
         assert_eq!(
@@ -315,7 +315,7 @@ fn genuine_header_receipt_with_wrong_root_or_missing_written_blob_cannot_be_ackn
                 Repository::blob_id(prepared.request.changes[0].value.as_ref().unwrap());
             let result = f
                 .repo
-                .commit_in_local_draft_capabilities(&prepared.request, session.capabilities)
+                .commit_in_local_draft_capabilities(&prepared.request, session.owner.capabilities())
                 .unwrap()
                 .revision;
             (result, written_blob)
@@ -399,7 +399,7 @@ fn genuine_header_receipt_with_wrong_root_or_missing_written_blob_cannot_be_ackn
         // Header, exact fingerprint and Tx all match. This proves the adapter
         // must invoke real transition verification rather than trust that row.
         let header = repository
-            .retained_draft_receipt_capabilities(&prepared.request, session.capabilities)
+            .retained_draft_receipt_capabilities(&prepared.request, session.owner.capabilities())
             .unwrap()
             .unwrap();
         assert_eq!(header.revision, claimed);
@@ -414,7 +414,7 @@ fn genuine_header_receipt_with_wrong_root_or_missing_written_blob_cannot_be_ackn
                 "{error}"
             );
         }
-        assert!(session.invalidated.get());
+        assert!(session.owner.is_retired());
         assert_eq!(session.current.revision, f.base);
         assert_eq!(session.pending().unwrap(), pending);
         assert_eq!(

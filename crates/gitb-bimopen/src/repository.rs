@@ -14,14 +14,14 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 const MANIFEST: &[u8] = b"gitb/bimopen-native-records/v1\0native=2\0identity=local-u64-v1\0";
 const RECORD: &[u8] = b"gbbr\x01";
-fn manifest_id() -> ElementId {
+pub(crate) fn manifest_id() -> ElementId {
     id(b"gitb/bimopen-manifest-id/v1\0")
 }
 fn id(bytes: &[u8]) -> ElementId {
     let hash = ContentId::hash(bytes);
     ElementId::from_bytes(hash.as_bytes()[..16].try_into().expect("fixed hash length"))
 }
-fn record_id(key: &[u8]) -> ElementId {
+pub(crate) fn record_id(key: &[u8]) -> ElementId {
     let mut bytes = b"gitb/bimopen-record-id/v1\0".to_vec();
     bytes.extend(key);
     id(&bytes)
@@ -69,7 +69,7 @@ pub(crate) fn read_limits(limits: AdapterLimits) -> Result<RecordReadLimits> {
 }
 /// Decode one exact projected row while borrowing its native payload. The
 /// manifest is a separate project-bound row, not a native record.
-fn decoded_record<'a>(
+pub(crate) fn decoded_record<'a>(
     identifier: ElementId,
     bytes: &'a [u8],
     project: ProjectId,

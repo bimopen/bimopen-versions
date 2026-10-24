@@ -9,6 +9,7 @@ mod codec;
 mod intent_tests;
 #[path = "journal_recovery.rs"]
 pub mod recovery;
+use super::owner_error;
 use super::{
     Association, BatchReceipt, NativeBatch, NativeEditSession, PendingLease, PreparedNativeBatch,
     add, fatal_core_error, validate_key,
@@ -16,7 +17,7 @@ use super::{
 use crate::{Error, Result};
 use gitb_core::{Change, CommitRequest, ContentId, ElementId, Receipt, TransactionId};
 use sha2::{Digest, Sha256};
-use std::{mem::size_of, sync::Arc};
+use std::mem::size_of;
 
 const KEY: ElementId = ElementId::from_bytes(*b"GB-native-save01");
 const INTENT_MESSAGE: &str = "Record local native save intent";
@@ -61,7 +62,7 @@ pub fn decode_journal(bytes: &[u8], limits: JournalLimits) -> Result<DecodedJour
 }
 
 pub struct PreparedJournal {
-    association: Arc<Association>,
+    association: Association,
     model_request: ContentId,
     binding: ContentId,
     plan: JournalPlan,
@@ -92,7 +93,7 @@ impl std::fmt::Debug for PreparedJournal {
     }
 }
 pub struct VerifiedJournalIntent {
-    association: Arc<Association>,
+    association: Association,
     binding: ContentId,
     intent_revision: ContentId,
     consumer: [u8; 16],
@@ -233,8 +234,8 @@ fn check_prepared(
     journal: &PreparedJournal,
 ) -> Result<()> {
     session.ready()?;
-    if !Arc::ptr_eq(&session.association, &prepared.association)
-        || !Arc::ptr_eq(&session.association, &journal.association)
+    if !session.owner.association().same_as(&prepared.association)
+        || !session.owner.association().same_as(&journal.association)
     {
         return Err(Error::Invalid("native journal belongs to another session"));
     }
@@ -250,7 +251,7 @@ pub(super) fn validate_binding(
     intent: &VerifiedJournalIntent,
 ) -> Result<()> {
     check_prepared(session, prepared, journal)?;
-    if !Arc::ptr_eq(&session.association, &intent.association)
+    if !session.owner.association().same_as(&intent.association)
         || intent.binding != journal.binding
         || intent.consumer != journal.plan.consumer
         || intent.generation != journal.plan.generation
@@ -267,8 +268,7 @@ pub(super) fn completion_request(
     intent: &VerifiedJournalIntent,
     model: ContentId,
 ) -> Result<CommitRequest> {
-    if journal.binding != intent.binding || !Arc::ptr_eq(&journal.association, &intent.association)
-    {
+    if journal.binding != intent.binding || !journal.association.same_as(&intent.association) {
         return Err(Error::Invalid("native journal completion binding"));
     }
     let mut result = request(
@@ -300,7 +300,7 @@ impl NativeEditSession<'_> {
         limits: JournalLimits,
     ) -> Result<PreparedJournal> {
         self.ready()?;
-        if !Arc::ptr_eq(&self.association, &prepared.association) {
+        if !self.owner.matches(&prepared.association) {
             return Err(Error::Invalid(
                 "prepared operation belongs to another native session",
             ));
@@ -328,7 +328,7 @@ impl NativeEditSession<'_> {
         check_limits(
             &prepared.request,
             completed_len,
-            self.repository.draft_limits(),
+            self.owner.repository().draft_limits(),
         )?;
         // A conservative complete logical allowance: sixteen envelope copies
         // covers retained pending/completion frames, two per-call completion
@@ -365,7 +365,7 @@ impl NativeEditSession<'_> {
         if staging > limits.max_staging_bytes {
             return Err(Error::Limit("native journal staging bytes"));
         }
-        let lease = self.ledger.reserve(staging)?;
+        let lease = self.owner.reserve(staging).map_err(owner_error)?;
         // Exact comparison to the existing private native request, rather than
         // trusting a separately supplied envelope or re-running full admission.
         let mut projected = Vec::new();
@@ -414,7 +414,7 @@ impl NativeEditSession<'_> {
         let canonical = gitb_core::draft::request_bytes(
             self.current.project,
             &stage,
-            self.repository.draft_limits(),
+            self.owner.repository().draft_limits(),
         )?;
         let mut hash = Sha256::new();
         hash.update(b"gitb/native-save-journal-template/v1\0");
@@ -435,12 +435,12 @@ impl NativeEditSession<'_> {
         gitb_core::draft::request_bytes(
             self.current.project,
             &probe,
-            self.repository.draft_limits(),
+            self.owner.repository().draft_limits(),
         )?;
-        self.repository.head(&plan.branch)?; // existence only; never create a lane
+        self.owner.repository().head(&plan.branch)?; // existence only; never create a lane
         self.ready()?;
         Ok(PreparedJournal {
-            association: Arc::clone(&self.association),
+            association: self.owner.association(),
             model_request,
             binding,
             plan,
@@ -466,11 +466,12 @@ impl NativeEditSession<'_> {
         check_prepared(self, prepared, journal)?;
         let mut token = pending_intent_token(self, journal)?;
         let retained = self
-            .repository
-            .retained_draft_receipt_capabilities(&journal.stage, self.capabilities)
+            .owner
+            .repository()
+            .retained_draft_receipt_capabilities(&journal.stage, self.owner.capabilities())
             .map_err(|error| {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 Error::Core(error)
             })?;
@@ -478,12 +479,12 @@ impl NativeEditSession<'_> {
             self.ready()?;
             return Ok(None);
         };
-        if let Err(error) = self.repository.verify_draft_revision(
+        if let Err(error) = self.owner.repository().verify_draft_revision(
             receipt.revision,
             &journal.stage,
-            self.repository.draft_limits(),
+            self.owner.repository().draft_limits(),
         ) {
-            self.invalidated.set(true);
+            self.owner.retire();
             return Err(error.into());
         }
         self.ready()?;
@@ -504,27 +505,33 @@ impl NativeEditSession<'_> {
         // The missed lookup released its provisional lease. Reserve and build
         // the fresh return token before any possible writer acknowledgment.
         let mut token = pending_intent_token(self, journal)?;
-        if self.repository.head(&journal.plan.branch)?.is_some() {
+        if self
+            .owner
+            .repository()
+            .head(&journal.plan.branch)?
+            .is_some()
+        {
             return Err(gitb_core::Error::HeadChanged.into());
         }
         let receipt = self
-            .repository
-            .commit_in_local_draft_capabilities(&journal.stage, self.capabilities)
+            .owner
+            .repository()
+            .commit_in_local_draft_capabilities(&journal.stage, self.owner.capabilities())
             .map_err(|error| {
                 if fatal_core_error(&error) {
-                    self.invalidated.set(true);
+                    self.owner.retire();
                 }
                 Error::Core(error)
             })?;
         // Another exact writer can win after the read-only miss. That path
         // applies no new state and requires actual transition verification.
         if receipt.replayed {
-            if let Err(error) = self.repository.verify_draft_revision(
+            if let Err(error) = self.owner.repository().verify_draft_revision(
                 receipt.revision,
                 &journal.stage,
-                self.repository.draft_limits(),
+                self.owner.repository().draft_limits(),
             ) {
-                self.invalidated.set(true);
+                self.owner.retire();
                 return Err(error.into());
             }
             self.ready()?;
@@ -540,9 +547,12 @@ fn pending_intent_token(
     session: &NativeEditSession<'_>,
     journal: &PreparedJournal,
 ) -> Result<VerifiedJournalIntent> {
-    let lease = session.ledger.reserve(size_of::<VerifiedJournalIntent>())?;
+    let lease = session
+        .owner
+        .reserve(size_of::<VerifiedJournalIntent>())
+        .map_err(owner_error)?;
     Ok(VerifiedJournalIntent {
-        association: Arc::clone(&session.association),
+        association: session.owner.association(),
         binding: journal.binding,
         intent_revision: ContentId::from_bytes([0; 32]),
         consumer: journal.plan.consumer,

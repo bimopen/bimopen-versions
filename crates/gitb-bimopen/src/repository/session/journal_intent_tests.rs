@@ -150,13 +150,13 @@ fn writable_empty_lane_miss_does_not_admit_intent_or_model_or_retain_a_lease() {
     assert_eq!(f.repo.head("save-journal").unwrap(), None);
     assert!(
         f.repo
-            .retained_draft_receipt_capabilities(&journal.stage, session.capabilities)
+            .retained_draft_receipt_capabilities(&journal.stage, session.owner.capabilities())
             .unwrap()
             .is_none()
     );
     assert!(
         f.repo
-            .retained_draft_receipt_capabilities(&prepared.request, session.capabilities)
+            .retained_draft_receipt_capabilities(&prepared.request, session.owner.capabilities())
             .unwrap()
             .is_none()
     );
@@ -193,7 +193,7 @@ fn actual_historical_stage_after_both_heads_advance_returns_only_a_fixed_owned_p
                 }],
                 message: "Advance journal after retained intent".into(),
             },
-            session.capabilities,
+            session.owner.capabilities(),
         )
         .unwrap();
     let before = f.evidence();
@@ -246,7 +246,7 @@ fn held_fixed_proof_exhausts_shared_ledger_without_leaking_or_retiring_on_refusa
         failed(session.retained_journal_intent(&prepared, &journal)),
         Error::Limit(_)
     ));
-    assert!(!session.invalidated.get());
+    assert!(!session.owner.is_retired());
     assert_eq!(session.pending().unwrap(), held);
     assert_eq!(f.evidence(), before);
     assert_eq!(retained.intent_revision(), revision);
@@ -287,7 +287,7 @@ fn identical_public_context_cannot_substitute_another_sessions_private_preparati
             .is_err()
     );
     assert_eq!(foreign.pending().unwrap(), pending);
-    assert!(!foreign.invalidated.get());
+    assert!(!foreign.owner.is_retired());
     assert_eq!(f.evidence(), before);
     // Re-preparation on the correct owner may prove the identical real stage;
     // public context equality alone never imported the other owner's token.
@@ -304,7 +304,7 @@ fn conflicting_intent_transaction_is_not_a_miss_and_never_publishes_a_replacemen
     let session = f.open();
     let (prepared, journal) = prepare(&session);
     f.repo
-        .create_branch_in_local_draft_capabilities("unrelated", None, session.capabilities)
+        .create_branch_in_local_draft_capabilities("unrelated", None, session.owner.capabilities())
         .unwrap();
     let occupied = f
         .repo
@@ -320,7 +320,7 @@ fn conflicting_intent_transaction_is_not_a_miss_and_never_publishes_a_replacemen
                 }],
                 message: "Different intent transaction context".into(),
             },
-            session.capabilities,
+            session.owner.capabilities(),
         )
         .unwrap();
     let before = f.evidence();
@@ -330,7 +330,7 @@ fn conflicting_intent_transaction_is_not_a_miss_and_never_publishes_a_replacemen
         error,
         Error::Core(gitb_core::Error::TransactionReused)
     ));
-    assert!(!session.invalidated.get());
+    assert!(!session.owner.is_retired());
     assert_eq!(session.pending().unwrap(), pending);
     assert_eq!(f.repo.head("save-journal").unwrap(), None);
     assert_eq!(f.repo.head("unrelated").unwrap(), Some(occupied.revision));
@@ -357,7 +357,7 @@ fn full_capability_change_refuses_both_stored_and_missing_intents_and_retires_ow
                 .retained_journal_intent(&prepared, &journal)
                 .is_err()
         );
-        assert!(session.invalidated.get());
+        assert!(session.owner.is_retired());
         assert_eq!(session.pending().unwrap(), pending);
         assert_eq!(session.current, current);
         assert_eq!(f.evidence(), before);
@@ -383,7 +383,7 @@ fn removed_witness_refuses_hits_and_misses_without_repair_or_a_retained_lease() 
                 .retained_journal_intent(&prepared, &journal)
                 .is_err()
         );
-        assert!(session.invalidated.get());
+        assert!(session.owner.is_retired());
         assert_eq!(session.pending().unwrap(), pending);
         assert_eq!(
             std::fs::read(f.path.join("repository.redb")).unwrap(),
@@ -492,7 +492,7 @@ fn corrupt_stage(missing_blob: bool) {
     // Exact transaction/fingerprint/header context passes. The new factory
     // must still prove the real result tree before minting any private token.
     let header = repo
-        .retained_draft_receipt_capabilities(&journal.stage, session.capabilities)
+        .retained_draft_receipt_capabilities(&journal.stage, session.owner.capabilities())
         .unwrap()
         .unwrap();
     assert_eq!(header.revision, claimed);
@@ -508,7 +508,7 @@ fn corrupt_stage(missing_blob: bool) {
             "{error}"
         );
     }
-    assert!(session.invalidated.get());
+    assert!(session.owner.is_retired());
     assert_eq!(session.pending().unwrap(), pending);
     assert_eq!(session.current, current);
     assert_eq!(

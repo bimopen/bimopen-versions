@@ -13,13 +13,13 @@ use crate::{
     references::ReferenceSource,
 };
 use gitb_core::{ContentId, ProjectId};
-use std::{mem::size_of, sync::Arc};
+use std::mem::size_of;
 
 pub(crate) struct MappedRebaseIndex {
     index: ReferenceIndex,
     revision: ContentId,
     project: ProjectId,
-    association: Arc<Association>,
+    association: Association,
     limits: IndexLimits,
 }
 impl MappedRebaseIndex {
@@ -47,14 +47,14 @@ impl MappedRebaseIndex {
             ..native.limits
         };
         let (temporary, index) = NativeEditSession::open_observed(
-            native.repository,
-            native.branch.clone(),
+            native.owner.repository(),
+            native.owner.branch().to_owned(),
             revision,
             temporary_limits,
             || Ok(()),
             || IndexOpenObserver::new(limits),
         )?;
-        if temporary.capabilities != native.capabilities
+        if temporary.owner.capabilities() != native.owner.capabilities()
             || temporary.current.project != native.current.project
             || temporary.current.revision != revision
         {
@@ -68,7 +68,7 @@ impl MappedRebaseIndex {
             index,
             revision,
             project: native.current.project,
-            association: Arc::clone(&native.association),
+            association: native.owner.association(),
             limits,
         })
     }
@@ -91,7 +91,7 @@ impl MappedRebaseIndex {
         max_changes: usize,
     ) -> Result<PendingLease> {
         native.check_rebase_ready()?;
-        if !Arc::ptr_eq(&native.association, &self.association)
+        if !native.owner.association().same_as(&self.association)
             || native.current.project != self.project
         {
             return Err(Error::Invalid(

@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub mod adapter;
 mod compare;
 pub mod delta_merge;
 pub mod impact;
@@ -98,7 +99,6 @@ mod decimal_id {
     }
 }
 impl RecordKey {
-    #[cfg(all(feature = "native", not(target_family = "wasm")))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let (tag, bytes) = match self {
             Self::Meta(v) => (0, v.as_bytes().to_vec()),
@@ -113,7 +113,6 @@ impl RecordKey {
         key.extend(bytes);
         key
     }
-    #[cfg(all(feature = "native", not(target_family = "wasm")))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         let (&tag, payload) = bytes.split_first().ok_or(Error::Invalid("record key"))?;
         if tag == 0 {

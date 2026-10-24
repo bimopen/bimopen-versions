@@ -195,7 +195,7 @@ impl<'repo> SelectedNativeSave<'repo> {
                     &request,
                     repository.draft_limits(),
                 ) {
-                    session.invalidated.set(true);
+                    session.owner.retire();
                     return Err(error.into());
                 }
                 completion = Some(receipt.revision);
@@ -257,8 +257,8 @@ impl<'repo> SelectedNativeSave<'repo> {
         consumer: [u8; 16],
         generation: u64,
     ) -> Result<()> {
-        if !std::ptr::eq(self.session.repository, repository)
-            || self.session.capabilities != capabilities
+        if !std::ptr::eq(self.session.owner.repository(), repository)
+            || self.session.owner.capabilities() != capabilities
             || self.facts.consumer != consumer
             || self.facts.generation != generation
         {

@@ -35,6 +35,26 @@ pub struct RecordReadReport {
     pub max_depth: Option<usize>,
 }
 
+/// Native structural hash preflights and record hash/verified deliveries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordReadEvent<'a> {
+    /// Conservative bounded work allowance before a revision or tree-node
+    /// provider read/hash. No stored bytes or unverified identity are exposed.
+    BeforeStructureHash { max_encoded_bytes: usize },
+    /// Sizes and BLOB framing passed, but the stored content hash is not yet
+    /// checked. No payload bytes are exposed. Refusal skips this BLOB's SHA.
+    /// value_bytes excludes the four-byte core object header; the provider
+    /// hashes that header too. This event is not a verified record or proof.
+    BeforeHash {
+        element: ElementId,
+        value_bytes: usize,
+    },
+    /// Complete core content identity passed. Bytes borrow the pinned read and
+    /// are valid only for this callback. Earlier deliveries remain provisional
+    /// until the entire visit returns successfully.
+    Verified { element: ElementId, value: &'a [u8] },
+}
+
 /// Visit the values of a tree through a portable immutable object provider.
 ///
 /// Values are delivered in strictly increasing element-ID order. Empty values
@@ -115,13 +135,16 @@ mod native {
         table: T,
         max_value_bytes: usize,
     }
-    impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for ReadObjects<T> {
-        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+    impl<T: ReadableTable<&'static [u8], &'static [u8]>> ReadObjects<T> {
+        fn get_checked(&mut self, id: ContentId, expected_kind: Option<u8>) -> Result<Vec<u8>> {
             let guard = self
                 .table
                 .get(id.as_bytes().as_slice())?
                 .ok_or(Error::Missing(id))?;
             let bytes = guard.value();
+            if let Some(kind) = expected_kind {
+                crate::codec::Reader::new(bytes, kind)?;
+            }
             if bytes.get(..3) != Some(codec::MAGIC.as_slice()) {
                 return Err(Error::Integrity(
                     "unsupported object profile or kind".into(),
@@ -145,6 +168,31 @@ mod native {
                 return Err(Error::Integrity(format!("content hash mismatch: {id}")));
             }
             Ok(bytes.to_vec())
+        }
+    }
+    impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for ReadObjects<T> {
+        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+            self.get_checked(id, None)
+        }
+        fn put(&mut self, _: &[u8]) -> Result<ContentId> {
+            Err(Error::Invalid("read-only record enumeration".into()))
+        }
+    }
+
+    struct PreflightObjects<T, F> {
+        inner: ReadObjects<T>,
+        visitor: F,
+    }
+    impl<T, F> Objects for PreflightObjects<T, F>
+    where
+        T: ReadableTable<&'static [u8], &'static [u8]>,
+        F: for<'a> FnMut(RecordReadEvent<'a>) -> Result<()>,
+    {
+        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+            (self.visitor)(RecordReadEvent::BeforeStructureHash {
+                max_encoded_bytes: MAX_NODE_BYTES,
+            })?;
+            self.inner.get_checked(id, Some(codec::NODE))
         }
         fn put(&mut self, _: &[u8]) -> Result<ContentId> {
             Err(Error::Invalid("read-only record enumeration".into()))
@@ -209,6 +257,30 @@ mod native {
             limits: RecordReadLimits,
             mut visitor: impl FnMut(ElementId, &[u8]) -> Result<()>,
         ) -> Result<RecordReadReport> {
+            self.visit_records_preflight(revision, limits, |event| match event {
+                RecordReadEvent::BeforeStructureHash { .. }
+                | RecordReadEvent::BeforeHash { .. } => Ok(()),
+                RecordReadEvent::Verified { element, value } => visitor(element, value),
+            })
+        }
+
+        /// Visit a complete immutable model with a caller gate before each
+        /// payload hash. Size and BLOB framing checks precede BeforeHash; no
+        /// unverified payload is exposed. Verified follows only after SHA.
+        /// All events share one pinned native read transaction. A bounded
+        /// BeforeStructureHash also precedes the revision read and each tree
+        /// provider get/hash. Record pairs occur in increasing element order.
+        ///
+        /// Callers can charge a cumulative budget or cancel at each BeforeHash
+        /// without allowing a later BLOB hash to run against stale allowances.
+        /// Events are incremental diagnostics, not baseline or writer proofs;
+        /// discard staged output if any later read, gate or callback fails.
+        pub fn visit_records_preflight(
+            &self,
+            revision: ContentId,
+            limits: RecordReadLimits,
+            visitor: impl FnMut(RecordReadEvent<'_>) -> Result<()>,
+        ) -> Result<RecordReadReport> {
             let tx = self.db.begin_read()?;
             let profile = crate::schema::read_profile(&tx)?;
             let meta = tx.open_table(META)?;
@@ -220,11 +292,19 @@ mod native {
                     "repository project identity changed".into(),
                 ));
             }
-            let mut store = ReadObjects {
-                table: tx.open_table(OBJECTS)?,
-                max_value_bytes: limits.max_value_bytes.min(limits.max_total_bytes),
+            let mut store = PreflightObjects {
+                inner: ReadObjects {
+                    table: tx.open_table(OBJECTS)?,
+                    // Tree traversal requests structural nodes, never payloads.
+                    max_value_bytes: 0,
+                },
+                visitor,
             };
-            let revision = crate::merge_store::envelope(&store.table, revision, profile.has_dag())?;
+            (store.visitor)(RecordReadEvent::BeforeStructureHash {
+                max_encoded_bytes: crate::revision::MAX_MERGE_REVISION_BYTES,
+            })?;
+            let revision =
+                crate::merge_store::envelope(&store.inner.table, revision, profile.has_dag())?;
             if revision.project() != self.project {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
@@ -235,17 +315,27 @@ mod native {
                 limits.max_records,
                 |store, element, id| {
                     let guard = store
+                        .inner
                         .table
                         .get(id.as_bytes().as_slice())?
                         .ok_or(Error::Missing(id))?;
                     let bytes = guard.value();
                     // Reject oversized raw values before hashing or allocating;
                     // native streaming borrows the pinned table bytes directly.
-                    check_value_size(&report, limits, bytes.len().saturating_sub(4))?;
+                    let total = check_value_size(&report, limits, bytes.len().saturating_sub(4))?;
+                    crate::codec::Reader::new(bytes, codec::BLOB)?;
+                    let value = &bytes[4..];
+                    (store.visitor)(RecordReadEvent::BeforeHash {
+                        element,
+                        value_bytes: value.len(),
+                    })?;
                     if ContentId::hash(bytes) != id {
                         return Err(Error::Integrity(format!("content hash mismatch: {id}")));
                     }
-                    deliver(&mut report, limits, element, bytes, &mut visitor)
+                    (store.visitor)(RecordReadEvent::Verified { element, value })?;
+                    report.records += 1;
+                    report.bytes = total;
+                    Ok(())
                 },
             )?;
             report.max_depth = tree_report.max_depth;
@@ -1025,6 +1115,300 @@ mod tests {
             tx.commit().unwrap();
             id
         }
+        #[test]
+        fn hash_gate_refusal_precedes_known_corrupt_payload_hash() {
+            let (directory, repository, revision) = fixture();
+            let write = repository.db.begin_write().unwrap();
+            let corrupt = [codec::header(codec::BLOB), b"xyz".to_vec()].concat();
+            write
+                .open_table(OBJECTS)
+                .unwrap()
+                .insert(
+                    Repository::blob_id(b"abc").as_bytes().as_slice(),
+                    corrupt.as_slice(),
+                )
+                .unwrap();
+            write.commit().unwrap();
+            let path = directory.path().join("model");
+            let before = (
+                std::fs::read(path.join("repository.redb")).unwrap(),
+                std::fs::read(path.join(".gitb-storage/witness.json")).unwrap(),
+                repository.head("main").unwrap(),
+            );
+            let mut gates = Vec::new();
+            let mut delivered = Vec::new();
+            let result = repository.visit_records_preflight(revision, exact_limits(), |event| {
+                match event {
+                    RecordReadEvent::BeforeStructureHash { .. } => {}
+                    RecordReadEvent::BeforeHash {
+                        element,
+                        value_bytes,
+                    } => {
+                        gates.push((element, value_bytes));
+                        if element == key(2) {
+                            return Err(Error::Limit("caller hash budget"));
+                        }
+                    }
+                    RecordReadEvent::Verified { element, value } => {
+                        delivered.push((element, value.to_vec()))
+                    }
+                }
+                Ok(())
+            });
+            assert!(matches!(result, Err(Error::Limit("caller hash budget"))));
+            assert_eq!(gates, vec![(key(1), 0), (key(2), 3)]);
+            assert_eq!(delivered, vec![(key(1), Vec::new())]);
+            assert_eq!(
+                std::fs::read(path.join("repository.redb")).unwrap(),
+                before.0
+            );
+            assert_eq!(
+                std::fs::read(path.join(".gitb-storage/witness.json")).unwrap(),
+                before.1
+            );
+            assert_eq!(repository.head("main").unwrap(), before.2);
+            let mut corrupt_gate = false;
+            assert!(matches!(
+                repository.visit_records_preflight(revision, exact_limits(), |event| {
+                    if let RecordReadEvent::BeforeHash { element, .. } = event {
+                        corrupt_gate |= element == key(2);
+                    }
+                    Ok(())
+                }),
+                Err(Error::Integrity(_))
+            ));
+            assert!(
+                corrupt_gate,
+                "the valid framing reached the gate before the hash failed"
+            );
+            assert!(matches!(
+                repository.visit_records(revision, exact_limits(), |_, _| Ok(())),
+                Err(Error::Integrity(_))
+            ));
+            let root = repository.revision(revision).unwrap().root.unwrap();
+            let write = repository.db.begin_write().unwrap();
+            write
+                .open_table(OBJECTS)
+                .unwrap()
+                .insert(
+                    root.as_bytes().as_slice(),
+                    b"corrupt structural bytes".as_slice(),
+                )
+                .unwrap();
+            write.commit().unwrap();
+            let mut structural_calls = 0;
+            assert!(matches!(
+                repository.visit_records_preflight(revision, exact_limits(), |event| {
+                    if let RecordReadEvent::BeforeStructureHash { .. } = event {
+                        structural_calls += 1;
+                        if structural_calls == 2 {
+                            return Err(Error::Limit("caller structural hash budget"));
+                        }
+                    }
+                    Ok(())
+                }),
+                Err(Error::Limit("caller structural hash budget"))
+            ));
+            assert_eq!(structural_calls, 2);
+            assert!(matches!(
+                repository.visit_records(revision, exact_limits(), |_, _| Ok(())),
+                Err(Error::Integrity(_))
+            ));
+        }
+
+        #[test]
+        fn preflight_pairs_are_sorted_and_sizes_and_framing_precede_the_gate() {
+            let (_directory, repository, revision) = fixture();
+            let mut events = Vec::new();
+            let mut structural = Vec::new();
+            let report = repository
+                .visit_records_preflight(revision, exact_limits(), |event| {
+                    events.push(match event {
+                        RecordReadEvent::BeforeStructureHash { max_encoded_bytes } => {
+                            structural.push(max_encoded_bytes);
+                            return Ok(());
+                        }
+                        RecordReadEvent::BeforeHash {
+                            element,
+                            value_bytes,
+                        } => (false, element, value_bytes),
+                        RecordReadEvent::Verified { element, value } => {
+                            (true, element, value.len())
+                        }
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                events,
+                vec![
+                    (false, key(1), 0),
+                    (true, key(1), 0),
+                    (false, key(2), 3),
+                    (true, key(2), 3),
+                    (false, key(3), 3),
+                    (true, key(3), 3),
+                ]
+            );
+            assert_eq!(
+                report,
+                RecordReadReport {
+                    records: 3,
+                    bytes: 6,
+                    max_depth: Some(2)
+                }
+            );
+            assert_eq!(
+                structural,
+                vec![crate::revision::MAX_MERGE_REVISION_BYTES, 118, 118, 118]
+            );
+            let mut limited_gates = Vec::new();
+            assert!(matches!(
+                repository.visit_records_preflight(
+                    revision,
+                    RecordReadLimits {
+                        max_value_bytes: 2,
+                        ..exact_limits()
+                    },
+                    |event| {
+                        if let RecordReadEvent::BeforeHash { element, .. } = event {
+                            limited_gates.push(element);
+                        }
+                        Ok(())
+                    }
+                ),
+                Err(Error::Limit("record value bytes"))
+            ));
+            assert_eq!(limited_gates, vec![key(1)]);
+            let mut aggregate_gates = Vec::new();
+            assert!(matches!(
+                repository.visit_records_preflight(
+                    revision,
+                    RecordReadLimits {
+                        max_total_bytes: 5,
+                        ..exact_limits()
+                    },
+                    |event| {
+                        if let RecordReadEvent::BeforeHash { element, .. } = event {
+                            aggregate_gates.push(element);
+                        }
+                        Ok(())
+                    }
+                ),
+                Err(Error::Limit("record total bytes"))
+            ));
+            assert_eq!(aggregate_gates, vec![key(1), key(2)]);
+            let write = repository.db.begin_write().unwrap();
+            write
+                .open_table(OBJECTS)
+                .unwrap()
+                .insert(
+                    Repository::blob_id(b"abc").as_bytes().as_slice(),
+                    b"BAD!abc".as_slice(),
+                )
+                .unwrap();
+            write.commit().unwrap();
+            let mut malformed_gates = Vec::new();
+            assert!(matches!(
+                repository.visit_records_preflight(revision, exact_limits(), |event| {
+                    if let RecordReadEvent::BeforeHash { element, .. } = event {
+                        malformed_gates.push(element);
+                    }
+                    Ok(())
+                }),
+                Err(Error::Integrity(_))
+            ));
+            assert_eq!(
+                malformed_gates,
+                vec![key(1)],
+                "invalid framing must not reach a payload gate"
+            );
+            // A structural edge must not turn its 118-byte node allowance into
+            // hashing a revision-sized object. Give that object an invalid CID
+            // too, so an integrity framing error proves hash was not reached.
+            let original = repository.revision(revision).unwrap();
+            let mut wrong_root = original.clone();
+            wrong_root.root = Some(revision);
+            let wrong_root = store_revision(&repository, wrong_root);
+            let mut corrupt_revision = original.encode();
+            assert!(corrupt_revision.len() > 118);
+            *corrupt_revision.last_mut().unwrap() ^= 1;
+            let write = repository.db.begin_write().unwrap();
+            write
+                .open_table(OBJECTS)
+                .unwrap()
+                .insert(revision.as_bytes().as_slice(), corrupt_revision.as_slice())
+                .unwrap();
+            write.commit().unwrap();
+            let mut structure = Vec::new();
+            let error = repository
+                .visit_records_preflight(wrong_root, exact_limits(), |event| {
+                    let RecordReadEvent::BeforeStructureHash { max_encoded_bytes } = event else {
+                        panic!("wrong-kind structural object must not become a record");
+                    };
+                    structure.push(max_encoded_bytes);
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Integrity(message) if message == "unsupported object profile or kind")
+            );
+            assert_eq!(
+                structure,
+                vec![crate::revision::MAX_MERGE_REVISION_BYTES, 118]
+            );
+        }
+
+        #[test]
+        fn refused_preflight_preserves_complete_backup_native_bytes_witness_and_heads() {
+            let (directory, repository, revision) = fixture();
+            let path = directory.path().join("model");
+            let mut archive = Vec::new();
+            repository
+                .write_backup(&mut archive, crate::MaintenanceLimits::default())
+                .unwrap();
+            let database = std::fs::read(path.join("repository.redb")).unwrap();
+            let witness = std::fs::read(path.join(".gitb-storage/witness.json")).unwrap();
+            let head = repository.head("main").unwrap();
+            let mut delivered = 0;
+            assert!(matches!(
+                repository.visit_records_preflight(revision, exact_limits(), |event| {
+                    match event {
+                        RecordReadEvent::BeforeHash { element, .. } if element == key(2) => {
+                            return Err(Error::Invalid("caller cancelled before hashing".into()));
+                        }
+                        RecordReadEvent::Verified { .. } => delivered += 1,
+                        _ => {}
+                    }
+                    Ok(())
+                }),
+                Err(Error::Invalid(_))
+            ));
+            assert_eq!(delivered, 1);
+            let mut after = Vec::new();
+            repository
+                .write_backup(&mut after, crate::MaintenanceLimits::default())
+                .unwrap();
+            assert_eq!(after, archive);
+            assert_eq!(
+                std::fs::read(path.join("repository.redb")).unwrap(),
+                database
+            );
+            assert_eq!(
+                std::fs::read(path.join(".gitb-storage/witness.json")).unwrap(),
+                witness
+            );
+            assert_eq!(repository.head("main").unwrap(), head);
+            assert_eq!(
+                repository.records(revision, exact_limits()).unwrap(),
+                vec![
+                    (key(1), vec![]),
+                    (key(2), b"abc".to_vec()),
+                    (key(3), b"abc".to_vec())
+                ]
+            );
+        }
+
         #[test]
         fn native_versions_branches_and_empty_revision_remain_separate() {
             let (_directory, repository, first) = fixture();

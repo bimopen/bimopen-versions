@@ -141,7 +141,7 @@ fn exact_pair_retained_between_lookup_and_writer_is_verified_without_cursor_adva
     let competing = std::cell::RefCell::new(None);
     let completion =
         journal::completion_request(&journal, &intent, ContentId::from_bytes([0; 32])).unwrap();
-    let caps = session.capabilities;
+    let caps = session.owner.capabilities();
     let result = session
         .commit_with_journal_observed(&prepared, &journal, &intent, || {
             calls.set(calls.get() + 1);
@@ -252,7 +252,7 @@ fn retained_model_without_completion_refuses_before_fresh_guard_and_never_advanc
     let (prepared, journal, intent) = prepare(&session);
     let model = f
         .repo
-        .commit_in_local_draft_capabilities(&prepared.request, session.capabilities)
+        .commit_in_local_draft_capabilities(&prepared.request, session.owner.capabilities())
         .unwrap();
     let current = session.current;
     let evidence = session.evidence;
@@ -267,7 +267,7 @@ fn retained_model_without_completion_refuses_before_fresh_guard_and_never_advanc
         error,
         Error::Invalid("native model retained without its exact journal outcome")
     ));
-    assert!(!session.invalidated.get());
+    assert!(!session.owner.is_retired());
     assert_eq!(session.current, current);
     assert_eq!(session.evidence, evidence);
     assert_eq!(session.pending().unwrap(), pending);
@@ -291,7 +291,7 @@ fn completion_marker_without_model_is_a_miss_and_cannot_create_its_missing_model
     let completion = journal::completion_request(&journal, &intent, claimed_model).unwrap();
     let recorded = f
         .repo
-        .commit_in_local_draft_capabilities(&completion, session.capabilities)
+        .commit_in_local_draft_capabilities(&completion, session.owner.capabilities())
         .unwrap();
     assert!(!recorded.replayed);
     let stored = f
@@ -307,7 +307,7 @@ fn completion_marker_without_model_is_a_miss_and_cannot_create_its_missing_model
     );
     assert!(
         f.repo
-            .retained_draft_receipt_capabilities(&prepared.request, session.capabilities)
+            .retained_draft_receipt_capabilities(&prepared.request, session.owner.capabilities())
             .unwrap()
             .is_none()
     );
@@ -329,7 +329,7 @@ fn completion_marker_without_model_is_a_miss_and_cannot_create_its_missing_model
         error,
         Error::Core(gitb_core::Error::TransactionReused)
     ));
-    assert!(!session.invalidated.get());
+    assert!(!session.owner.is_retired());
     assert_eq!(session.current, current);
     assert_eq!(session.evidence, evidence);
     assert_eq!(session.pending().unwrap(), pending);
@@ -340,13 +340,13 @@ fn completion_marker_without_model_is_a_miss_and_cannot_create_its_missing_model
     );
     assert!(
         f.repo
-            .retained_draft_receipt_capabilities(&prepared.request, session.capabilities)
+            .retained_draft_receipt_capabilities(&prepared.request, session.owner.capabilities())
             .unwrap()
             .is_none()
     );
     assert_eq!(
         f.repo
-            .retained_draft_receipt_capabilities(&completion, session.capabilities)
+            .retained_draft_receipt_capabilities(&completion, session.owner.capabilities())
             .unwrap()
             .unwrap()
             .revision,
@@ -447,14 +447,14 @@ fn corrupt_completion(missing_blob: bool) {
     // Both exact header lookups succeed. Only real completion transition proof
     // detects the altered result; a genuine model proof alone is insufficient.
     assert_eq!(
-        repo.retained_draft_receipt_capabilities(&prepared.request, session.capabilities)
+        repo.retained_draft_receipt_capabilities(&prepared.request, session.owner.capabilities())
             .unwrap()
             .unwrap()
             .revision,
         model
     );
     assert_eq!(
-        repo.retained_draft_receipt_capabilities(&completion, session.capabilities)
+        repo.retained_draft_receipt_capabilities(&completion, session.owner.capabilities())
             .unwrap()
             .unwrap()
             .revision,
@@ -474,7 +474,7 @@ fn corrupt_completion(missing_blob: bool) {
             "{error}"
         );
     }
-    assert!(session.invalidated.get());
+    assert!(session.owner.is_retired());
     assert_eq!(session.current, current);
     assert_eq!(session.pending().unwrap(), pending);
     assert_eq!(

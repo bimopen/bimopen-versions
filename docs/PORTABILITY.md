@@ -28,6 +28,8 @@ A browser implementation needs a qualified asynchronous persistence and recovery
 
 The [adapter contract](ADAPTER-CONTRACT.md), canonical declaration/record codecs, reusable conformance harness, opaque file codec and binary-difference diagnostic compile without `native-store`, including for WebAssembly. Byte/record access, a monotonic clock and cancellation are supplied by the caller; these modules do not open host paths or create a browser persistence backend. `adapter::native` separately requires the native repository and provides checked snapshots and stateless batch preparation/commit. Host codec, editor and filesystem qualification remains specific to each adapter/backend.
 
+BIMopen's raw `ModelAdapter`/`SnapshotRecordSource` view is portable and borrows the caller's in-memory rows. Its retained projection-1 `LegacyRecordSource`, shared `SessionOwner` and preflighted native repository enumeration require native features. The reader and existing session wrappers retain their distinct validation boundaries; none supplies browser persistence, editor capture or target-runtime durability by compilation alone.
+
 ## Qualification requirements
 
 - Keep canonical byte order, lengths, IDs, and content hashes platform-independent; verify shared vectors.

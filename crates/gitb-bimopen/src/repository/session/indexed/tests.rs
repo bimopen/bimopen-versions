@@ -254,7 +254,7 @@ fn wrapper_association_cannot_replace_the_native_comparisons_private_proof() {
     let mut prepared = original
         .prepare_comparison(target, IndexedComparisonLimits::default())
         .unwrap();
-    prepared.association = Arc::clone(&foreign.session.association);
+    prepared.association = foreign.session.owner.association();
     let before = summary(&foreign);
     let disk = f.evidence();
     assert!(foreign.adopt_comparison(&prepared).is_err());
@@ -498,7 +498,7 @@ fn fresh_callback_runs_before_writer_but_never_before_exact_retained_retry() {
     assert_eq!(f.evidence(), before);
     let retained = f
         .repo
-        .commit_in_local_draft_capabilities(&prepared.request, session.capabilities)
+        .commit_in_local_draft_capabilities(&prepared.request, session.owner.capabilities())
         .unwrap();
     let before = f.evidence();
     let retry = session
@@ -525,7 +525,7 @@ fn foreign_batch_proof_refuses_before_fresh_callback_or_retained_lookup() {
             .unwrap();
     let prepared = first.prepare(batch(&first, 2, 2)).unwrap();
     f.repo
-        .commit_in_local_draft_capabilities(&prepared.request, first.capabilities)
+        .commit_in_local_draft_capabilities(&prepared.request, first.owner.capabilities())
         .unwrap();
     let calls = Cell::new(0);
     let disk = f.evidence();

@@ -18,6 +18,7 @@ use super::comparison::{
 use super::journal::{
     JournalLimits, JournalPlan, JournaledBatchReceipt, PreparedJournal, VerifiedJournalIntent,
 };
+use super::owner_error;
 use super::{
     Association, BaselineSummary, BatchReceipt, BatchWork, NativeBatch, NativeEditSession,
     OpenObserver, PendingLease, PendingUsage, PreparedNativeBatch, RecordPreview, SessionLimits,
@@ -32,7 +33,7 @@ use crate::{
     references::ReferenceSource,
 };
 use gitb_core::{ContentId, Repository, TransactionId};
-use std::{cell::RefCell, mem::size_of, sync::Arc};
+use std::{cell::RefCell, mem::size_of};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IndexedSessionLimits {
@@ -65,7 +66,7 @@ impl Default for IndexedComparisonLimits {
 /// constructor, Clone or mutable derived-root access is exposed.
 pub struct PreparedIndexedComparison {
     native: PreparedNativeComparison,
-    association: Arc<Association>,
+    association: Association,
     base: BaselineSummary,
     patch: RefCell<Option<PreparedIndex>>,
     work: IndexWork,
@@ -103,7 +104,7 @@ impl std::fmt::Debug for PreparedIndexedComparison {
 /// Both RAII reservations remain held across borrowed exact retries.
 pub struct PreparedIndexedBatch {
     native: PreparedNativeBatch,
-    association: Arc<Association>,
+    association: Association,
     base: BaselineSummary,
     patch: RefCell<Option<PreparedIndex>>,
     work: IndexWork,
@@ -302,7 +303,11 @@ impl<'repo> IndexedNativeSession<'repo> {
         )?;
         // The native comparison already owns its full staging lease. Reserve
         // the additional index allowance before copying even borrowed metadata.
-        let lease = self.session.ledger.reserve(reservation)?;
+        let lease = self
+            .session
+            .owner
+            .reserve(reservation)
+            .map_err(owner_error)?;
         let mut changes = Vec::new();
         changes
             .try_reserve_exact(native.raw_events().len())
@@ -322,7 +327,7 @@ impl<'repo> IndexedNativeSession<'repo> {
         let work = patch.work();
         Ok(PreparedIndexedComparison {
             native,
-            association: Arc::clone(&self.session.association),
+            association: self.session.owner.association(),
             base: self.session.current,
             patch: RefCell::new(Some(patch)),
             work,
@@ -339,7 +344,12 @@ impl<'repo> IndexedNativeSession<'repo> {
         prepared: &PreparedIndexedComparison,
     ) -> Result<AdoptionReport> {
         self.ready()?;
-        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+        if !self
+            .session
+            .owner
+            .association()
+            .same_as(&prepared.association)
+        {
             return Err(Error::Invalid(
                 "indexed comparison belongs to another native session",
             ));
@@ -389,7 +399,11 @@ impl<'repo> IndexedNativeSession<'repo> {
         )?;
         // Reserve the entire declared index-work allowance before native or
         // reference parsing. Failure/dropped preparation releases both leases.
-        let lease = self.session.ledger.reserve(reservation)?;
+        let lease = self
+            .session
+            .owner
+            .reserve(reservation)
+            .map_err(owner_error)?;
         let (native, patch) = self.session.prepare_observed(batch, |changes| {
             let mut borrowed = Vec::new();
             borrowed
@@ -415,7 +429,7 @@ impl<'repo> IndexedNativeSession<'repo> {
         let work = patch.work();
         Ok(PreparedIndexedBatch {
             base: native.base,
-            association: Arc::clone(&self.session.association),
+            association: self.session.owner.association(),
             native,
             patch: RefCell::new(Some(patch)),
             work,
@@ -433,7 +447,12 @@ impl<'repo> IndexedNativeSession<'repo> {
         prepared: &PreparedIndexedBatch,
     ) -> Result<Option<BatchReceipt>> {
         self.ready()?;
-        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+        if !self
+            .session
+            .owner
+            .association()
+            .same_as(&prepared.association)
+        {
             return Err(Error::Invalid(
                 "indexed operation belongs to another native session",
             ));
@@ -442,7 +461,12 @@ impl<'repo> IndexedNativeSession<'repo> {
     }
     pub fn commit(&mut self, prepared: &PreparedIndexedBatch) -> Result<BatchReceipt> {
         self.ready()?;
-        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+        if !self
+            .session
+            .owner
+            .association()
+            .same_as(&prepared.association)
+        {
             return Err(Error::Invalid(
                 "indexed operation belongs to another native session",
             ));
@@ -576,7 +600,12 @@ impl<'repo> IndexedNativeSession<'repo> {
     }
 
     fn journal_owner(&self, prepared: &PreparedIndexedBatch) -> Result<()> {
-        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+        if !self
+            .session
+            .owner
+            .association()
+            .same_as(&prepared.association)
+        {
             return Err(Error::Invalid(
                 "indexed operation belongs to another native session",
             ));

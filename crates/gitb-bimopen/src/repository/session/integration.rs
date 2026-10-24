@@ -3,6 +3,7 @@
 //! Bounded clean-saved three-way previews. Private endpoint evidence is derived
 //! from a complete baseline and complete deltas, never imported summaries.
 //! This is whole-record integration, not semantic validation or shared admission.
+use super::owner_error;
 use super::{
     Association, BaselineSummary, NativeEditSession, PendingLease, PriorRecord, RevisionEvidence,
     add,
@@ -23,7 +24,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     mem::size_of,
-    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +73,7 @@ struct StoredRow {
 /// Opaque complete bounded plan. There is no public constructor, Clone or
 /// Deserialize. Public plan/endpoint summaries cannot recreate its authority.
 pub struct PreparedNativeIntegration {
-    association: Arc<Association>,
+    association: Association,
     _lease: PendingLease,
     base: BaselineSummary,
     base_evidence: RevisionEvidence,
@@ -393,7 +393,7 @@ impl NativeEditSession<'_> {
             limits.comparison.max_staged_bytes,
             "integration pending bytes",
         )?;
-        let lease = self.ledger.reserve(reservation)?;
+        let lease = self.owner.reserve(reservation).map_err(owner_error)?;
         let endpoint_limits = ComparisonLimits {
             max_samples: 0,
             ..limits.comparison
@@ -496,7 +496,7 @@ impl NativeEditSession<'_> {
         budget.work.logical_keys = rows.len();
         self.ready()?;
         Ok(PreparedNativeIntegration {
-            association: Arc::clone(&self.association),
+            association: self.owner.association(),
             _lease: lease,
             base: self.current,
             base_evidence: self.evidence,
@@ -579,7 +579,7 @@ impl PreparedNativeIntegration {
         session: &'session mut NativeEditSession<'repo>,
     ) -> Result<PreparedIntegrationAdvance<'session, 'repo>> {
         session.ready()?;
-        if !Arc::ptr_eq(&self.association, &session.association) {
+        if !self.association.same_as(&session.owner.association()) {
             return Err(Error::Invalid(
                 "integration belongs to another native session",
             ));
@@ -624,7 +624,7 @@ impl PreparedNativeIntegration {
         observe: impl FnOnce(&[IndexChange<'_>]) -> Result<T>,
     ) -> Result<(RebaseIntegrationCandidate, T)> {
         session.ready()?;
-        if !Arc::ptr_eq(&self.association, &session.association) {
+        if !self.association.same_as(&session.owner.association()) {
             return Err(Error::Invalid(
                 "integration belongs to another native session",
             ));
@@ -641,7 +641,7 @@ impl PreparedNativeIntegration {
         let mut used = add(
             size_of::<CommitRequest>(),
             add(
-                session.branch.len(),
+                session.owner.branch().len(),
                 message.len(),
                 "integration candidate bytes",
             )?,
@@ -674,7 +674,7 @@ impl PreparedNativeIntegration {
             self.limits.max_candidate_bytes,
             "integration candidate pending bytes",
         )?;
-        let lease = session.ledger.reserve(reservation)?;
+        let lease = session.owner.reserve(reservation).map_err(owner_error)?;
         delta_merge::validate_resolutions(&self.plan, resolutions)?;
         let choices: BTreeMap<_, _> = resolutions
             .iter()
@@ -842,7 +842,7 @@ impl PreparedNativeIntegration {
             return Err(Error::Invalid("integration candidate projection collision"));
         }
         let request = CommitRequest {
-            branch: session.branch.clone(),
+            branch: session.owner.branch().to_owned(),
             transaction,
             expected_head: Some(self.ours.revision),
             message: message.into(),
@@ -1054,7 +1054,7 @@ impl PreparedNativeIntegration {
         observe: impl FnOnce(&[IndexChange<'_>]) -> Result<T>,
     ) -> Result<(RebaseIntegrationCandidate, T)> {
         session.ready()?;
-        if !Arc::ptr_eq(&self.association, &session.association) {
+        if !self.association.same_as(&session.owner.association()) {
             return Err(Error::Invalid(
                 "integration belongs to another native session",
             ));
@@ -1071,7 +1071,7 @@ impl PreparedNativeIntegration {
         let mut used = add(
             size_of::<CommitRequest>(),
             add(
-                session.branch.len(),
+                session.owner.branch().len(),
                 message.len(),
                 "integration candidate bytes",
             )?,
@@ -1109,7 +1109,7 @@ impl PreparedNativeIntegration {
             self.limits.max_candidate_bytes,
             "integration candidate pending bytes",
         )?;
-        let lease = session.ledger.reserve(reservation)?;
+        let lease = session.owner.reserve(reservation).map_err(owner_error)?;
         self.validate_record_resolutions(resolutions)?;
         let choices: BTreeMap<_, _> = resolutions
             .iter()
@@ -1266,7 +1266,7 @@ impl PreparedNativeIntegration {
             return Err(Error::Invalid("integration candidate projection collision"));
         }
         let request = CommitRequest {
-            branch: session.branch.clone(),
+            branch: session.owner.branch().to_owned(),
             transaction,
             expected_head: Some(self.ours.revision),
             message: message.into(),
@@ -2200,8 +2200,13 @@ mod tests {
             )
             .unwrap();
         let historical = session.open_rebase_history(fixture.theirs).unwrap();
-        assert!(Arc::ptr_eq(&session.ledger, &historical.ledger));
-        assert!(!Arc::ptr_eq(&session.association, &historical.association));
+        assert!(session.owner.shares_pending_pool(&historical.owner));
+        assert!(
+            !session
+                .owner
+                .association()
+                .same_as(&historical.owner.association())
+        );
         let historical_preview = historical
             .prepare_integration(
                 fixture.ours,

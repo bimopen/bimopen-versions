@@ -62,6 +62,28 @@ fn read_limits(cx: &OperationContext<'_>) -> Result<RecordReadLimits> {
     })
 }
 
+fn visit_with_context(
+    repository: &Repository,
+    revision: ContentId,
+    cx: &mut OperationContext<'_>,
+    mut visitor: impl FnMut(crate::ElementId, &[u8], &mut OperationContext<'_>) -> Result<()>,
+) -> Result<()> {
+    use crate::record_read::RecordReadEvent;
+    repository.visit_records_preflight(revision, read_limits(cx)?, |event| match event {
+        RecordReadEvent::BeforeStructureHash { max_encoded_bytes } => {
+            cx.charge_work(add(max_encoded_bytes, 1)?)
+        }
+        RecordReadEvent::BeforeHash { value_bytes, .. } => {
+            if value_bytes > cx.remaining_input_bytes() {
+                return Err(Error::Limit("adapter input bytes"));
+            }
+            cx.charge_work(add(value_bytes, 4)?)
+        }
+        RecordReadEvent::Verified { element, value } => visitor(element, value, cx),
+    })?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SnapshotSummary {
     pub records: usize,
@@ -105,7 +127,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         let capabilities = repository.local_draft_capabilities()?;
         let mut declaration = None;
         let mut summary = SnapshotSummary::default();
-        repository.visit_records(revision, read_limits(cx)?, |id, bytes| {
+        visit_with_context(repository, revision, cx, |id, bytes, cx| {
             if id == codec::manifest_id() {
                 if declaration.is_some() {
                     return Err(invalid("duplicate adapter declaration"));
@@ -156,7 +178,9 @@ impl<'repo> NativeRecordSnapshot<'repo> {
     }
     fn value(&self, id: ElementId, cx: &mut OperationContext<'_>) -> Result<Option<Vec<u8>>> {
         self.ready(cx)?;
-        cx.charge_work(crate::tree::MAX_DEPTH + 2)?;
+        cx.charge_work(
+            (crate::tree::MAX_DEPTH + 2) * 118 + crate::revision::MAX_MERGE_REVISION_BYTES,
+        )?;
         // The provider checks this bound before hashing/copying stored bytes.
         let cap = envelope_len(
             self.limits.max_namespace_bytes,
@@ -164,9 +188,11 @@ impl<'repo> NativeRecordSnapshot<'repo> {
             self.limits.max_value_bytes,
         )?
         .min(envelope_cap(cx)?)
-        .min(cx.remaining_staging_bytes());
+        .min(cx.remaining_staging_bytes())
+        .min((cx.limits().max_work - cx.work().work).saturating_sub(4) / 2);
         let value = self.repository.value_bounded(self.revision, id, cap)?;
         if let Some(bytes) = &value {
+            cx.charge_work(add(bytes.len(), 4)?)?;
             cx.reserve_staging(bytes.len())?;
         }
         Ok(value)
@@ -177,21 +203,20 @@ impl RecordSource for NativeRecordSnapshot<'_> {
         self.ready(cx)?;
         let scope = cx.scope();
         let mut found = false;
-        self.repository
-            .visit_records(self.revision, read_limits(cx)?, |id, bytes| {
-                if id == codec::manifest_id() {
-                    cx.charge_input(bytes.len())?;
-                    cx.charge_work(bytes.len())?;
-                    if found || ContentId::hash(bytes) != self.declaration_id {
-                        return Err(invalid("adapter declaration changed"));
-                    }
-                    found = true;
-                } else {
-                    out.record(codec::decode_record(id, bytes, cx)?, cx)?;
-                    check_scope(cx, &scope)?;
+        visit_with_context(self.repository, self.revision, cx, |id, bytes, cx| {
+            if id == codec::manifest_id() {
+                cx.charge_input(bytes.len())?;
+                cx.charge_work(bytes.len())?;
+                if found || ContentId::hash(bytes) != self.declaration_id {
+                    return Err(invalid("adapter declaration changed"));
                 }
-                Ok(())
-            })?;
+                found = true;
+            } else {
+                out.record(codec::decode_record(id, bytes, cx)?, cx)?;
+                check_scope(cx, &scope)?;
+            }
+            Ok(())
+        })?;
         if !found {
             return Err(invalid("missing generic adapter declaration"));
         }
