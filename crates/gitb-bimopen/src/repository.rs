@@ -132,6 +132,17 @@ pub(crate) struct ValidatedRevision {
     max_depth: usize,
 }
 
+// Count actual pinned native core traversals in unit tests, independently of
+// derived-owner callback counts. Per-thread state isolates parallel test cases.
+#[cfg(test)]
+std::thread_local! {
+    static SNAPSHOT_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn snapshot_walk_count() -> usize {
+    SNAPSHOT_WALKS.with(std::cell::Cell::get)
+}
+
 /// All tree/blob reads use one pinned core traversal. Neither payloads nor all
 /// native keys are retained here. Canonical key projection plus strict core-key
 /// uniqueness excludes duplicate native keys; saved cross-namespace numeric IDs
@@ -148,6 +159,8 @@ fn visit_snapshot(
     let mut found_manifest = false;
     let mut validation = crate::validation::RecordValidation::new(limits);
     let mut failure = None;
+    #[cfg(test)]
+    SNAPSHOT_WALKS.with(|count| count.set(count.get().saturating_add(1)));
     let tree_report = repository
         .visit_records(revision, read_limits(limits)?, |identifier, bytes| {
             let result = (|| -> Result<()> {
@@ -220,6 +233,7 @@ pub fn audit_references(
 
 /// Complete retained snapshot validation without materializing native payloads.
 /// The temporary saved-ID set is bounded by the native record-count quota.
+#[cfg(test)]
 pub(crate) fn validate_snapshot(
     repository: &Repository,
     revision: ContentId,

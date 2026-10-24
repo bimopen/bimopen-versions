@@ -10,7 +10,12 @@ pub mod comparison;
 pub mod indexed;
 pub mod integration;
 
-use super::{encoded, import_limits, read_limits, validate_snapshot};
+#[cfg(test)]
+mod opening_tests;
+
+#[cfg(test)]
+use super::validate_snapshot;
+use super::{ValidatedRevision, encoded, import_limits, read_limits, visit_snapshot};
 use crate::{AdapterLimits, Error, RecordKey, Result, check_element, msgpack};
 use gitb_core::{
     Change, CommitRequest, ContentId, ProjectId, Receipt, Repository, RepositoryProfile,
@@ -351,6 +356,23 @@ fn core_limits(limits: SessionLimits, configured: gitb_core::Limits) -> Result<g
     })
 }
 
+/// A private opening owner may retain bounded derived facts from the same
+/// complete native walk. Its observations are provisional. Fallible owner work
+/// must retain its first error and stop admitting further facts until `finish`,
+/// so native validation and capability checks retain their established priority.
+trait OpenObserver {
+    type Output;
+    fn observe(&mut self, key: &RecordKey, raw: &[u8]);
+    fn finish(self, validated: &ValidatedRevision) -> Result<Self::Output>;
+}
+impl OpenObserver for () {
+    type Output = ();
+    fn observe(&mut self, _: &RecordKey, _: &[u8]) {}
+    fn finish(self, _: &ValidatedRevision) -> Result<Self::Output> {
+        Ok(())
+    }
+}
+
 impl<'repo> NativeEditSession<'repo> {
     /// Full bounded baseline validation happens once here. Historical baselines
     /// are permitted for exact retry; their current branch head may be newer.
@@ -375,6 +397,20 @@ impl<'repo> NativeEditSession<'repo> {
         limits: SessionLimits,
         after_capture: impl FnOnce() -> Result<()>,
     ) -> Result<Self> {
+        Self::open_observed(repository, branch, revision, limits, after_capture, || ())
+            .map(|(session, ())| session)
+    }
+    /// Complete native evidence and any derived owner are published together.
+    /// Raw slices borrow only the current pinned traversal callback. No public
+    /// summary, host callback or externally constructed validation proof enters.
+    fn open_observed<O: OpenObserver>(
+        repository: &'repo Repository,
+        branch: String,
+        revision: ContentId,
+        limits: SessionLimits,
+        after_capture: impl FnOnce() -> Result<()>,
+        observer_factory: impl FnOnce() -> O,
+    ) -> Result<(Self, O::Output)> {
         repository.check_storage_health()?;
         if repository.profile()? != RepositoryProfile::LocalDraft {
             return Err(Error::Invalid(
@@ -390,7 +426,11 @@ impl<'repo> NativeEditSession<'repo> {
             return Err(Error::Invalid("zero native session work limit"));
         }
         after_capture()?;
-        let validated = validate_snapshot(repository, revision, limits.adapter)?;
+        let mut observer = observer_factory();
+        let validated = visit_snapshot(repository, revision, limits.adapter, |key, raw| {
+            observer.observe(&key, raw);
+            Ok(())
+        })?;
         repository.check_local_draft_capabilities(capabilities)?;
         let counts = validated.counts;
         let current = BaselineSummary {
@@ -402,27 +442,37 @@ impl<'repo> NativeEditSession<'repo> {
             max_record_bytes_upper_bound: counts.max_record_bytes,
         };
         let core_limits = core_limits(limits, repository.draft_limits())?;
-        Ok(Self {
-            repository,
-            capabilities,
-            branch,
-            current,
-            evidence: RevisionEvidence {
-                revision: validated.revision,
-                root: Some(validated.root),
-                depth: DepthEvidence::ObservedExact(validated.max_depth),
-                clean: counts.clean,
+        // Preserve the indexed owner's former ready/clean gate after complete
+        // native validation and writer-limit intersection, before owner errors.
+        repository.check_local_draft_capabilities(capabilities)?;
+        let observed = observer.finish(&validated)?;
+        // Sorting/building derived facts can take time. Recheck the exact
+        // captured format and health before either completed owner escapes.
+        repository.check_local_draft_capabilities(capabilities)?;
+        Ok((
+            Self {
+                repository,
+                capabilities,
+                branch,
+                current,
+                evidence: RevisionEvidence {
+                    revision: validated.revision,
+                    root: Some(validated.root),
+                    depth: DepthEvidence::ObservedExact(validated.max_depth),
+                    clean: counts.clean,
+                },
+                association: Arc::new(Association),
+                ledger: Arc::new(PendingLedger {
+                    usage: Mutex::new(PendingUsage::default()),
+                    max_batches: limits.max_pending_batches,
+                    max_bytes: limits.max_pending_bytes,
+                }),
+                limits,
+                core_limits,
+                invalidated: Cell::new(false),
             },
-            association: Arc::new(Association),
-            ledger: Arc::new(PendingLedger {
-                usage: Mutex::new(PendingUsage::default()),
-                max_batches: limits.max_pending_batches,
-                max_bytes: limits.max_pending_bytes,
-            }),
-            limits,
-            core_limits,
-            invalidated: Cell::new(false),
-        })
+            observed,
+        ))
     }
     /// Last successfully validated cached revision, not the current branch head
     /// or a freshness/health check. This report remains available after session

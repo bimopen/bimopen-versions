@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Private native-delta maintenance of a recognized-reference reverse index.
 //!
-//! Opening performs the native session's full validation and a second complete
-//! pinned index-building traversal of the same immutable revision. Later
+//! Opening derives the index during the native session's complete pinned
+//! validation of the same immutable revision. Later
 //! preparations inspect only their validated declared delta and affected index
 //! neighborhoods. The index is diagnostic, not a native or semantic writer proof.
 //! There is no mutable escape to the contained session and no comparison,
 //! rebase or implicit following/adoption API on this initial indexed facade.
 use super::{
     Association, BaselineSummary, BatchReceipt, BatchWork, NativeBatch, NativeEditSession,
-    PendingLease, PendingUsage, PreparedNativeBatch, RecordPreview, SessionLimits, add,
+    OpenObserver, PendingLease, PendingUsage, PreparedNativeBatch, RecordPreview, SessionLimits,
+    ValidatedRevision, add,
 };
 use crate::{
     Error, RecordKey, Result,
@@ -77,6 +78,70 @@ pub struct IndexedNativeSession<'repo> {
     indexed_revision: ContentId,
     limits: IndexedSessionLimits,
 }
+/// The native validator completes before this owner's first error is exposed.
+/// In particular, outer format/version and clean-Saved diagnostics must not be
+/// replaced by an earlier reference-parser or index-allocation refusal.
+pub(super) struct IndexOpenObserver {
+    pub(super) builder: Option<IndexBuilder>,
+    pub(super) failure: Option<Error>,
+}
+impl IndexOpenObserver {
+    pub(super) fn new(limits: IndexLimits) -> Self {
+        match IndexBuilder::new(limits) {
+            Ok(builder) => Self {
+                builder: Some(builder),
+                failure: None,
+            },
+            Err(error) => Self {
+                builder: None,
+                failure: Some(error),
+            },
+        }
+    }
+}
+impl OpenObserver for IndexOpenObserver {
+    type Output = ReferenceIndex;
+    fn observe(&mut self, key: &RecordKey, raw: &[u8]) {
+        if self.failure.is_some() {
+            return;
+        }
+        if let Err(error) = self
+            .builder
+            .as_mut()
+            .expect("successful index initialization")
+            .observe(key, raw)
+        {
+            self.failure = Some(error);
+            // No later callback can parse, allocate, or retain provisional facts
+            // after this owner failed; native validation still completes.
+            self.builder = None;
+        }
+    }
+    fn finish(self, validated: &ValidatedRevision) -> Result<Self::Output> {
+        // This was previously the native session's ready/clean check before
+        // IndexBuilder::new. Keep it ahead of deferred index errors.
+        if !validated.counts.clean.is_clean() {
+            return Err(Error::Invalid(
+                "native rebase requires clean saved snapshots",
+            ));
+        }
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let index = self
+            .builder
+            .expect("successful index initialization")
+            .finish(ReferenceSource::Revision {
+                project: validated.project,
+                revision: validated.revision,
+            })?;
+        if index.summary().records != validated.counts.records {
+            return Err(Error::Invalid("reference index baseline context"));
+        }
+        Ok(index)
+    }
+}
+
 impl<'repo> IndexedNativeSession<'repo> {
     pub fn open(
         repository: &'repo Repository,
@@ -95,26 +160,14 @@ impl<'repo> IndexedNativeSession<'repo> {
         };
         limits.session.adapter = effective;
         limits.index.references.adapter = effective;
-        let session = NativeEditSession::open(repository, branch, revision, limits.session)?;
-        session.check_rebase_ready()?;
-        let mut builder = IndexBuilder::new(limits.index)?;
-        let validated = super::super::visit_snapshot(
+        let (session, index) = NativeEditSession::open_observed(
             repository,
+            branch,
             revision,
-            limits.index.references.adapter,
-            |key, raw| builder.observe(&key, raw),
+            limits.session,
+            || Ok(()),
+            || IndexOpenObserver::new(limits.index),
         )?;
-        if validated.project != session.current.project
-            || validated.revision != session.current.revision
-            || !validated.counts.clean.is_clean()
-        {
-            return Err(Error::Invalid("reference index baseline context"));
-        }
-        let index = builder.finish(ReferenceSource::Revision {
-            project: session.current.project,
-            revision,
-        })?;
-        session.check_rebase_ready()?;
         Ok(Self {
             session,
             index,

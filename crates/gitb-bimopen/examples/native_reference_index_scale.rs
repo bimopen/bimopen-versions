@@ -478,7 +478,7 @@ fn main() -> Result<()> {
         "actual_kind_and_delete_full_fanout":true,"six_linear_model_revisions_checked":true,"late_exact_retry_no_rewind":true,
         "default_probe_read_only":true,"zero_affected_edges_refusal_read_only":true,"pending_released":true},
         "scope":{"complete_reference_coverage":false,"semantically_validated":false,"one_index_graph_at_a_time":true,
-        "opening":"each indexed open performs complete native validation plus a second immutable pinned index scan; a new handle does not mean cold OS caches",
+        "opening":"each indexed open performs one complete pinned native traversal with provisional reference-index construction; native validation and reference parsing remain separate; a new handle does not mean cold OS caches",
         "timing":"five separate preparations and protected commits; all complete index/reverse/payload oracles and previews are outside those timers; earlier oracles warm later edits",
         "memory":"whole-process RSS includes initial fixture/import, native caches, sequential default/quota/main openings, index, held prepared token/reservations and full streaming oracles; configured logical caps are not RSS bounds",
         "payload_evidence":"exact finite expected raw key/value membership and complete cardinality; modular row-hash sum is diagnostic and not an authentication proof",
