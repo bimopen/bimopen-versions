@@ -57,3 +57,7 @@ required-features = ["native"]
 [[example]]
 name = "native_reference_scale"
 required-features = ["native"]
+
+[[example]]
+name = "native_reference_index_scale"
+required-features = ["native"]
