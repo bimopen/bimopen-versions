@@ -10,10 +10,12 @@ mod compare;
 pub mod delta_merge;
 pub mod merge;
 mod msgpack;
+mod msgpack_view;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod rebase;
 #[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
 mod rebase_decision;
+pub mod references;
 mod validation;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod workflow;

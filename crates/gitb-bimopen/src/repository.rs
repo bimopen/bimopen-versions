@@ -196,6 +196,28 @@ fn visit_snapshot(
     })
 }
 
+/// Inspect recognized native reference paths from one complete pinned traversal.
+/// The result is diagnostic; it cannot certify full dependency or model validity.
+pub fn audit_references(
+    repository: &Repository,
+    revision: ContentId,
+    limits: crate::references::ReferenceLimits,
+) -> Result<crate::references::ReferenceAudit> {
+    let mut builder = crate::references::Builder::new(limits)?;
+    let validated = visit_snapshot(repository, revision, limits.adapter, |key, value| {
+        builder.observe(&key, value)
+    })?;
+    if !validated.counts.clean.is_clean() {
+        return Err(Error::Invalid(
+            "reference audit requires clean saved snapshots",
+        ));
+    }
+    builder.finish(crate::references::ReferenceSource::Revision {
+        project: repository.project(),
+        revision,
+    })
+}
+
 /// Complete retained snapshot validation without materializing native payloads.
 /// The temporary saved-ID set is bounded by the native record-count quota.
 pub(crate) fn validate_snapshot(

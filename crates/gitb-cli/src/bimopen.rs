@@ -15,6 +15,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub(crate) enum BimopenCommand {
+    /// Inspect recognized native references and direct dependents without writes.
+    References {
+        #[command(flatten)]
+        args: crate::bimopen_references::ReferenceArgs,
+    },
     /// Replay clean native records with durable whole-record conflict choices.
     Rebase {
         #[command(subcommand)]
@@ -466,6 +471,7 @@ fn record_totals(snapshot: &NativeSnapshot) -> Value {
 }
 pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
     Ok(match command {
+        BimopenCommand::References { args } => crate::bimopen_references::run(args)?,
         BimopenCommand::Rebase { command } => crate::bimopen_rebase::run(command)?,
         BimopenCommand::Integrate {
             command,

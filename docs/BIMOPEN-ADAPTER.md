@@ -6,7 +6,7 @@
 
 The native format is evolving. This adapter records its versioned projection separately from GitB's general history engine. It does not freeze the native format or establish compatibility with unqualified future versions. See the [local delivery plan](LOCAL-FIRST-DELIVERY.md), [implementation status](IMPLEMENTATION.md), and [open contracts](OPEN-QUESTIONS.md).
 
-The explicitly selected [DAG integration workflow](MERGE-DAG.md) adds workspace profile 3 and real model parent edges after a native repository capability upgrade. It keeps the same native codec-2/projection-1 records and bounded complete-base/endpoint-validation boundary. BIMopen document-format conversion, qualified semantic integration, rebase and editor delivery remain separate. `bimopen history --dag` traverses all parents under graph limits; default linear history refuses merge revisions rather than hiding edges.
+The explicitly selected [DAG integration workflow](MERGE-DAG.md) adds workspace profile 3 and real model parent edges after a native repository capability upgrade. It keeps the same native codec-2/projection-1 records and bounded complete-base/endpoint-validation boundary. [Clean native-record rebase](NATIVE-REBASE.md) is available separately; native format conversion, qualified semantic integration and editor delivery remain unfinished. `bimopen history --dag` traverses all parents under graph limits; default linear history refuses merge revisions rather than hiding edges.
 
 ## Input and preservation boundary
 
@@ -31,6 +31,8 @@ All seven tables must exist, including empty ones. Extra normal tables, multimap
 Header and journal-header values must be bounded, well-framed MessagePack maps with string field names. Element envelopes must carry schema byte `1`, a well-framed named map, and an integer `id` matching the table key. An element ID cannot occur in more than one of `elements`, `types`, and `views`. Unknown supported fields remain byte-for-byte unchanged; header fields are not interpreted as element-envelope fields merely because their names coincide.
 
 These checks do not validate geometry, document settings, model references, or whether every opaque family/blob payload is meaningful to the editor. A successful read or export does not prove that a model satisfies its application constraints.
+
+The separate [recognized-reference inspector](NATIVE-REFERENCES.md) can audit declared ElementId paths and show direct incoming references without modifying records. Its coverage remains explicitly incomplete; it does not change archive validation, certify native semantics or authorize integration/deletion.
 
 ## Local versioning APIs
 
