@@ -1263,4 +1263,112 @@ mod legacy {
             f.expected["saved_revision"]["root"].as_str().unwrap()
         );
     }
+
+    #[test]
+    fn raw_bimopen_records_advance_through_the_generic_session_without_rewriting_legacy_history() {
+        use gitb_core::adapter::{
+            AdapterDeclaration, RecordBatch, RecordChange, codec,
+            native::{ImportModel, RecordEditSession, import_new_model},
+            session::SessionPendingLimits,
+        };
+        let frozen = Frozen::new();
+        let legacy_head = frozen.repo.head("main").unwrap();
+        let legacy_revision = frozen.revision("saved");
+        let legacy_rows = frozen
+            .repo
+            .records(legacy_revision, RecordReadLimits::default())
+            .unwrap();
+        let raw = snapshot();
+        let original = raw.clone();
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let declaration = AdapterDeclaration {
+            project: frozen.repo.project(),
+            lineage: b"explicit-contract-proof".to_vec(),
+            descriptor: BimopenAdapter::new().descriptor().clone(),
+        };
+        // This is an explicit new test branch/root, never an implicit legacy
+        // migration, changed default writer or GUID/schema fabrication.
+        frozen.repo.create_branch("contract-proof", None).unwrap();
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let imported = import_new_model(
+            &frozen.repo,
+            &ImportModel {
+                branch: "contract-proof",
+                transaction: TransactionId::from_bytes([161; 16]),
+                declaration: &declaration,
+                message: "Explicit raw contract proof",
+            },
+            &SnapshotRecordSource::new(&raw),
+            &mut cx,
+        )
+        .unwrap();
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let mut session = RecordEditSession::open(
+            &frozen.repo,
+            "contract-proof".into(),
+            imported.revision,
+            SessionPendingLimits::default(),
+            &mut cx,
+        )
+        .unwrap();
+        let mut expected = owned_expected();
+        let mut first = None;
+        for (ordinal, row_index) in [4usize, 3].into_iter().enumerate() {
+            let row = EXPECTED[row_index];
+            let mut cx =
+                OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+            let envelope = codec::encode_record(row, &mut cx).unwrap();
+            let input = RecordBatch {
+                project: frozen.repo.project(),
+                branch: "contract-proof".into(),
+                base: session.revision(),
+                declaration: session.declaration_id(),
+                transaction: TransactionId::from_bytes([162 + ordinal as u8; 16]),
+                message: "Raw record advancement".into(),
+                changes: vec![RecordChange {
+                    address: RecordAddress {
+                        namespace: row.address.namespace.to_vec(),
+                        key: row.address.key.to_vec(),
+                    },
+                    expected_blob: Some(Repository::blob_id(&envelope)),
+                    value: Some(vec![255, ordinal as u8, 0]),
+                }],
+            };
+            let mut cx =
+                OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+            let prepared = session.prepare(&input, &mut cx).unwrap();
+            assert_eq!(cx.work().staging_bytes, 0);
+            let saved = session.commit(&prepared).unwrap();
+            assert!(!saved.receipt.replayed);
+            assert!(!saved.semantically_validated);
+            expected[row_index].value = vec![255, ordinal as u8, 0];
+            if ordinal == 0 {
+                first = Some(prepared);
+            }
+        }
+        let before_retry = archive(&frozen.repo);
+        let current = session.revision();
+        let retry = session.commit(first.as_ref().unwrap()).unwrap();
+        assert!(retry.receipt.replayed);
+        assert_eq!(session.revision(), current);
+        assert_eq!(archive(&frozen.repo), before_retry);
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let mut capture = Capture::new(&cx);
+        session.snapshot().visit(&mut capture, &mut cx).unwrap();
+        capture.rows.sort_by(|a, b| a.address.cmp(&b.address));
+        expected.sort_by(|a, b| a.address.cmp(&b.address));
+        assert_eq!(capture.rows, expected);
+        capture.release(&mut cx);
+        assert_eq!(frozen.repo.head("main").unwrap(), legacy_head);
+        assert_eq!(
+            frozen
+                .repo
+                .records(legacy_revision, RecordReadLimits::default())
+                .unwrap(),
+            legacy_rows
+        );
+        assert_eq!(raw, original);
+        assert_eq!(session.declaration(), &declaration);
+    }
 }

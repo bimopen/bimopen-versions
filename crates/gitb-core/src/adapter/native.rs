@@ -15,6 +15,9 @@ use crate::{
 };
 use std::{collections::BTreeMap, mem::size_of};
 
+mod session;
+pub use session::{PreparedRecordBatch, RecordBatchReceipt, RecordEditSession};
+
 fn invalid(message: &'static str) -> Error {
     Error::Invalid(message.into())
 }
@@ -399,6 +402,14 @@ pub fn prepare_record_batch(
     batch: &RecordBatch,
     cx: &mut OperationContext<'_>,
 ) -> Result<CommitRequest> {
+    prepare_batch_checked(snapshot, batch, cx).map(|(request, _)| request)
+}
+
+fn prepare_batch_checked(
+    snapshot: &NativeRecordSnapshot<'_>,
+    batch: &RecordBatch,
+    cx: &mut OperationContext<'_>,
+) -> Result<(CommitRequest, SnapshotSummary)> {
     snapshot.ready(cx)?;
     if batch.project != snapshot.repository.project()
         || batch.base != snapshot.revision
@@ -522,7 +533,7 @@ pub fn prepare_record_batch(
         message: batch.message.clone(),
     };
     snapshot.ready(cx)?;
-    Ok(request)
+    Ok((request, next))
 }
 
 /// Atomically apply a generic batch with the baseline's full captured format.

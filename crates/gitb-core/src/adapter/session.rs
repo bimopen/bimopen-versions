@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Shared native session ownership, format retirement and retained reservations.
 //!
-//! This owner has no revision cursor, model validation, prepared request or
-//! publication API. Its association binds in-process ownership only; captured
-//! capabilities describe a project and storage format, not model validity,
+//! This owner has no revision cursor, model validation or prepared proof. Its
+//! storage services do not establish those. Association binds ownership only;
+//! captured capabilities describe a project and storage format, not model validity,
 //! physical-replica identity or authorization. Adapter evidence stays separate.
-use crate::{Error, LocalDraftCapabilities, Repository, RepositoryProfile, Result};
+use crate::{
+    CommitRequest, Error, LocalDraftCapabilities, Receipt, Repository, RepositoryProfile, Result,
+};
 use std::{
     cell::Cell,
     sync::{Arc, Mutex},
@@ -116,6 +118,64 @@ pub struct SessionOwner<'repo> {
     retired: Cell<bool>,
 }
 impl<'repo> SessionOwner<'repo> {
+    fn publication_error(&self, error: Error) -> Error {
+        if !matches!(
+            error,
+            Error::HeadChanged
+                | Error::Precondition(_)
+                | Error::TransactionReused
+                | Error::Limit(_)
+                | Error::LegacyStorageReadOnly
+        ) {
+            self.retire();
+        }
+        error
+    }
+    /// Read and independently verify an exact historical request outcome.
+    /// This is a storage service, not prepared model evidence or permission to
+    /// adopt a cursor. A miss neither reserves a transaction nor publishes it.
+    pub fn retained_request(&self, request: &CommitRequest) -> Result<Option<Receipt>> {
+        self.ready()?;
+        let retained = self
+            .repository
+            .retained_draft_receipt_capabilities(request, self.capabilities)
+            .map_err(|error| self.publication_error(error))?;
+        if let Some(receipt) = &retained
+            && let Err(error) = self.repository.verify_draft_revision(
+                receipt.revision,
+                request,
+                self.repository.draft_limits(),
+            )
+        {
+            self.retire();
+            return Err(error);
+        }
+        self.ready()?;
+        Ok(retained)
+    }
+    /// Guarded LocalDraft writer service for an already staged request. This
+    /// does not validate adapter semantics, bind a preparation or move a cursor.
+    /// The owning session must check association and its current baseline, and
+    /// finish every fallible effect before entry. A raced replay is independently
+    /// checked. No fallible work follows a genuinely fresh durable ACK here.
+    pub fn publish_request(&self, request: &CommitRequest) -> Result<Receipt> {
+        self.ready()?;
+        let receipt = self
+            .repository
+            .commit_in_local_draft_capabilities(request, self.capabilities)
+            .map_err(|error| self.publication_error(error))?;
+        if receipt.replayed
+            && let Err(error) = self.repository.verify_draft_revision(
+                receipt.revision,
+                request,
+                self.repository.draft_limits(),
+            )
+        {
+            self.retire();
+            return Err(error);
+        }
+        Ok(receipt)
+    }
     /// Capture healthy LocalDraft format and check the named branch lookup.
     /// An existing branch with no commits is allowed. Historical model
     /// selection belongs to the adapter: no head/revision is captured here.

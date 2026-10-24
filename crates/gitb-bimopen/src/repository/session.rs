@@ -834,38 +834,17 @@ impl<'repo> NativeEditSession<'repo> {
                 "prepared operation belongs to another native session",
             ));
         }
-        let retained = match self
+        let retained = self
             .owner
-            .repository()
-            .retained_draft_receipt_capabilities(&prepared.request, self.owner.capabilities())
-        {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                if fatal_core_error(&error) {
-                    self.owner.retire();
-                }
-                return Err(error.into());
-            }
-        };
-        let result = if let Some(receipt) = retained {
-            if let Err(error) = self.owner.repository().verify_draft_revision(
-                receipt.revision,
-                &prepared.request,
-                self.core_limits,
-            ) {
-                self.owner.retire();
-                return Err(error.into());
-            }
-            Some(BatchReceipt {
-                receipt,
-                session_revision: self.current.revision,
-                declared_records: prepared.request.changes.len(),
-                changed_records: prepared.changed_records,
-                work: prepared.work,
-            })
-        } else {
-            None
-        };
+            .retained_request(&prepared.request)
+            .map_err(owner_error)?;
+        let result = retained.map(|receipt| BatchReceipt {
+            receipt,
+            session_revision: self.current.revision,
+            declared_records: prepared.request.changes.len(),
+            changed_records: prepared.changed_records,
+            work: prepared.work,
+        });
         self.ready()?;
         Ok(result)
     }
@@ -1048,31 +1027,10 @@ impl<'repo> NativeEditSession<'repo> {
             return Err(gitb_core::Error::HeadChanged.into());
         }
         before_fresh()?;
-        let receipt = match self
+        let receipt = self
             .owner
-            .repository()
-            .commit_in_local_draft_capabilities(&prepared.request, self.owner.capabilities())
-        {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                if fatal_core_error(&error) {
-                    self.owner.retire();
-                }
-                return Err(error.into());
-            }
-        };
-        // A concurrent exact retention between lookup and writer may return a
-        // replay. It applied no new state but needs exact transition checking.
-        if receipt.replayed
-            && let Err(error) = self.owner.repository().verify_draft_revision(
-                receipt.revision,
-                &prepared.request,
-                self.core_limits,
-            )
-        {
-            self.owner.retire();
-            return Err(error.into());
-        }
+            .publish_request(&prepared.request)
+            .map_err(owner_error)?;
         // No fallible post-commit I/O or allocation on NEW success: core success acknowledges
         // this exact prechecked request. A replay must never rewind the cursor.
         if !receipt.replayed {
