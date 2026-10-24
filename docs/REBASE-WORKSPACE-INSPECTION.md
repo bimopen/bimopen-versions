@@ -5,7 +5,7 @@
 
 `Repository::inspect_rebase_workspace(genesis, checkpoint, audit_limits, closure_limits)` inspects an exact retained workspace interval in operational local-draft storage with merge-DAG support. It validates generic typed records and their model correspondence in one pinned native read. It neither writes a rebase result nor moves a reference.
 
-The API currently accepts only Active or Ready checkpoints. Published and Cancelled transitions are refused until their complete native protocols are qualified. The declared version-6 reference-event families remain operationally blocked. No format upgrade, rebase command, guarded skip writer or reference-event publication is delivered by this inspector.
+The API currently accepts only Active or Ready checkpoints. This legacy inspector refuses Published and Cancelled transitions. The separate [controlled local rebase API](CONTROLLED-REBASE.md) provides purpose-aware native preparation and publication with explicit version-6 migration; this inspector does not grant those writer proofs or enable a rebase command.
 
 ## Inputs and returned observations
 
@@ -69,7 +69,7 @@ One `RebaseAuditLimits` budget is shared across the complete typed audit. It is 
 
 The inspector establishes correspondence of retained generic data. It does not establish native header/journal/placement validity, geometry or dependency semantics, semantic read completeness, human identity, signed reapplication, original atomic pair provenance, reference ownership, current head predicates, fresh authorization or shared admission. Independently constructed matching outcomes do not prove which writer originally produced them.
 
-A future native workflow must validate historical native states and combined candidates, preserve complete mapping/decision/source closure, evaluate all fresh guards in the writer and publish its exact event/completion atomically. General preserve-merges, edited solutions, intentional empty commits and administrative recovery conflicts remain unfinished requirements. See [portable records](REBASE-DATA-CODEC.md), [exact session format guards](SESSION-FORMAT-GUARDS.md) and [implementation status](IMPLEMENTATION.md). Executed results are recorded below; native rebase and capacity qualification remain separate.
+A qualified native adapter must still validate historical native states and combined candidates. The controlled local rebase engine separately preserves complete generic mapping/decision/source closure, evaluates fresh guards and publishes its exact event/completion atomically. General preserve-merges, edited solutions, intentional empty commits and administrative recovery conflicts remain unfinished requirements. See [portable records](REBASE-DATA-CODEC.md), [exact session format guards](SESSION-FORMAT-GUARDS.md) and [implementation status](IMPLEMENTATION.md). Executed results are recorded below; native rebase and capacity qualification remain separate.
 
 ## Executed local qualification
 
@@ -79,4 +79,4 @@ The addition includes seven independent exact request-vector tests, seven budget
 
 The independent request fixtures hand-frame six fixed known-answer requests: 640-byte genesis, 498-byte first decision, 531-byte replacement, 735-byte Applied completion, and two 688-byte Skipped/final-Ready completions. These are functional consistency results on generated repositories. No capacity, latency, process-memory, semantic/native replay, power-loss or production qualification is implied; existing benchmarks retain their named historical source versions.
 
-The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) shares this bounded audit engine with a stricter private purpose-aware verifier. The public legacy inspector and its scope remain unchanged, and version-6 activation remains disabled.
+The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) shares this bounded audit engine with a stricter private purpose-aware verifier. The public legacy inspector and its scope remain unchanged, while the later controlled local rebase API activates version-6 storage separately.

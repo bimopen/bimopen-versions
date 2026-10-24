@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Private typed-protocol correspondence tests while activation stays gated.
+//! Private typed-protocol correspondence tests, separate from public lifecycle tests.
 use super::test_support::{StoredEventFixture, transaction};
 use super::*;
 use crate::{rebase_guarded::RebasePurpose, repository::REFS};
@@ -11,9 +11,8 @@ fn correspondence(
     event: &RefUpdateEvent,
     key: TransactionId,
 ) -> Result<RebaseAuditReport> {
-    // The fixture is future-format retained data. Inspecting this private
-    // correspondence layer does not remove schema's public operational barrier
-    // or substitute for the full generic proof required by verify_ref_events.
+    // This isolated correspondence layer does not substitute for the complete
+    // generic proof required by verify_ref_events or public lifecycle tests.
     event.request.validate()?;
     let read = fixture.repository.db.begin_read()?;
     let marker = read.open_table(crate::repository::META)?;

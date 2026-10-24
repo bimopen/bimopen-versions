@@ -556,6 +556,7 @@ impl WorkspaceRequestMode {
 pub(crate) struct RebaseAudit<'tx> {
     tx: &'tx redb::ReadTransaction,
     store: ReadStore,
+    shared: bool,
 }
 impl<'tx> RebaseAudit<'tx> {
     pub(crate) fn new(
@@ -577,6 +578,7 @@ impl<'tx> RebaseAudit<'tx> {
         budget.borrow_mut().reserve_scratch(118)?;
         Ok(Self {
             tx,
+            shared: false,
             store: ReadStore {
                 objects: tx.open_table(OBJECTS)?,
                 transactions: tx.open_table(TRANSACTIONS)?,
@@ -586,6 +588,59 @@ impl<'tx> RebaseAudit<'tx> {
                 budget,
             },
         })
+    }
+    /// Shares the exact writer counter set and original clock. No public report
+    /// or caller-selected replacement allowance can authorize this context.
+    pub(crate) fn with_writer_budget(
+        tx: &'tx redb::ReadTransaction,
+        project: ProjectId,
+        object_cap: u64,
+        writer: &crate::rebase_writer_limits::WriterBudget,
+    ) -> Result<Self> {
+        writer.checkpoint()?;
+        if tx
+            .open_table(META)?
+            .get("project")?
+            .is_none_or(|row| row.value() != project.as_bytes())
+        {
+            return Err(invalid("rebase inspection project mismatch"));
+        }
+        let objects = tx.open_table(OBJECTS)?;
+        let transactions = tx.open_table(TRANSACTIONS)?;
+        let budget = writer.shared_budget();
+        budget.borrow_mut().reserve_scratch(118)?;
+        Ok(Self {
+            tx,
+            shared: true,
+            store: ReadStore {
+                objects,
+                transactions,
+                project,
+                limits: writer.typed_limits(),
+                object_cap: usize::try_from(object_cap).unwrap_or(usize::MAX),
+                budget,
+            },
+        })
+    }
+    /// Close a shared audit before the writer's final quota check. All checked
+    /// workspace retention must first be released through release_workspace.
+    pub(crate) fn finish_shared(self) -> Result<()> {
+        if !self.shared || Rc::weak_count(&self.store.budget) != 0 {
+            return Err(invalid(
+                "shared audit still has checked workspace retention",
+            ));
+        }
+        let ReadStore {
+            objects,
+            transactions,
+            budget,
+            ..
+        } = self.store;
+        drop(objects);
+        drop(transactions);
+        budget.borrow_mut().release_scratch(118)?;
+        budget.borrow().remaining_duration()?;
+        Ok(())
     }
     pub(crate) fn transaction(&self) -> &redb::ReadTransaction {
         self.tx
@@ -831,6 +886,51 @@ impl<'tx> RebaseAudit<'tx> {
         }
         Ok(())
     }
+    /// Direct source-interval facts share this caller's fetch/byte/edge clock.
+    /// The excluded boundary may be a merge; complete closure is separate.
+    pub(crate) fn verify_sources_at(&mut self, plan: &RebasePlan) -> Result<()> {
+        self.store.verify_sources(plan)
+    }
+    fn check_guarded_workspace(&self, checked: &CheckedRebaseWorkspace<'_>) -> Result<()> {
+        self.check_workspace(checked)?;
+        if !matches!(checked.mode, WorkspaceRequestMode::GuardedPurpose) {
+            return Err(invalid(
+                "native rebase preparation requires a guarded-purpose workspace audit",
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn original_delta_at(
+        &mut self,
+        checked: &CheckedRebaseWorkspace<'_>,
+    ) -> Result<ContentId> {
+        self.check_guarded_workspace(checked)?;
+        if !matches!(checked.state.phase, RebasePhase::Active) {
+            return Err(invalid("original delta requires an Active rebase step"));
+        }
+        self.store
+            .original_delta(&checked.plan, checked.state.next_index)
+    }
+    /// The returned decision stays charged until audit completion; callers may
+    /// retain it only after completing their same-snapshot selected closure.
+    pub(crate) fn current_decision_at(
+        &mut self,
+        checked: &CheckedRebaseWorkspace<'_>,
+    ) -> Result<Option<RebaseDecision>> {
+        self.check_guarded_workspace(checked)?;
+        if !matches!(checked.state.phase, RebasePhase::Active) {
+            return Err(invalid("current decision requires an Active rebase step"));
+        }
+        let (revision, charge) = self.store.revision(checked.checkpoint)?;
+        let id = tree::get(
+            &mut self.store,
+            revision.root(),
+            rebase_data::decision_key(checked.state.next_index)?,
+        )?;
+        drop(revision);
+        self.store.budget.borrow_mut().release_scratch(charge)?;
+        id.map(|id| self.store.decision(id)).transpose()
+    }
     /// Verify a present revision against this snapshot, including its ordinary
     /// transaction link. A caller-owned full generic proof supplies descendants.
     pub(crate) fn require_revision(&mut self, id: ContentId) -> Result<()> {
@@ -907,6 +1007,9 @@ impl<'tx> RebaseAudit<'tx> {
         self.store.budget.borrow_mut().release_scratch(charge)
     }
     pub(crate) fn finish(self) -> Result<RebaseAuditReport> {
+        if self.shared {
+            return Err(invalid("shared audit requires finish_shared"));
+        }
         Rc::try_unwrap(self.store.budget)
             .map_err(|_| invalid("unexpected retained audit budget owner"))?
             .into_inner()

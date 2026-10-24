@@ -34,7 +34,7 @@ fn checked_add(a: u64, b: u64) -> Result<u64> {
 
 /// The private generic proof must belong to this exact ReadTransaction and
 /// project. All retained base roles are supported; this grants no fresh write.
-/// The v6 operational barrier remains a separate schema/lifecycle decision.
+/// Operational availability is checked by the exact schema and native inventory.
 pub(crate) fn verify_ref_events(
     tx: &ReadTransaction,
     project: ProjectId,

@@ -992,7 +992,7 @@ mod wire_tests {
         }
     }
     #[test]
-    fn public_restore_rejects_all_unavailable_roles_before_payload_or_staging() {
+    fn public_restore_rejects_unknown_families_before_payload_or_staging() {
         for profile in [
             Profile::RefDraft,
             Profile::RefJournal,
@@ -1011,6 +1011,7 @@ mod wire_tests {
                 counts(),
             )
             .unwrap();
+            raw[6] = 7; // Unknown archive family, irrespective of its role/count bytes.
             fs::write(&source, &raw).unwrap();
             let entries = || {
                 let mut paths: Vec<_> = fs::read_dir(directory.path())
@@ -1036,7 +1037,7 @@ mod wire_tests {
                 };
                 assert!(
                     matches!(error, Error::Integrity(ref message)
-                    if message == "reference-event native capability is not operational"),
+                    if message == "unsupported backup profile"),
                     "unexpected failure for {profile:?}: {error}"
                 );
                 assert_eq!(fs::read(&source).unwrap(), raw);

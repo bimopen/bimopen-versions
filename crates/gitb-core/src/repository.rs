@@ -79,22 +79,42 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for ReadObjects<T> 
 struct WriteObjects<'a> {
     table: LoggedTable<'a, &'static [u8]>,
     stats: WriteStats,
+    budget: Option<crate::rebase_writer_limits::WriterBudget>,
 }
 impl Objects for WriteObjects<'_> {
     fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
         self.stats.objects_read += 1;
+        if let Some(budget) = &self.budget {
+            budget.fetch(0)?;
+        }
         let guard = self
             .table
             .get(id.as_bytes().as_slice())?
             .ok_or(Error::Missing(id))?;
-        if ContentId::hash(guard.value()) != id {
+        let bytes = guard.value();
+        if let Some(budget) = &self.budget {
+            if bytes.len() > 118 || bytes.get(..4) != Some(&[b'G', b'B', 1, codec::NODE]) {
+                return Err(Error::Integrity(
+                    "invalid budgeted writer tree object".into(),
+                ));
+            }
+            budget.immutable_bytes(bytes.len() as u64)?;
+        }
+        if ContentId::hash(bytes) != id {
             return Err(Error::Integrity(format!("content hash mismatch: {id}")));
         }
-        Ok(guard.value().to_vec())
+        Ok(bytes.to_vec())
     }
     fn put(&mut self, bytes: &[u8]) -> Result<ContentId> {
+        if let Some(budget) = &self.budget {
+            budget.delta_work(1)?;
+            budget.fetch(0)?;
+        }
         let id = ContentId::hash(bytes);
         if let Some(old) = self.table.get(id.as_bytes().as_slice())? {
+            if let Some(budget) = &self.budget {
+                budget.immutable_bytes(old.value().len() as u64)?;
+            }
             if old.value() != bytes {
                 return Err(Error::Integrity(
                     "content collision or storage corruption".into(),
@@ -102,11 +122,48 @@ impl Objects for WriteObjects<'_> {
             }
             return Ok(id);
         }
+        if let Some(budget) = &self.budget {
+            budget.rows(1)?;
+            budget.immutable_bytes(bytes.len() as u64)?;
+        }
         self.table.insert(id.as_bytes().as_slice(), bytes)?;
         self.stats.objects_inserted += 1;
         self.stats.bytes_inserted += bytes.len() as u64;
         Ok(id)
     }
+}
+
+/// Decode one already-bounded borrowed revision without a second native lookup.
+fn writer_envelope<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    table: &T,
+    id: ContentId,
+    dag: bool,
+    budget: Option<&crate::rebase_writer_limits::WriterBudget>,
+) -> Result<crate::RevisionEnvelope> {
+    let Some(budget) = budget else {
+        return crate::merge_store::envelope(table, id, dag);
+    };
+    budget.fetch(0)?;
+    let row = table
+        .get(id.as_bytes().as_slice())?
+        .ok_or(Error::Missing(id))?;
+    let bytes = row.value();
+    let bound = match bytes.get(3).copied() {
+        Some(codec::REVISION) => crate::revision::MAX_LINEAR_REVISION_BYTES,
+        Some(codec::MERGE_REVISION) if dag => crate::revision::MAX_MERGE_REVISION_BYTES,
+        _ => {
+            return Err(Error::Integrity(
+                "unsupported budgeted revision kind".into(),
+            ));
+        }
+    };
+    if bytes.len() > bound || ContentId::hash(bytes) != id {
+        return Err(Error::Integrity("invalid budgeted writer revision".into()));
+    }
+    budget.immutable_bytes(bytes.len() as u64)?;
+    let revision = crate::RevisionEnvelope::decode(bytes)?;
+    budget.model_edges(revision.parents().len() as u64)?;
+    Ok(revision)
 }
 
 pub struct Repository {
@@ -245,7 +302,7 @@ impl Repository {
         })
     }
     /// Observe event capability in one healthy pinned schema/project read.
-    /// Declared but nonoperational future formats remain refused by the schema.
+    /// Unknown format markers and incomplete inventories remain refused.
     pub fn supports_ref_events(&self) -> Result<bool> {
         let tx = self.db.begin_read()?;
         let profile = crate::schema::read_profile(&tx)?;
@@ -502,6 +559,24 @@ impl Repository {
         self.model_in_transaction(tx, request.into(), fingerprint, None, shape_budget)
     }
 
+    pub(crate) fn draft_in_transaction_budgeted(
+        &self,
+        tx: &NativeWrite,
+        request: &CommitRequest,
+        fingerprint: ContentId,
+        shape_budget: &mut tree::EditBudget,
+        budget: &crate::rebase_writer_limits::WriterBudget,
+    ) -> Result<Receipt> {
+        self.model_in_transaction_inner(
+            tx,
+            request.into(),
+            fingerprint,
+            None,
+            shape_budget,
+            Some(budget),
+        )
+    }
+
     pub(crate) fn model_in_transaction(
         &self,
         tx: &NativeWrite,
@@ -510,7 +585,34 @@ impl Repository {
         merge_parents: Option<&[ContentId]>,
         shape_budget: &mut tree::EditBudget,
     ) -> Result<Receipt> {
+        self.model_in_transaction_inner(tx, request, fingerprint, merge_parents, shape_budget, None)
+    }
+    fn model_in_transaction_inner(
+        &self,
+        tx: &NativeWrite,
+        request: crate::merge_commit::ModelRequest<'_>,
+        fingerprint: ContentId,
+        merge_parents: Option<&[ContentId]>,
+        shape_budget: &mut tree::EditBudget,
+        budget: Option<&crate::rebase_writer_limits::WriterBudget>,
+    ) -> Result<Receipt> {
+        if let Some(budget) = budget {
+            budget.checkpoint()?;
+            budget.rows(
+                u64::try_from(request.changes.len())
+                    .map_err(|_| Error::Limit("rebase writer changes"))?,
+            )?;
+            // Format and project metadata, transaction index and optional event
+            // namespace lookup are fixed work, charged before native access.
+            budget.rows(4)?;
+            budget.fetch(0)?;
+        }
         let profile = crate::schema::write_profile(tx)?;
+        if profile.has_ref_events()
+            && let Some(budget) = budget
+        {
+            budget.fetch(0)?;
+        }
         crate::ref_namespace::ensure_model_write(tx, profile, request.transaction)?;
         let dag = profile.has_dag();
         if merge_parents.is_some() && !dag {
@@ -518,19 +620,31 @@ impl Repository {
                 "repository has no merge DAG capability".into(),
             ));
         }
-        if tx
-            .open_table(META)?
-            .get("project")?
-            .is_none_or(|row| row.value() != self.project.as_bytes())
         {
-            return Err(Error::Integrity(
-                "repository project identity changed".into(),
-            ));
+            if let Some(budget) = budget {
+                budget.fetch(0)?;
+            }
+            let metadata = tx.open_table(META)?;
+            let project = metadata.get("project")?;
+            if let (Some(budget), Some(row)) = (budget, project.as_ref()) {
+                budget.immutable_bytes(row.value().len() as u64)?;
+            }
+            if project.is_none_or(|row| row.value() != self.project.as_bytes()) {
+                return Err(Error::Integrity(
+                    "repository project identity changed".into(),
+                ));
+            }
         }
         {
             let transactions = tx.open_table(TRANSACTIONS)?;
+            if let Some(budget) = budget {
+                budget.fetch(0)?;
+            }
             if let Some(old) = transactions.get(request.transaction.as_bytes().as_slice())? {
                 let bytes = old.value();
+                if let Some(budget) = budget {
+                    budget.immutable_bytes(bytes.len() as u64)?;
+                }
                 if bytes.len() != 64 {
                     return Err(Error::Integrity("invalid transaction receipt".into()));
                 }
@@ -545,7 +659,7 @@ impl Repository {
                         ..Default::default()
                     },
                 };
-                let revision = crate::merge_store::envelope(&store.table, id, dag)?;
+                let revision = writer_envelope(&store.table, id, dag, budget)?;
                 if revision.project() != self.project
                     || revision.transaction() != request.transaction
                     || revision.request() != fingerprint
@@ -568,10 +682,17 @@ impl Repository {
             }
         }
         let head = {
+            if let Some(budget) = budget {
+                budget.fetch(0)?;
+                budget.rows(1)?;
+            }
             let refs = tx.open_table(REFS)?;
             let value = refs
                 .get(request.branch)?
                 .ok_or_else(|| Error::BranchMissing(request.branch.to_owned()))?;
+            if let Some(budget) = budget {
+                budget.immutable_bytes(value.value().len() as u64)?;
+            }
             read_head(value.value())?
         };
         if head != request.expected_head {
@@ -582,12 +703,13 @@ impl Repository {
             let mut store = WriteObjects {
                 table: tx.open_table(OBJECTS)?,
                 stats: WriteStats::default(),
+                budget: budget.cloned(),
             };
             let mut root = match head {
                 None => None,
                 Some(id) => {
                     store.stats.objects_read += 1;
-                    let parent = crate::merge_store::envelope(&store.table, id, dag)?;
+                    let parent = writer_envelope(&store.table, id, dag, budget)?;
                     if parent.project() != self.project {
                         return Err(Error::Integrity("foreign project revision".into()));
                     }
@@ -652,6 +774,9 @@ impl Repository {
             };
             (store.put(&encoded)?, store.stats)
         };
+        if let Some(budget) = budget {
+            budget.rows(2)?;
+        }
         tx.open_table(REFS)?
             .insert(request.branch, revision_id.as_bytes().as_slice())?;
         let mut receipt = fingerprint.as_bytes().to_vec();
@@ -1489,5 +1614,88 @@ mod mutation_boundary_tests {
         assert_eq!(repeated.objects_inserted, 0);
         assert_eq!(repeated.transactions_inserted, 0);
         assert_eq!(target.db.capture_count(), before + 1);
+    }
+}
+
+#[cfg(test)]
+mod budgeted_writer_tests {
+    use super::*;
+    use crate::{MaintenanceLimits, RebaseAuditLimits, rebase_writer_limits::WriterBudget};
+    use std::time::Instant;
+
+    #[test]
+    fn shared_writer_quota_refuses_before_native_edits_and_allows_exact_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = Repository::create(
+            directory.path().join("repo"),
+            ProjectId::from_bytes([73; 16]),
+        )
+        .unwrap();
+        let request = CommitRequest {
+            branch: "main".into(),
+            transaction: TransactionId::from_bytes([74; 16]),
+            expected_head: None,
+            changes: vec![Change {
+                element: ElementId::from_bytes([75; 16]),
+                expected: None,
+                value: Some(b"budgeted payload".to_vec()),
+            }],
+            message: "Budgeted guarded writer primitive".into(),
+        };
+        let fingerprint = repository.fingerprint(&request).unwrap();
+        let limits = crate::MaintenanceLimits {
+            rebase_audit: RebaseAuditLimits {
+                max_immutable_fetches: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let budget = WriterBudget::new(limits, Instant::now()).unwrap();
+        let write = repository.db.begin_write().unwrap();
+        assert!(matches!(
+            repository.draft_in_transaction_budgeted(
+                &write,
+                &request,
+                fingerprint,
+                &mut tree::EditBudget::default(),
+                &budget
+            ),
+            Err(Error::Limit(_))
+        ));
+        drop(write);
+        assert_eq!(repository.head("main").unwrap(), None);
+        let budget = WriterBudget::new(MaintenanceLimits::default(), Instant::now()).unwrap();
+        let write = repository.db.begin_write().unwrap();
+        let receipt = repository
+            .draft_in_transaction_budgeted(
+                &write,
+                &request,
+                fingerprint,
+                &mut tree::EditBudget::default(),
+                &budget,
+            )
+            .unwrap();
+        assert!(!receipt.replayed);
+        let report = budget.finish().unwrap();
+        assert!(report.immutable_fetches >= 5);
+        assert!(report.row_work >= request.changes.len() as u64);
+        assert!(report.delta_work > 0);
+        write.commit().unwrap();
+        let budget = WriterBudget::new(MaintenanceLimits::default(), Instant::now()).unwrap();
+        let write = repository.db.begin_write().unwrap();
+        let replay = repository
+            .draft_in_transaction_budgeted(
+                &write,
+                &request,
+                fingerprint,
+                &mut tree::EditBudget::default(),
+                &budget,
+            )
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.revision, receipt.revision);
+        assert!(budget.finish().unwrap().immutable_fetches > 0);
+        drop(write);
+        assert_eq!(repository.head("main").unwrap(), Some(receipt.revision));
     }
 }

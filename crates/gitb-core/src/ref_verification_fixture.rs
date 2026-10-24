@@ -346,7 +346,7 @@ impl StoredEventFixture {
             }
         }
         // A private protected fixture may retain a future declared family. This
-        // does not remove its operational barrier or expose a migration API.
+        // does not replace the public migration or full lifecycle qualification.
         let write = repository.db.begin_write().unwrap();
         write
             .open_table(REF_EVENTS)

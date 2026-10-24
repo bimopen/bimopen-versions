@@ -51,6 +51,18 @@ pub mod rebase_data;
 pub mod rebase_guarded;
 pub mod rebase_request;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod rebase_store;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod rebase_writer_limits;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use rebase_store::{PreparedRebaseStart, PreparedRebaseWorkspace};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod ref_store;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use ref_store::RebasePublicationReceipt;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod ref_upgrade;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use rebase_audit_limits::{RebaseAuditLimits, RebaseAuditReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod rebase_verification;

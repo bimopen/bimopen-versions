@@ -32,9 +32,10 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
 - [Incremental native sessions](docs/INCREMENTAL-NATIVE-SESSIONS.md): validated local record batches, exact preimages/retries and bounded outstanding operations.
 - [Exact session format guards](docs/SESSION-FORMAT-GUARDS.md): captured local format expectations, transaction boundaries and future-format refusal.
-- [Retained reference-event foundations](docs/RETAINED-REFERENCE-EVENTS.md): guarded request framing and private verification/transfer handlers; native activation remains disabled.
-- [Retained rebase inspection](docs/REBASE-WORKSPACE-INSPECTION.md): exact typed request/history correspondence and bounded read-only generic closure; native replay remains unfinished.
-- [Portable rebase records](docs/REBASE-DATA-CODEC.md): bounded typed data and pure completion templates; native rebase remains unfinished.
+- [Controlled local rebase](docs/CONTROLLED-REBASE.md): explicit event capability, guarded opaque replay and atomic publication with exact retries; native model semantics and broader rebase modes remain unfinished.
+- [Retained reference-event foundations](docs/RETAINED-REFERENCE-EVENTS.md): shared request framing, verification and transfer mechanics.
+- [Retained rebase inspection](docs/REBASE-WORKSPACE-INSPECTION.md): exact legacy typed history correspondence and bounded read-only generic closure; private writer preparation is separate.
+- [Portable rebase records](docs/REBASE-DATA-CODEC.md): bounded typed data and pure completion templates used by the generic local rebase engine.
 - [Native comparison and adoption](docs/NATIVE-COMPARISON.md): complete bounded raw changes, Saved/Recovered summaries, private evidence and explicit in-memory acknowledgment.
 - [Incremental identity comparison](docs/INCREMENTAL-COMPARISON.md): bounded library traversal, unchanged-subtree skips and integrity limits; editor feeds remain pending.
 - [Next local workflow](docs/LOCAL-FIRST-DELIVERY.md): BIMopen adapter, local versions, comparison, conflicts and offline exchange.

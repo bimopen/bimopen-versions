@@ -26,7 +26,7 @@ pub(crate) const FORMAT_DAG_DRAFT: &[u8] = b"gitb-local-draft-dag-v5";
 pub(crate) const FORMAT_DAG_JOURNAL: &[u8] = b"gitb-authority-journal-dag-v5";
 pub(crate) const FORMAT_DAG_REALIZATION: &[u8] = b"gitb-signed-realization-dag-v5";
 pub(crate) const FORMAT_DAG_LIFECYCLE: &[u8] = b"gitb-credential-lifecycle-dag-v5";
-/// Declared event storage; no native v6 handler is enabled in phase A.
+/// Explicit reference-event storage, preserved by every native lifecycle handler.
 pub(crate) const REF_EVENTS_NAME: &str = "ref_events";
 pub(crate) const REF_EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new(REF_EVENTS_NAME);
 pub(crate) const FORMAT_REF_DRAFT: &[u8] = b"gitb-local-draft-dag-ref-events-v6";
@@ -69,13 +69,9 @@ impl Profile {
             _ => unreachable!("base role is linear"),
         })
     }
-    /// Phase-B barrier: remove only when every native handler preserves events.
+    /// Every enumerated family has complete native inventory dispatch. Unknown
+    /// markers are refused before construction by from_marker.
     pub(crate) fn require_operational(self) -> Result<Self> {
-        if self.has_ref_events() {
-            return Err(Error::Integrity(
-                "reference-event native capability is not operational".into(),
-            ));
-        }
         Ok(self)
     }
     pub(crate) fn with_dag(self) -> Self {
@@ -390,10 +386,7 @@ mod staged_reference_tests {
                 .collect();
             assert_eq!(without, base.tables());
             assert_eq!(profile.base_tag(), base.base_tag());
-            assert!(
-                profile.require_operational().is_err(),
-                "phase A must not expose a half-supported native format"
-            );
+            assert_eq!(profile.require_operational().unwrap(), profile);
             let mut malformed = profile.marker().to_vec();
             malformed.push(0);
             assert!(Profile::from_marker(&malformed).is_err());

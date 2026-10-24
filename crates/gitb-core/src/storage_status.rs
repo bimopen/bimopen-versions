@@ -18,6 +18,7 @@ pub struct StorageStatus {
     pub project: Option<ProjectId>,
     pub profile: Option<RepositoryProfile>,
     pub supports_merge_dag: Option<bool>,
+    pub supports_ref_events: Option<bool>,
     pub replica: Option<NodeId>,
     pub sequence: Option<u64>,
     pub floor: Option<ContentId>,
@@ -29,6 +30,7 @@ pub(crate) struct OpenCheck {
     pub project: ProjectId,
     pub profile: RepositoryProfile,
     pub supports_merge_dag: bool,
+    pub supports_ref_events: bool,
     pub floor: Option<Floor>,
 }
 impl OpenCheck {
@@ -42,6 +44,7 @@ impl OpenCheck {
             project: Some(self.project),
             profile: Some(self.profile),
             supports_merge_dag: Some(self.supports_merge_dag),
+            supports_ref_events: Some(self.supports_ref_events),
             replica: self.floor.as_ref().map(|floor| floor.replica),
             sequence: self.floor.as_ref().map(|floor| floor.sequence),
             floor: self.floor.as_ref().map(Floor::id).transpose()?,
@@ -133,6 +136,7 @@ fn inspect(path: &Path) -> Result<OpenCheck> {
         project,
         profile,
         supports_merge_dag: native_profile.has_dag(),
+        supports_ref_events: native_profile.has_ref_events(),
         floor,
     })
 }
@@ -161,6 +165,7 @@ impl Repository {
                 project: None,
                 profile: None,
                 supports_merge_dag: None,
+                supports_ref_events: None,
                 replica: None,
                 sequence: None,
                 floor: None,
@@ -201,71 +206,47 @@ mod tests {
     }
 
     #[test]
-    fn protected_future_v6_is_quarantined_without_repair_or_witness_changes() {
+    fn event_capability_status_is_read_only_and_matches_completed_inventory() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("future-format");
+        let path = directory.path().join("event-format");
         let repository = Repository::create(&path, project()).unwrap();
-        let future = crate::schema::Profile::DagDraft.with_ref_events().unwrap();
-        // Test-only crate-private construction of a coherent protected future
-        // image. This is not a public migration or an operational v6 writer.
-        let mut write = repository.db.begin_write().unwrap();
-        write.set_durability(redb::Durability::Immediate).unwrap();
-        write.open_table(crate::schema::REF_EVENTS).unwrap();
-        write
-            .open_table(META)
-            .unwrap()
-            .insert("format", future.marker())
+        repository
+            .upgrade_merge_dag(crate::MaintenanceLimits::default())
             .unwrap();
-        write.commit().unwrap();
+        repository
+            .upgrade_ref_events(crate::MaintenanceLimits::default())
+            .unwrap();
         drop(repository);
-
         let (_, witness) = GuardFiles::load(&path).unwrap();
         let Witness::Completed { floor } = witness else {
-            panic!("the synthetic protected fixture must be complete");
+            panic!("migration must complete")
         };
-        assert_eq!(floor.logical_profile.as_bytes(), future.marker());
+        let expected = crate::schema::Profile::RefDraft;
+        assert_eq!(floor.logical_profile.as_bytes(), expected.marker());
         floor.validate().unwrap();
-        // Prove this is an exact marker/count/witness match rather than an
-        // unrelated malformed-floor refusal, before testing the public gates.
-        {
-            let database = ReadOnlyDatabase::open(path.join("repository.redb")).unwrap();
-            let pinned = database.begin_read().unwrap();
-            crate::native_write::validate_read(&pinned, &floor, true).unwrap();
-            assert!(
-                crate::schema::read_profile(&pinned)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("not operational")
-            );
-        }
-        // All database owners are closed before byte reads, including on
-        // systems whose native backend takes mandatory file locks.
         let database_path = path.join("repository.redb");
         let witness_path = path.join(".gitb-storage/witness.json");
-        let database_before = fs::read(&database_path).unwrap();
-        let witness_before = fs::read(&witness_path).unwrap();
+        let before = fs::read(&database_path).unwrap();
+        let evidence = fs::read(&witness_path).unwrap();
         let status = Repository::storage_status(&path).unwrap();
-        assert_eq!(status.state, "quarantined");
+        assert_eq!(status.state, "completed");
         assert!(status.diagnostic_read_only);
-        assert!(status.project.is_none());
-        assert!(status.profile.is_none());
-        assert!(status.floor.is_none());
-        assert!(
-            status
-                .reason
-                .as_deref()
-                .is_some_and(|reason| reason.contains("not operational"))
+        assert_eq!(status.supports_merge_dag, Some(true));
+        assert_eq!(status.supports_ref_events, Some(true));
+        assert_eq!(status.floor, Some(floor.id().unwrap()));
+        assert_eq!(fs::read(&database_path).unwrap(), before);
+        assert_eq!(fs::read(&witness_path).unwrap(), evidence);
+        let reopened = Repository::open(&path).unwrap();
+        assert!(reopened.supports_ref_events().unwrap());
+        assert_eq!(
+            reopened
+                .verify(crate::MaintenanceLimits::default())
+                .unwrap()
+                .ref_events,
+            0
         );
-        assert_eq!(fs::read(&database_path).unwrap(), database_before);
-        assert_eq!(fs::read(&witness_path).unwrap(), witness_before);
-        let error = match Repository::open(&path) {
-            Ok(_) => panic!("future v6 must not become an operational repository"),
-            Err(error) => error,
-        };
-        assert!(matches!(error, Error::StorageQuarantined(_)));
-        assert!(error.to_string().contains("not operational"));
-        assert_eq!(fs::read(&database_path).unwrap(), database_before);
-        assert_eq!(fs::read(&witness_path).unwrap(), witness_before);
+        drop(reopened);
+        assert_eq!(fs::read(&witness_path).unwrap(), evidence);
         assert_eq!(
             GuardFiles::load(&path).unwrap().1,
             Witness::Completed { floor }

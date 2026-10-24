@@ -55,7 +55,7 @@ fn integrity(message: &str) -> Error {
 }
 // Replay permits the declared table/key union, including a table created before
 // its same-transaction format update. Every next floor still has an exact
-// inventory, and the phase-A operational barrier denies incomplete v6 support.
+// inventory; recovered event data still passes complete logical verification.
 fn encoding(table: &str) -> Result<KeyEncoding> {
     if !crate::schema::Profile::RefCredentialLifecycle
         .tables()
@@ -822,7 +822,7 @@ mod recovery_tests {
     }
 
     #[test]
-    fn mechanical_reference_table_creation_precedes_marker_but_does_not_enable_native_v6() {
+    fn mechanical_reference_table_creation_preserves_exact_inventory_and_key_types() {
         assert_eq!(
             encoding(crate::schema::REF_EVENTS_NAME).unwrap(),
             KeyEncoding::Binary
@@ -896,11 +896,6 @@ mod recovery_tests {
                 .unwrap(),
             0
         );
-        assert!(
-            crate::schema::read_profile(&read)
-                .unwrap_err()
-                .to_string()
-                .contains("not operational")
-        );
+        assert_eq!(crate::schema::read_profile(&read).unwrap(), profile);
     }
 }

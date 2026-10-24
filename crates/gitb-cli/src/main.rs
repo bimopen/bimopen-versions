@@ -290,6 +290,27 @@ struct MaintenanceArgs {
     max_pending_work: usize,
     #[arg(long, default_value_t = 600)]
     max_seconds: u64,
+    /// Bound immutable fetch attempts across the complete typed event audit.
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_immutable_fetches)]
+    max_rebase_immutable_fetches: u64,
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_immutable_bytes)]
+    max_rebase_immutable_bytes: u64,
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_workspace_revisions)]
+    max_rebase_workspace_revisions: u64,
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_row_work)]
+    max_rebase_row_work: u64,
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_delta_work)]
+    max_rebase_delta_work: u64,
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_model_edges)]
+    max_rebase_model_edges: u64,
+    /// Logical typed-audit scratch peak, separate from model replay scratch and RSS.
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_scratch_bytes)]
+    max_rebase_scratch_bytes: u64,
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_decision_bytes)]
+    max_rebase_decision_bytes: u64,
+    /// Cooperative typed-audit deadline measured from the whole maintenance start.
+    #[arg(long, default_value_t = gitb_core::RebaseAuditLimits::default().max_duration.as_secs())]
+    max_rebase_seconds: u64,
 }
 impl MaintenanceArgs {
     fn limits(&self) -> MaintenanceLimits {
@@ -306,7 +327,17 @@ impl MaintenanceArgs {
             max_shape_reads: self.max_shape_reads,
             max_pending_work: self.max_pending_work,
             max_duration: std::time::Duration::from_secs(self.max_seconds),
-            rebase_audit: gitb_core::RebaseAuditLimits::default(),
+            rebase_audit: gitb_core::RebaseAuditLimits {
+                max_immutable_fetches: self.max_rebase_immutable_fetches,
+                max_immutable_bytes: self.max_rebase_immutable_bytes,
+                max_workspace_revisions: self.max_rebase_workspace_revisions,
+                max_row_work: self.max_rebase_row_work,
+                max_delta_work: self.max_rebase_delta_work,
+                max_model_edges: self.max_rebase_model_edges,
+                max_scratch_bytes: self.max_rebase_scratch_bytes,
+                max_decision_bytes: self.max_rebase_decision_bytes,
+                max_duration: std::time::Duration::from_secs(self.max_rebase_seconds),
+            },
         }
     }
 }
@@ -630,6 +661,100 @@ fn main() -> std::process::ExitCode {
             }
             eprintln!("{response}");
             std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+    use clap::Parser;
+
+    const FLAGS: [&str; 9] = [
+        "--max-rebase-immutable-fetches",
+        "--max-rebase-immutable-bytes",
+        "--max-rebase-workspace-revisions",
+        "--max-rebase-row-work",
+        "--max-rebase-delta-work",
+        "--max-rebase-model-edges",
+        "--max-rebase-scratch-bytes",
+        "--max-rebase-decision-bytes",
+        "--max-rebase-seconds",
+    ];
+    fn fields(limits: gitb_core::RebaseAuditLimits) -> [u64; 9] {
+        [
+            limits.max_immutable_fetches,
+            limits.max_immutable_bytes,
+            limits.max_workspace_revisions,
+            limits.max_row_work,
+            limits.max_delta_work,
+            limits.max_model_edges,
+            limits.max_scratch_bytes,
+            limits.max_decision_bytes,
+            limits.max_duration.as_secs(),
+        ]
+    }
+    fn limits(args: Vec<&str>) -> MaintenanceLimits {
+        let cli = Cli::try_parse_from(args).unwrap();
+        let Command::Verify { limits, .. } = cli.command else {
+            panic!("maintenance command")
+        };
+        limits.limits()
+    }
+    #[test]
+    fn typed_maintenance_defaults_and_all_overrides_preserve_other_caps() {
+        let defaults = limits(vec!["gitb", "verify", "unused"]);
+        assert_eq!(
+            fields(defaults.rebase_audit),
+            fields(gitb_core::RebaseAuditLimits::default())
+        );
+        let mut args = vec!["gitb", "verify", "unused"];
+        let values = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        for (flag, value) in FLAGS.into_iter().zip(values) {
+            args.extend([flag, value]);
+        }
+        let configured = limits(args);
+        assert_eq!(fields(configured.rebase_audit), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(configured.max_duration, defaults.max_duration);
+        assert_eq!(configured.max_bytes, defaults.max_bytes);
+        assert_eq!(configured.max_objects, defaults.max_objects);
+        assert_eq!(configured.max_transactions, defaults.max_transactions);
+        assert_eq!(configured.max_scratch_bytes, defaults.max_scratch_bytes);
+        assert_eq!(configured.max_shape_reads, defaults.max_shape_reads);
+    }
+    #[test]
+    fn typed_maintenance_unsigned_boundaries_and_nested_storage_flags_are_exact() {
+        for (index, flag) in FLAGS.into_iter().enumerate() {
+            for value in ["0", "18446744073709551615"] {
+                assert_eq!(
+                    fields(limits(vec!["gitb", "verify", "unused", flag, value]).rebase_audit)
+                        [index],
+                    value.parse::<u64>().unwrap()
+                );
+            }
+            for value in ["-1", "18446744073709551616"] {
+                assert!(Cli::try_parse_from(["gitb", "verify", "unused", flag, value]).is_err());
+            }
+            assert!(
+                Cli::try_parse_from(["gitb", "storage", "enable-ref-events", "unused", flag, "1"])
+                    .is_ok()
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "gitb",
+                    "storage",
+                    "recover",
+                    "source",
+                    "destination",
+                    flag,
+                    "1"
+                ])
+                .is_ok()
+            );
+            assert!(
+                Cli::try_parse_from(["gitb", "exchange", "export", "source", "output", flag, "1"])
+                    .is_ok()
+            );
         }
     }
 }

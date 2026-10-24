@@ -3,6 +3,7 @@
 //! Portable local-draft requests and their exact profile-1 preimages.
 use crate::{ContentId, ElementId, Error, ProjectId, Result, TransactionId, codec};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// Resource limits are checked before opening a write transaction.
@@ -120,7 +121,8 @@ pub fn request_bytes(
 
 /// Identity of a profile-1 opaque element value, including its blob header.
 pub fn blob_id(value: &[u8]) -> ContentId {
-    let mut bytes = codec::header(codec::BLOB);
-    bytes.extend_from_slice(value);
-    ContentId::hash(&bytes)
+    let mut hash = Sha256::new();
+    hash.update([b'G', b'B', 1, codec::BLOB]);
+    hash.update(value);
+    ContentId::from_bytes(hash.finalize().into())
 }

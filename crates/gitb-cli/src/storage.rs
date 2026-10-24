@@ -16,6 +16,12 @@ pub(crate) enum StorageCommand {
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
+    /// Explicitly enable reference-event retention after full DAG verification.
+    EnableRefEvents {
+        path: PathBuf,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
     /// Privately verify an interrupted write and display its exact recovery context.
     InspectPending {
         source: PathBuf,
@@ -119,6 +125,15 @@ pub(crate) fn run(command: StorageCommand) -> Result<Value, Box<dyn std::error::
             repository.upgrade_merge_dag(limits.limits())?;
             Ok(json!({"merge_dag_enabled":repository.supports_merge_dag()?,
                 "profile":repository.profile()?,"shared_admission":false}))
+        }
+        StorageCommand::EnableRefEvents { path, limits } => {
+            let repository = Repository::open(path)?;
+            repository.upgrade_ref_events(limits.limits())?;
+            Ok(
+                json!({"supports_ref_events":repository.supports_ref_events()?,
+                "supports_merge_dag":repository.supports_merge_dag()?,
+                "profile":repository.profile()?,"shared_admission":false}),
+            )
         }
         StorageCommand::InspectPending { source, limits } => {
             let prepared = Repository::prepare_storage_recovery(source, limits.limits())?;

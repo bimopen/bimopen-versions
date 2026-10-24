@@ -692,9 +692,7 @@ impl Repository {
             .map(|table| table.name().to_owned())
             .collect::<Vec<_>>();
         names.sort();
-        if names != ["branches", "metadata", "objects", "transactions"]
-            || tx.list_multimap_tables()?.next().is_some()
-        {
+        if names != profile.tables() || tx.list_multimap_tables()?.next().is_some() {
             return Err(Error::Integrity(
                 "cannot upgrade unsupported repository tables".into(),
             ));

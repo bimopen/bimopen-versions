@@ -202,8 +202,8 @@ mod tests {
         repo.upgrade_merge_dag(MaintenanceLimits::default())
             .unwrap();
         let current = repo.local_draft_capabilities().unwrap();
-        // The staged v6 family is not operational. This crate-private expectation
-        // tests exact comparison without enabling a migration or forging data.
+        // A later explicit event capability still has the same DAG boolean.
+        // This crate-private expectation tests the complete format comparison.
         let staged = LocalDraftCapabilities {
             project: repo.project(),
             profile: Profile::RefDraft,

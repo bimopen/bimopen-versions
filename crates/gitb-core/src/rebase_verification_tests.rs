@@ -215,3 +215,83 @@ fn complete_selected_closure_checks_an_unchanged_model_value() {
 fn complete_selected_closure_checks_a_same_root_original_noop() {
     selected_closure_detects_the_removed_blob(true);
 }
+
+#[test]
+fn writer_shared_audit_reuses_counters_and_releases_node_slot() {
+    use crate::{rebase_verification::RebaseAudit, rebase_writer_limits::WriterBudget};
+    let fixture = Fixture::new(false);
+    let read = fixture.repository.db.begin_read().unwrap();
+    let limits = MaintenanceLimits {
+        rebase_audit: RebaseAuditLimits {
+            max_immutable_fetches: 1,
+            max_scratch_bytes: 118,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    let writer = WriterBudget::new(limits, start).unwrap();
+    assert_eq!(writer.started(), start);
+    let mut audit = RebaseAudit::with_writer_budget(
+        &read,
+        fixture.repository.project(),
+        limits.max_object_bytes,
+        &writer,
+    )
+    .unwrap();
+    audit.require_revision(fixture.boundary).unwrap_err(); // metadata needs scratch beyond the shared118 slot
+    // The failed call did consume the one admitted provider fetch.
+    audit.finish_shared().unwrap();
+    assert!(writer.fetch(0).is_err());
+    writer.reserve(118).unwrap();
+    writer.release(118).unwrap();
+    assert_eq!(writer.finish().unwrap().immutable_fetches, 1);
+}
+
+#[test]
+fn writer_shared_audit_must_release_checked_workspace_before_close() {
+    use crate::{
+        rebase_verification::{RebaseAudit, WorkspaceRequestMode},
+        rebase_writer_limits::WriterBudget,
+    };
+    let fixture = Fixture::new(false);
+    let read = fixture.repository.db.begin_read().unwrap();
+    let limits = MaintenanceLimits::default();
+    let writer = WriterBudget::new(limits, std::time::Instant::now()).unwrap();
+    let mut audit = RebaseAudit::with_writer_budget(
+        &read,
+        fixture.repository.project(),
+        limits.max_object_bytes,
+        &writer,
+    )
+    .unwrap();
+    let checked = audit
+        .audit_workspace_at(
+            fixture.genesis,
+            fixture.genesis,
+            WorkspaceRequestMode::Legacy,
+        )
+        .unwrap();
+    assert!(audit.finish_shared().is_err());
+    drop(checked);
+    // A failed close aborts this operation; it cannot manufacture a writer ACK.
+    drop(writer);
+    let writer = WriterBudget::new(limits, std::time::Instant::now()).unwrap();
+    let mut audit = RebaseAudit::with_writer_budget(
+        &read,
+        fixture.repository.project(),
+        limits.max_object_bytes,
+        &writer,
+    )
+    .unwrap();
+    let checked = audit
+        .audit_workspace_at(
+            fixture.genesis,
+            fixture.genesis,
+            WorkspaceRequestMode::Legacy,
+        )
+        .unwrap();
+    audit.release_workspace(checked).unwrap();
+    audit.finish_shared().unwrap();
+    assert_eq!(writer.finish().unwrap().workspace_revisions, 1);
+}

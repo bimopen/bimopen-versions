@@ -98,4 +98,4 @@ At this record-codec checkpoint, the complete portable core suite passes 187 cas
 
 The later portable `gitb_core::rebase_request` module fixes exact genesis, decision-update and mapping-completion requests. Its native [retained workspace inspector](REBASE-WORKSPACE-INSPECTION.md) verifies generic historical correspondence and complete selected closure. Those additions do not enable native replay, source-reference movement or version-6 publication.
 
-The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) adds guarded purpose framing and private event/completion verification and transfer handlers. The public operational barrier remains closed; native writers, migration and complete lifecycle qualification remain unfinished.
+The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) adds guarded purpose framing and private event/completion verification and transfer handlers. The subsequent [controlled local rebase](CONTROLLED-REBASE.md) adds operational migration, generic native writers and public lifecycle tests; full native semantic replay and broader rebase modes remain unfinished.
