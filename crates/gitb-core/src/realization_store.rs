@@ -449,6 +449,8 @@ impl Repository {
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         require_realization(&tx)?;
+        let profile = crate::schema::write_profile(&tx)?;
+        crate::ref_namespace::ensure_model_write(&tx, profile, package.request.transaction)?;
         let mut authority =
             self.authority_in_transaction(&tx, context.anchor, context.remembered_policy)?;
         binding_check(
@@ -680,14 +682,18 @@ impl Repository {
     pub fn realization(&self, domain: DomainId, action: ActionId) -> Result<LocalRealization> {
         self.check_storage_health()?;
         let tx = self.db.begin_read()?;
-        if !crate::schema::read_profile(&tx)?.has_realizations() {
+        let profile = crate::schema::read_profile(&tx)?;
+        if !profile.has_realizations() {
             return Err(Error::Invalid("realization format required".into()));
         }
         let table = tx.open_table(EDIT_REALIZATIONS)?;
         let row = table
             .get(key(domain, action).as_slice())?
             .ok_or_else(|| Error::Invalid("realization does not exist".into()))?;
-        decode_realization(row.value())
+        let realized = decode_realization(row.value())?;
+        crate::ref_namespace::ensure_model_read(&tx, profile, realized.transaction)
+            .map_err(crate::ref_namespace::retained_error)?;
+        Ok(realized)
     }
     pub fn edit_descriptor(&self, id: ContentId) -> Result<EditDescriptor> {
         self.check_storage_health()?;

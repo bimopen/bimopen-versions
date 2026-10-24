@@ -62,6 +62,7 @@ impl Repository {
                 "repository project identity changed".into(),
             ));
         }
+        crate::ref_namespace::ensure_model_read(&tx, profile, request.transaction)?;
         let transactions = tx.open_table(crate::repository::TRANSACTIONS)?;
         let Some(stored) = transactions.get(request.transaction.as_bytes().as_slice())? else {
             return Ok(None);

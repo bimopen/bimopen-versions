@@ -14,12 +14,19 @@ use crate::{
         self, MappingOutcome, OriginalDeltaEntry, RebaseDecision, RebaseMapping, RebasePhase,
         RebasePlan, RebaseState,
     },
+    rebase_guarded::{GuardedRebaseContext, RebasePurpose},
     rebase_request::{self, DecisionPreimage},
     repository::{META, OBJECTS, TRANSACTIONS},
     tree::{self, Objects},
 };
 use serde::Serialize;
-use std::{cell::RefCell, collections::BTreeSet, mem::size_of, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    mem::size_of,
+    rc::{Rc, Weak},
+    time::Instant,
+};
 
 /// A completed read-only observation, deliberately constructible public data.
 /// Generic selected closure and typed work have separate counters/allowances;
@@ -255,6 +262,7 @@ impl ReadStore {
         revision: &Revision,
         request: &CommitRequest,
         actual: &[OriginalDeltaEntry],
+        guarded: Option<&GuardedRebaseContext>,
     ) -> Result<()> {
         if revision.parent != request.expected_head
             || revision.transaction != request.transaction
@@ -272,12 +280,19 @@ impl ReadStore {
                 return Err(invalid("rebase workspace hidden or changed row"));
             }
         }
-        if self.fingerprint(request)? != revision.request {
+        if self.fingerprint_for(request, guarded)? != revision.request {
             return Err(invalid("rebase request fingerprint mismatch"));
         }
         Ok(())
     }
     fn fingerprint(&mut self, request: &CommitRequest) -> Result<ContentId> {
+        self.fingerprint_for(request, None)
+    }
+    fn fingerprint_for(
+        &mut self,
+        request: &CommitRequest,
+        guarded: Option<&GuardedRebaseContext>,
+    ) -> Result<ContentId> {
         let total = request
             .changes
             .iter()
@@ -304,7 +319,7 @@ impl ReadStore {
             }
         }
         let charge = amount(sum(
-            encoded,
+            sum(encoded, if guarded.is_some() { 256 } else { 0 })?,
             request
                 .changes
                 .len()
@@ -312,18 +327,18 @@ impl ReadStore {
                 .ok_or(Error::Limit("rebase request allocation"))?,
         )?)?;
         self.budget.borrow_mut().reserve_scratch(charge)?;
-        let bytes = crate::draft::request_bytes(
-            self.project,
-            request,
-            crate::Limits {
-                max_changes: request.changes.len(),
-                max_value_bytes: maximum,
-                max_commit_bytes: total,
-                max_message_bytes: 4096,
-            },
-        )?;
-        let fingerprint = ContentId::hash(&bytes);
-        drop(bytes);
+        let limits = crate::Limits {
+            max_changes: request.changes.len(),
+            max_value_bytes: maximum,
+            max_commit_bytes: total,
+            max_message_bytes: 4096,
+        };
+        let fingerprint = if let Some(context) = guarded {
+            crate::rebase_guarded::guarded_request_commitment(context, request, limits)?
+        } else {
+            let bytes = crate::draft::request_bytes(self.project, request, limits)?;
+            ContentId::hash(&bytes)
+        };
         self.budget.borrow_mut().release_scratch(charge)?;
         Ok(fingerprint)
     }
@@ -345,6 +360,30 @@ impl ReadStore {
         let charge = amount(bytes)?;
         self.budget.borrow_mut().reserve_scratch(charge)?;
         Ok(charge)
+    }
+    fn verify_sources(&mut self, plan: &RebasePlan) -> Result<()> {
+        plan.validate()?;
+        if plan.project != self.project {
+            return Err(invalid("foreign rebase source plan"));
+        }
+        // The excluded boundary may itself be a merge. It must nevertheless
+        // exist in this project; its complete graph is checked separately.
+        let (boundary, charge) = self.revision(plan.boundary)?;
+        drop(boundary);
+        self.budget.borrow_mut().release_scratch(charge)?;
+        let mut predecessor = plan.boundary;
+        for original in &plan.sources {
+            let (revision, charge) = self.revision(*original)?;
+            if revision.is_merge() || revision.first_parent() != Some(predecessor) {
+                return Err(invalid(
+                    "rebase source is not the exact selected linear interval",
+                ));
+            }
+            drop(revision);
+            self.budget.borrow_mut().release_scratch(charge)?;
+            predecessor = *original;
+        }
+        Ok(())
     }
     fn original_delta(&mut self, plan: &RebasePlan, index: u32) -> Result<ContentId> {
         let original = plan.sources[index as usize];
@@ -455,49 +494,119 @@ impl ReadStore {
         Ok(())
     }
 }
-impl Repository {
-    /// Inspect every retained typed transition from the exact genesis to an
-    /// Active/Ready checkpoint in one pinned read, then verify the complete
-    /// selected generic closure once. Physical reference names are not consulted.
-    ///
-    /// This read-only experimental API works on operational local DAG storage;
-    /// it does not enable reference-event formats or mint writer/adapter proof.
-    /// Published/Cancelled history is refused until its exact native protocol is
-    /// qualified. Typed data may have been constructed by ordinary draft APIs;
-    /// correspondence does not establish that a special atomic writer ran.
-    pub fn inspect_rebase_workspace(
-        &self,
+/// Only crate-private typed correspondence. This value is not ownership,
+/// adapter validity, historical atomic origin or fresh publication permission.
+pub(crate) struct CheckedRebaseWorkspace<'tx> {
+    pub(crate) project: ProjectId,
+    pub(crate) genesis: ContentId,
+    pub(crate) checkpoint: ContentId,
+    pub(crate) plan: RebasePlan,
+    pub(crate) state: RebaseState,
+    pub(crate) decisions: u64,
+    pub(crate) mappings: u64,
+    pub(crate) applied: u64,
+    pub(crate) skipped: u64,
+    retained_charge: u64,
+    snapshot: &'tx redb::ReadTransaction,
+    issuer: Weak<RefCell<Budget>>,
+    mode: WorkspaceRequestMode,
+}
+impl CheckedRebaseWorkspace<'_> {
+    pub(crate) fn roots(&self) -> [ContentId; 4] {
+        [
+            self.checkpoint,
+            self.plan.original_tip,
+            self.plan.onto_revision(),
+            self.state.mapped_tip,
+        ]
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspaceRequestMode {
+    Legacy,
+    GuardedPurpose,
+}
+impl WorkspaceRequestMode {
+    fn context(
+        self,
+        purpose: RebasePurpose,
+        plan: &RebasePlan,
         genesis: ContentId,
-        checkpoint: ContentId,
-        limits: RebaseAuditLimits,
-        mut closure_limits: MaintenanceLimits,
-    ) -> Result<RebaseWorkspaceInspection> {
-        let budget = Rc::new(RefCell::new(Budget::new(limits)));
-        budget.borrow().remaining_duration()?;
-        let tx = self.db.begin_read()?;
-        let profile = crate::schema::read_profile(&tx)?;
-        if profile.base() != crate::schema::Profile::Draft || !profile.has_dag() {
-            return Err(Error::Invalid(
-                "rebase inspection requires operational local DAG storage".into(),
-            ));
+        predecessor: Option<ContentId>,
+    ) -> Result<Option<GuardedRebaseContext>> {
+        match self {
+            Self::Legacy => Ok(None),
+            Self::GuardedPurpose => Ok(Some(GuardedRebaseContext {
+                purpose,
+                project: plan.project,
+                operation: plan.operation,
+                plan: plan.id()?,
+                genesis: if matches!(purpose, RebasePurpose::Start) {
+                    None
+                } else {
+                    Some(genesis)
+                },
+                workspace_predecessor: predecessor,
+            })),
         }
+    }
+}
+/// One caller-owned immutable snapshot and one aggregate typed budget. No
+/// helper opens a second native snapshot or accepts a public closure report.
+pub(crate) struct RebaseAudit<'tx> {
+    tx: &'tx redb::ReadTransaction,
+    store: ReadStore,
+}
+impl<'tx> RebaseAudit<'tx> {
+    pub(crate) fn new(
+        tx: &'tx redb::ReadTransaction,
+        project: ProjectId,
+        limits: RebaseAuditLimits,
+        object_cap: u64,
+        start: Instant,
+    ) -> Result<Self> {
         if tx
             .open_table(META)?
             .get("project")?
-            .is_none_or(|row| row.value() != self.project.as_bytes())
+            .is_none_or(|row| row.value() != project.as_bytes())
         {
             return Err(invalid("rebase inspection project mismatch"));
         }
-        let mut store = ReadStore {
-            objects: tx.open_table(OBJECTS)?,
-            transactions: tx.open_table(TRANSACTIONS)?,
-            project: self.project,
-            limits,
-            object_cap: usize::try_from(closure_limits.max_object_bytes).unwrap_or(usize::MAX),
-            budget,
-        };
-        store.budget.borrow_mut().reserve_scratch(118)?;
+        let budget = Rc::new(RefCell::new(Budget::new_at(limits, start)));
+        budget.borrow().remaining_duration()?;
+        budget.borrow_mut().reserve_scratch(118)?;
+        Ok(Self {
+            tx,
+            store: ReadStore {
+                objects: tx.open_table(OBJECTS)?,
+                transactions: tx.open_table(TRANSACTIONS)?,
+                project,
+                limits,
+                object_cap: usize::try_from(object_cap).unwrap_or(usize::MAX),
+                budget,
+            },
+        })
+    }
+    pub(crate) fn transaction(&self) -> &redb::ReadTransaction {
+        self.tx
+    }
+    pub(crate) fn remaining_duration(&self) -> Result<std::time::Duration> {
+        self.store.budget.borrow().remaining_duration()
+    }
+    pub(crate) fn charge_event(&mut self, bytes: u64) -> Result<()> {
+        self.store.budget.borrow_mut().rows(1)?;
+        self.store.budget.borrow_mut().immutable_bytes(bytes)
+    }
+    pub(crate) fn audit_workspace_at(
+        &mut self,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        mode: WorkspaceRequestMode,
+    ) -> Result<CheckedRebaseWorkspace<'tx>> {
+        let project = self.store.project;
+        let store = &mut self.store;
         let mut chain = Vec::new();
+        let mut chain_charge = 0u64;
         let mut seen = BTreeSet::new();
         let mut next = checkpoint;
         loop {
@@ -506,7 +615,11 @@ impl Repository {
             if !seen.insert(next) {
                 return Err(invalid("cyclic rebase workspace history"));
             }
-            let (revision, _) = store.revision(next)?;
+            let (revision, charge) = store.revision(next)?;
+            chain_charge = chain_charge
+                .checked_add(charge)
+                .and_then(|n| n.checked_add(32))
+                .ok_or(Error::Limit("rebase chain scratch"))?;
             let RevisionEnvelope::Linear(revision) = revision else {
                 return Err(invalid("rebase workspace cannot hide merge parents"));
             };
@@ -526,13 +639,11 @@ impl Repository {
         }
         chain.reverse();
         let initial = &chain[0].1;
-        let plan_id = tree::get(&mut store, initial.root, rebase_data::plan_key())?
+        let plan_id = tree::get(store, initial.root, rebase_data::plan_key())?
             .ok_or_else(|| invalid("missing rebase PLAN"))?;
         let bytes = store.blob(plan_id, rebase_data::MAX_PLAN_BYTES)?;
-        store
-            .budget
-            .borrow_mut()
-            .reserve_scratch(amount(sum(bytes.len(), size_of::<RebasePlan>())?)?)?;
+        let plan_charge = amount(sum(bytes.len(), size_of::<RebasePlan>())?)?;
+        store.budget.borrow_mut().reserve_scratch(plan_charge)?;
         let plan = RebasePlan::decode(&bytes)?;
         let plan_bytes_len = bytes.len();
         drop(bytes);
@@ -540,7 +651,7 @@ impl Repository {
             .budget
             .borrow_mut()
             .release_scratch(amount(plan_bytes_len)?)?;
-        if plan.project != self.project {
+        if plan.project != project {
             return Err(invalid("foreign rebase plan"));
         }
         let reservation = store.template_allowance(&plan, plan_bytes_len + 512)?;
@@ -550,7 +661,7 @@ impl Repository {
         let mut rows = Vec::new();
         rows.try_reserve_exact(2)
             .map_err(|_| Error::Limit("rebase genesis rows"))?;
-        tree::visit_in_order(&mut store, initial.root, 2, |store, key, value| {
+        tree::visit_in_order(store, initial.root, 2, |store, key, value| {
             store.budget.borrow_mut().rows(1)?;
             rows.push(OriginalDeltaEntry {
                 element: key,
@@ -559,27 +670,17 @@ impl Repository {
             });
             Ok(())
         })?;
-        store.exact_request(initial, &begin, &rows)?;
+        let context = mode.context(RebasePurpose::Start, &plan, genesis, None)?;
+        store.exact_request(initial, &begin, &rows, context.as_ref())?;
         drop(rows);
         drop(begin);
         store.budget.borrow_mut().release_scratch(rows_charge)?;
         store.budget.borrow_mut().release_scratch(reservation)?;
-        let state_id = tree::get(&mut store, initial.root, rebase_data::state_key())?
+        let state_id = tree::get(store, initial.root, rebase_data::state_key())?
             .ok_or_else(|| invalid("missing rebase STATE"))?;
         let mut state = store.state(state_id)?;
         state.validate_for(&plan)?;
-        let mut predecessor = plan.boundary;
-        for original in &plan.sources {
-            let (revision, charge) = store.revision(*original)?;
-            if revision.is_merge() || revision.first_parent() != Some(predecessor) {
-                return Err(invalid(
-                    "rebase source is not the exact selected linear interval",
-                ));
-            }
-            drop(revision);
-            store.budget.borrow_mut().release_scratch(charge)?;
-            predecessor = *original;
-        }
+        store.verify_sources(&plan)?;
         let mut decision: Option<(ContentId, RebaseDecision)> = None;
         let mut old_delta = None;
         let mut decisions = 0;
@@ -635,7 +736,9 @@ impl Repository {
                     &replacement,
                     current.transaction,
                 )?;
-                store.exact_request(current, &request, &actual)?;
+                let context =
+                    mode.context(RebasePurpose::Decision, &plan, genesis, Some(*previous_id))?;
+                store.exact_request(current, &request, &actual, context.as_ref())?;
                 drop(request);
                 store.budget.borrow_mut().release_scratch(reservation)?;
                 if let Some((_, old)) = decision.take() {
@@ -671,7 +774,12 @@ impl Repository {
                     &mapping,
                     current.transaction,
                 )?;
-                store.exact_request(current, &request, &actual)?;
+                let purpose = match mapping.outcome {
+                    MappingOutcome::Applied { .. } => RebasePurpose::AppliedCompletion,
+                    MappingOutcome::Skipped { .. } => RebasePurpose::SkippedCompletion,
+                };
+                let context = mode.context(purpose, &plan, genesis, Some(*previous_id))?;
+                store.exact_request(current, &request, &actual, context.as_ref())?;
                 drop(request);
                 store.budget.borrow_mut().release_scratch(reservation)?;
                 store.applied(&plan, &mapping)?;
@@ -690,39 +798,14 @@ impl Repository {
             }
             store.release_delta(actual)?;
         }
-        // The final mapped tip reaches every Applied result via its required
-        // linear parents. Original tip reaches the exact original interval;
-        // checkpoint reaches every typed workspace state. Deduplicate four roots.
-        let mut roots = [
-            checkpoint,
-            plan.original_tip,
-            plan.onto_revision(),
-            state.mapped_tip,
-        ];
-        roots.sort_unstable();
-        let mut count = 0;
-        for i in 0..roots.len() {
-            if i == 0 || roots[i] != roots[i - 1] {
-                roots[count] = roots[i];
-                count += 1;
-            }
+        if let Some((_, decision)) = decision {
+            store.release_decision(decision)?;
         }
-        closure_limits.max_duration = closure_limits
-            .max_duration
-            .min(store.budget.borrow_mut().remaining_duration()?);
-        let selected_closure = crate::verification::verify_selected_revisions(
-            &tx,
-            self.project,
-            &roots[..count],
-            closure_limits,
-            Instant::now(),
-        )?;
-        let work = Rc::try_unwrap(store.budget)
-            .map_err(|_| invalid("unexpected retained audit budget owner"))?
-            .into_inner()
-            .finish()?;
-        Ok(RebaseWorkspaceInspection {
-            project: self.project,
+        drop(chain);
+        drop(seen);
+        store.budget.borrow_mut().release_scratch(chain_charge)?;
+        Ok(CheckedRebaseWorkspace {
+            project,
             genesis,
             checkpoint,
             plan,
@@ -731,6 +814,161 @@ impl Repository {
             mappings,
             applied,
             skipped,
+            retained_charge: plan_charge,
+            snapshot: self.tx,
+            issuer: Rc::downgrade(&store.budget),
+            mode,
+        })
+    }
+    fn check_workspace(&self, checked: &CheckedRebaseWorkspace<'_>) -> Result<()> {
+        if !std::ptr::eq(checked.snapshot, self.tx)
+            || checked.project != self.store.project
+            || !Weak::ptr_eq(&checked.issuer, &Rc::downgrade(&self.store.budget))
+        {
+            return Err(invalid(
+                "checked rebase workspace belongs to another audit/snapshot/project",
+            ));
+        }
+        Ok(())
+    }
+    /// Verify a present revision against this snapshot, including its ordinary
+    /// transaction link. A caller-owned full generic proof supplies descendants.
+    pub(crate) fn require_revision(&mut self, id: ContentId) -> Result<()> {
+        let (revision, charge) = self.store.revision(id)?;
+        drop(revision);
+        self.store.budget.borrow_mut().release_scratch(charge)
+    }
+    pub(crate) fn reserve_scratch(&mut self, bytes: u64) -> Result<()> {
+        self.store.budget.borrow_mut().reserve_scratch(bytes)
+    }
+    pub(crate) fn release_scratch(&mut self, bytes: u64) -> Result<()> {
+        self.store.budget.borrow_mut().release_scratch(bytes)
+    }
+    /// Exact purpose-aware Published completion, never arbitrary terminal edits.
+    /// The checked Ready history and every lookup share the same read context.
+    pub(crate) fn verify_published_at(
+        &mut self,
+        event: &crate::ref_event::RefUpdateEvent,
+        checked: &CheckedRebaseWorkspace<'_>,
+        completion: ContentId,
+    ) -> Result<()> {
+        self.check_workspace(checked)?;
+        if !matches!(checked.mode, WorkspaceRequestMode::GuardedPurpose) {
+            return Err(invalid(
+                "reference publication requires a guarded-purpose workspace audit",
+            ));
+        }
+        if !matches!(checked.state.phase, RebasePhase::Ready) {
+            return Err(invalid(
+                "reference publication requires an audited Ready checkpoint",
+            ));
+        }
+        let reservation = self.store.template_allowance(&checked.plan, 1024)?;
+        let request = rebase_data::publication_completion_request(
+            &checked.plan,
+            checked.genesis,
+            &checked.state,
+            checked.checkpoint,
+            event,
+        )?;
+        let (before, bcharge) = self.store.revision(checked.checkpoint)?;
+        let (after, acharge) = self.store.revision(completion)?;
+        let RevisionEnvelope::Linear(after) = after else {
+            return Err(invalid(
+                "reference completion cannot hide additional parents",
+            ));
+        };
+        let actual = self.store.delta(before.root(), after.root)?;
+        let context = WorkspaceRequestMode::GuardedPurpose.context(
+            RebasePurpose::PublishCompletion,
+            &checked.plan,
+            checked.genesis,
+            Some(checked.checkpoint),
+        )?;
+        self.store
+            .exact_request(&after, &request, &actual, context.as_ref())?;
+        drop(request);
+        self.store
+            .budget
+            .borrow_mut()
+            .release_scratch(reservation)?;
+        self.store.release_delta(actual)?;
+        drop(before);
+        drop(after);
+        self.store
+            .budget
+            .borrow_mut()
+            .release_scratch(bcharge + acharge)
+    }
+    pub(crate) fn release_workspace(&mut self, checked: CheckedRebaseWorkspace<'tx>) -> Result<()> {
+        self.check_workspace(&checked)?;
+        let charge = checked.retained_charge;
+        drop(checked);
+        self.store.budget.borrow_mut().release_scratch(charge)
+    }
+    pub(crate) fn finish(self) -> Result<RebaseAuditReport> {
+        Rc::try_unwrap(self.store.budget)
+            .map_err(|_| invalid("unexpected retained audit budget owner"))?
+            .into_inner()
+            .finish()
+    }
+}
+impl Repository {
+    /// Inspect retained Active/Ready data correspondence in one healthy pinned
+    /// local-Draft DAG snapshot. Legacy request identity and public scope remain
+    /// unchanged; no reference writer or private native proof is enabled.
+    pub fn inspect_rebase_workspace(
+        &self,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        limits: RebaseAuditLimits,
+        mut closure_limits: MaintenanceLimits,
+    ) -> Result<RebaseWorkspaceInspection> {
+        let start = Instant::now();
+        let tx = self.db.begin_read()?;
+        let profile = crate::schema::read_profile(&tx)?;
+        if profile.base() != crate::schema::Profile::Draft || !profile.has_dag() {
+            return Err(Error::Invalid(
+                "rebase inspection requires operational local DAG storage".into(),
+            ));
+        }
+        let mut audit = RebaseAudit::new(
+            &tx,
+            self.project,
+            limits,
+            closure_limits.max_object_bytes,
+            start,
+        )?;
+        let checked =
+            audit.audit_workspace_at(genesis, checkpoint, WorkspaceRequestMode::Legacy)?;
+        let mut roots = checked.roots();
+        roots.sort_unstable();
+        let mut count = 0;
+        for i in 0..roots.len() {
+            if i == 0 || roots[i] != roots[i - 1] {
+                roots[count] = roots[i];
+                count += 1;
+            }
+        }
+        closure_limits.max_duration = closure_limits.max_duration.min(audit.remaining_duration()?);
+        let selected_closure = crate::verification::verify_selected_revisions(
+            &tx,
+            self.project,
+            &roots[..count],
+            closure_limits,
+            Instant::now(),
+        )?;
+        let work = audit.finish()?;
+        Ok(RebaseWorkspaceInspection {
+            project: checked.project,
+            genesis: checked.genesis,
+            checkpoint: checked.checkpoint,
+            plan: checked.plan,
+            state: checked.state,
+            decisions: checked.decisions,
+            mappings: checked.mappings,
+            applied: checked.applied,
+            skipped: checked.skipped,
             work,
             selected_closure,
         })

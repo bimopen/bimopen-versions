@@ -21,6 +21,8 @@ pub struct MaintenanceLimits {
     pub max_objects: u64,
     pub max_branches: u64,
     pub max_transactions: u64,
+    /// Aggregate typed rebase/event audit, shared across every event.
+    pub rebase_audit: crate::RebaseAuditLimits,
     pub max_object_bytes: u64,
     pub max_resource_bytes: u64,
     pub max_descriptor_bytes: u64,
@@ -41,6 +43,7 @@ impl Default for MaintenanceLimits {
             max_objects: 10_000_000,
             max_branches: 100_000,
             max_transactions: 2_000_000,
+            rebase_audit: crate::RebaseAuditLimits::default(),
             max_object_bytes: 16 * 1024 * 1024 + 4,
             max_resource_bytes: 16 * 1024 * 1024 + 128,
             max_descriptor_bytes: 32 * 1024 * 1024,
@@ -64,6 +67,10 @@ pub struct VerificationReport {
     pub revision_parent_edges: u64,
     pub branches: u64,
     pub transactions: u64,
+    pub ref_events: u64,
+    /// Event key plus canonical value bytes; part of the shared maintenance bytes.
+    pub ref_event_bytes: u64,
+    pub ref_event_audit: crate::RebaseAuditReport,
     pub object_bytes: u64,
     pub authorities: u64,
     pub authority_controls: u64,
@@ -166,6 +173,9 @@ enum Work {
 struct Inspector<'a> {
     objects: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     transactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    // Optional only in declared event formats; selected closures must enforce
+    // the same namespace exclusion as complete-snapshot transaction scans.
+    ref_events: Option<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
     summaries: redb::Table<'a, &'static [u8], &'static [u8]>,
     limits: MaintenanceLimits,
     start: Instant,
@@ -349,6 +359,15 @@ impl Inspector<'_> {
                             if self.report.revision_parent_edges > self.limits.max_revision_edges {
                                 return Err(Error::Limit("inspection revision parent edges"));
                             }
+                            if let Some(events) = &self.ref_events
+                                && events
+                                    .get(revision.transaction().as_bytes().as_slice())?
+                                    .is_some()
+                            {
+                                return Err(Error::Integrity(
+                                    "revision transaction belongs to a reference event".into(),
+                                ));
+                            }
                             let receipt = self
                                 .transactions
                                 .get(revision.transaction().as_bytes().as_slice())?
@@ -436,6 +455,9 @@ fn empty_report(project: ProjectId, branches: u64, transactions: u64) -> Verific
         revision_parent_edges: 0,
         branches,
         transactions,
+        ref_events: 0,
+        ref_event_bytes: 0,
+        ref_event_audit: crate::RebaseAuditReport::default(),
         object_bytes: 0,
         authorities: 0,
         authority_controls: 0,
@@ -487,6 +509,11 @@ pub(crate) fn verify_selected_revisions(
     let mut inspector = Inspector {
         objects: tx.open_table(OBJECTS)?,
         transactions: tx.open_table(TRANSACTIONS)?,
+        ref_events: if profile.has_ref_events() {
+            Some(tx.open_table(crate::schema::REF_EVENTS)?)
+        } else {
+            None
+        },
         summaries: scratch_tx.open_table(SUMMARIES)?,
         limits,
         start,
@@ -498,6 +525,23 @@ pub(crate) fn verify_selected_revisions(
         inspector.inspect(*revision, Some(ExpectedKind::RevisionFamily))?;
     }
     Ok(inspector.report.clone())
+}
+
+/// Capability created only after the complete generic object/graph/receipt pass.
+/// It is neither a public report nor authority; it belongs to one pinned read.
+pub(crate) struct VerifiedGenericSnapshot<'tx> {
+    tx: &'tx ReadTransaction,
+    project: ProjectId,
+}
+impl VerifiedGenericSnapshot<'_> {
+    pub(crate) fn matches(&self, tx: &ReadTransaction, project: ProjectId) -> Result<()> {
+        if !std::ptr::eq(self.tx, tx) || self.project != project {
+            return Err(Error::Integrity(
+                "generic snapshot proof belongs to another read/project".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn verify_snapshot(
@@ -527,6 +571,11 @@ pub(crate) fn verify_snapshot(
     let mut inspector = Inspector {
         objects,
         transactions,
+        ref_events: if profile.has_ref_events() {
+            Some(tx.open_table(crate::schema::REF_EVENTS)?)
+        } else {
+            None
+        },
         summaries: scratch_tx.open_table(SUMMARIES)?,
         limits,
         start,
@@ -561,6 +610,8 @@ pub(crate) fn verify_snapshot(
                 .try_into()
                 .map_err(|_| Error::Integrity("invalid transaction identifier length".into()))?,
         );
+        crate::ref_namespace::ensure_model_read(tx, profile, transaction)
+            .map_err(crate::ref_namespace::retained_error)?;
         let bytes = receipt.value();
         if bytes.len() != 64 {
             return Err(Error::Integrity(
@@ -604,6 +655,22 @@ pub(crate) fn verify_snapshot(
             .ok_or(Error::Limit("maintenance bytes"))?,
         ..limits
     };
+    if profile.has_ref_events() {
+        let proof = VerifiedGenericSnapshot { tx, project };
+        let audit =
+            crate::ref_verification::verify_ref_events(tx, project, remaining, start, &proof)?;
+        report.ref_events = audit.events;
+        report.ref_event_bytes = audit.bytes;
+        report.ref_event_audit = audit.work;
+        remaining.max_transactions = remaining
+            .max_transactions
+            .checked_sub(audit.events)
+            .ok_or(Error::Limit("maintenance transaction count"))?;
+        remaining.max_bytes = remaining
+            .max_bytes
+            .checked_sub(audit.bytes)
+            .ok_or(Error::Limit("maintenance bytes"))?;
+    }
     if profile.has_realizations() {
         let realized =
             crate::realization_verification::verify_realizations(tx, project, remaining, start)?;

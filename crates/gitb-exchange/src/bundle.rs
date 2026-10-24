@@ -12,11 +12,12 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufReader, BufWriter, Read, Write},
     path::Path,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MAGIC: &[u8; 8] = b"GBEXCH\x01\0";
 const MAGIC_DAG: &[u8; 8] = b"GBEXCH\x02\0";
+const MAGIC_REF_EVENTS: &[u8; 8] = b"GBEXCH\x03\0";
 const CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
@@ -27,6 +28,9 @@ pub struct BundleReport {
     pub bytes: u64,
     pub payload_bytes: u64,
     pub advertisements: u64,
+    /// Completed typed event audits across the operation's internal passes.
+    /// Cumulative work is summed; serial concurrent-retention peaks use maximum.
+    pub ref_event_audit: gitb_core::RebaseAuditReport,
     pub verification: VerificationReport,
 }
 
@@ -57,15 +61,74 @@ impl StagedBundle {
     }
 }
 fn remaining(limits: ExchangeLimits, start: Instant) -> Result<MaintenanceLimits> {
+    remaining_after(limits, start.elapsed())
+}
+
+// A new inner clock inherits both outer deadlines. Exhausted typed time is
+// deferred to the event verifier; legacy profiles have no typed event pass.
+pub(crate) fn remaining_after(
+    limits: ExchangeLimits,
+    elapsed: Duration,
+) -> Result<MaintenanceLimits> {
     let duration = limits
         .maintenance
         .max_duration
-        .checked_sub(start.elapsed())
+        .checked_sub(elapsed)
         .filter(|duration| !duration.is_zero())
         .ok_or(Error::Limit("exchange duration"))?;
     Ok(MaintenanceLimits {
         max_duration: duration,
+        rebase_audit: gitb_core::RebaseAuditLimits {
+            max_duration: limits
+                .maintenance
+                .rebase_audit
+                .max_duration
+                .checked_sub(elapsed)
+                .unwrap_or_default(),
+            ..limits.maintenance.rebase_audit
+        },
         ..limits.maintenance
+    })
+}
+pub(crate) fn subtract_audit(
+    limits: gitb_core::RebaseAuditLimits,
+    used: gitb_core::RebaseAuditReport,
+) -> Result<gitb_core::RebaseAuditLimits> {
+    let subtract = |maximum: u64, work: u64| {
+        maximum
+            .checked_sub(work)
+            .ok_or(Error::Limit("exchange reference event audit work"))
+    };
+    Ok(gitb_core::RebaseAuditLimits {
+        max_immutable_fetches: subtract(limits.max_immutable_fetches, used.immutable_fetches)?,
+        max_immutable_bytes: subtract(limits.max_immutable_bytes, used.immutable_bytes)?,
+        max_workspace_revisions: subtract(
+            limits.max_workspace_revisions,
+            used.workspace_revisions,
+        )?,
+        max_row_work: subtract(limits.max_row_work, used.row_work)?,
+        max_delta_work: subtract(limits.max_delta_work, used.delta_work)?,
+        max_model_edges: subtract(limits.max_model_edges, used.model_edges)?,
+        ..limits
+    })
+}
+fn merge_audits(
+    a: gitb_core::RebaseAuditReport,
+    b: gitb_core::RebaseAuditReport,
+) -> Result<gitb_core::RebaseAuditReport> {
+    let add = |a: u64, b: u64| {
+        a.checked_add(b)
+            .ok_or(Error::Limit("exchange reference event audit work"))
+    };
+    Ok(gitb_core::RebaseAuditReport {
+        immutable_fetches: add(a.immutable_fetches, b.immutable_fetches)?,
+        immutable_bytes: add(a.immutable_bytes, b.immutable_bytes)?,
+        workspace_revisions: add(a.workspace_revisions, b.workspace_revisions)?,
+        row_work: add(a.row_work, b.row_work)?,
+        delta_work: add(a.delta_work, b.delta_work)?,
+        model_edges: add(a.model_edges, b.model_edges)?,
+        peak_scratch_bytes: a.peak_scratch_bytes.max(b.peak_scratch_bytes),
+        peak_decision_bytes: a.peak_decision_bytes.max(b.peak_decision_bytes),
     })
 }
 fn total_bytes(header: usize, payload: u64, limits: ExchangeLimits) -> Result<u64> {
@@ -94,7 +157,17 @@ fn validate_source(
             "exchange requires the declared LocalDraft project".into(),
         ));
     }
-    if repository.supports_merge_dag()? != (header.profile == 2) {
+    let expected = match header.profile {
+        1 => (false, false),
+        2 => (true, false),
+        3 => (true, true),
+        _ => return Err(Error::Integrity("unsupported exchange capability".into())),
+    };
+    if (
+        repository.supports_merge_dag()?,
+        repository.supports_ref_events()?,
+    ) != expected
+    {
         return Err(Error::Integrity(
             "exchange payload capability mismatch".into(),
         ));
@@ -160,7 +233,9 @@ pub fn write_bundle(
     let mut advertisements = advertisements.to_vec();
     advertisements.sort_by_key(Advertisement::id);
     let mut header = BundleHeader {
-        profile: if repository.supports_merge_dag()? {
+        profile: if repository.supports_ref_events()? {
+            3
+        } else if repository.supports_merge_dag()? {
             2
         } else {
             1
@@ -185,13 +260,22 @@ pub fn write_bundle(
         return Err(Error::Limit("exchange metadata bytes"));
     }
     let bytes = total_bytes(encoded.len(), backup.bytes, limits)?;
-    let (source, _) = Repository::restore_backup(
+    let mut restore_limits = remaining(limits, start)?;
+    restore_limits.rebase_audit = subtract_audit(
+        restore_limits.rebase_audit,
+        backup.verification.ref_event_audit,
+    )?;
+    let (source, restored) = Repository::restore_backup(
         &payload,
         work.path().join("verified"),
         Some(backup.snapshot),
-        remaining(limits, start)?,
+        restore_limits,
     )?;
     validate_source(&source, &header, limits, start)?;
+    let ref_event_audit = merge_audits(
+        backup.verification.ref_event_audit,
+        restored.verification.ref_event_audit,
+    )?;
     // Close the source before the staging TempDir can be dropped.
     drop(source);
     let mut output = tempfile::NamedTempFile::new_in(parent(destination))?;
@@ -199,10 +283,10 @@ pub fn write_bundle(
     {
         let mut writer = BufWriter::new(output.as_file_mut());
         for block in [
-            if header.profile == 2 {
-                MAGIC_DAG.as_slice()
-            } else {
-                MAGIC.as_slice()
+            match header.profile {
+                3 => MAGIC_REF_EVENTS.as_slice(),
+                2 => MAGIC_DAG.as_slice(),
+                _ => MAGIC.as_slice(),
             },
             &(encoded.len() as u64).to_be_bytes(),
             encoded.as_slice(),
@@ -243,6 +327,7 @@ pub fn write_bundle(
             bytes,
             payload_bytes: backup.bytes,
             advertisements: header.advertisements.len() as u64,
+            ref_event_audit,
             verification: backup.verification,
         })
     }
@@ -270,6 +355,8 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
         1
     } else if &prefix[..8] == MAGIC_DAG {
         2
+    } else if &prefix[..8] == MAGIC_REF_EVENTS {
+        3
     } else {
         return Err(Error::Integrity("unsupported exchange profile".into()));
     };
@@ -346,6 +433,7 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
     )?;
     validate_source(&repository, &header, limits, start)?;
     remaining(limits, start)?;
+    let ref_event_audit = backup.verification.ref_event_audit;
     let report = BundleReport {
         project: header.project,
         checksum,
@@ -353,6 +441,7 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
         bytes,
         payload_bytes: backup.bytes,
         advertisements: header.advertisements.len() as u64,
+        ref_event_audit,
         verification: backup.verification,
     };
     Ok(StagedBundle {
@@ -361,4 +450,109 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
         report,
         _staging: work,
     })
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use gitb_core::{RebaseAuditLimits, RebaseAuditReport};
+
+    fn report(n: u64) -> RebaseAuditReport {
+        RebaseAuditReport {
+            immutable_fetches: n,
+            immutable_bytes: n + 1,
+            workspace_revisions: n + 2,
+            row_work: n + 3,
+            delta_work: n + 4,
+            model_edges: n + 5,
+            peak_scratch_bytes: n + 6,
+            peak_decision_bytes: n + 7,
+        }
+    }
+
+    #[test]
+    fn new_clock_preserves_legacy_duration_after_typed_deadline() {
+        let limits = ExchangeLimits::default();
+        let remaining = remaining_after(limits, Duration::from_secs(31)).unwrap();
+        assert_eq!(remaining.max_duration, Duration::from_secs(569));
+        assert_eq!(remaining.rebase_audit.max_duration, Duration::ZERO);
+        let zero_work =
+            subtract_audit(remaining.rebase_audit, RebaseAuditReport::default()).unwrap();
+        assert_eq!(
+            zero_work.max_immutable_fetches,
+            limits.maintenance.rebase_audit.max_immutable_fetches
+        );
+        assert_eq!(zero_work.max_duration, Duration::ZERO);
+        assert!(remaining_after(limits, Duration::from_secs(600)).is_err());
+        assert!(remaining_after(limits, Duration::from_secs(601)).is_err());
+        let early = remaining_after(limits, Duration::from_secs(2)).unwrap();
+        assert_eq!(early.max_duration, Duration::from_secs(598));
+        assert_eq!(early.rebase_audit.max_duration, Duration::from_secs(28));
+    }
+
+    #[test]
+    fn typed_work_is_cumulative_but_serial_retention_is_not_subtracted() {
+        let used = report(10);
+        let limits = RebaseAuditLimits {
+            max_immutable_fetches: used.immutable_fetches,
+            max_immutable_bytes: used.immutable_bytes,
+            max_workspace_revisions: used.workspace_revisions,
+            max_row_work: used.row_work,
+            max_delta_work: used.delta_work,
+            max_model_edges: used.model_edges,
+            max_scratch_bytes: 1,
+            max_decision_bytes: 2,
+            max_duration: Duration::from_secs(9),
+        };
+        let remaining = subtract_audit(limits, used).unwrap();
+        assert_eq!(remaining.max_immutable_fetches, 0);
+        assert_eq!(remaining.max_immutable_bytes, 0);
+        assert_eq!(remaining.max_workspace_revisions, 0);
+        assert_eq!(remaining.max_row_work, 0);
+        assert_eq!(remaining.max_delta_work, 0);
+        assert_eq!(remaining.max_model_edges, 0);
+        assert_eq!(remaining.max_scratch_bytes, 1);
+        assert_eq!(remaining.max_decision_bytes, 2);
+        assert_eq!(remaining.max_duration, limits.max_duration);
+        for index in 0..6 {
+            let mut under = limits;
+            match index {
+                0 => under.max_immutable_fetches -= 1,
+                1 => under.max_immutable_bytes -= 1,
+                2 => under.max_workspace_revisions -= 1,
+                3 => under.max_row_work -= 1,
+                4 => under.max_delta_work -= 1,
+                _ => under.max_model_edges -= 1,
+            }
+            assert!(subtract_audit(under, used).is_err());
+        }
+    }
+
+    #[test]
+    fn combined_audits_sum_work_and_take_serial_peak_maxima() {
+        let a = report(10);
+        let mut b = report(20);
+        b.peak_decision_bytes = 1;
+        let combined = merge_audits(a, b).unwrap();
+        assert_eq!(combined.immutable_fetches, 30);
+        assert_eq!(combined.immutable_bytes, 32);
+        assert_eq!(combined.workspace_revisions, 34);
+        assert_eq!(combined.row_work, 36);
+        assert_eq!(combined.delta_work, 38);
+        assert_eq!(combined.model_edges, 40);
+        assert_eq!(combined.peak_scratch_bytes, b.peak_scratch_bytes);
+        assert_eq!(combined.peak_decision_bytes, a.peak_decision_bytes);
+        for index in 0..6 {
+            let mut overflow = RebaseAuditReport::default();
+            match index {
+                0 => overflow.immutable_fetches = u64::MAX,
+                1 => overflow.immutable_bytes = u64::MAX,
+                2 => overflow.workspace_revisions = u64::MAX,
+                3 => overflow.row_work = u64::MAX,
+                4 => overflow.delta_work = u64::MAX,
+                _ => overflow.model_edges = u64::MAX,
+            }
+            assert!(merge_audits(overflow, a).is_err());
+        }
+    }
 }

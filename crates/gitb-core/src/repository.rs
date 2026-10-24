@@ -244,6 +244,23 @@ impl Repository {
             authority_cache: Default::default(),
         })
     }
+    /// Observe event capability in one healthy pinned schema/project read.
+    /// Declared but nonoperational future formats remain refused by the schema.
+    pub fn supports_ref_events(&self) -> Result<bool> {
+        let tx = self.db.begin_read()?;
+        let profile = crate::schema::read_profile(&tx)?;
+        if tx
+            .open_table(META)?
+            .get("project")?
+            .is_none_or(|row| row.value() != self.project.as_bytes())
+        {
+            return Err(Error::Integrity(
+                "repository project identity changed".into(),
+            ));
+        }
+        Ok(profile.has_ref_events())
+    }
+
     /// Recheck this handle's native storage gate before using cached results.
     ///
     /// Protected replicas require consistent live floor/witness evidence and an
@@ -493,7 +510,9 @@ impl Repository {
         merge_parents: Option<&[ContentId]>,
         shape_budget: &mut tree::EditBudget,
     ) -> Result<Receipt> {
-        let dag = crate::schema::write_profile(tx)?.has_dag();
+        let profile = crate::schema::write_profile(tx)?;
+        crate::ref_namespace::ensure_model_write(tx, profile, request.transaction)?;
+        let dag = profile.has_dag();
         if merge_parents.is_some() && !dag {
             return Err(Error::Invalid(
                 "repository has no merge DAG capability".into(),

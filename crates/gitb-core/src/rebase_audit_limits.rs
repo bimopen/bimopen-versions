@@ -75,10 +75,15 @@ fn checked_charge(current: u64, count: u64, maximum: u64, label: &'static str) -
 }
 impl Budget {
     /// Construct exactly once at the start of an audit, not once per step.
+    #[cfg(test)]
     pub(crate) fn new(limits: RebaseAuditLimits) -> Self {
+        Self::new_at(limits, Instant::now())
+    }
+    /// Keep one caller-owned clock across typed inspection and its closure pass.
+    pub(crate) fn new_at(limits: RebaseAuditLimits, started: Instant) -> Self {
         Self {
             limits,
-            started: Instant::now(),
+            started,
             report: RebaseAuditReport::default(),
             scratch_bytes: 0,
             decision_bytes: 0,
@@ -407,5 +412,18 @@ mod tests {
         assert_eq!(budget.scratch_bytes, 0);
         assert_eq!(budget.decision_bytes, 0);
         assert!(budget.finish().is_err());
+    }
+    #[test]
+    fn caller_owned_expired_start_is_never_reset_by_an_audit() {
+        let limits = RebaseAuditLimits {
+            max_duration: Duration::from_secs(1),
+            ..RebaseAuditLimits::default()
+        };
+        let start = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let mut budget = Budget::new_at(limits, start);
+        assert!(matches!(budget.remaining_duration(), Err(Error::Limit(_))));
+        assert!(matches!(budget.fetch(), Err(Error::Limit(_))));
+        assert_eq!(budget.report(), RebaseAuditReport::default());
+        assert!(matches!(budget.finish(), Err(Error::Limit(_))));
     }
 }

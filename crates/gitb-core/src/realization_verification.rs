@@ -310,7 +310,8 @@ fn verify_inner(
     start: Instant,
 ) -> Result<(RealizationVerificationReport, u64)> {
     limits.deadline(start)?;
-    let dag = crate::schema::read_profile(tx)?.has_dag();
+    let profile = crate::schema::read_profile(tx)?;
+    let dag = profile.has_dag();
     let bindings = tx.open_table(BRANCH_IDENTITIES)?;
     let descriptors = tx.open_table(EDIT_DESCRIPTORS)?;
     let resources = tx.open_table(EDIT_RESOURCES)?;
@@ -475,6 +476,8 @@ fn verify_inner(
         let domain = DomainId::from_bytes(key.value()[..16].try_into().expect("length checked"));
         let action_id = ActionId::from_bytes(key.value()[16..].try_into().expect("length checked"));
         let realized = decode_realization(value.value())?;
+        crate::ref_namespace::ensure_model_read(tx, profile, realized.transaction)
+            .map_err(crate::ref_namespace::retained_error)?;
         let action_row = actions
             .get(key.value())?
             .ok_or_else(|| integrity("realization has no retained signed action"))?;
@@ -598,6 +601,10 @@ fn verify_inner(
         if key.value().len() != 16 || value.value().len() != 32 {
             return Err(integrity("invalid realization reverse transaction row"));
         }
+        let transaction =
+            crate::TransactionId::from_bytes(key.value().try_into().expect("length checked"));
+        crate::ref_namespace::ensure_model_read(tx, profile, transaction)
+            .map_err(crate::ref_namespace::retained_error)?;
         let row = realizations
             .get(value.value())?
             .ok_or_else(|| integrity("orphan realization reverse transaction"))?;

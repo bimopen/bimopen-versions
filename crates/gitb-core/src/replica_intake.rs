@@ -5,7 +5,7 @@ use crate::{
     CommitRequest, ContentId, Error, MaintenanceLimits, Receipt, Repository, Result,
     VerificationReport, draft,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
-    schema::{self, Profile},
+    schema::{self, Profile, REF_EVENTS},
     verification::verify_snapshot,
 };
 use redb::{Durability, ReadableTable};
@@ -30,6 +30,10 @@ pub struct IntakeReport {
     pub object_bytes_inserted: u64,
     pub transactions_inserted: u64,
     pub transactions_deduplicated: u64,
+    pub ref_events_inserted: u64,
+    pub ref_events_deduplicated: u64,
+    /// Inserted event keys and canonical values, excluding transfer framing.
+    pub ref_event_bytes_inserted: u64,
     pub refs_inserted: u64,
     pub refs_deduplicated: u64,
     pub catalog: Option<Receipt>,
@@ -96,6 +100,67 @@ fn measure(
         )?;
     }
     Ok(counts)
+}
+
+// Event rows are operation records, charged once alongside model transactions.
+fn measure_events(
+    mut counts: Counts,
+    events: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<Counts> {
+    counts.transactions = checked_add(counts.transactions, events.len()?)?;
+    counts.check(limits)?;
+    measure_binary(events, &mut counts.bytes, limits, start)?;
+    Ok(counts)
+}
+fn check_event_model_collisions(
+    events: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    models: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<()> {
+    for row in events.iter()? {
+        limits.deadline(start)?;
+        let (key, _) = row?;
+        if models.get(key.value())?.is_some() {
+            return Err(Error::TransactionReused);
+        }
+    }
+    Ok(())
+}
+fn check_catalog_event_collision(
+    events: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    transaction: crate::TransactionId,
+) -> Result<()> {
+    if events.get(transaction.as_bytes().as_slice())?.is_some() {
+        return Err(Error::TransactionReused);
+    }
+    Ok(())
+}
+fn remaining_audit(
+    limits: crate::RebaseAuditLimits,
+    used: crate::RebaseAuditReport,
+) -> Result<crate::RebaseAuditLimits> {
+    let subtract = |maximum: u64, work: u64| {
+        maximum
+            .checked_sub(work)
+            .ok_or(Error::Limit("intake reference event audit work"))
+    };
+    Ok(crate::RebaseAuditLimits {
+        max_immutable_fetches: subtract(limits.max_immutable_fetches, used.immutable_fetches)?,
+        max_immutable_bytes: subtract(limits.max_immutable_bytes, used.immutable_bytes)?,
+        max_workspace_revisions: subtract(
+            limits.max_workspace_revisions,
+            used.workspace_revisions,
+        )?,
+        max_row_work: subtract(limits.max_row_work, used.row_work)?,
+        max_delta_work: subtract(limits.max_delta_work, used.delta_work)?,
+        max_model_edges: subtract(limits.max_model_edges, used.model_edges)?,
+        // The two audits are serial: concurrent-retention limits are reused,
+        // while all cumulative work is deducted and the original clock remains.
+        ..limits
+    })
 }
 
 fn measure_binary(
@@ -204,6 +269,11 @@ impl Repository {
                 "intake requires local draft profiles".into(),
             ));
         }
+        if source_profile.has_ref_events() && !target_profile.has_ref_events() {
+            return Err(Error::Invalid(
+                "reference event intake requires explicit target capability upgrade".into(),
+            ));
+        }
         if source_profile.has_dag() && !target_profile.has_dag() {
             return Err(Error::Invalid(
                 "DAG intake requires explicit target capability upgrade".into(),
@@ -218,20 +288,36 @@ impl Repository {
                 return Err(Error::Integrity("intake project identity changed".into()));
             }
         }
-        let target_counts = measure(
+        let mut target_counts = measure(
             &target_read.open_table(OBJECTS)?,
             &target_read.open_table(TRANSACTIONS)?,
             &target_read.open_table(REFS)?,
             limits,
             start,
         )?;
-        let source_counts = measure(
+        if target_profile.has_ref_events() {
+            target_counts = measure_events(
+                target_counts,
+                &target_read.open_table(REF_EVENTS)?,
+                limits,
+                start,
+            )?;
+        }
+        let mut source_counts = measure(
             &source_read.open_table(OBJECTS)?,
             &source_read.open_table(TRANSACTIONS)?,
             &source_read.open_table(REFS)?,
             limits,
             start,
         )?;
+        if source_profile.has_ref_events() {
+            source_counts = measure_events(
+                source_counts,
+                &source_read.open_table(REF_EVENTS)?,
+                limits,
+                start,
+            )?;
+        }
         let input_counts = target_counts.add(source_counts)?;
         input_counts.check(limits)?;
         let target_before = verify_snapshot(&target_read, self.project, limits, start)?;
@@ -240,6 +326,7 @@ impl Repository {
             max_transactions: limits.max_transactions - target_counts.transactions,
             max_branches: limits.max_branches - target_counts.branches,
             max_bytes: limits.max_bytes - target_counts.bytes,
+            rebase_audit: remaining_audit(limits.rebase_audit, target_before.ref_event_audit)?,
             max_revision_edges: limits
                 .max_revision_edges
                 .checked_sub(target_before.revision_parent_edges)
@@ -247,7 +334,34 @@ impl Repository {
             ..limits
         };
         let source_report = verify_snapshot(&source_read, self.project, remaining, start)?;
+        // Both inputs may be valid alone while their union collides across
+        // the event/model operation namespaces. Check both directions before
+        // copying any content or creating received aliases/catalog outcomes.
+        let source_events = if source_profile.has_ref_events() {
+            Some(source_read.open_table(REF_EVENTS)?)
+        } else {
+            None
+        };
+        let target_events = if target_profile.has_ref_events() {
+            Some(target_read.open_table(REF_EVENTS)?)
+        } else {
+            None
+        };
+        let source_transactions = source_read.open_table(TRANSACTIONS)?;
+        let target_transactions = target_read.open_table(TRANSACTIONS)?;
+        if let Some(events) = &source_events {
+            check_event_model_collisions(events, &target_transactions, limits, start)?;
+        }
+        if let Some(events) = &target_events {
+            check_event_model_collisions(events, &source_transactions, limits, start)?;
+        }
         if let Some(request) = catalog {
+            for events in [source_events.as_ref(), target_events.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                check_catalog_event_collision(events, request.transaction)?;
+            }
             if target_read
                 .open_table(REFS)?
                 .get(request.branch.as_str())?
@@ -290,6 +404,9 @@ impl Repository {
             object_bytes_inserted: 0,
             transactions_inserted: 0,
             transactions_deduplicated: 0,
+            ref_events_inserted: 0,
+            ref_events_deduplicated: 0,
+            ref_event_bytes_inserted: 0,
             refs_inserted: 0,
             refs_deduplicated: 0,
             catalog: None,
@@ -340,6 +457,38 @@ impl Repository {
                 }
             }
         }
+        if let Some(source_events) = &source_events {
+            let mut target = tx.open_table(REF_EVENTS)?;
+            for row in source_events.iter()? {
+                limits.deadline(start)?;
+                let (key, value) = row?;
+                let transaction =
+                    crate::TransactionId::from_bytes(key.value().try_into().map_err(|_| {
+                        Error::Integrity("invalid incoming reference event transaction".into())
+                    })?);
+                // Repeat the shared namespace predicate in the actual writer,
+                // after model union and before event insertion or exact replay.
+                crate::ref_namespace::ensure_event_write(&tx, target_profile, transaction)?;
+                let exists = target.get(key.value())?;
+                if let Some(existing) = &exists {
+                    if existing.value() != value.value() {
+                        return Err(Error::TransactionReused);
+                    }
+                    report.ref_events_deduplicated += 1;
+                } else {
+                    report.ref_events_inserted += 1;
+                    report.ref_event_bytes_inserted = checked_add(
+                        report.ref_event_bytes_inserted,
+                        checked_add(key.value().len() as u64, value.value().len() as u64)?,
+                    )?;
+                }
+                let insert = exists.is_none();
+                drop(exists);
+                if insert {
+                    target.insert(key.value(), value.value())?;
+                }
+            }
+        }
         let mut added_alias_bytes = 0;
         {
             let mut refs = tx.open_table(REFS)?;
@@ -363,25 +512,32 @@ impl Repository {
                 }
             }
         }
-        let before_catalog = measure(
+        let mut before_catalog = measure(
             &tx.open_table(OBJECTS)?,
             &tx.open_table(TRANSACTIONS)?,
             &tx.open_table(REFS)?,
             limits,
             start,
         )?;
+        if target_profile.has_ref_events() {
+            before_catalog =
+                measure_events(before_catalog, &tx.open_table(REF_EVENTS)?, limits, start)?;
+        }
         if let (Some(request), Some(fingerprint)) = (catalog, catalog_fingerprint) {
             let mut shape_budget = crate::tree::EditBudget::default();
             report.catalog =
                 Some(self.draft_in_transaction(&tx, request, fingerprint, &mut shape_budget)?);
         }
-        let after = measure(
+        let mut after = measure(
             &tx.open_table(OBJECTS)?,
             &tx.open_table(TRANSACTIONS)?,
             &tx.open_table(REFS)?,
             limits,
             start,
         )?;
+        if target_profile.has_ref_events() {
+            after = measure_events(after, &tx.open_table(REF_EVENTS)?, limits, start)?;
+        }
         let work = input_counts.add(Counts {
             objects: after.objects.saturating_sub(before_catalog.objects),
             transactions: after
@@ -399,6 +555,7 @@ impl Repository {
         crash_before_commit();
         let changed = report.objects_inserted != 0
             || report.transactions_inserted != 0
+            || report.ref_events_inserted != 0
             || report.refs_inserted != 0
             || report.catalog.as_ref().is_some_and(|v| !v.replayed);
         if changed {
@@ -423,6 +580,7 @@ fn crash_before_commit() {
 mod tests {
     use super::*;
     use crate::{Change, ElementId, ProjectId, TransactionId};
+    use redb::ReadableTableMetadata;
     use std::path::Path;
 
     fn create(path: impl AsRef<Path>) -> Repository {
@@ -1100,5 +1258,160 @@ mod tests {
             )
             .unwrap();
         std::process::exit(86);
+    }
+    #[test]
+    fn event_namespace_helpers_check_both_inputs_and_catalog_without_mutating_rows() {
+        use redb::TableDefinition;
+        const EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("events");
+        const MODELS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("models");
+        let directory = tempfile::tempdir().unwrap();
+        let database = redb::Database::create(directory.path().join("namespace.redb")).unwrap();
+        let write = database.begin_write().unwrap();
+        let mut events = write.open_table(EVENTS).unwrap();
+        let mut models = write.open_table(MODELS).unwrap();
+        let a = TransactionId::from_bytes([181; 16]);
+        let b = TransactionId::from_bytes([182; 16]);
+        events
+            .insert(a.as_bytes().as_slice(), b"event".as_slice())
+            .unwrap();
+        models
+            .insert(b.as_bytes().as_slice(), b"model".as_slice())
+            .unwrap();
+        let limits = MaintenanceLimits::default();
+        check_event_model_collisions(&events, &models, limits, Instant::now()).unwrap();
+        check_catalog_event_collision(&events, b).unwrap();
+        assert!(matches!(
+            check_catalog_event_collision(&events, a),
+            Err(Error::TransactionReused)
+        ));
+        models
+            .insert(a.as_bytes().as_slice(), b"other model".as_slice())
+            .unwrap();
+        assert!(matches!(
+            check_event_model_collisions(&events, &models, limits, Instant::now()),
+            Err(Error::TransactionReused)
+        ));
+        models.remove(a.as_bytes().as_slice()).unwrap();
+        events
+            .insert(b.as_bytes().as_slice(), b"other event".as_slice())
+            .unwrap();
+        assert!(matches!(
+            check_event_model_collisions(&events, &models, limits, Instant::now()),
+            Err(Error::TransactionReused)
+        ));
+        assert_eq!(events.len().unwrap(), 2);
+        assert_eq!(models.len().unwrap(), 1);
+        assert_eq!(
+            events
+                .get(a.as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"event"
+        );
+        assert_eq!(
+            models
+                .get(b.as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"model"
+        );
+    }
+
+    #[test]
+    fn event_measurement_uses_shared_transaction_and_byte_caps_exactly_once() {
+        use redb::TableDefinition;
+        const EVENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("events");
+        let directory = tempfile::tempdir().unwrap();
+        let database = redb::Database::create(directory.path().join("event-counts.redb")).unwrap();
+        let write = database.begin_write().unwrap();
+        let mut events = write.open_table(EVENTS).unwrap();
+        events
+            .insert([1u8; 16].as_slice(), b"abc".as_slice())
+            .unwrap();
+        let initial = Counts {
+            objects: 1,
+            transactions: 2,
+            branches: 1,
+            bytes: 100,
+        };
+        let limits = MaintenanceLimits {
+            max_transactions: 3,
+            max_bytes: 119,
+            ..MaintenanceLimits::default()
+        };
+        let counted = measure_events(initial, &events, limits, Instant::now()).unwrap();
+        assert_eq!(counted.transactions, 3);
+        assert_eq!(counted.bytes, 119);
+        assert!(
+            measure_events(
+                initial,
+                &events,
+                MaintenanceLimits {
+                    max_transactions: 2,
+                    ..limits
+                },
+                Instant::now()
+            )
+            .is_err()
+        );
+        assert!(
+            measure_events(
+                initial,
+                &events,
+                MaintenanceLimits {
+                    max_bytes: 118,
+                    ..limits
+                },
+                Instant::now()
+            )
+            .is_err()
+        );
+        assert_eq!(events.len().unwrap(), 1);
+    }
+
+    #[test]
+    fn source_audit_deducts_cumulative_work_but_reuses_serial_peak_caps_and_clock() {
+        let limits = crate::RebaseAuditLimits::default();
+        let used = crate::RebaseAuditReport {
+            immutable_fetches: 1,
+            immutable_bytes: 2,
+            workspace_revisions: 3,
+            row_work: 4,
+            delta_work: 5,
+            model_edges: 6,
+            peak_scratch_bytes: 7,
+            peak_decision_bytes: 8,
+        };
+        let remaining = remaining_audit(limits, used).unwrap();
+        assert_eq!(
+            remaining.max_immutable_fetches,
+            limits.max_immutable_fetches - 1
+        );
+        assert_eq!(
+            remaining.max_immutable_bytes,
+            limits.max_immutable_bytes - 2
+        );
+        assert_eq!(
+            remaining.max_workspace_revisions,
+            limits.max_workspace_revisions - 3
+        );
+        assert_eq!(remaining.max_row_work, limits.max_row_work - 4);
+        assert_eq!(remaining.max_delta_work, limits.max_delta_work - 5);
+        assert_eq!(remaining.max_model_edges, limits.max_model_edges - 6);
+        assert_eq!(remaining.max_scratch_bytes, limits.max_scratch_bytes);
+        assert_eq!(remaining.max_decision_bytes, limits.max_decision_bytes);
+        assert_eq!(remaining.max_duration, limits.max_duration);
+        assert!(
+            remaining_audit(
+                crate::RebaseAuditLimits {
+                    max_row_work: 3,
+                    ..limits
+                },
+                used
+            )
+            .is_err()
+        );
     }
 }

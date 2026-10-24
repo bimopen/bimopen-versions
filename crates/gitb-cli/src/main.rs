@@ -306,6 +306,7 @@ impl MaintenanceArgs {
             max_shape_reads: self.max_shape_reads,
             max_pending_work: self.max_pending_work,
             max_duration: std::time::Duration::from_secs(self.max_seconds),
+            rebase_audit: gitb_core::RebaseAuditLimits::default(),
         }
     }
 }

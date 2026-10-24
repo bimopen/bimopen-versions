@@ -16,6 +16,8 @@ use crate::repository::{
 use crate::verification::verify_snapshot;
 use crate::{
     ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, VerificationReport,
+    ref_event::{MAX_REF_UPDATE_EVENT_BYTES, RefUpdateEvent},
+    schema::REF_EVENTS,
 };
 use redb::{Durability, ReadableTable, ReadableTableMetadata};
 use serde::Serialize;
@@ -32,6 +34,7 @@ const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
 const MAGIC_V3: &[u8; 8] = b"GBBACK\x03\0";
 const MAGIC_V4: &[u8; 8] = b"GBBACK\x04\0";
 const MAGIC_V5: &[u8; 8] = b"GBBACK\x05\0";
+const MAGIC_V6: &[u8; 8] = b"GBBACK\x06\0";
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupReport {
     pub project: ProjectId,
@@ -139,6 +142,125 @@ impl<R: Read> Decoder<R> {
         Ok((snapshot, self.bytes + 32))
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ArchiveCounts {
+    base: [u64; 3],
+    audit: [u64; 3],
+    realization: [u64; 5],
+    credential: [u64; 2],
+    ref_events: u64,
+}
+fn write_header(
+    encoder: &mut Encoder<'_, impl Write>,
+    profile: crate::schema::Profile,
+    project: ProjectId,
+    counts: ArchiveCounts,
+) -> Result<()> {
+    if profile.has_ref_events() {
+        encoder.write(MAGIC_V6)?;
+        encoder.write(&[profile.base_tag()])?;
+    } else if profile.has_dag() {
+        encoder.write(MAGIC_V5)?;
+        encoder.write(&[profile.base_tag()])?;
+    } else {
+        encoder.write(if profile.has_credential_lifecycle() {
+            MAGIC_V4
+        } else if profile.has_realizations() {
+            MAGIC_V3
+        } else if profile.has_journal() {
+            MAGIC_V2
+        } else {
+            MAGIC
+        })?;
+    }
+    encoder.write(project.as_bytes())?;
+    for count in counts.base {
+        encoder.write(&count.to_be_bytes())?;
+    }
+    if profile.has_journal() {
+        for count in counts.audit {
+            encoder.write(&count.to_be_bytes())?;
+        }
+    }
+    if profile.has_realizations() {
+        for count in counts.realization {
+            encoder.write(&count.to_be_bytes())?;
+        }
+    }
+    if profile.has_credential_lifecycle() {
+        for count in counts.credential {
+            encoder.write(&count.to_be_bytes())?;
+        }
+    }
+    if profile.has_ref_events() {
+        encoder.write(&counts.ref_events.to_be_bytes())?;
+    }
+    Ok(())
+}
+fn read_header(
+    decoder: &mut Decoder<impl Read>,
+) -> Result<(crate::schema::Profile, ProjectId, ArchiveCounts)> {
+    let magic = decoder.array::<8>()?;
+    let profile = if magic == *MAGIC_V6 {
+        crate::schema::Profile::dag_from_tag(decoder.array::<1>()?[0])?.with_ref_events()?
+    } else if magic == *MAGIC_V5 {
+        crate::schema::Profile::dag_from_tag(decoder.array::<1>()?[0])?
+    } else if magic == *MAGIC_V4 {
+        crate::schema::Profile::CredentialLifecycle
+    } else if magic == *MAGIC_V3 {
+        crate::schema::Profile::Realization
+    } else if magic == *MAGIC_V2 {
+        crate::schema::Profile::Journal
+    } else if magic == *MAGIC {
+        crate::schema::Profile::Draft
+    } else {
+        return Err(Error::Integrity("unsupported backup profile".into()));
+    };
+    let project = ProjectId::from_bytes(decoder.array()?);
+    let mut counts = ArchiveCounts::default();
+    for count in &mut counts.base {
+        *count = decoder.integer()?;
+    }
+    if profile.has_journal() {
+        for count in &mut counts.audit {
+            *count = decoder.integer()?;
+        }
+    }
+    if profile.has_realizations() {
+        for count in &mut counts.realization {
+            *count = decoder.integer()?;
+        }
+    }
+    if profile.has_credential_lifecycle() {
+        for count in &mut counts.credential {
+            *count = decoder.integer()?;
+        }
+    }
+    if profile.has_ref_events() {
+        counts.ref_events = decoder.integer()?;
+    }
+    Ok((profile, project, counts))
+}
+
+fn read_event_value(
+    decoder: &mut Decoder<impl Read>,
+    key: &[u8; 16],
+    project: ProjectId,
+) -> Result<Vec<u8>> {
+    let value = decoder.field(
+        decoder
+            .limits
+            .max_object_bytes
+            .min(MAX_REF_UPDATE_EVENT_BYTES as u64),
+    )?;
+    let event = RefUpdateEvent::decode(&value)?;
+    if event.request.transaction.as_bytes() != key || event.request.project != project {
+        return Err(Error::Integrity(
+            "backup reference event context mismatch".into(),
+        ));
+    }
+    Ok(value)
+}
 fn parent_of(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -170,45 +292,47 @@ impl Repository {
         let journal = profile.has_journal();
         let realization = profile.has_realizations();
         let lifecycle = profile.has_credential_lifecycle();
-        if profile.has_dag() {
-            encoder.write(MAGIC_V5)?;
-            encoder.write(&[profile.base_tag()])?;
-        } else {
-            encoder.write(if lifecycle {
-                MAGIC_V4
-            } else if realization {
-                MAGIC_V3
-            } else if journal {
-                MAGIC_V2
+        let reference_events = profile.has_ref_events();
+        let counts = ArchiveCounts {
+            base: [objects.len()?, refs.len()?, transactions.len()?],
+            audit: if journal {
+                [
+                    tx.open_table(ANCHORS)?.len()?,
+                    tx.open_table(CONTROLS)?.len()?,
+                    tx.open_table(ACTIONS)?.len()?,
+                ]
             } else {
-                MAGIC
-            })?;
+                [0; 3]
+            },
+            realization: if realization {
+                [
+                    tx.open_table(BRANCH_IDENTITIES)?.len()?,
+                    tx.open_table(EDIT_DESCRIPTORS)?.len()?,
+                    tx.open_table(EDIT_RESOURCES)?.len()?,
+                    tx.open_table(EDIT_REALIZATIONS)?.len()?,
+                    tx.open_table(REALIZATION_TX)?.len()?,
+                ]
+            } else {
+                [0; 5]
+            },
+            credential: if lifecycle {
+                [
+                    tx.open_table(PROJECT_CREDENTIALS)?.len()?,
+                    tx.open_table(ENROLLMENT_CHALLENGES)?.len()?,
+                ]
+            } else {
+                [0; 2]
+            },
+            ref_events: if reference_events {
+                tx.open_table(REF_EVENTS)?.len()?
+            } else {
+                0
+            },
+        };
+        if counts.ref_events > limits.max_transactions {
+            return Err(Error::Limit("backup reference event count"));
         }
-        encoder.write(self.project.as_bytes())?;
-        for count in [objects.len()?, refs.len()?, transactions.len()?] {
-            encoder.write(&count.to_be_bytes())?;
-        }
-        if journal {
-            for definition in [ANCHORS, CONTROLS, ACTIONS] {
-                encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
-            }
-        }
-        if realization {
-            encoder.write(&tx.open_table(BRANCH_IDENTITIES)?.len()?.to_be_bytes())?;
-            for definition in [
-                EDIT_DESCRIPTORS,
-                EDIT_RESOURCES,
-                EDIT_REALIZATIONS,
-                REALIZATION_TX,
-            ] {
-                encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
-            }
-        }
-        if lifecycle {
-            for definition in [PROJECT_CREDENTIALS, ENROLLMENT_CHALLENGES] {
-                encoder.write(&tx.open_table(definition)?.len()?.to_be_bytes())?;
-            }
-        }
+        write_header(&mut encoder, profile, self.project, counts)?;
         for row in objects.iter()? {
             let (id, value) = row?;
             encoder.write(id.value())?;
@@ -278,6 +402,31 @@ impl Repository {
                 }
             }
         }
+        if reference_events {
+            let mut event_bytes = 0u64;
+            for row in tx.open_table(REF_EVENTS)?.iter()? {
+                let (key, value) = row?;
+                if key.value().len() != 16 {
+                    return Err(Error::Integrity("invalid reference event key".into()));
+                }
+                let value = value.value();
+                if value.len() as u64 > limits.max_object_bytes
+                    || value.len() > MAX_REF_UPDATE_EVENT_BYTES
+                {
+                    return Err(Error::Limit("backup reference event bytes"));
+                }
+                event_bytes = event_bytes
+                    .checked_add(16)
+                    .and_then(|bytes| bytes.checked_add(value.len() as u64))
+                    .ok_or(Error::Limit("backup reference event bytes"))?;
+                if event_bytes > limits.max_bytes {
+                    return Err(Error::Limit("backup reference event bytes"));
+                }
+                encoder.write(key.value())?;
+                encoder.write(&(value.len() as u64).to_be_bytes())?;
+                encoder.write(value)?;
+            }
+        }
         let (snapshot, bytes) = encoder.finish()?;
         Ok(BackupReport {
             project: self.project,
@@ -343,47 +492,20 @@ impl Repository {
             limits,
             start,
         };
-        let magic = decoder.array::<8>()?;
-        let profile = if magic == *MAGIC_V5 {
-            crate::schema::Profile::dag_from_tag(decoder.array::<1>()?[0])?
-        } else if magic == *MAGIC_V4 {
-            crate::schema::Profile::CredentialLifecycle
-        } else if magic == *MAGIC_V3 {
-            crate::schema::Profile::Realization
-        } else if magic == *MAGIC_V2 {
-            crate::schema::Profile::Journal
-        } else if magic == *MAGIC {
-            crate::schema::Profile::Draft
-        } else {
-            return Err(Error::Integrity("unsupported backup profile".into()));
-        };
+        let (profile, project, counts) = read_header(&mut decoder)?;
+        let profile = profile.require_operational()?;
         let lifecycle = profile.has_credential_lifecycle();
         let realization = profile.has_realizations();
         let journal = profile.has_journal();
-        let project = ProjectId::from_bytes(decoder.array()?);
-        let (objects, branches, transactions) =
-            (decoder.integer()?, decoder.integer()?, decoder.integer()?);
-        let audit_counts = if journal {
-            [decoder.integer()?, decoder.integer()?, decoder.integer()?]
-        } else {
-            [0; 3]
-        };
-        let realized_counts = if realization {
-            [
-                decoder.integer()?,
-                decoder.integer()?,
-                decoder.integer()?,
-                decoder.integer()?,
-                decoder.integer()?,
-            ]
-        } else {
-            [0; 5]
-        };
-        let credential_counts = if lifecycle {
-            [decoder.integer()?, decoder.integer()?]
-        } else {
-            [0; 2]
-        };
+        let [objects, branches, transactions] = counts.base;
+        let audit_counts = counts.audit;
+        let realized_counts = counts.realization;
+        let credential_counts = counts.credential;
+        let reference_events = profile.has_ref_events();
+        let event_count = counts.ref_events;
+        if event_count > limits.max_transactions {
+            return Err(Error::Limit("backup reference event count"));
+        }
         let object_records = [
             objects,
             audit_counts[1],
@@ -408,6 +530,7 @@ impl Repository {
             realized_counts[3],
             realized_counts[4],
             credential_counts[1],
+            event_count,
         ]
         .into_iter()
         .try_fold(0u64, |n, k| {
@@ -602,6 +725,29 @@ impl Repository {
                 }
             }
         }
+        if reference_events {
+            let mut events = tx.open_table(REF_EVENTS)?;
+            let mut previous = None;
+            let mut event_bytes = 0u64;
+            for _ in 0..event_count {
+                let key = decoder.array::<16>()?;
+                if previous.is_some_and(|old| old >= key) {
+                    return Err(Error::Integrity(
+                        "backup reference event order or duplicate".into(),
+                    ));
+                }
+                let value = read_event_value(&mut decoder, &key, project)?;
+                event_bytes = event_bytes
+                    .checked_add(16)
+                    .and_then(|bytes| bytes.checked_add(value.len() as u64))
+                    .ok_or(Error::Limit("backup reference event bytes"))?;
+                if event_bytes > limits.max_bytes {
+                    return Err(Error::Limit("backup reference event bytes"));
+                }
+                events.insert(key.as_slice(), value.as_slice())?;
+                previous = Some(key);
+            }
+        }
         let (snapshot, bytes) = decoder.finish()?;
         if expected_snapshot.is_some_and(|expected| expected != snapshot) {
             return Err(Error::Integrity(
@@ -609,12 +755,22 @@ impl Repository {
             ));
         }
         tx.commit()?;
+        let elapsed = start.elapsed();
         let remaining = limits
             .max_duration
-            .checked_sub(start.elapsed())
+            .checked_sub(elapsed)
             .ok_or(Error::Limit("maintenance duration"))?;
+        // verify() starts its own clock; preserve the outer typed deadline too.
         let verification = repo.verify(MaintenanceLimits {
             max_duration: remaining,
+            rebase_audit: crate::RebaseAuditLimits {
+                max_duration: limits
+                    .rebase_audit
+                    .max_duration
+                    .checked_sub(elapsed)
+                    .unwrap_or_default(),
+                ..limits.rebase_audit
+            },
             ..limits
         })?;
         drop(repo);
@@ -655,4 +811,366 @@ pub(crate) fn publish_closed_repository(source: &Path, destination: &Path) -> Re
             "repository publication requires inspection: {error}"
         ))
     })
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    use crate::{
+        RebaseOperationId, TransactionId,
+        ref_event::{RefGuard, RefOnto, RefState, RefUpdateRequest},
+        schema::Profile,
+    };
+    fn encoder(bytes: &mut Vec<u8>) -> Encoder<'_, Vec<u8>> {
+        Encoder {
+            inner: bytes,
+            hash: Sha256::new(),
+            bytes: 0,
+            limits: MaintenanceLimits::default(),
+            start: Instant::now(),
+        }
+    }
+    fn decoder(bytes: &[u8], limits: MaintenanceLimits) -> Decoder<&[u8]> {
+        Decoder {
+            inner: bytes,
+            hash: Sha256::new(),
+            bytes: 0,
+            limits,
+            start: Instant::now(),
+        }
+    }
+    fn counts() -> ArchiveCounts {
+        ArchiveCounts {
+            base: [1, 2, 3],
+            audit: [4, 5, 6],
+            realization: [7, 8, 9, 10, 11],
+            credential: [12, 13],
+            ref_events: 14,
+        }
+    }
+    #[test]
+    fn exact_old_eight_headers_and_new_four_role_headers_have_independent_vectors() {
+        let fixtures = [
+            (
+                Profile::Draft,
+                1,
+                None,
+                3,
+                "b6e330b33999495767a73e030bf6ce1ff94e1ea3798ca8a4a7634f00ab55d3ec",
+            ),
+            (
+                Profile::Journal,
+                2,
+                None,
+                6,
+                "252044b2a783d36b72b8dbdf43c0ed746eef34d3505b5229c2d6016144001c7c",
+            ),
+            (
+                Profile::Realization,
+                3,
+                None,
+                11,
+                "e6ef21fa1ac6934702b03ba97d3afe22e5e8fb7bf4acf740e1cf5dbb138c657f",
+            ),
+            (
+                Profile::CredentialLifecycle,
+                4,
+                None,
+                13,
+                "d59a65b1a72dcde9708cdb14c78ee1e39aa5e03525733056cbe5f98ae4d3667c",
+            ),
+            (
+                Profile::DagDraft,
+                5,
+                Some(1),
+                3,
+                "29e7cb4cea233019f712316f8ead3c35540cb4932e5f435c55ca02631372ef5a",
+            ),
+            (
+                Profile::DagJournal,
+                5,
+                Some(2),
+                6,
+                "747a74785e20ce0a3cb7e7b465bb5a73fc0c8b49799177d2c67243d6e53f2d94",
+            ),
+            (
+                Profile::DagRealization,
+                5,
+                Some(3),
+                11,
+                "b9c24aeeb655153fb1f821e4224a4b461415e5778d2ef38313ff413f1f720d78",
+            ),
+            (
+                Profile::DagCredentialLifecycle,
+                5,
+                Some(4),
+                13,
+                "cabe729a406e5905cf7559bcea8e5d5cdb7d7bad168f22af5c6f9b3d8f1a202c",
+            ),
+            (
+                Profile::RefDraft,
+                6,
+                Some(1),
+                3,
+                "71c0d201c8cd672d4aaf319e4c4eb49a9cfc80806dafdc3d979fea75db97a8f2",
+            ),
+            (
+                Profile::RefJournal,
+                6,
+                Some(2),
+                6,
+                "f7b9f2ed41fff7f8a7d058b707695d85c943fa722b950821381fbe7c16a9f15c",
+            ),
+            (
+                Profile::RefRealization,
+                6,
+                Some(3),
+                11,
+                "fe3af0a130aebabcde54a7a1b477a5ca37703a29ff1d6104d43582c3ef2761d3",
+            ),
+            (
+                Profile::RefCredentialLifecycle,
+                6,
+                Some(4),
+                13,
+                "d554023de4324df7550b64269149140ea07b1311e26d4ec6892063e3d0b64371",
+            ),
+        ];
+        for (profile, version, role, last, digest) in fixtures {
+            let project = ProjectId::from_bytes([7; 16]);
+            let mut expected = b"GBBACK".to_vec();
+            expected.extend([version, 0]);
+            if let Some(role) = role {
+                expected.push(role);
+            }
+            expected.extend([7; 16]);
+            for n in 1..=last {
+                expected.extend((n as u64).to_be_bytes());
+            }
+            if version == 6 {
+                expected.extend(14u64.to_be_bytes());
+            }
+            assert_eq!(ContentId::hash(&expected).to_string(), digest);
+            let mut actual = Vec::new();
+            let mut output = encoder(&mut actual);
+            write_header(&mut output, profile, project, counts()).unwrap();
+            let (snapshot, _) = output.finish().unwrap();
+            assert_eq!(snapshot.to_string(), digest);
+            expected.extend(snapshot.as_bytes());
+            assert_eq!(actual, expected);
+            let mut input = decoder(&actual, MaintenanceLimits::default());
+            let (parsed, identity, decoded) = read_header(&mut input).unwrap();
+            assert_eq!(parsed, profile);
+            assert_eq!(identity, project);
+            assert_eq!(decoded.base, counts().base);
+            assert_eq!(
+                decoded.audit,
+                if profile.has_journal() {
+                    counts().audit
+                } else {
+                    [0; 3]
+                }
+            );
+            assert_eq!(
+                decoded.realization,
+                if profile.has_realizations() {
+                    counts().realization
+                } else {
+                    [0; 5]
+                }
+            );
+            assert_eq!(
+                decoded.credential,
+                if profile.has_credential_lifecycle() {
+                    counts().credential
+                } else {
+                    [0; 2]
+                }
+            );
+            assert_eq!(decoded.ref_events, if version == 6 { 14 } else { 0 });
+            assert_eq!(input.finish().unwrap().0, snapshot);
+        }
+    }
+    #[test]
+    fn public_restore_rejects_all_unavailable_roles_before_payload_or_staging() {
+        for profile in [
+            Profile::RefDraft,
+            Profile::RefJournal,
+            Profile::RefRealization,
+            Profile::RefCredentialLifecycle,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let source = directory.path().join("unavailable.backup");
+            let mut raw = Vec::new();
+            // A complete header declares rows but contains no payload/trailer.
+            // The operational refusal must precede parsing the missing rows.
+            write_header(
+                &mut encoder(&mut raw),
+                profile,
+                ProjectId::from_bytes([7; 16]),
+                counts(),
+            )
+            .unwrap();
+            fs::write(&source, &raw).unwrap();
+            let entries = || {
+                let mut paths: Vec<_> = fs::read_dir(directory.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                paths.sort();
+                paths
+            };
+            let before = entries();
+            for destination in [
+                directory.path().join("destination"),
+                directory.path().join("missing-parent/destination"),
+            ] {
+                let error = match Repository::restore_backup(
+                    &source,
+                    &destination,
+                    None,
+                    MaintenanceLimits::default(),
+                ) {
+                    Ok(_) => panic!("unavailable archive family must not restore"),
+                    Err(error) => error,
+                };
+                assert!(
+                    matches!(error, Error::Integrity(ref message)
+                    if message == "reference-event native capability is not operational"),
+                    "unexpected failure for {profile:?}: {error}"
+                );
+                assert_eq!(fs::read(&source).unwrap(), raw);
+                assert!(!destination.exists());
+                assert_eq!(entries(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_role_and_every_v6_header_truncation_are_rejected() {
+        let mut raw = Vec::new();
+        {
+            let mut output = encoder(&mut raw);
+            write_header(
+                &mut output,
+                Profile::RefCredentialLifecycle,
+                ProjectId::from_bytes([7; 16]),
+                counts(),
+            )
+            .unwrap();
+        }
+        for end in 0..raw.len() {
+            assert!(read_header(&mut decoder(&raw[..end], MaintenanceLimits::default())).is_err());
+        }
+        for role in [0, 5, 255] {
+            let mut bad = raw.clone();
+            bad[8] = role;
+            assert!(read_header(&mut decoder(&bad, MaintenanceLimits::default())).is_err());
+        }
+    }
+    fn maximum_event() -> RefUpdateEvent {
+        let old = ContentId::from_bytes([1; 32]);
+        let new = ContentId::from_bytes([2; 32]);
+        let mapping = ContentId::from_bytes([3; 32]);
+        let onto = ContentId::from_bytes([4; 32]);
+        let archive = "a".repeat(128);
+        let candidate = "c".repeat(128);
+        let workspace = "w".repeat(128);
+        let upstream = "o".repeat(128);
+        let mut guards = vec![
+            RefGuard {
+                branch: archive.clone(),
+                state: RefState::Present(old),
+            },
+            RefGuard {
+                branch: candidate.clone(),
+                state: RefState::Present(new),
+            },
+            RefGuard {
+                branch: workspace.clone(),
+                state: RefState::Present(mapping),
+            },
+            RefGuard {
+                branch: upstream.clone(),
+                state: RefState::Present(onto),
+            },
+        ];
+        for n in 0..28 {
+            guards.push(RefGuard {
+                branch: format!("g{n:02}{}", "x".repeat(125)),
+                state: RefState::Present(old),
+            });
+        }
+        guards.sort_unstable_by(|a, b| a.branch.cmp(&b.branch));
+        RefUpdateEvent::new(RefUpdateRequest {
+            project: ProjectId::from_bytes([7; 16]),
+            transaction: TransactionId::from_bytes([8; 16]),
+            operation: RebaseOperationId::from_bytes([9; 16]),
+            source: "s".repeat(128),
+            expected_source: RefState::Present(old),
+            replacement_source: RefState::Present(new),
+            plan_checkpoint: old,
+            mapping_checkpoint: mapping,
+            ownership_checkpoint: old,
+            selected_range_commitment: old,
+            archive,
+            archive_head: old,
+            onto: RefOnto::ObservedHead {
+                branch: upstream,
+                revision: onto,
+            },
+            candidate,
+            workspace,
+            completion_transaction: TransactionId::from_bytes([10; 16]),
+            completion_message: "é".repeat(2048),
+            read_guards: guards,
+        })
+        .unwrap()
+    }
+    #[test]
+    fn fixed_event_key_and_bounded_value_preserve_exact_bytes_and_context() {
+        let event = maximum_event();
+        let value = event.canonical_bytes().unwrap();
+        assert_eq!(value.len(), 10268);
+        let mut raw = Vec::new();
+        raw.extend(event.request.transaction.as_bytes());
+        raw.extend(10268u64.to_be_bytes());
+        raw.extend(&value);
+        assert_eq!(raw.len(), 10292);
+        let limits = MaintenanceLimits {
+            max_object_bytes: 10268,
+            ..MaintenanceLimits::default()
+        };
+        let mut input = decoder(&raw, limits);
+        let key = input.array::<16>().unwrap();
+        assert_eq!(
+            read_event_value(&mut input, &key, event.request.project).unwrap(),
+            value
+        );
+        assert!(input.inner.is_empty());
+        let mut input = decoder(
+            &raw,
+            MaintenanceLimits {
+                max_object_bytes: 10267,
+                ..limits
+            },
+        );
+        let key = input.array::<16>().unwrap();
+        assert!(read_event_value(&mut input, &key, event.request.project).is_err());
+        let mut input = decoder(&raw, limits);
+        let key = input.array::<16>().unwrap();
+        assert!(read_event_value(&mut input, &key, ProjectId::from_bytes([99; 16])).is_err());
+        let mut input = decoder(&raw, limits);
+        input.array::<16>().unwrap();
+        assert!(read_event_value(&mut input, &[99; 16], event.request.project).is_err());
+        let oversized = 10269u64.to_be_bytes();
+        assert!(
+            read_event_value(
+                &mut decoder(&oversized, limits),
+                event.request.transaction.as_bytes(),
+                event.request.project
+            )
+            .is_err()
+        );
+    }
 }

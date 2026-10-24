@@ -356,6 +356,7 @@ impl Repository {
             expected.check(self.project, profile)?;
         }
         project(&tx.open_table(META)?, self)?;
+        crate::ref_namespace::ensure_model_read(&tx, profile, request.transaction)?;
         let table = tx.open_table(TRANSACTIONS)?;
         let Some(row) = table.get(request.transaction.as_bytes().as_slice())? else {
             return Ok(None);

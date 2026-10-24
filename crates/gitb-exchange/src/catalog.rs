@@ -301,14 +301,10 @@ fn deadline(limits: ExchangeLimits, start: Instant) -> Result<()> {
     Ok(())
 }
 fn remaining(mut limits: ExchangeLimits, start: Instant) -> Result<ExchangeLimits> {
-    limits.maintenance.max_duration = limits
-        .maintenance
-        .max_duration
-        .checked_sub(start.elapsed())
-        .filter(|x| !x.is_zero())
-        .ok_or(Error::Limit("exchange duration"))?;
+    limits.maintenance = crate::bundle::remaining_after(limits, start.elapsed())?;
     Ok(limits)
 }
+
 fn merged(
     base: &Catalog,
     ads: &[Advertisement],
@@ -609,11 +605,14 @@ pub fn import(
         return Err(Error::HeadChanged);
     }
     let added = all.len() - base.ads.len();
+    let mut intake_limits = remaining(limits, start)?.maintenance;
+    intake_limits.rebase_audit =
+        crate::bundle::subtract_audit(intake_limits.rebase_audit, source.report().ref_event_audit)?;
     let intake = repo.intake_local_draft(
         source.repository(),
         &incoming,
         request.as_ref(),
-        remaining(limits, start)?.maintenance,
+        intake_limits,
     )?;
     Ok(ImportReport {
         bundle: source.report().clone(),
