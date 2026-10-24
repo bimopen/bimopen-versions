@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Read-only retained typed rebase inspection through Active/Ready checkpoints.
+//! Read-only retained typed rebase inspection and exact guarded cancellation.
 //!
 //! A completed inspection proves immutable generic correspondence, not native
 //! model semantics, reference ownership, fresh guards, atomic origin or identity.
@@ -743,14 +743,43 @@ impl<'tx> RebaseAudit<'tx> {
         let mut applied = 0;
         let mut skipped = 0;
         for pair in chain.windows(2) {
-            if !matches!(state.phase, RebasePhase::Active) {
-                return Err(invalid(
-                    "rebase terminal history needs a qualified event/cancellation protocol",
-                ));
+            if !matches!(state.phase, RebasePhase::Active | RebasePhase::Ready) {
+                return Err(invalid("rebase terminal history cannot be extended"));
             }
             let (previous_id, previous) = &pair[0];
             let (_, current) = &pair[1];
             let actual = store.delta(previous.root, current.root)?;
+            // Ready may have next_index==4096; inspect cancellation before
+            // deriving an indexed decision/mapping key beyond that profile.
+            if actual.len() == 1 && actual[0].element == rebase_data::state_key() {
+                if !matches!(mode, WorkspaceRequestMode::GuardedPurpose) {
+                    return Err(invalid("legacy rebase history cannot certify cancellation"));
+                }
+                let reservation = store.template_allowance(&plan, 512)?;
+                let request = rebase_request::cancellation_request(
+                    &plan,
+                    &state,
+                    *previous_id,
+                    current.transaction,
+                )?;
+                let context = mode.context(
+                    RebasePurpose::CancelCompletion,
+                    &plan,
+                    genesis,
+                    Some(*previous_id),
+                )?;
+                store.exact_request(current, &request, &actual, context.as_ref())?;
+                state.phase = RebasePhase::Cancelled { reason: 0 };
+                drop(request);
+                store.budget.borrow_mut().release_scratch(reservation)?;
+                store.release_delta(actual)?;
+                continue;
+            }
+            if !matches!(state.phase, RebasePhase::Active) {
+                return Err(invalid(
+                    "Ready rebase history accepts only exact cancellation",
+                ));
+            }
             let decision_key = rebase_data::decision_key(state.next_index)?;
             let mapping_key = rebase_data::mapping_key(state.next_index)?;
             if actual.len() == 1 && actual[0].element == decision_key {

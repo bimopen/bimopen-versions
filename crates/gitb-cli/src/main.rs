@@ -3,6 +3,7 @@
 mod bimopen;
 mod credentials;
 mod exchange;
+mod rebase;
 mod storage;
 mod trust;
 use clap::{Parser, Subcommand};
@@ -42,6 +43,11 @@ enum Command {
     Exchange {
         #[command(subcommand)]
         command: exchange::ExchangeCommand,
+    },
+    /// Guarded generic local rebase scripting; no native BIM semantic replay.
+    Rebase {
+        #[command(subcommand)]
+        command: rebase::RebaseCommand,
     },
     /// Diagnose native storage without opening a mutable database.
     Storage {
@@ -345,6 +351,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Bimopen { command } => bimopen::run(command)?,
         Command::Exchange { command } => exchange::run(command)?,
+        Command::Rebase { command } => rebase::run(command)?,
         Command::Storage { command } => storage::run(command)?,
         Command::Credentials { command } => credentials::run(command)?,
         Command::Trust { command } => trust::run(command)?,
@@ -387,11 +394,13 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements"],
-            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5"],
+            "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements", "guarded-generic-linear-source-rebase", "local-rebase-cancellation"],
+            "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5","gitb-local-draft-dag-ref-events-v6","gitb-authority-journal-dag-ref-events-v6","gitb-signed-realization-dag-ref-events-v6","gitb-credential-lifecycle-dag-ref-events-v6"],
             "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"incremental_integration_profile":2,"dag_integration_profile":3,"bounded_delta_integration":true,"structural_integration":true,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
             "offline_exchange":{"local_draft_only":true,"stable_advertisements":true,"model_head_updates":false,"authenticated_origins":false,"automatic_initialization":false},
-            "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"rebase":false,"cpu_parallel_engine":false},
+            "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"preserve_merges_rebase":false,"cpu_parallel_engine":false},
+            "reference_events":{"explicit_dag_prerequisite":true,"explicit_upgrade":true,"all_base_roles_retain_history":true,"fresh_publication_local_draft_only":true,"exchange_profile":3,"received_events_executed":false},
+            "local_controlled_rebase":{"generic_linear_source":true,"cli":true,"cancellation":true,"preserve_merges":false,"native_replay":false,"signed_reapplication":false,"cpu_parallel_engine":false},
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,
         }),

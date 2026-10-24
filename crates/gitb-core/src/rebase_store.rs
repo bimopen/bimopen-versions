@@ -708,6 +708,70 @@ impl Repository {
         }
         Ok(receipt)
     }
+    /// Abandon an Active/Ready operation by appending only its terminal STATE.
+    /// Source, candidate, archive and onto references are never moved or deleted.
+    /// Fresh cancellation requires only the exact workspace predecessor; other
+    /// references may have advanced independently. Exact retained retries do
+    /// not rewind a later workspace head. This does not release an ownership
+    /// lease, establish author identity or certify native model validity.
+    pub fn cancel_rebase(
+        &self,
+        prepared: &PreparedRebaseWorkspace<'_>,
+        transaction: TransactionId,
+    ) -> Result<Receipt> {
+        let start = Instant::now();
+        let profile = prepared.check(self)?;
+        let budget = prepared.writer_budget(start)?;
+        let scratch = template_scratch(&prepared.plan, None)?;
+        budget.reserve(scratch)?;
+        let request = rebase_request::cancellation_request(
+            &prepared.plan,
+            &prepared.state,
+            prepared.checkpoint,
+            transaction,
+        )?;
+        check_values(&request, prepared.limits)?;
+        let fp = fingerprint(
+            self,
+            &request,
+            &context(prepared, RebasePurpose::CancelCompletion),
+            &budget,
+        )?;
+        let mut write = self.db.begin_write()?;
+        write.set_durability(Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        check_project(&write, self, profile)?;
+        let replayed = retained(&write, profile, &request, fp, &budget)?.is_some();
+        if !replayed {
+            let guards = rebase_guarded::cancellation_guards(
+                &prepared.plan,
+                &prepared.state,
+                prepared.checkpoint,
+            )?;
+            budget.rows(guards.len() as u64)?;
+            check_guards(&write, &guards)?;
+        }
+        let receipt = stage_workspace(
+            self,
+            &write,
+            &request,
+            fp,
+            &budget,
+            &mut tree::EditBudget::default(),
+        )?;
+        if receipt.replayed != replayed {
+            return Err(Error::Integrity(
+                "rebase cancellation retention changed".into(),
+            ));
+        }
+        drop(request);
+        budget.release(scratch)?;
+        budget.finish()?;
+        if !replayed {
+            write.commit()?;
+        }
+        Ok(receipt)
+    }
     /// Record an explicit opaque Skipped decision. No native no-op or semantic
     /// validity is inferred; adapter consumers must independently qualify it.
     pub fn skip_rebase_step(

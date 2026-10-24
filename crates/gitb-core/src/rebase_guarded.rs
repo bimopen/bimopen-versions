@@ -22,6 +22,7 @@ pub enum RebasePurpose {
     AppliedCompletion = 3,
     SkippedCompletion = 4,
     PublishCompletion = 5,
+    CancelCompletion = 6,
 }
 
 /// Explicit context, never a private prepared-operation certificate. Consumers
@@ -171,4 +172,28 @@ pub fn workspace_guards(
     }
     guards.sort_unstable_by(|a, b| a.branch.as_bytes().cmp(b.branch.as_bytes()));
     Ok(guards)
+}
+
+/// Cancellation abandons an Active/Ready workspace; it does not move or restore
+/// source, candidate, archive or onto heads. Those names may have changed or
+/// disappeared independently. The sole fresh predicate is the exact workspace
+/// predecessor. Derivation does not evaluate that predicate or release a lease.
+pub fn cancellation_guards(
+    plan: &crate::rebase_data::RebasePlan,
+    state: &crate::rebase_data::RebaseState,
+    predecessor: ContentId,
+) -> Result<Vec<crate::ref_event::RefGuard>> {
+    state.validate_for(plan)?;
+    if !matches!(
+        state.phase,
+        crate::rebase_data::RebasePhase::Active | crate::rebase_data::RebasePhase::Ready
+    ) {
+        return Err(Error::Invalid(
+            "rebase cancellation requires Active or Ready state".into(),
+        ));
+    }
+    Ok(vec![crate::ref_event::RefGuard {
+        branch: plan.workspace.clone(),
+        state: crate::ref_event::RefState::Present(predecessor),
+    }])
 }

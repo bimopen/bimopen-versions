@@ -17,6 +17,7 @@ use crate::{
 pub const GENESIS_MESSAGE: &str = "Begin controlled local rebase draft";
 pub const DECISION_MESSAGE: &str = "Record controlled local rebase decision";
 pub const MAPPING_MESSAGE: &str = "Advance controlled local rebase mapping";
+pub const CANCELLATION_MESSAGE: &str = "Cancel controlled local rebase draft";
 
 /// Explicit historical input, not a validation certificate. The native consumer
 /// must prove that this decision was introduced by the exact typed workspace
@@ -210,5 +211,37 @@ pub fn mapping_completion_request(
                 value: Some(next.canonical_bytes()?),
             },
         ],
+    )
+}
+
+/// Seal an Active or Ready workspace without changing any model/reference tip.
+/// The exact one-STATE transition preserves the completed mapping prefix and
+/// all retained decisions. Fresh workspace CAS, guarded purpose and historical
+/// correspondence remain native obligations; this is not a lease release.
+pub fn cancellation_request(
+    plan: &RebasePlan,
+    state: &RebaseState,
+    workspace_head: ContentId,
+    transaction: TransactionId,
+) -> Result<CommitRequest> {
+    state.validate_for(plan)?;
+    if !matches!(state.phase, RebasePhase::Active | RebasePhase::Ready) {
+        return Err(invalid(
+            "rebase cancellation requires Active or Ready state",
+        ));
+    }
+    let mut cancelled = state.clone();
+    cancelled.phase = RebasePhase::Cancelled { reason: 0 };
+    cancelled.validate_for(plan)?;
+    request(
+        plan,
+        transaction,
+        Some(workspace_head),
+        CANCELLATION_MESSAGE,
+        vec![Change {
+            element: rebase_data::state_key(),
+            expected: Some(state.blob_id()?),
+            value: Some(cancelled.canonical_bytes()?),
+        }],
     )
 }
