@@ -20,6 +20,7 @@ mod rebase_decision;
 pub mod rebase_edited;
 #[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
 mod rebase_edited_decision;
+pub mod reference_index;
 pub mod references;
 pub mod resolution;
 mod validation;

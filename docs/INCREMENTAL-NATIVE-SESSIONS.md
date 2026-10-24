@@ -4,6 +4,8 @@
 
 The experimental `gitb_bimopen::repository::session` API applies declared native-record batches after one complete baseline validation. Its [bounded native comparison](NATIVE-COMPARISON.md) API also prepares complete owned record deltas and explicitly adopts a validated target into the same in-memory session. It supports local, unattributed draft repositories, native codec version 2 and the unchanged adapter projection version 1. Existing record, revision and transaction identities remain unchanged.
 
+An opt-in [indexed native facade](INCREMENTAL-REFERENCE-INDEX.md) additionally stages recognized-reference updates before ordinary native batch publication. It owns its session/index together; comparison adoption, rebase and editor following are not exposed through that initial facade.
+
 The session checks saved record envelopes and namespace placement. It does not establish model semantics, permanent object identity, document lineage, authorship, shared admission or editor correctness. Callers must establish that imported native copies belong to their intended document lineage. Numeric native identifiers can be reused.
 
 ## Open, preview, prepare and commit

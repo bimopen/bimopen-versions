@@ -1,5 +1,7 @@
 # Recognized native references
 
+The separate [incremental recognized-reference index](INCREMENTAL-REFERENCE-INDEX.md) maintains this partial profile through an owning Rust native-batch facade. The complete-audit APIs and CLI described here retain their full-scan behavior.
+
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
@@ -41,7 +43,7 @@ One parser ledger is shared across every recognized record and every repeated na
 
 CLI overrides are `--max-reference-elements`, `--max-reference-edges`, `--max-reference-staged-bytes`, `--max-reference-kind-bytes`, `--max-reference-diagnostics`, `--max-reference-nodes`, `--max-reference-bytes`, `--max-reference-work` and `--max-reference-depth`, alongside existing native adapter limits. Larger projects need explicit appropriate allowances; this addition does not qualify default ten-million-object availability.
 
-Qualified resource/reference closure, incremental maintained reverse indexes, edit-impact/cascade rules, conflict-resolution gating, geometry checks and editor overlays remain unfinished. Existing archive/import/export and structural-only integration/rebase behavior are unchanged. The full collaboration and reliability requirements remain in the specification and roadmap.
+Qualified resource/reference closure, integration/replay adoption of maintained indexes, edit-impact/cascade rules, conflict-resolution gating, geometry checks and editor overlays remain unfinished. Existing archive/import/export and structural-only integration/rebase behavior are unchanged. The full collaboration and reliability requirements remain in the specification and roadmap.
 
 ## Executed synthetic scale checks
 

@@ -7,6 +7,7 @@
 //! profile provides no semantic identity or validation, editor feed/following,
 //! authentication, shared admission, or automatic native codec conversion.
 pub mod comparison;
+pub mod indexed;
 pub mod integration;
 
 use super::{encoded, import_limits, read_limits, validate_snapshot};
@@ -596,6 +597,17 @@ impl<'repo> NativeEditSession<'repo> {
         Ok(cache.get(key).expect("inserted prior lookup"))
     }
     pub fn prepare(&self, batch: NativeBatch) -> Result<PreparedNativeBatch> {
+        self.prepare_observed(batch, |_| Ok(()))
+            .map(|(prepared, ())| prepared)
+    }
+    /// Only private owners can inspect the original raw delta after all native
+    /// admission checks have succeeded. Borrowed deletion keys cannot be
+    /// reconstructed from their one-way projected identifiers afterward.
+    fn prepare_observed<T>(
+        &self,
+        batch: NativeBatch,
+        observe: impl FnOnce(&[NativeRecordChange]) -> Result<T>,
+    ) -> Result<(PreparedNativeBatch, T)> {
         self.ready()?;
         if batch.projection != PROJECTION
             || batch.native_version != NATIVE_VERSION
@@ -770,7 +782,7 @@ impl<'repo> NativeEditSession<'repo> {
         };
         // Same canonical profile-1 request encoder and limits as the writer.
         gitb_core::draft::request_bytes(self.current.project, &request, self.core_limits)?;
-        Ok(PreparedNativeBatch {
+        let prepared = PreparedNativeBatch {
             association: Arc::clone(&self.association),
             _lease: lease,
             request,
@@ -780,7 +792,9 @@ impl<'repo> NativeEditSession<'repo> {
             shape_effect,
             work,
             changed_records,
-        })
+        };
+        let observed = observe(&batch.changes)?;
+        Ok((prepared, observed))
     }
     pub fn commit(&mut self, prepared: &PreparedNativeBatch) -> Result<BatchReceipt> {
         self.ready()?;

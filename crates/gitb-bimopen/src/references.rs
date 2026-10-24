@@ -173,6 +173,48 @@ pub(crate) struct Builder {
     unsupported_observations: usize,
     charged: usize,
 }
+
+/// Per-record facts retain all unsupported observations under the staging cap.
+/// The cumulative borrowed parser budget is shared across the complete call.
+pub(crate) struct ParsedRecord {
+    pub node: Option<ReferenceNode>,
+    pub edges: Vec<ReferenceEdge>,
+    pub unsupported: Vec<UnsupportedReference>,
+    pub bytes: usize,
+}
+pub(crate) struct RecordParser(Builder);
+impl RecordParser {
+    pub(crate) fn new(mut limits: ReferenceLimits) -> Result<Self> {
+        limits.max_diagnostics = usize::MAX;
+        Ok(Self(Builder::new(limits)?))
+    }
+    pub(crate) fn observe(&mut self, key: &RecordKey, raw: &[u8]) -> Result<ParsedRecord> {
+        let previous = self.0.charged;
+        self.0.observe(key, raw)?;
+        Ok(ParsedRecord {
+            node: std::mem::take(&mut self.0.nodes).into_values().next(),
+            edges: std::mem::take(&mut self.0.edges),
+            unsupported: std::mem::take(&mut self.0.unsupported),
+            bytes: self.0.charged - previous,
+        })
+    }
+    #[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
+    pub(crate) fn work(&self) -> ReferenceParseWork {
+        self.0
+            .parser
+            .as_ref()
+            .expect("successful parser ownership")
+            .work()
+    }
+    pub(crate) fn limit_remaining(&mut self, remaining: usize) -> Result<()> {
+        self.0.limits.max_staged_bytes = self
+            .0
+            .limits
+            .max_staged_bytes
+            .min(add(self.0.charged, remaining)?);
+        Ok(())
+    }
+}
 impl Builder {
     pub(crate) fn new(limits: ReferenceLimits) -> Result<Self> {
         Ok(Self {
