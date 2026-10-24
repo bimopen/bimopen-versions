@@ -39,7 +39,7 @@ The only accepted replay mode is `LinearSource`. Sources are nonempty, unique, e
 
 The range commitment is SHA-256 of the domain `gitb/rebase-range/v1` followed by NUL, project, operation, replay-mode byte `0`, boundary, unsigned 32-bit count and exact ordered source IDs. The plan identity is SHA-256 of `gitb/rebase-plan/v1` followed by NUL and the complete canonical PLAN bytes. Its onto context and reference names are therefore bound even though the range commitment alone does not include them.
 
-These checks do not prove that the supplied sources form the actual linear interval, that every original parent exists or that their native payloads are valid. A future typed history verifier must establish those facts from retained immutable revisions. The excluded boundary and onto revision may have DAG ancestry; `LinearSource` does not justify flattening a selected merge vertex.
+These checks do not prove that the supplied sources form the actual linear interval, that every original parent exists or that their native payloads are valid. The [retained workspace inspector](REBASE-WORKSPACE-INSPECTION.md) establishes that generic interval correspondence from immutable revisions; it remains an obligation for any other codec consumer. The excluded boundary and onto revision may have DAG ancestry; `LinearSource` does not justify flattening a selected merge vertex.
 
 ## STATE, DECISION and MAPPING
 
@@ -52,7 +52,7 @@ MAPPING stores project/operation/plan, index, original, original parent, mapped 
 - Applied records result revision, model transaction and exact request commitment.
 - Skipped records the equivalent revision and the sole supported reason `EmptyResolvedDelta`; the equivalent revision must equal the mapped parent.
 
-Applied rejects a result equal to its original revision or mapped parent. It describes a new reapplication outcome; fresh derived transaction/revision identity and the actual nonempty transition remain future writer/auditor obligations. Skipped does not create a fake same-value model edit, preserve an intentional empty commit as a new commit, or discard the original path. Original empty-commit policy remains a separate unfinished contract.
+Applied rejects a result equal to its original revision or mapped parent. The retained inspector additionally checks a nonempty actual model delta and exact normalized request correspondence. Native validity and fresh prepared-step identity remain separate writer/adapter obligations. Skipped does not create a fake same-value model edit, preserve an intentional empty commit as a new commit, or discard the original path. Original empty-commit policy remains a separate unfinished contract.
 
 `next_state(plan, state)` is a deterministic record-data transformation: it checks step order/context, advances the mapped tip/index, extends the mapping digest and changes the final step to Ready. It is not a private proof of any decision, source, result or native transition. Consumers must independently audit every referenced mapping and decision, exact original/model requests and complete actual closure.
 
@@ -73,7 +73,7 @@ for each strictly ordered entry:
 
 Each optional identity uses tag `0` for absence or tag `1` plus 32 bytes for presence. A present empty-value BLOB is an actual BLOB identity and differs from absence. Duplicate/out-of-order elements and unchanged entries are rejected. The helper checks the supplied change-count budget and streams the hash without allocating a complete encoded copy. It accepts a reconstructed delta; a complete actual tree comparison and hash-verified preimages must establish that no changed entry was omitted.
 
-Workspace keys are the first 16 SHA-256 bytes of `gitb/rebase-record-key/v1` followed by NUL and the labels `plan`, `state`, `publication`, or `mapping`/`decision` followed by unsigned 32-bit index. Indices are below 4,096. `workspace_keys(count)` returns the sorted complete key universe and rejects truncated-key collisions. A future typed history audit must also reject unknown rows and hidden changes.
+Workspace keys are the first 16 SHA-256 bytes of `gitb/rebase-record-key/v1` followed by NUL and the labels `plan`, `state`, `publication`, or `mapping`/`decision` followed by unsigned 32-bit index. Indices are below 4,096. `workspace_keys(count)` returns the sorted complete key universe and rejects truncated-key collisions. The retained inspector rejects unknown rows and hidden historical changes; other consumers need equivalent checks.
 
 ## Exact publication template and unfinished native work
 
@@ -94,4 +94,6 @@ The full requirement still includes controlled preserve-merges replay, explicit 
 
 Nine independent vector tests pass, covering manual framing and fixed hashes, record keys, range/mapping chains, exact publication completion, absence versus empty BLOB identity, all fixture truncations, unknown/trailing input, source/payload limits and substituted contexts. Applied-original reuse is refused through validation, encoding, decoding and state advancement, while a distinct new outcome can be deterministically revalidated. This is portable record evidence, not native transaction-retry qualification.
 
-The complete portable core suite passes 187 cases and the portable adapter 21, with no failures or ignores. The host workspace passes 863 cases with zero failures and eleven intentionally ignored top-level cases. Formatting, strict host/portable lint, Windows GNU strict lint, Android ARM64 compilation and portable WebAssembly compilation pass locally. Cross-checks do not establish target-runtime, native rebase, semantic, capacity or performance qualification. See [implementation status](IMPLEMENTATION.md) for the checkpoint scope.
+At this record-codec checkpoint, the complete portable core suite passes 187 cases and the portable adapter 21, with no failures or ignores. The host workspace passes 863 cases with zero failures and eleven intentionally ignored top-level cases. Formatting, strict host/portable lint, Windows GNU strict lint, Android ARM64 compilation and portable WebAssembly compilation pass locally. Cross-checks do not establish target-runtime, native rebase, semantic, capacity or performance qualification. See [implementation status](IMPLEMENTATION.md) for the checkpoint scope.
+
+The later portable `gitb_core::rebase_request` module fixes exact genesis, decision-update and mapping-completion requests. Its native [retained workspace inspector](REBASE-WORKSPACE-INSPECTION.md) verifies generic historical correspondence and complete selected closure. Those additions do not enable native replay, source-reference movement or version-6 publication.

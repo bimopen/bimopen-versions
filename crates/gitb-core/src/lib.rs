@@ -45,7 +45,16 @@ pub mod realization_data;
 mod realization_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod realization_verification;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod rebase_audit_limits;
 pub mod rebase_data;
+pub mod rebase_request;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use rebase_audit_limits::{RebaseAuditLimits, RebaseAuditReport};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod rebase_verification;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use rebase_verification::RebaseWorkspaceInspection;
 pub mod record_read;
 pub mod ref_event;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
