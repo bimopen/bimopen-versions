@@ -31,7 +31,7 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 | Incremental native-record batches and comparison | Experimental library sessions, complete owned deltas and explicit guarded in-memory adoption after complete baseline opening | Connect an editor event source/consumer, automatic following and restartable operation handling |
 | Incremental editor workflow and visible comparison | Planned next integration work | Change feed, overlays, latency, undo grouping and cancellation in the editor |
 | Multiple-parent local history | Experimental explicit DAG capability and integration profile 3 | Broader graph/history/platform qualification; no signed merge intent |
-| Rebase | Not implemented | Controlled replay, original-to-reapplied mappings and safe ref publication |
+| Rebase | Experimental guarded generic LinearSource engine and CLI, retained decisions/mappings, cancellation and atomic reference publication | Qualified native record replay, preserve-merges, signed reapplication and editor workflow |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 

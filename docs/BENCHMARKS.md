@@ -751,3 +751,72 @@ The spool is flushed and deleted; it is **not an independently durable model/his
 cargo build --release --locked -p gitb-core --example local_scale
 cargo run --release --locked -p gitb-core --example local_scale -- 10000000
 ```
+
+## Protected writes with bounded independent-value hashing (2026-10-24)
+
+The [complete report](benchmarks/parallel-writes-2026-10-24.json) measures sixteen separate release processes from signed implementation `5ad9449` with 187 unchanged Rust/Cargo inputs. Four datasets contain 100k/500k/1M/10M distinct sixteen-byte records; two payload-heavy datasets each contain exactly one GiB of raw values. Every case checks the entire resulting payload and an uncached exact transition outside the protected-commit timer. Persistent identities, semantic write counters and independently framed payload digests agree across each dataset's modes; exact retry inserts nothing and schedules no bulk hashing.
+
+Each row is one observation. The protected-commit timer includes request hashing, value hashing, tree/native mutations and protected redo/floor publication through durable acknowledgment. Other phases, including repository creation and caller payload construction, are outside that timer. GNU whole-process time/CPU and peak RSS include fixture, commit, uncached replay, full oracle and cleanup. Ordinary OS caches, separate fresh replicas and this short history do not establish cold-storage, native BIM, geometry, long-history, power-loss or production-throughput results. Worker counts include the coordinator and describe successful scheduling, not simultaneous CPU overlap or speedup.
+
+| Records | Value bytes | Requested participants | Protected commit s | Whole process s | User CPU s | System CPU s | Peak RSS KiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 100,000 | 16 | 1 | 0.982246 | 1.94 | 1.77 | 0.10 | 110,124 |
+| 100,000 | 16 | 4 | 0.996875 | 1.95 | 1.82 | 0.10 | 110,288 |
+| 500,000 | 16 | 4 | 5.296779 | 11.17 | 10.60 | 0.47 | 508,248 |
+| 500,000 | 16 | 1 | 5.300851 | 11.23 | 10.61 | 0.45 | 508,008 |
+| 1,000,000 | 16 | 1 | 10.899161 | 23.64 | 22.36 | 1.00 | 1,005,108 |
+| 1,000,000 | 16 | 4 | 10.828355 | 23.66 | 22.59 | 1.07 | 1,005,140 |
+| 10,000,000 | 16 | 4 | 145.315346 | 404.58 | 356.81 | 48.54 | 7,750,424 |
+| 10,000,000 | 16 | 1 | 143.432021 | 397.43 | 348.73 | 46.42 | 7,750,236 |
+| 100,000 | 16 | auto | 0.998872 | 1.99 | 1.85 | 0.08 | 110,216 |
+| 1,024 | 1,048,576 | 1 | 20.957071 | 44.89 | 39.58 | 3.70 | 4,202,972 |
+| 1,024 | 1,048,576 | 2 | 18.542241 | 42.37 | 39.44 | 3.80 | 4,203,248 |
+| 1,024 | 1,048,576 | 4 | 17.477680 | 41.31 | 39.63 | 3.72 | 4,204,372 |
+| 16,384 | 65,536 | 4 | 19.165569 | 43.44 | 40.28 | 4.41 | 4,214,372 |
+| 16,384 | 65,536 | 2 | 19.586945 | 43.73 | 39.83 | 4.61 | 4,214,312 |
+| 16,384 | 65,536 | 1 | 22.003591 | 46.26 | 40.05 | 4.43 | 4,214,116 |
+| 1,024 | 1,048,576 | auto | 16.960571 | 40.96 | 40.07 | 3.71 | 4,203,348 |
+
+Sixteen-byte serial/four-participant pairs force a zero-byte threshold; the 100k automatic case keeps the default one-MiB threshold and falls back serially because each batch contains at most 4,096 values. Payload-heavy cases keep the default threshold. Automatic selection captures available parallelism, capped at eight. All actual batch and fallback observations are retained below.
+
+| Records | Value bytes | Requested | Threshold bytes | Eligible batches | Parallel-batch values | Parallel-batch bytes | Max participants | Spawn fallbacks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100,000 | 16 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 100,000 | 16 | 4 | 0 | 25 | 100,000 | 1,600,000 | 4 | 0 |
+| 500,000 | 16 | 4 | 0 | 123 | 500,000 | 8,000,000 | 4 | 0 |
+| 500,000 | 16 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1,000,000 | 16 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1,000,000 | 16 | 4 | 0 | 245 | 1,000,000 | 16,000,000 | 4 | 0 |
+| 10,000,000 | 16 | 4 | 0 | 2,442 | 10,000,000 | 160,000,000 | 4 | 0 |
+| 10,000,000 | 16 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 100,000 | 16 | auto | 1,048,576 | 0 | 0 | 0 | 0 | 0 |
+| 1,024 | 1,048,576 | 1 | 1,048,576 | 0 | 0 | 0 | 0 | 0 |
+| 1,024 | 1,048,576 | 2 | 1,048,576 | 1 | 1,024 | 1,073,741,824 | 2 | 0 |
+| 1,024 | 1,048,576 | 4 | 1,048,576 | 1 | 1,024 | 1,073,741,824 | 4 | 0 |
+| 16,384 | 65,536 | 4 | 1,048,576 | 4 | 16,384 | 1,073,741,824 | 4 | 0 |
+| 16,384 | 65,536 | 2 | 1,048,576 | 4 | 16,384 | 1,073,741,824 | 2 | 0 |
+| 16,384 | 65,536 | 1 | 1,048,576 | 0 | 0 | 0 | 0 | 0 |
+| 1,024 | 1,048,576 | auto | 1,048,576 | 1 | 1,024 | 1,073,741,824 | 8 | 0 |
+
+Separately timed phases are outside the protected-commit timer. Full payload oracles inspect every row at all sizes, including 10M; the one-revision transition checks do not constitute complete retained-history/backup/recovery qualification.
+
+| Records | Value bytes | Requested | Fixture s | Exact transition s | Retained retry s | Full payload oracle s |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100,000 | 16 | 1 | 0.004587 | 0.593955 | 0.030490 | 0.277409 |
+| 100,000 | 16 | 4 | 0.004570 | 0.607001 | 0.030560 | 0.269421 |
+| 500,000 | 16 | 4 | 0.022648 | 3.997498 | 0.156084 | 1.596329 |
+| 500,000 | 16 | 1 | 0.022607 | 4.000423 | 0.154669 | 1.660607 |
+| 1,000,000 | 16 | 1 | 0.048671 | 8.779366 | 0.339934 | 3.410192 |
+| 1,000,000 | 16 | 4 | 0.041118 | 8.900186 | 0.325515 | 3.390728 |
+| 10,000,000 | 16 | 4 | 0.456155 | 167.112086 | 3.538357 | 87.032524 |
+| 10,000,000 | 16 | 1 | 0.456004 | 162.659223 | 3.461259 | 86.351430 |
+| 100,000 | 16 | auto | 0.004656 | 0.626776 | 0.028931 | 0.281129 |
+| 1,024 | 1,048,576 | 1 | 0.305830 | 9.392837 | 4.566512 | 9.362862 |
+| 1,024 | 1,048,576 | 2 | 0.304697 | 9.395991 | 4.579746 | 9.262782 |
+| 1,024 | 1,048,576 | 4 | 0.302134 | 9.433298 | 4.560540 | 9.218937 |
+| 16,384 | 65,536 | 4 | 0.301606 | 9.642204 | 4.610748 | 9.304714 |
+| 16,384 | 65,536 | 2 | 0.313912 | 9.560797 | 4.554892 | 9.323617 |
+| 16,384 | 65,536 | 1 | 0.304646 | 9.590989 | 4.546009 | 9.410273 |
+| 1,024 | 1,048,576 | auto | 0.318790 | 9.457830 | 4.640473 | 9.281123 |
+
+Peak RSS is a whole-process high-water mark and includes the request and independent replay structures; it is neither isolated worker overhead nor a managed-cache limit. No default-policy change or generalized speedup is inferred from these observations.
