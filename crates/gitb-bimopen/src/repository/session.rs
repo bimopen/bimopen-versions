@@ -9,8 +9,11 @@
 pub mod comparison;
 pub mod indexed;
 pub mod integration;
+pub mod journal;
 pub(crate) mod rebase_index;
 
+#[cfg(test)]
+mod journal_pair_tests;
 #[cfg(test)]
 mod opening_tests;
 #[cfg(test)]
@@ -900,6 +903,160 @@ impl<'repo> NativeEditSession<'repo> {
         };
         self.ready()?;
         Ok(result)
+    }
+    /// Verify an already retained model and its exact journal outcome without
+    /// publishing a missing operation. Both transitions are checked against
+    /// private preparation; two historical receipts do not prove pair origin.
+    /// Neither the native cursor nor derived evidence is advanced by this read.
+    /// A model-only result is refused rather than silently completing a pair.
+    pub fn retained_journal_receipt(
+        &self,
+        prepared: &PreparedNativeBatch,
+        journal: &journal::PreparedJournal,
+        intent: &journal::VerifiedJournalIntent,
+    ) -> Result<Option<journal::JournaledBatchReceipt>> {
+        self.ready()?;
+        journal::validate_binding(self, prepared, journal, intent)?;
+        let Some(model) = self.retained_receipt(prepared)? else {
+            // A miss is an observation, never a transaction reservation or a
+            // cancellation grant. The guarded pair handles any later race.
+            self.ready()?;
+            return Ok(None);
+        };
+        let completion = journal::completion_request(journal, intent, model.receipt.revision)?;
+        let retained = match self
+            .repository
+            .retained_draft_receipt_capabilities(&completion, self.capabilities)
+        {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if fatal_core_error(&error) {
+                    self.invalidated.set(true);
+                }
+                return Err(error.into());
+            }
+        };
+        let Some(recorded) = retained else {
+            self.ready()?;
+            return Err(Error::Invalid(
+                "native model retained without its exact journal outcome",
+            ));
+        };
+        if let Err(error) = self.repository.verify_draft_revision(
+            recorded.revision,
+            &completion,
+            self.repository.draft_limits(),
+        ) {
+            self.invalidated.set(true);
+            return Err(error.into());
+        }
+        self.ready()?;
+        Ok(Some(journal::JournaledBatchReceipt {
+            model,
+            journal: recorded,
+            intent_revision: intent.intent_revision(),
+            consumer: intent.consumer(),
+            generation: intent.generation(),
+        }))
+    }
+    /// Publish the privately prepared native operation and exact journal
+    /// outcome in one capability-guarded local transaction. Historical success
+    /// verifies both facts and preserves the current cursor. Fresh success
+    /// advances private native evidence only after the genuine paired ACK.
+    pub fn commit_with_journal(
+        &mut self,
+        prepared: &PreparedNativeBatch,
+        journal: &journal::PreparedJournal,
+        intent: &journal::VerifiedJournalIntent,
+    ) -> Result<journal::JournaledBatchReceipt> {
+        self.commit_with_journal_observed(prepared, journal, intent, || Ok(()))
+    }
+    /// Derived owners check already-staged patch availability only on a fresh
+    /// path. The callback cannot replace the private model or journal request.
+    fn commit_with_journal_observed(
+        &mut self,
+        prepared: &PreparedNativeBatch,
+        journal: &journal::PreparedJournal,
+        intent: &journal::VerifiedJournalIntent,
+        before_fresh: impl FnOnce() -> Result<()>,
+    ) -> Result<journal::JournaledBatchReceipt> {
+        // A consumed derived patch or a later cursor must not hide an exact
+        // historical outcome. A model-only hit is an error, not a fresh path.
+        if let Some(receipt) = self.retained_journal_receipt(prepared, journal, intent)? {
+            return Ok(receipt);
+        }
+        if prepared.base != self.current {
+            return Err(gitb_core::Error::HeadChanged.into());
+        }
+        // Both request containers and their payloads are covered by the
+        // journal's shared pending reservation before either can allocate.
+        // Inside the writer only the fixed final CID slot is overwritten.
+        let placeholder = ContentId::from_bytes([0; 32]);
+        let mut completion = journal::completion_request(journal, intent, placeholder)?;
+        let mut verification = journal::completion_request(journal, intent, placeholder)?;
+        let intent_revision = intent.intent_revision();
+        let consumer = intent.consumer();
+        let generation = intent.generation();
+        before_fresh()?;
+        let (model, recorded) = match self.repository.commit_pair_in_local_draft_capabilities(
+            &prepared.request,
+            self.capabilities,
+            move |revision| {
+                journal::stamp_model(&mut completion, revision);
+                Ok(completion)
+            },
+        ) {
+            Ok(receipts) => receipts,
+            Err(error) => {
+                if fatal_core_error(&error) {
+                    self.invalidated.set(true);
+                }
+                return Err(error.into());
+            }
+        };
+        if model.replayed {
+            // Another writer may have retained both exact requests after our
+            // miss. The core applied no new state, so fallible proof checks are
+            // safe here and cannot turn a fresh ACK into an apparent failure.
+            if let Err(error) = self.repository.verify_draft_revision(
+                model.revision,
+                &prepared.request,
+                self.core_limits,
+            ) {
+                self.invalidated.set(true);
+                return Err(error.into());
+            }
+            journal::stamp_model(&mut verification, model.revision);
+            if let Err(error) = self.repository.verify_draft_revision(
+                recorded.revision,
+                &verification,
+                self.repository.draft_limits(),
+            ) {
+                self.invalidated.set(true);
+                return Err(error.into());
+            }
+            self.ready()?;
+        } else {
+            // Core guarantees both fresh or both historical. Nothing below a
+            // fresh durable ACK reads storage, allocates, or performs a guard.
+            self.current = prepared.next;
+            self.current.revision = model.revision;
+            self.evidence.advance(model.revision, prepared.shape_effect);
+            self.evidence.clean = prepared.next_clean;
+        }
+        Ok(journal::JournaledBatchReceipt {
+            model: BatchReceipt {
+                receipt: model,
+                session_revision: self.current.revision,
+                declared_records: prepared.request.changes.len(),
+                changed_records: prepared.changed_records,
+                work: prepared.work,
+            },
+            journal: recorded,
+            intent_revision,
+            consumer,
+            generation,
+        })
     }
     pub fn commit(&mut self, prepared: &PreparedNativeBatch) -> Result<BatchReceipt> {
         self.commit_observed(prepared, || Ok(()))

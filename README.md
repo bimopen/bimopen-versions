@@ -39,6 +39,7 @@ GitB is intended to provide an independent core library, a CLI, and an optional 
 - [BIMopen adapter](docs/BIMOPEN-ADAPTER.md): supported native versions, import/history/diff/export, preservation and limits.
 - [Incremental reference index](docs/INCREMENTAL-REFERENCE-INDEX.md): privately staged recognized-reference updates, exact incoming counts and bounded native-session publication.
 - [Incremental native sessions](docs/INCREMENTAL-NATIVE-SESSIONS.md): validated local record batches, exact preimages/retries and bounded outstanding operations.
+- [Native local-save journal](docs/NATIVE-SAVE-JOURNAL.md): private intent binding, atomic model/outcome publication and historical local-fact verification.
 - [Exact session format guards](docs/SESSION-FORMAT-GUARDS.md): captured local format expectations, transaction boundaries and future-format refusal.
 - [Controlled local rebase](docs/CONTROLLED-REBASE.md): explicit event capability, guarded opaque replay, CLI scripting, retained cancellation and atomic publication with exact retries; native model semantics and broader rebase modes remain unfinished.
 - [Native-record rebase](docs/NATIVE-REBASE.md): clean replay, persisted choices, atomic completion, empty-result skips and historical retries.

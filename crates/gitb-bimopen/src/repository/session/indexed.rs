@@ -15,6 +15,9 @@ mod tests;
 use super::comparison::{
     AdoptionReport, ComparisonLimits, ComparisonWork, PreparedNativeComparison, RawRecordChange,
 };
+use super::journal::{
+    JournalLimits, JournalPlan, JournaledBatchReceipt, PreparedJournal, VerifiedJournalIntent,
+};
 use super::{
     Association, BaselineSummary, BatchReceipt, BatchWork, NativeBatch, NativeEditSession,
     OpenObserver, PendingLease, PendingUsage, PreparedNativeBatch, RecordPreview, SessionLimits,
@@ -473,5 +476,97 @@ impl<'repo> IndexedNativeSession<'repo> {
             self.indexed_revision = result.receipt.revision;
         }
         Ok(result)
+    }
+
+    /// Stage a bounded journal template for this exact private native delta.
+    /// The original raw batch is retained canonically for later reconstruction;
+    /// supplying it does not replace native validation or private ownership.
+    pub fn prepare_journal(
+        &self,
+        prepared: &PreparedIndexedBatch,
+        batch: &NativeBatch,
+        plan: JournalPlan,
+        limits: JournalLimits,
+    ) -> Result<PreparedJournal> {
+        self.ready()?;
+        self.journal_owner(prepared)?;
+        self.session
+            .prepare_journal(&prepared.native, batch, plan, limits)
+    }
+
+    /// Persist the exact intent before model publication. This does not consume
+    /// the prepared index, change either cursor, or acknowledge editor edits.
+    pub fn admit_journal(
+        &self,
+        prepared: &PreparedIndexedBatch,
+        journal: &PreparedJournal,
+    ) -> Result<VerifiedJournalIntent> {
+        self.ready()?;
+        self.journal_owner(prepared)?;
+        self.session.admit_journal(&prepared.native, journal)
+    }
+
+    /// Verify both retained local facts without publishing or adopting state.
+    /// Consumed patches remain eligible. Observed absence reserves no IDs and
+    /// does not authorize cancellation or clearing a newer dirty generation.
+    pub fn retained_journal_receipt(
+        &self,
+        prepared: &PreparedIndexedBatch,
+        journal: &PreparedJournal,
+        intent: &VerifiedJournalIntent,
+    ) -> Result<Option<JournaledBatchReceipt>> {
+        self.ready()?;
+        self.journal_owner(prepared)?;
+        self.session
+            .retained_journal_receipt(&prepared.native, journal, intent)
+    }
+
+    /// Publish model and journal outcome atomically, then adopt the already
+    /// staged index only on a genuinely fresh durable pair acknowledgment.
+    /// Historical correspondence proves neither editor consumption nor that
+    /// independently retained requests originally shared one transaction.
+    pub fn commit_with_journal(
+        &mut self,
+        prepared: &PreparedIndexedBatch,
+        journal: &PreparedJournal,
+        intent: &VerifiedJournalIntent,
+    ) -> Result<JournaledBatchReceipt> {
+        self.ready()?;
+        self.journal_owner(prepared)?;
+        let mut patch = prepared
+            .patch
+            .try_borrow_mut()
+            .map_err(|_| Error::Invalid("indexed operation is already borrowed"))?;
+        let result =
+            self.session
+                .commit_with_journal_observed(&prepared.native, journal, intent, || {
+                    if patch.is_none() {
+                        return Err(Error::Invalid("indexed operation patch already consumed"));
+                    }
+                    Ok(())
+                })?;
+        if !result.model.receipt.replayed {
+            let staged = patch
+                .take()
+                .expect("fresh checked indexed journal operation owns its patch");
+            self.index.adopt(
+                staged,
+                ReferenceSource::Revision {
+                    project: self.session.current.project,
+                    revision: result.model.receipt.revision,
+                },
+            );
+            self.indexed_revision = result.model.receipt.revision;
+        }
+        Ok(result)
+    }
+
+    fn journal_owner(&self, prepared: &PreparedIndexedBatch) -> Result<()> {
+        if !Arc::ptr_eq(&self.session.association, &prepared.association) {
+            return Err(Error::Invalid(
+                "indexed operation belongs to another native session",
+            ));
+        }
+        Ok(())
     }
 }

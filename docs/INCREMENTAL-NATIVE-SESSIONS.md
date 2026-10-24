@@ -76,6 +76,10 @@ Each preparation makes three logical record probes and copies 48 projected preim
 
 The 10M whole-process peak of 6,953,940 KiB (6,790.96 MiB) includes fixture/projection construction, full baseline validation and native caches. It is not steady-session memory. The one-run repeated-key workload does not qualify arbitrary edits, long histories, complete retained-graph maintenance, actual building geometry, editor following, semantic validity or concurrent/network collaboration. See [benchmark results](BENCHMARKS.md) for all phase statistics, raw samples, quotas and remaining boundaries.
 
+## Atomic local-save journal
+
+The separate [native local-save journal](NATIVE-SAVE-JOURNAL.md) binds a complete canonical original batch to the private prepared native operation, admits a durable single-use intent, and publishes the model plus its outcome through one guarded core transaction. The indexed facade adds the same path without exposing its native operation or consuming its patch before a fresh paired acknowledgment. Historical verification requires both exact local transitions; a model-only hit is not a completed journaled save. This is a Rust storage API, not trusted editor capture, working-file materialization, consumption, identity attribution or shared confirmation. Its qualification and resource bounds are recorded separately from historical timing reports.
+
 ## Streaming-baseline requalification
 
 The [separate streaming report](benchmarks/streaming-native-sessions-2026-10-23.json) measures signed implementation `5248402a1e40b4a934cd26310af1531996593ded`, with 119 unchanged build-input hashes and one executable across the same four sizes. The harness bytes, every initial revision and the complete initial write-statistics objects match the pinned earlier report. The baseline implementation changes to borrowed complete validation; projection and workload do not change. Separate runs, ordinary caches and shared scheduling do not establish a controlled causal performance comparison.
