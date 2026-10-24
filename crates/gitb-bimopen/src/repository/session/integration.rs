@@ -10,9 +10,10 @@ use super::{
     read_limits, validate_replacement,
 };
 use crate::{
-    Error, NativeState, RecordKey, Result,
+    AdapterLimits, Error, NativeState, RecordKey, Result,
     delta_merge::{self, DeltaMergePlan, LogicalVersions},
     merge::{MergeAlternative, MergeKey, MergeResolution},
+    resolution::{RecordResolution, RecordResolutionChoice, validate_record_key},
 };
 use gitb_core::{Change, CommitRequest, ContentId, TransactionId};
 use serde::Serialize;
@@ -78,6 +79,7 @@ pub struct PreparedNativeIntegration {
     ours: BaselineSummary,
     theirs: BaselineSummary,
     theirs_evidence: RevisionEvidence,
+    adapter: AdapterLimits,
     plan: DeltaMergePlan,
     rows: Vec<LogicalRow>,
     limits: IntegrationPreviewLimits,
@@ -500,6 +502,7 @@ impl NativeEditSession<'_> {
             ours: left.target(),
             theirs: right.target(),
             theirs_evidence: right.target_evidence,
+            adapter: self.limits.adapter,
             plan,
             rows,
             limits,
@@ -818,7 +821,455 @@ impl PreparedNativeIntegration {
             },
         ))
     }
+    /// Validate a partial owned-resolution set before a durable decision is
+    /// recorded. This checks native framing and exact logical placement only;
+    /// it does not certify references, geometry or combined overlay validity.
+    /// The internal caller must retain the shared-session reservation covering
+    /// this temporary validation metadata; this is not a public proof API.
+    pub(crate) fn validate_record_resolutions(
+        &self,
+        resolutions: &[RecordResolution],
+    ) -> Result<()> {
+        if self.plan.profile != delta_merge::DELTA_MERGE_PROFILE || self.plan.semantically_validated
+        {
+            return Err(Error::Invalid("unsupported integration plan profile"));
+        }
+        if resolutions.len() > self.plan.conflicts.len() {
+            return Err(Error::Invalid("extra integration resolutions"));
+        }
+        let metadata = self
+            .plan
+            .conflicts
+            .len()
+            .checked_mul(size_of::<ContentId>() * 2)
+            .and_then(|n| {
+                resolutions
+                    .len()
+                    .checked_mul(size_of::<ContentId>())
+                    .and_then(|m| n.checked_add(m))
+            })
+            .ok_or(Error::Limit("integration resolution metadata"))?;
+        if add(
+            metadata,
+            self.record_resolution_bytes(resolutions)?,
+            "integration candidate bytes",
+        )? > self.limits.max_candidate_bytes
+        {
+            return Err(Error::Limit("integration candidate bytes"));
+        }
+        let conflicts: BTreeMap<_, _> = self.plan.conflicts.iter().map(|c| (c.id, c)).collect();
+        if conflicts.len() != self.plan.conflicts.len() {
+            return Err(Error::Invalid("duplicate integration conflict identity"));
+        }
+        let mut seen = BTreeSet::new();
+        for resolution in resolutions {
+            let conflict = conflicts
+                .get(&resolution.conflict)
+                .ok_or(Error::Invalid("unknown integration resolution"))?;
+            if !seen.insert(resolution.conflict) {
+                return Err(Error::Invalid("duplicate integration resolution"));
+            }
+            if let RecordResolutionChoice::Edited { key, raw } = &resolution.choice {
+                validate_record_key(&conflict.key, key)?;
+                validate_replacement(key, Some(raw), self.adapter)?;
+                if matches!(key, RecordKey::Journal(_))
+                    || matches!(key, RecordKey::Meta(name) if name == "journal_header")
+                {
+                    return Err(Error::Invalid("integration requires clean saved snapshots"));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn record_resolution_bytes(&self, resolutions: &[RecordResolution]) -> Result<usize> {
+        // Cheap complete raw/count pass before any resolution map, parse,
+        // copied envelope or canonical serializer can allocate.
+        resolutions.iter().try_fold(0usize, |used, resolution| {
+            let extra = match &resolution.choice {
+                RecordResolutionChoice::Edited { key, raw } => add(
+                    add(
+                        raw.len(),
+                        key.key_len()
+                            .checked_mul(4)
+                            .ok_or(Error::Limit("integration resolution bytes"))?,
+                        "integration resolution bytes",
+                    )?,
+                    64,
+                    "integration resolution bytes",
+                )?,
+                _ => 0,
+            };
+            add(used, extra, "integration resolution bytes")
+        })
+    }
+    /// Resolve conflicts with borrowed caller-owned whole-record alternatives.
+    /// The returned request owns exact projected bytes under the shared lease.
+    pub fn prepare_record_candidate(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[RecordResolution],
+        transaction: TransactionId,
+        message: &str,
+    ) -> Result<PreparedIntegrationCandidate> {
+        match self.prepare_record_candidate_inner(
+            session,
+            resolutions,
+            transaction,
+            message,
+            true,
+        )? {
+            RebaseIntegrationCandidate::Changed(candidate) => Ok(candidate),
+            RebaseIntegrationCandidate::Empty(_) => {
+                Err(Error::Invalid("integration requires a model revision"))
+            }
+        }
+    }
+    /// Changed-only owned alternative path. Equality to ours is genuine Empty;
+    /// the guarded rebase caller, rather than a fake manifest write, selects Skip.
+    pub(crate) fn prepare_edited_rebase_candidate(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[RecordResolution],
+        transaction: TransactionId,
+        message: &str,
+    ) -> Result<RebaseIntegrationCandidate> {
+        self.prepare_record_candidate_inner(session, resolutions, transaction, message, false)
+    }
+    fn prepare_record_candidate_inner(
+        &self,
+        session: &NativeEditSession<'_>,
+        resolutions: &[RecordResolution],
+        transaction: TransactionId,
+        message: &str,
+        retain_empty_revision: bool,
+    ) -> Result<RebaseIntegrationCandidate> {
+        session.ready()?;
+        if !Arc::ptr_eq(&self.association, &session.association) {
+            return Err(Error::Invalid(
+                "integration belongs to another native session",
+            ));
+        }
+        if self.base != session.current || self.base_evidence != session.evidence {
+            return Err(gitb_core::Error::HeadChanged.into());
+        }
+        if resolutions.len() > self.plan.conflicts.len() {
+            return Err(Error::Invalid("extra integration resolutions"));
+        }
+        if message.len() > session.core_limits.max_message_bytes {
+            return Err(Error::Limit("integration candidate message"));
+        }
+        let mut used = add(
+            size_of::<CommitRequest>(),
+            add(
+                session.branch.len(),
+                message.len(),
+                "integration candidate bytes",
+            )?,
+            "integration candidate bytes",
+        )?;
+        // Precharge the classifier's complete conflict-ID set, its supplied-ID
+        // duplicate set and our choice map BEFORE any of those allocations.
+        // Logical entries exclude allocator/tree-node overhead and are not RSS.
+        let all_ids = self
+            .plan
+            .conflicts
+            .len()
+            .checked_mul(size_of::<ContentId>() * 2)
+            .ok_or(Error::Limit("integration resolution metadata"))?;
+        let choice_width = size_of::<ContentId>() * 2 + size_of::<RecordResolutionChoice>();
+        let supplied_ids = resolutions
+            .len()
+            .checked_mul(choice_width)
+            .ok_or(Error::Limit("integration resolution metadata"))?;
+        used = add(
+            used,
+            add(all_ids, supplied_ids, "integration resolution metadata")?,
+            "integration candidate bytes",
+        )?;
+        used = add(
+            used,
+            self.record_resolution_bytes(resolutions)?,
+            "integration candidate bytes",
+        )?;
+        if used > self.limits.max_candidate_bytes {
+            return Err(Error::Limit("integration candidate bytes"));
+        }
+        let reservation = add(
+            size_of::<PreparedIntegrationCandidate>(),
+            self.limits.max_candidate_bytes,
+            "integration candidate pending bytes",
+        )?;
+        let lease = session.ledger.reserve(reservation)?;
+        self.validate_record_resolutions(resolutions)?;
+        let choices: BTreeMap<_, _> = resolutions
+            .iter()
+            .map(|resolution| (resolution.conflict, &resolution.choice))
+            .collect();
+        let mut conflicts = self.plan.conflicts.iter().peekable();
+        let mut changes = Vec::new();
+        let mut counts = self.ours;
+        for row in &self.rows {
+            let choice = if conflicts
+                .peek()
+                .is_some_and(|conflict| conflict.key == row.versions.key)
+            {
+                let conflict = conflicts.next().expect("peeked conflict");
+                choices.get(&conflict.id).copied()
+            } else {
+                None
+            };
+            let chosen = selected_record(row, choice)?;
+            if match (chosen.as_ref(), row.values[1].as_ref()) {
+                (None, None) => true,
+                (Some(selected), Some(old)) => {
+                    selected.key() == &old.key && selected.raw() == old.value.raw()
+                }
+                _ => false,
+            } {
+                continue;
+            }
+            let old = row.values[1].as_ref();
+            if let Some(old) = old {
+                counts.records = counts
+                    .records
+                    .checked_sub(1)
+                    .ok_or(Error::Invalid("integration candidate count underflow"))?;
+                counts.bytes = counts
+                    .bytes
+                    .checked_sub(add(
+                        old.key.key_len(),
+                        old.value.raw().len(),
+                        "integration candidate raw bytes",
+                    )?)
+                    .ok_or(Error::Invalid("integration candidate byte underflow"))?;
+                if chosen
+                    .as_ref()
+                    .is_none_or(|selected| selected.key() != &old.key)
+                {
+                    validate_replacement(&old.key, None, session.limits.adapter)?;
+                    push_change(
+                        &mut changes,
+                        &mut used,
+                        self.limits,
+                        session.core_limits.max_changes,
+                        Change {
+                            element: super::super::encoded(&old.key, &[])?.0,
+                            expected: Some(old.value.commitment),
+                            value: None,
+                        },
+                    )?;
+                }
+            }
+            if let Some(chosen) = chosen {
+                validate_replacement(chosen.key(), Some(chosen.raw()), session.limits.adapter)?;
+                counts.records = add(counts.records, 1, "integration candidate records")?;
+                counts.bytes = add(
+                    counts.bytes,
+                    add(
+                        chosen.key().key_len(),
+                        chosen.raw().len(),
+                        "integration candidate raw bytes",
+                    )?,
+                    "integration candidate raw bytes",
+                )?;
+                counts.max_key_bytes_upper_bound =
+                    counts.max_key_bytes_upper_bound.max(chosen.key().key_len());
+                counts.max_record_bytes_upper_bound =
+                    counts.max_record_bytes_upper_bound.max(chosen.raw().len());
+                let expected = old
+                    .filter(|old| old.key == *chosen.key())
+                    .map(|old| old.value.commitment);
+                preflight_change(
+                    changes.len(),
+                    used,
+                    chosen.envelope_len()?,
+                    self.limits,
+                    session.core_limits.max_changes,
+                )?;
+                push_change(
+                    &mut changes,
+                    &mut used,
+                    self.limits,
+                    session.core_limits.max_changes,
+                    Change {
+                        element: super::super::encoded(chosen.key(), &[])?.0,
+                        expected,
+                        value: Some(chosen.envelope()?),
+                    },
+                )?;
+            }
+        }
+        if counts.records > session.limits.adapter.max_records
+            || counts.bytes > session.limits.adapter.max_total_bytes
+        {
+            return Err(Error::Limit("integration candidate native totals"));
+        }
+        if changes.is_empty() && !retain_empty_revision {
+            session.ready()?;
+            return Ok(RebaseIntegrationCandidate::Empty(
+                PreparedEmptyIntegration { _lease: lease },
+            ));
+        }
+        // An unchanged resolved model still gets a genuine integration revision,
+        // using the exact unchanged project-bound manifest as a nonempty request.
+        if changes.is_empty() {
+            let value = super::super::manifest(self.base.project);
+            preflight_change(
+                0,
+                used,
+                value.len(),
+                self.limits,
+                session.core_limits.max_changes,
+            )?;
+            push_change(
+                &mut changes,
+                &mut used,
+                self.limits,
+                session.core_limits.max_changes,
+                Change {
+                    element: super::super::manifest_id(),
+                    expected: Some(gitb_core::Repository::blob_id(&value)),
+                    value: Some(value),
+                },
+            )?;
+        }
+        changes.sort_unstable_by_key(|change| change.element);
+        if changes
+            .windows(2)
+            .any(|pair| pair[0].element == pair[1].element)
+        {
+            return Err(Error::Invalid("integration candidate projection collision"));
+        }
+        let request = CommitRequest {
+            branch: session.branch.clone(),
+            transaction,
+            expected_head: Some(self.ours.revision),
+            message: message.into(),
+            changes,
+        };
+        // Charge the additional temporary canonical request buffer BEFORE the
+        // core encoder allocates/copies it. Optional expected values use a
+        // conservative present encoding; the bound is independent of quotas.
+        used = add(
+            used,
+            request_encoding_bound(&request)?,
+            "integration candidate bytes",
+        )?;
+        if used > self.limits.max_candidate_bytes {
+            return Err(Error::Limit("integration candidate bytes"));
+        }
+        let bytes =
+            gitb_core::draft::request_bytes(self.base.project, &request, session.core_limits)?;
+        let mut hash = Sha256::new();
+        hash.update(b"gitb/bimopen-record-candidate-request/v4\0");
+        hash.update(self.base.project.as_bytes());
+        hash.update(self.plan.id.as_bytes());
+        hash.update(self.ours.revision.as_bytes());
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+        // Exact sorted owned alternatives remain bound even if two choices
+        // happen to produce the same candidate request. This is streamed and
+        // does not allocate a second JSON payload buffer.
+        for (conflict, choice) in &choices {
+            hash.update(conflict.as_bytes());
+            serde_json::to_writer(HashWriter(&mut hash), choice)
+                .map_err(|_| Error::Invalid("integration choice commitment"))?;
+        }
+        let commitment = ContentId::from_bytes(hash.finalize().into());
+        session.ready()?;
+        Ok(RebaseIntegrationCandidate::Changed(
+            PreparedIntegrationCandidate {
+                _lease: lease,
+                request,
+                commitment,
+                base: self.base.revision,
+                ours: self.ours.revision,
+                theirs: self.theirs.revision,
+                plan: self.plan.id,
+                charged_bytes: used,
+            },
+        ))
+    }
 }
+enum SelectedRecord<'a> {
+    Stored(&'a StoredRow),
+    Edited { key: &'a RecordKey, raw: &'a [u8] },
+}
+impl SelectedRecord<'_> {
+    fn key(&self) -> &RecordKey {
+        match self {
+            Self::Stored(row) => &row.key,
+            Self::Edited { key, .. } => key,
+        }
+    }
+    fn raw(&self) -> &[u8] {
+        match self {
+            Self::Stored(row) => row.value.raw(),
+            Self::Edited { raw, .. } => raw,
+        }
+    }
+    fn envelope_len(&self) -> Result<usize> {
+        match self {
+            Self::Stored(row) => Ok(row.value.envelope.len()),
+            Self::Edited { key, raw } => add(
+                add(
+                    super::super::RECORD.len() + 5,
+                    key.key_len(),
+                    "integration candidate bytes",
+                )?,
+                raw.len(),
+                "integration candidate bytes",
+            ),
+        }
+    }
+    fn envelope(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::Stored(row) => Ok(row.value.envelope.clone()),
+            Self::Edited { key, raw } => Ok(super::super::encoded(key, raw)?.1),
+        }
+    }
+}
+fn selected_record<'a>(
+    row: &'a LogicalRow,
+    choice: Option<&'a RecordResolutionChoice>,
+) -> Result<Option<SelectedRecord<'a>>> {
+    if let Some(RecordResolutionChoice::Edited { key, raw }) = choice {
+        return Ok(Some(SelectedRecord::Edited { key, raw }));
+    }
+    let choice = choice.map(|choice| match choice {
+        RecordResolutionChoice::Base => crate::merge::ResolutionChoice::Base,
+        RecordResolutionChoice::Ours => crate::merge::ResolutionChoice::Ours,
+        RecordResolutionChoice::Theirs => crate::merge::ResolutionChoice::Theirs,
+        RecordResolutionChoice::Delete => crate::merge::ResolutionChoice::Delete,
+        RecordResolutionChoice::Edited { .. } => unreachable!("handled edited alternative"),
+    });
+    let selected = delta_merge::selected(&row.versions, choice)?;
+    selected
+        .map(|selected| {
+            [&row.versions.base, &row.versions.ours, &row.versions.theirs]
+                .iter()
+                .zip(&row.values)
+                .find_map(|(summary, value)| {
+                    (summary.as_ref() == Some(selected))
+                        .then_some(value.as_ref())
+                        .flatten()
+                })
+                .map(SelectedRecord::Stored)
+                .ok_or(Error::Invalid("integration selected alternative missing"))
+        })
+        .transpose()
+}
+struct HashWriter<'a>(&'a mut Sha256);
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn preflight_change(
     count: usize,
     used: usize,
@@ -1639,5 +2090,109 @@ mod tests {
             .retire();
         assert!(session.check_rebase_ready().is_err());
         assert!(session.reserve_rebase_bytes(1).is_err());
+    }
+    #[test]
+    fn edited_rebase_equality_is_empty_and_owned_placement_preserves_exact_bytes() {
+        let mut ours = snapshot();
+        ours.records.insert(RecordKey::Element(7), element(2));
+        let mut theirs = snapshot();
+        theirs.records.insert(RecordKey::Element(7), element(3));
+        let fixture = Fixture::from(ours.clone(), theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let conflict = preview.plan().conflicts[0].id;
+        let same = RecordResolution {
+            conflict,
+            choice: RecordResolutionChoice::Edited {
+                key: RecordKey::Element(7),
+                raw: element(2),
+            },
+        };
+        {
+            let result = preview
+                .prepare_edited_rebase_candidate(&session, &[same], tx(4), "Actually empty")
+                .unwrap();
+            assert!(matches!(result, RebaseIntegrationCandidate::Empty(_)));
+            assert_eq!(session.pending().unwrap().batches, 2);
+        }
+        assert_eq!(session.pending().unwrap().batches, 1);
+        let exact = element(4);
+        let edited = RecordResolution {
+            conflict,
+            choice: RecordResolutionChoice::Edited {
+                key: RecordKey::Type(7),
+                raw: exact.clone(),
+            },
+        };
+        let candidate = preview
+            .prepare_record_candidate(&session, &[edited], tx(5), "Edited placement")
+            .unwrap();
+        assert_eq!(candidate.request().changes.len(), 2);
+        let receipt = fixture
+            .repository
+            .commit_in_local_draft_profile(candidate.request())
+            .unwrap();
+        ours.records.remove(&RecordKey::Element(7));
+        ours.records.insert(RecordKey::Type(7), exact);
+        assert_eq!(
+            load_snapshot(
+                &fixture.repository,
+                receipt.revision,
+                AdapterLimits::default()
+            )
+            .unwrap(),
+            ours
+        );
+        assert_eq!(session.baseline().revision, fixture.base);
+    }
+
+    #[test]
+    fn edited_partial_validation_rejects_foreign_identity_and_malformed_raw_without_leases() {
+        let mut ours = snapshot();
+        ours.records.insert(RecordKey::Element(7), element(2));
+        let mut theirs = snapshot();
+        theirs.records.insert(RecordKey::Element(7), element(3));
+        let fixture = Fixture::from(ours, theirs);
+        let session = fixture.open(SessionLimits::default());
+        let preview = session
+            .prepare_integration(
+                fixture.ours,
+                fixture.theirs,
+                IntegrationPreviewLimits::default(),
+            )
+            .unwrap();
+        let conflict = preview.plan().conflicts[0].id;
+        for (key, raw) in [
+            (RecordKey::Element(8), element(4)),
+            (RecordKey::Element(7), vec![1, 0xc1]),
+        ] {
+            let resolution = RecordResolution {
+                conflict,
+                choice: RecordResolutionChoice::Edited { key, raw },
+            };
+            assert!(
+                preview
+                    .validate_record_resolutions(std::slice::from_ref(&resolution))
+                    .is_err()
+            );
+            assert!(
+                preview
+                    .prepare_record_candidate(
+                        &session,
+                        &[resolution],
+                        tx(4),
+                        "Invalid edited input"
+                    )
+                    .is_err()
+            );
+            assert_eq!(session.pending().unwrap().batches, 1);
+            assert_eq!(fixture.repository.head("main").unwrap(), Some(fixture.ours));
+        }
     }
 }

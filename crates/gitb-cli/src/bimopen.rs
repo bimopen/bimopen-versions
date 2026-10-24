@@ -33,6 +33,9 @@ pub(crate) enum BimopenCommand {
         /// Persist true multiple-parent model results (integration profile 3).
         #[arg(long, global = true, conflicts_with = "incremental")]
         dag: bool,
+        /// Retain edited whole-record solutions and multiple-parent results (profile 4).
+        #[arg(long, global = true, conflicts_with_all = ["incremental", "dag"])]
+        edited: bool,
         #[command(subcommand)]
         command: IntegrationCommand,
     },
@@ -138,6 +141,12 @@ pub(crate) enum IntegrationCommand {
         conflict: ContentId,
         #[arg(long, value_enum)]
         choice: IntegrationChoice,
+        /// Exact serialized native RecordKey, required only for an edited choice.
+        #[arg(long, requires = "raw_file", required_if_eq("choice", "edited"))]
+        record_key_json: Option<PathBuf>,
+        /// Complete replacement raw native bytes; an empty resource is not deletion.
+        #[arg(long, requires = "record_key_json", required_if_eq("choice", "edited"))]
+        raw_file: Option<PathBuf>,
         #[arg(long)]
         transaction: TransactionId,
         #[command(flatten)]
@@ -161,6 +170,21 @@ pub(crate) enum IntegrationCommand {
         #[command(flatten)]
         parent_closure: ParentClosureBudget,
     },
+    /// Inspect recognized incoming consequences of a resolved profile-4 candidate.
+    Impact {
+        path: PathBuf,
+        workspace: String,
+        #[arg(long)]
+        dependents_of: u64,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long, default_value_t = 4_usize << 20)]
+        max_report_bytes: usize,
+        #[command(flatten)]
+        limits: IntegrationBudget,
+        #[command(flatten)]
+        references: crate::bimopen_references::ReferenceBudget,
+    },
 }
 /// Explicit overrides for complete selected-parent verification, not native row counts.
 #[derive(Args, Default)]
@@ -181,7 +205,7 @@ impl ParentClosureBudget {
             || self.max_parent_bytes.is_some()
             || self.max_parent_seconds.is_some()
     }
-    fn apply(
+    pub(crate) fn apply(
         &self,
         mut limits: workflow::dag::DagIntegrationLimits,
     ) -> workflow::dag::DagIntegrationLimits {
@@ -203,6 +227,7 @@ pub(crate) enum IntegrationChoice {
     Theirs,
     Base,
     Delete,
+    Edited,
 }
 #[derive(Args)]
 pub(crate) struct IntegrationBudget {
@@ -217,9 +242,26 @@ pub(crate) struct IntegrationBudget {
     /// Cumulative typed-history bytes for the incremental profile (default: 128 MiB).
     #[arg(long)]
     max_history_bytes: Option<usize>,
+    /// Maximum encoded edited decision bytes; profile 4 only (default: 16 MiB).
+    #[arg(long)]
+    max_edited_decision_bytes: Option<usize>,
 }
 impl IntegrationBudget {
-    fn dag(&self) -> workflow::dag::DagIntegrationLimits {
+    pub(crate) fn edited(&self) -> workflow::edited::EditedIntegrationLimits {
+        let base = self.dag();
+        workflow::edited::EditedIntegrationLimits {
+            session: base.session,
+            preview: base.preview,
+            parents: base.parents,
+            max_ancestry: base.max_ancestry,
+            max_workspace_records: base.max_workspace_records,
+            max_workspace_bytes: base.max_workspace_bytes,
+            max_history_bytes: base.max_history_bytes,
+            max_decision_bytes: self.max_edited_decision_bytes.unwrap_or(16 << 20),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn dag(&self) -> workflow::dag::DagIntegrationLimits {
         let base = self.incremental();
         workflow::dag::DagIntegrationLimits {
             session: base.session,
@@ -253,15 +295,27 @@ impl IntegrationBudget {
         }
     }
 }
-fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Result<Value> {
+fn integration(
+    command: IntegrationCommand,
+    incremental: bool,
+    dag: bool,
+    edited: bool,
+) -> Result<Value> {
+    if edited {
+        return crate::bimopen_edited::run(command);
+    }
     // Validate across the parsed group: a global flag may precede or follow
     // the nested subcommand and must have identical budget semantics.
     let budget = match &command {
         IntegrationCommand::Start { limits, .. }
         | IntegrationCommand::Inspect { limits, .. }
         | IntegrationCommand::Resolve { limits, .. }
-        | IntegrationCommand::Finalize { limits, .. } => limits,
+        | IntegrationCommand::Finalize { limits, .. }
+        | IntegrationCommand::Impact { limits, .. } => limits,
     };
+    if budget.max_edited_decision_bytes.is_some() {
+        return Err("--max-edited-decision-bytes requires --edited".into());
+    }
     if !incremental && !dag && budget.max_history_bytes.is_some() {
         return Err("--max-history-bytes requires --incremental or --dag".into());
     }
@@ -362,15 +416,21 @@ fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Res
             expected_head,
             conflict,
             choice,
+            record_key_json,
+            raw_file,
             transaction,
             limits,
         } => {
+            if record_key_json.is_some() || raw_file.is_some() {
+                return Err("edited record inputs require --edited and --choice edited".into());
+            }
             let mut repo = Repository::open(path)?;
             let choice = match choice {
                 IntegrationChoice::Ours => gitb_bimopen::merge::ResolutionChoice::Ours,
                 IntegrationChoice::Theirs => gitb_bimopen::merge::ResolutionChoice::Theirs,
                 IntegrationChoice::Base => gitb_bimopen::merge::ResolutionChoice::Base,
                 IntegrationChoice::Delete => gitb_bimopen::merge::ResolutionChoice::Delete,
+                IntegrationChoice::Edited => return Err("--choice edited requires --edited".into()),
             };
             let request = workflow::ResolveIntegration {
                 workspace: workspace.clone(),
@@ -421,6 +481,7 @@ fn integration(command: IntegrationCommand, incremental: bool, dag: bool) -> Res
             json!({"integration":receipt,"attribution":"unattributed-draft",
                 "validation":"native-envelope-only","integration_profile":profile})
         }
+        IntegrationCommand::Impact { .. } => return Err("impact requires --edited".into()),
     })
 }
 #[derive(Clone, Copy, ValueEnum)]
@@ -477,7 +538,8 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
             command,
             incremental,
             dag,
-        } => integration(command, incremental, dag)?,
+            edited,
+        } => integration(command, incremental, dag, edited)?,
         BimopenCommand::Import {
             path,
             source,

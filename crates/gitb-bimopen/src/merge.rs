@@ -431,3 +431,91 @@ pub fn apply_resolutions(
     candidate.validate(limits)?;
     Ok(candidate)
 }
+
+/// Complete-snapshot oracle for explicitly edited whole-record alternatives.
+/// The existing logical classifier and conflict IDs remain unchanged. This API
+/// borrows caller-owned choices and checks every conflict and complete output;
+/// it is not an incremental writer or semantic validation certificate.
+pub fn apply_record_resolutions(
+    base: &NativeSnapshot,
+    ours: &NativeSnapshot,
+    theirs: &NativeSnapshot,
+    resolutions: &[crate::resolution::RecordResolution],
+    limits: AdapterLimits,
+) -> Result<NativeSnapshot> {
+    use crate::resolution::{RecordResolutionChoice, validate_record_key};
+    let (plan, inputs) = build_plan(base, ours, theirs, limits)?;
+    if resolutions.len() != plan.conflicts.len() {
+        return Err(Error::Invalid(
+            "every merge conflict requires one resolution",
+        ));
+    }
+    let mut choices = BTreeMap::new();
+    for resolution in resolutions {
+        if choices
+            .insert(resolution.conflict, &resolution.choice)
+            .is_some()
+        {
+            return Err(Error::Invalid("duplicate merge resolution"));
+        }
+    }
+    let mut by_key = BTreeMap::new();
+    for conflict in &plan.conflicts {
+        let choice = choices
+            .remove(&conflict.id)
+            .ok_or(Error::Invalid("unknown or missing merge resolution"))?;
+        if let RecordResolutionChoice::Edited { key, .. } = choice {
+            validate_record_key(&conflict.key, key)?;
+        }
+        by_key.insert(&conflict.key, choice);
+    }
+    if !choices.is_empty() {
+        return Err(Error::Invalid("unknown merge resolution"));
+    }
+    let mut candidate = NativeSnapshot::default();
+    let mut total = 0usize;
+    for &key in &inputs.keys {
+        let selected = match inputs.decision(key) {
+            Decision::Selected(selected) => selected,
+            Decision::Conflict(_) => {
+                let [base, ours, theirs] = inputs.versions(key);
+                match by_key
+                    .get(&key.owned())
+                    .copied()
+                    .ok_or(Error::Invalid("missing merge resolution"))?
+                {
+                    RecordResolutionChoice::Base => base,
+                    RecordResolutionChoice::Ours => ours,
+                    RecordResolutionChoice::Theirs => theirs,
+                    RecordResolutionChoice::Delete => None,
+                    RecordResolutionChoice::Edited { key, raw } => Some(Row { key, bytes: raw }),
+                }
+            }
+        };
+        if let Some(row) = selected {
+            if candidate.records.len() >= limits.max_records {
+                return Err(Error::Limit("merge candidate record count"));
+            }
+            if row.key.key_len() > limits.max_key_bytes || row.bytes.len() > limits.max_record_bytes
+            {
+                return Err(Error::Limit("edited resolution record bytes"));
+            }
+            total = total
+                .checked_add(row.key.key_len())
+                .and_then(|n| n.checked_add(row.bytes.len()))
+                .ok_or(Error::Limit("merge candidate total bytes"))?;
+            if total > limits.max_total_bytes {
+                return Err(Error::Limit("merge candidate total bytes"));
+            }
+            if candidate
+                .records
+                .insert(row.key.clone(), row.bytes.to_vec())
+                .is_some()
+            {
+                return Err(Error::Invalid("duplicate edited candidate key"));
+            }
+        }
+    }
+    clean(&candidate, limits)?;
+    Ok(candidate)
+}

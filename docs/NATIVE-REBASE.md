@@ -3,6 +3,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
+This common BIM practice has it native adapter profile 1, which remains the CLI default. The separate [edited-resolution guide](EDITED-RESOLUTIONS.md) documents explicit adapter profile 2, owned replacement bytes, `GBNR` decision profile 2 and recognized-reference impact commands. Existing profile-1 bytes and interpretation remain unchanged.
+
 The experimental Rust facade and CLI connect the [guarded linear rebase engine](CONTROLLED-REBASE.md) to BIMopen's version-2 native-record projection. Each step replays a selected original change onto the current candidate, retaining whole-record conflicts and explicit choices. The original history remains available. Results require explicit acceptance of **structural checks without qualified model validation**.
 
 This supports local unsigned drafts. It does not establish geometry or reference correctness, permanent object identity, verified human authorship, shared admission, or live editor integration. Future native codecs require explicit qualification; an unsupported format/version fails rather than changing old history.

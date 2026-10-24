@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod compare;
 pub mod delta_merge;
+pub mod impact;
 pub mod merge;
 mod msgpack;
 mod msgpack_view;
@@ -15,7 +16,12 @@ mod msgpack_view;
 pub mod rebase;
 #[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
 mod rebase_decision;
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
+pub mod rebase_edited;
+#[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
+mod rebase_edited_decision;
 pub mod references;
+pub mod resolution;
 mod validation;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod workflow;

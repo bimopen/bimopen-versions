@@ -5,6 +5,8 @@
 
 GitB can inspect recognized references in clean saved BIMopen records and show direct incoming references to an element. This is an experimental, read-only prerequisite for dependent-change previews. It does **not** certify a complete dependency graph or make record-level integration semantically safe. Every report states `complete_reference_coverage: false` and `semantically_validated: false`; no writer accepts the report as validation evidence.
 
+The opt-in [edited-resolution workflows](EDITED-RESOLUTIONS.md) also inspect before/candidate recognized consequences with bounded full scans. This diagnostic subset does not complete dependency coverage, cascades or semantic publication gating.
+
 ## Versioned interpretation
 
 Reference profile 1 interprets explicit supported ElementId paths in native database codec 2, element-envelope schema 1 and named MessagePack records. The document header has its own inner `format: bimopen`, `version: 1` representation; this is distinct from database version 2. A missing/unsupported inner header profile produces unsupported diagnostics and no inferred header edges. Unsupported native archival versions still refuse through the existing adapter validator.

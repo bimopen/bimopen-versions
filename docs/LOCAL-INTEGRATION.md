@@ -2,6 +2,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental local record integration
 
+This common BIM practice has it the default whole-snapshot profile 1. The separate [edited-resolution workflow](EDITED-RESOLUTIONS.md) adds opt-in profile 4 with owned replacement values and recognized-reference consequences; existing profiles retain their encodings.
+
 The BIMopen adapter provides a conservative, exact-record three-way planner and persistent integration drafts. A draft retains an explicit common base, both input revisions, the plan commitment and individual conflict decisions. The target model remains unchanged until successful finalization.
 
 This is an experimental local, unattributed workflow. It does not establish permanent object identity, model-reference validity, geometric compatibility, shared admission or approval. Finalization requires an explicit opt-in to an unvalidated local result. The [native adapter](BIMOPEN-ADAPTER.md), [local delivery plan](LOCAL-FIRST-DELIVERY.md) and [open contracts](OPEN-QUESTIONS.md) describe the remaining scope.
@@ -34,7 +36,7 @@ A workspace is a dedicated local branch containing typed workflow metadata and d
 
 The stored context identifies the project, workspace, target, base/ours/theirs revisions and plan. Inspection reloads the referenced source snapshots and rederives the plan instead of trusting a serialized plan or candidate. Typed inspection checks the workspace context and transition history. Unknown rows, altered context, incompatible decisions and missing source closure are refused.
 
-`resolve_integration` records one conflict choice against an exact workspace head. Supported choices select the complete base, ours or theirs alternative, or delete the planning unit. The current subset does not accept an arbitrary edited replacement payload. A later decision can replace an earlier choice; the previous workspace revision and its decision remain retained. Decisions are local draft history, with no verified resolver identity or signature claim.
+`resolve_integration` records one conflict choice against an exact workspace head. Supported choices select the complete base, ours or theirs alternative, or delete the planning unit. Profiles 1–3 retain those choices; the separate opt-in profile 4 accepts bounded edited whole-record values. A later decision can replace an earlier choice; the previous workspace revision and its decision remain retained. Decisions are local draft history, with no verified resolver identity or signature claim.
 
 Inspection reports unresolved conflicts separately from raw candidate availability. A complete decision set can still produce an invalid candidate, such as deletion of the required native header or a result exceeding its byte quota. Such a decision remains inspectable and editable: `candidate_available` is false and `candidate_error` explains the failure. A subsequent valid choice can repair the draft. Candidate availability does not prove semantic validity or that the target/workspace heads are still publishable.
 

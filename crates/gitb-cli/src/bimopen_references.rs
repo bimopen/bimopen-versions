@@ -20,6 +20,11 @@ pub(crate) struct ReferenceArgs {
     limit: usize,
     #[command(flatten)]
     native: crate::bimopen::NativeLimits,
+    #[command(flatten)]
+    budget: ReferenceBudget,
+}
+#[derive(Args)]
+pub(crate) struct ReferenceBudget {
     #[arg(long, default_value_t = 1_000_000)]
     max_reference_elements: usize,
     #[arg(long, default_value_t = 4_000_000)]
@@ -40,24 +45,29 @@ pub(crate) struct ReferenceArgs {
     #[arg(long, default_value_t = 64)]
     max_reference_depth: usize,
 }
+impl ReferenceBudget {
+    pub(crate) fn limits(&self, adapter: gitb_bimopen::AdapterLimits) -> ReferenceLimits {
+        ReferenceLimits {
+            adapter,
+            max_elements: self.max_reference_elements,
+            max_edges: self.max_reference_edges,
+            max_staged_bytes: self.max_reference_staged_bytes,
+            max_kind_bytes: self.max_reference_kind_bytes,
+            max_diagnostics: self.max_reference_diagnostics,
+            parser: ReferenceParseLimits {
+                max_nodes: self.max_reference_nodes,
+                max_bytes: self.max_reference_bytes,
+                max_work: self.max_reference_work,
+                max_depth: self.max_reference_depth,
+            },
+        }
+    }
+}
 pub(crate) fn run(args: ReferenceArgs) -> Result<Value, Box<dyn std::error::Error>> {
     if args.limit > 1000 {
         return Err("reference sample limit exceeds 1000".into());
     }
-    let limits = ReferenceLimits {
-        adapter: args.native.adapter(),
-        max_elements: args.max_reference_elements,
-        max_edges: args.max_reference_edges,
-        max_staged_bytes: args.max_reference_staged_bytes,
-        max_kind_bytes: args.max_reference_kind_bytes,
-        max_diagnostics: args.max_reference_diagnostics,
-        parser: ReferenceParseLimits {
-            max_nodes: args.max_reference_nodes,
-            max_bytes: args.max_reference_bytes,
-            max_work: args.max_reference_work,
-            max_depth: args.max_reference_depth,
-        },
-    };
+    let limits = args.budget.limits(args.native.adapter());
     let repository = Repository::open(args.path)?;
     let audit = repository::audit_references(&repository, args.revision, limits)?;
     let dependents = args.dependents_of.map(|id| audit.dependents(id));

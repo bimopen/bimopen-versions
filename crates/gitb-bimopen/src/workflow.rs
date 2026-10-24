@@ -17,6 +17,7 @@ use gitb_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub mod dag;
+pub mod edited;
 pub mod incremental;
 
 const HEADER: &[u8] = b"gitb/bimopen-integration/v1\0";
