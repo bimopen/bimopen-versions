@@ -77,6 +77,14 @@ mod ref_namespace;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod ref_verification;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod replica_inventory;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use replica_inventory::{
+    PinnedReplicaInventory, ReplicaInventoryCheckpoint, ReplicaInventoryCursor,
+    ReplicaInventoryKey, ReplicaInventoryLimits, ReplicaInventoryPage, ReplicaInventoryRead,
+    ReplicaInventoryRow, ReplicaInventorySummary, ReplicaInventoryWork,
+};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod replica_intake;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;

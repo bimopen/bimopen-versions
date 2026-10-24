@@ -11,7 +11,7 @@ description = "Bounded, offline local-draft replica exchange for GitB"
 
 [features]
 default = ["native"]
-native = ["gitb-core/native-store", "dep:tempfile"]
+native = ["gitb-core/native-store", "dep:tempfile", "dep:rustix"]
 
 [dependencies]
 gitb-core = { path = "../gitb-core", default-features = false }
@@ -21,6 +21,9 @@ sha2.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tempfile = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["process", "fs"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

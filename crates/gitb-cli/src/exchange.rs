@@ -7,10 +7,17 @@ use gitb_core::{ContentId, NodeId, Repository, TransactionId};
 use gitb_exchange::{CatalogLimits, ExchangeLimits};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+#[path = "exchange_transfer.rs"]
+mod transfer;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub(crate) enum ExchangeCommand {
+    /// Resume bounded transfers of exported history without following model heads.
+    Transfer {
+        #[command(subcommand)]
+        command: transfer::TransferCommand,
+    },
     /// Explicitly initialize the local advertisement catalog; model branches stay unchanged.
     Init {
         path: PathBuf,
@@ -123,6 +130,7 @@ fn staging(parent: Option<PathBuf>) -> Result<tempfile::TempDir> {
 }
 pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
     Ok(match command {
+        ExchangeCommand::Transfer { command } => transfer::run(command)?,
         ExchangeCommand::Init {
             path,
             transaction,

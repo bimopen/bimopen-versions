@@ -792,6 +792,7 @@ name = "gitb-exchange"
 version = "0.1.0"
 dependencies = [
  "gitb-core",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",

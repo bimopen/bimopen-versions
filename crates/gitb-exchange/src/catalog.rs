@@ -20,6 +20,7 @@ use std::{
 #[derive(Clone, Debug, Serialize)]
 pub struct CatalogStatus {
     pub project: ProjectId,
+    /// A validated observation, which concurrent publication can make historical.
     pub head: ContentId,
     pub advertisements: u64,
 }
@@ -608,16 +609,35 @@ pub fn import(
     let mut intake_limits = remaining(limits, start)?.maintenance;
     intake_limits.rebase_audit =
         crate::bundle::subtract_audit(intake_limits.rebase_audit, source.report().ref_event_audit)?;
+    // Stage the entire return state before authoritative publication. An exact
+    // historical retry reports this validated preflight observation; a fresh
+    // catalog ACK supplies its exact new head below. Neither promises a head
+    // that remains current after another participant publishes.
+    let observed_catalog = CatalogStatus {
+        project: repo.project(),
+        head: current.head,
+        advertisements: current.ads.len() as u64,
+    };
+    let next_advertisements = all.len() as u64;
+    let bundle = source.report().clone();
     let intake = repo.intake_local_draft(
         source.repository(),
         &incoming,
         request.as_ref(),
         intake_limits,
     )?;
+    let catalog = match &intake.catalog {
+        Some(receipt) if !receipt.replayed => CatalogStatus {
+            project: observed_catalog.project,
+            head: receipt.revision,
+            advertisements: next_advertisements,
+        },
+        _ => observed_catalog,
+    };
     Ok(ImportReport {
-        bundle: source.report().clone(),
+        bundle,
         intake,
-        catalog: catalog_status(repo, remaining(limits, start)?)?,
+        catalog,
         advertisements_added: added as u64,
     })
 }

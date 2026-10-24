@@ -7,6 +7,8 @@ mod codec;
 #[cfg(test)]
 #[path = "journal_intent_tests.rs"]
 mod intent_tests;
+#[path = "journal_recovery.rs"]
+pub mod recovery;
 use super::{
     Association, BatchReceipt, NativeBatch, NativeEditSession, PendingLease, PreparedNativeBatch,
     add, fatal_core_error, validate_key,

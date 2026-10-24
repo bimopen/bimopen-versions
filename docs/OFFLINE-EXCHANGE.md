@@ -128,3 +128,12 @@ The native API exposes `initialize`, `catalog_status`, `publish`, `export`, `imp
 Local CLI tests cover two replicas forwarding observations across repeated exchanges without catalog growth, new branch work, unchanged local model heads, full historical reads, exact retries, occupied aliases even with matching heads, malformed/truncated inputs, checksums, quotas, wrong projects, explicit initialization, bounded pagination and no-overwrite export. A combined native test transfers a BIMopen branch, creates a new local integration, explicitly finalizes an unvalidated candidate and exports native version 2 while preserving unknown header/metadata, blob and family bytes. These tests do not qualify networking, sender authentication, future native formats, hardware power loss or production capacity. See implementation status for final executed suite/platform evidence.
 
 The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) defines an additional exchange capability, activated by the later [controlled local rebase lifecycle](CONTROLLED-REBASE.md). `BundleReport.ref_event_audit` accounts for cumulative internal typed verification work; `BundleReport.verification` remains the final complete snapshot observation. Existing profiles without event capability report zero typed event work.
+
+
+## Resumable local artifacts and native inventory
+
+The [resumable transfer interface](RESUMABLE-TRANSFER.md) adds explicit manifest preparation, private chunk retention, bounded missing-chunk observations and guarded publication. Reopening can reuse verified unchanged chunks from earlier bundle snapshots. This preserves existing bundle bytes and complete-history verification; it does not provide a network connection, sparse native admission or authenticated synchronization.
+
+The separate [pinned native inventory](REPLICA-INVENTORY.md) exposes a completely verified LocalDraft snapshot through ordered descriptors and bounded ranges. Durable navigation checkpoints require a newly captured and fully verified matching inventory after reopening. This is a library foundation, not a replacement for the transfer manifest or a receiver admission proof.
+
+Import reports are prepared before the native intake acknowledgment. A fresh catalog receipt supplies its exact resulting catalog head; retained/no-change paths return the validated captured catalog observation. Concurrent publication can make that observation historical. Returning the report adds no fallible post-ACK catalog read; callers can explicitly query current status afterward.

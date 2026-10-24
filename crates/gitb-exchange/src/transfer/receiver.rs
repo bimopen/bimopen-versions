@@ -1,0 +1,426 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Whole-chunk resume over an exclusively owned private local cache. Cache
+//! checkpoints are transport observations, never native admission proofs.
+#[path = "receiver_cache.rs"]
+mod cache;
+use super::{Deadline, Limits, Manifest, TransferImportReport};
+use crate::{BundleReport, ExchangeLimits, ImportRequest};
+use cache::{CacheOwner, directory, open_file, regular, sync_directory};
+use gitb_core::{ContentId, Error, Repository, Result};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+const BLOCK: usize = 64 * 1024;
+
+pub struct Receiver {
+    owner: CacheOwner,
+    transfer: PathBuf,
+    manifest: Manifest,
+    id: ContentId,
+}
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+fn temporary(path: &Path) -> Result<tempfile::NamedTempFile> {
+    let file = cache::options(true).create_new(true).open(path)?;
+    Ok(tempfile::NamedTempFile::from_parts(
+        file,
+        tempfile::TempPath::try_from_path(path)?,
+    ))
+}
+fn persist(path: &Path, partial: &Path, bytes: &[u8], deadline: Deadline) -> Result<bool> {
+    deadline.check()?;
+    if regular(path)?.is_some() {
+        return Ok(false);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("missing transfer file parent"))?;
+    directory(parent)?;
+    let mut temp = temporary(partial)?;
+    for block in bytes.chunks(BLOCK) {
+        deadline.check()?;
+        temp.write_all(block)?;
+    }
+    temp.as_file().sync_all()?;
+    deadline.check()?;
+    match temp.persist_noclobber(path) {
+        Ok(file) => {
+            file.sync_all()?;
+            sync_directory(parent)?;
+            deadline.check()?;
+            Ok(true)
+        }
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            regular(path)?;
+            Ok(false)
+        }
+        Err(error) => Err(error.error.into()),
+    }
+}
+impl Receiver {
+    /// Explicit initialization/resumption may create private cache state and
+    /// discard only the reserved, bounded unpublished temporary names. The
+    /// canonical cache root must be under trusted account-private ancestry;
+    /// portable checks do not protect against a hostile same-account mutator.
+    pub fn open(root: &Path, manifest: Manifest, limits: Limits) -> Result<Self> {
+        let deadline = Deadline::new(limits.max_duration);
+        manifest.validate(Limits {
+            max_duration: deadline.remaining()?,
+            ..limits
+        })?;
+        let id = manifest.id(Limits {
+            max_duration: deadline.remaining()?,
+            ..limits
+        })?;
+        let mut owner = CacheOwner::open(root, true, limits, deadline, None)?;
+        let transfer = owner.initialize_transfer(id)?;
+        let encoded = manifest.encode(owner.remaining_limits()?)?;
+        let checkpoint = transfer.join("manifest.bin");
+        persist(
+            &checkpoint,
+            &transfer.join(".manifest.partial"),
+            &encoded,
+            deadline,
+        )?;
+        let actual = cache::read_bounded(&checkpoint, limits.max_manifest_bytes, deadline)?;
+        if actual != encoded {
+            return Err(Error::Integrity(
+                "retained manifest differs from transfer".into(),
+            ));
+        }
+        // Retained checkpoints receive the same durable acknowledgment path.
+        open_file(&checkpoint, true)?.sync_all()?;
+        sync_directory(&transfer)?;
+        deadline.check()?;
+        Ok(Self {
+            owner,
+            transfer,
+            manifest,
+            id,
+        })
+    }
+    /// Strict status opener: no creation, temporary cleanup, checkpoint repair,
+    /// data synchronization or native publication. Acquiring an existing OS
+    /// lock does not write a lock marker or modify cache file contents.
+    pub fn open_existing(root: &Path, id: ContentId, limits: Limits) -> Result<Self> {
+        let deadline = Deadline::new(limits.max_duration);
+        let owner = CacheOwner::open(root, false, limits, deadline, None)?;
+        let transfer = owner.transfer_path(id);
+        directory(&transfer)?;
+        let encoded = cache::read_bounded(
+            &transfer.join("manifest.bin"),
+            limits.max_manifest_bytes,
+            deadline,
+        )?;
+        let manifest = Manifest::decode(&encoded, owner.remaining_limits()?)?;
+        if manifest.id(owner.remaining_limits()?)? != id {
+            return Err(Error::Integrity(
+                "retained transfer identity mismatch".into(),
+            ));
+        }
+        deadline.check()?;
+        Ok(Self {
+            owner,
+            transfer,
+            manifest,
+            id,
+        })
+    }
+    /// Explicit mutating resume of a known transfer. Its exact retained
+    /// manifest is required before bounded cleanup of owned unpublished temps;
+    /// no unknown transfer, checkpoint or lock is created by this constructor.
+    pub fn resume_existing(root: &Path, id: ContentId, limits: Limits) -> Result<Self> {
+        let deadline = Deadline::new(limits.max_duration);
+        let owner = CacheOwner::open(root, false, limits, deadline, Some(id))?;
+        let transfer = owner.transfer_path(id);
+        let encoded = cache::read_bounded(
+            &transfer.join("manifest.bin"),
+            limits.max_manifest_bytes,
+            deadline,
+        )?;
+        let manifest = Manifest::decode(&encoded, owner.remaining_limits()?)?;
+        if manifest.id(owner.remaining_limits()?)? != id {
+            return Err(Error::Integrity(
+                "retained transfer identity mismatch".into(),
+            ));
+        }
+        deadline.check()?;
+        Ok(Self {
+            owner,
+            transfer,
+            manifest,
+            id,
+        })
+    }
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    pub fn id(&self) -> ContentId {
+        self.id
+    }
+    fn chunk_path(&self, index: usize) -> Result<PathBuf> {
+        let chunk = self
+            .manifest
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("chunk index out of range"))?;
+        Ok(self.owner.root.join("chunks").join(chunk.hash.to_string()))
+    }
+    fn verify_chunk(&self, index: usize) -> Result<bool> {
+        self.owner.deadline.check()?;
+        let chunk = self
+            .manifest
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("chunk index out of range"))?;
+        let path = self.chunk_path(index)?;
+        if regular(&path)?.is_none() {
+            return Ok(false);
+        }
+        cache::hash_file(&path, chunk.length, chunk.hash, self.owner.deadline)?;
+        Ok(true)
+    }
+    pub fn missing(&self) -> Result<Vec<usize>> {
+        self.owner.deadline.check()?;
+        let mut missing = Vec::new();
+        missing
+            .try_reserve_exact(self.manifest.chunks.len())
+            .map_err(|_| Error::Limit("missing inventory allocation"))?;
+        for index in 0..self.manifest.chunks.len() {
+            self.owner.deadline.check()?;
+            if !self.verify_chunk(index)? {
+                missing.push(index);
+            }
+        }
+        self.owner.deadline.check()?;
+        Ok(missing)
+    }
+    /// Hash, quota-reserve and durably retain one complete chunk. A duplicate
+    /// is rehashed and synchronized before acknowledgment. Cache byte limits
+    /// cover retained chunks; per-transfer manifest/assembly and one bounded
+    /// private temporary are separate limits, not physical disk reservation.
+    pub fn receive_chunk(&mut self, index: usize, bytes: &[u8]) -> Result<bool> {
+        self.owner.deadline.check()?;
+        let chunk = self
+            .manifest
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("chunk index out of range"))?;
+        let length = chunk.length;
+        let hash = chunk.hash;
+        if bytes.len() as u64 != length {
+            return Err(Error::Integrity("received chunk length mismatch".into()));
+        }
+        let mut actual = Sha256::new();
+        for block in bytes.chunks(BLOCK) {
+            self.owner.deadline.check()?;
+            actual.update(block);
+        }
+        if ContentId::from_bytes(actual.finalize().into()) != hash {
+            return Err(Error::Integrity("received chunk hash mismatch".into()));
+        }
+        let path = self.chunk_path(index)?;
+        if self.verify_chunk(index)? {
+            open_file(&path, true)?.sync_all()?;
+            sync_directory(path.parent().expect("private cache chunk parent"))?;
+            self.owner.deadline.check()?;
+            return Ok(false);
+        }
+        self.owner.reserve_chunk(length)?;
+        let partial = self
+            .owner
+            .root
+            .join("chunks")
+            .join(format!(".chunk-{hash}.partial"));
+        let result = persist(&path, &partial, bytes, self.owner.deadline);
+        match result {
+            Ok(fresh) => {
+                // Even unexpected concurrent appearance retains the new
+                // reservation conservatively; ordinary duplicates returned
+                // above before reserving. Never undercount an unseen file.
+                // Keep reservation if publication happened but verification or
+                // synchronization failed: a retry/reopen must not undercount.
+                if !self.verify_chunk(index)? {
+                    return Err(Error::Integrity("published cache chunk disappeared".into()));
+                }
+                open_file(&path, true)?.sync_all()?;
+                sync_directory(path.parent().expect("private cache chunk parent"))?;
+                self.owner.deadline.check()?;
+                Ok(fresh)
+            }
+            Err(error) => {
+                // A failure can occur after publication. Only an observed
+                // absent final AND temporary permit releasing its reservation.
+                if matches!(regular(&path), Ok(None)) && matches!(regular(&partial), Ok(None)) {
+                    self.owner.release_chunk(length);
+                }
+                Err(error)
+            }
+        }
+    }
+    fn verify_assembled(&self, path: &Path) -> Result<()> {
+        self.owner.deadline.check()?;
+        if regular(path)? != Some(self.manifest.total_bytes) {
+            return Err(Error::Integrity("assembled length mismatch".into()));
+        }
+        let mut file = open_file(path, false)?;
+        let mut buffer = [0; BLOCK];
+        for chunk in &self.manifest.chunks {
+            self.owner.deadline.check()?;
+            let mut left = chunk.length;
+            let mut hash = Sha256::new();
+            while left > 0 {
+                self.owner.deadline.check()?;
+                let count = usize::try_from(left.min(BLOCK as u64)).expect("bounded buffer");
+                file.read_exact(&mut buffer[..count])?;
+                hash.update(&buffer[..count]);
+                left -= count as u64;
+            }
+            if ContentId::from_bytes(hash.finalize().into()) != chunk.hash {
+                return Err(Error::Integrity("assembled chunk hash mismatch".into()));
+            }
+        }
+        let mut extra = [0];
+        if file.read(&mut extra)? != 0 {
+            return Err(Error::Integrity("assembled trailing bytes".into()));
+        }
+        self.owner.deadline.check()
+    }
+    pub fn reconstruct(&mut self) -> Result<PathBuf> {
+        self.owner.deadline.check()?;
+        directory(&self.transfer)?;
+        let path = self.transfer.join("assembled.bundle");
+        if regular(&path)?.is_some() {
+            self.verify_assembled(&path)?;
+            open_file(&path, true)?.sync_all()?;
+            sync_directory(&self.transfer)?;
+            self.owner.deadline.check()?;
+            return Ok(path);
+        }
+        if !self.missing()?.is_empty() {
+            return Err(invalid("transfer is incomplete"));
+        }
+        let mut temp = temporary(&self.transfer.join(".assembled.partial"))?;
+        let mut buffer = [0u8; BLOCK];
+        for index in 0..self.manifest.chunks.len() {
+            self.owner.deadline.check()?;
+            let length = self.manifest.chunks[index].length;
+            let mut input = open_file(&self.chunk_path(index)?, false)?;
+            let mut left = length;
+            while left > 0 {
+                self.owner.deadline.check()?;
+                let count = usize::try_from(left.min(BLOCK as u64)).expect("bounded copy");
+                input.read_exact(&mut buffer[..count])?;
+                temp.write_all(&buffer[..count])?;
+                left -= count as u64;
+            }
+            let mut extra = [0];
+            if input.read(&mut extra)? != 0 {
+                return Err(Error::Integrity("chunk grew during assembly".into()));
+            }
+        }
+        temp.as_file().sync_all()?;
+        self.verify_assembled(temp.path())?;
+        match temp.persist_noclobber(&path) {
+            Ok(file) => {
+                file.sync_all()?;
+                sync_directory(&self.transfer)?;
+            }
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.error.into()),
+        }
+        self.verify_assembled(&path)?;
+        open_file(&path, true)?.sync_all()?;
+        sync_directory(&self.transfer)?;
+        self.owner.deadline.check()?;
+        Ok(path)
+    }
+    fn native_limits(
+        &self,
+        exchange: ExchangeLimits,
+        elapsed: std::time::Duration,
+    ) -> Result<ExchangeLimits> {
+        self.owner.deadline.check()?;
+        let mut exchange = ExchangeLimits {
+            maintenance: crate::bundle::remaining_after(exchange, elapsed)?,
+            ..exchange
+        };
+        exchange = super::bounded_exchange(
+            exchange,
+            self.owner.remaining_limits()?,
+            std::time::Duration::ZERO,
+        )?;
+        Ok(exchange)
+    }
+    fn verify_inner(
+        &mut self,
+        staging: &Path,
+        exchange: ExchangeLimits,
+        started: Instant,
+    ) -> Result<BundleReport> {
+        self.owner.deadline.check()?;
+        // Native staging requires a real directory, under the caller's trusted
+        // private staging policy. It is independent of the cache namespace.
+        let metadata = fs::symlink_metadata(staging)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(invalid("native transfer staging must be a real directory"));
+        }
+        let path = self.reconstruct()?;
+        let native = self.native_limits(exchange, started.elapsed())?;
+        let (actual, report) = super::manifest::build_manifest_report(
+            &path,
+            staging,
+            self.owner.remaining_limits()?,
+            native,
+        )?;
+        if actual != self.manifest {
+            return Err(Error::Integrity(
+                "verified archive inventory differs from manifest".into(),
+            ));
+        }
+        self.owner.deadline.check()?;
+        Ok(report)
+    }
+    pub fn verify(&mut self, staging: &Path, exchange: ExchangeLimits) -> Result<BundleReport> {
+        self.verify_inner(staging, exchange, Instant::now())
+    }
+    pub fn publish(
+        &mut self,
+        target: &mut Repository,
+        staging: &Path,
+        input: &ImportRequest,
+        exchange: ExchangeLimits,
+    ) -> Result<TransferImportReport> {
+        let started = Instant::now();
+        self.owner.deadline.check()?;
+        if input.expected_bundle != Some(self.manifest.checksum) {
+            return Err(invalid("publication requires exact manifest checksum"));
+        }
+        let verification = self.verify_inner(staging, exchange, started)?;
+        let mut remaining = self.native_limits(exchange, started.elapsed())?;
+        remaining.maintenance.rebase_audit = crate::bundle::subtract_audit(
+            remaining.maintenance.rebase_audit,
+            verification.ref_event_audit,
+        )?;
+        // The returned public report is never accepted as a proof. Actual import
+        // still performs complete pinned source/target/closure and writer guards.
+        let import = crate::import(
+            target,
+            &self.transfer.join("assembled.bundle"),
+            staging,
+            input,
+            remaining,
+        )?;
+        // Native fresh ACK is followed only by moving already-owned reports.
+        Ok(TransferImportReport {
+            verification,
+            import,
+        })
+    }
+}

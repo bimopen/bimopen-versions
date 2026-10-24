@@ -1,0 +1,113 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Resumable local archive transfer
+
+The native `gitb-exchange::transfer` API retains complete chunks of an existing canonical exchange bundle in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
+
+This is a local transfer mechanism. It supplies no socket transport, peer discovery, remote authentication, shared admission or automatic model integration. An origin label and a content hash do not establish user identity or ownership. The [offline exchange contract](OFFLINE-EXCHANGE.md) continues to govern the eventual history union and catalog publication.
+
+## Immutable transfer identity
+
+A `Manifest` commits to the project, exchange and backup profiles, complete bundle checksum, backup snapshot, total byte length and every ordered chunk descriptor. Its identity is the SHA-256 content ID of its canonical `GBTMAN01` encoding. Public manifests and reports are data, never private native admission proofs.
+
+The encoding has a 106-byte header followed by fixed 82-byte descriptors. Header fields are magic, project, exchange profile, backup profile, bundle checksum, backup snapshot, total bytes and descriptor count. A descriptor contains kind, offset, length, chunk hash, object-presence flag and a fixed object-ID slot; an absent object slot is zero. Integers use big-endian framing. Unknown profiles, kinds, flags, inconsistent coverage and trailing bytes are refused.
+
+Supported profile pairs are:
+
+| Exchange envelope | Backup payload | Base role |
+|---|---|---|
+| 1 | 1 | LocalDraft |
+| 2 | 5 | LocalDraft with merge DAG capability |
+| 3 | 6 | LocalDraft with retained reference-event capability |
+
+Existing exchange and backup bytes are unchanged. Signed-authority roles remain unsupported by exchange; transfer does not convert them or upgrade a destination. A source capability requires an explicitly compatible destination, including when the particular advertised heads use only older revision forms.
+
+Chunks cover the entire bundle exactly once, without gaps or overlap: one prefix, complete object rows, reference rows, transaction rows, reference-event rows when present, and one trailer. These are archive-row boundaries, not fixed-size network packets. An object row includes its object ID and framing. Large rows must fit the configured chunk limit; there is no partial-row checkpoint or automatic subdivision.
+
+`build_manifest(bundle, staging, limits, exchange_limits)` performs complete native bundle staging and verification, then independently binds the row inventory to the verified bytes. A manifest obtained elsewhere is not a substitute for the final native verification.
+
+## Sender and receiver owners
+
+Use one `Sender::open(bundle, manifest, limits)` for a batch of chunk reads. It owns one opened regular source file, validates the complete manifest once and caches its identity. `read_chunk(index)` then selects the descriptor directly, checks exact source length, reads and hashes the complete bounded range, and refuses changed bytes. Replacing the pathname does not replace the already opened file. Modification, growth or truncation of that opened file can cause refusal. Unread ranges are not freshly checked by each read.
+
+The source path is checked before opening and the actual descriptor is checked afterward. Symlinks and nonregular files are refused. Source-path safety assumes trusted local directory ancestry; these portable checks do not establish a race-free boundary against a hostile same-account path mutator. The one-off free `read_chunk` convenience reconstructs a Sender for each call; repeated callers should retain the owner.
+
+A `Receiver` exclusively owns its cache through a nonblocking operating-system file lock held for the owner's lifetime. A second cooperating owner receives a busy error. The lock file is retained, not removed to force entry. On Unix, cache directories and files require current-user ownership, exact modes 0700 and 0600 respectively, and regular files ordinarily require one hard link. Cache ancestors must satisfy the implemented ownership and replacement checks. Windows rejects reparse points; account-private ancestry and platform filesystem behavior remain part of the caller boundary.
+
+| API | Behavior |
+|---|---|
+| `Receiver::open(cache, manifest, limits)` | Explicitly initialize or resume a transfer; may create private state and clean recognized interrupted temporaries. |
+| `Receiver::open_existing(cache, id, limits)` | Inspect an existing exact transfer; creates, repairs and cleans nothing. |
+| `Receiver::resume_existing(cache, id, limits)` | Explicit mutating resume of a known transfer after validating its retained manifest identity. |
+| `missing()` | Rehash retained chunks and return absent indexes; corrupt existing chunks produce an error. |
+| `receive_chunk(index, bytes)` | Verify length and hash, reserve cache quota, synchronize and retain one complete chunk. An exact duplicate is rechecked and returns `false`. |
+| `reconstruct()` | Rebuild or verify the exact assembled bundle; incomplete input is refused. |
+| `verify(staging, exchange_limits)` | Reconstruct and perform complete native staging plus exact manifest-inventory comparison. |
+| `publish(target, staging, request, exchange_limits)` | Verify, then invoke guarded native exchange import; returns both verification and import reports. |
+
+Read-only inspection still takes the exclusive existing lock and performs bounded filesystem and hash work. It can refuse an interrupted publication window instead of repairing it. No status result is a certificate that the files cannot change later.
+
+## Restart and interrupted files
+
+Only a complete synchronized chunk is acknowledged. If a response is lost, retransmit that exact chunk: duplicate admission rehashes and synchronizes retained data. Reopening inventories the cache and verifies retained chunks; successful status does not depend on trusting an unverified byte-offset checkpoint.
+
+Explicit initialization or mutating resume recognizes bounded `.chunk-HASH.partial`, `.manifest.partial` and `.assembled.partial` files. It can discard these unpublished temporaries and retry. On Unix it also recognizes the exact same-inode, two-link temporary/final pair possible during no-clobber publication; arbitrary external hard links are refused. A known-transfer resume validates the retained manifest identity before cleanup. Unknown files, unsafe permissions or unrecognized layout are refused rather than silently removed.
+
+The cache does not automatically evict transfers or chunks. A full cache requires an explicit caller policy before more content can be retained. Filesystem calls are cooperative deadline boundaries, not preemptible operations. File synchronization and Unix directory synchronization are used, but this API does not claim a portable power-loss guarantee on every filesystem or platform. An error can occur after a cache file became durable; inspect or resume the exact transfer instead of assuming nothing was retained.
+
+## CLI sequence
+
+Uppercase arguments below are caller-supplied paths or full returned IDs, not literal values. Keep the exact bundle, manifest ID, bundle checksum, expected catalog head and transaction ID before submission. Export remains a complete-history operation:
+
+```sh
+gitb exchange export SOURCE BUNDLE --staging-directory STAGING
+gitb exchange transfer prepare BUNDLE MANIFEST --staging-directory STAGING
+```
+
+`prepare` creates a new manifest without overwriting an existing output. Preserve its returned `transfer_id` and `bundle_checksum`. Receive a bounded amount in each invocation, then repeat with the same inputs:
+
+```sh
+gitb exchange transfer receive CACHE BUNDLE MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
+gitb exchange transfer status CACHE TRANSFER_ID --sample-limit 100
+gitb exchange transfer missing CACHE TRANSFER_ID --limit 100
+```
+
+`missing` returns `next` for use with `--after`. Status samples and missing pages permit 1 through 1,000 entries. They bound printed output; opening and checking the cache still covers its retained inventory. `receive` explicitly initializes/resumes cache state, while `status` and `missing` do not create or clean it. The example source is another local bundle file; obtaining that file over a LAN or WAN remains external to these commands.
+
+The destination must already have its explicit exchange catalog and required storage capabilities. After complete transport, import with all identities and the destination's observed catalog head:
+
+```sh
+gitb exchange transfer import TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM --expected-catalog-head TARGET_CATALOG --transaction TX_IMPORT --staging-directory STAGING
+```
+
+Import adds retained immutable history, catalog observations and received references. Existing local model branches remain unchanged. The returned catalog is a validated captured observation; another participant can make it historical immediately afterward. The implementation returns that captured result without a fallible post-ACK freshness read. Exact retained import retries follow the existing catalog-history rules; a no-change observation still requires current catalog context. See [offline exchange guards and retries](OFFLINE-EXCHANGE.md#guards-retries-and-manual-initialization).
+
+## Independent resource limits
+
+Transfer `Limits` intersect the caller's `ExchangeLimits`; they never widen native budgets. All transfer subcommands accept the existing exchange/catalog/maintenance flags and these transfer-specific caps:
+
+| CLI flag | Default | Scope |
+|---|---:|---|
+| `--max-transfer-bytes` | 64 MiB | Complete bundle and per-transfer assembly size |
+| `--max-transfer-chunks` | 100,000 | Manifest descriptors |
+| `--max-transfer-chunk-bytes` | 17 MiB | One complete row chunk and its read buffer |
+| `--max-transfer-manifest-bytes` | 16 MiB | Canonical encoded manifest |
+| `--max-transfer-metadata-bytes` | 1 MiB | Exchange metadata |
+| `--max-transfer-scratch-bytes` | 16 MiB | Native replay and typed-audit scratch ceiling |
+| `--max-transfer-objects` | 80,000 | Native object rows |
+| `--max-transfer-branches` | 10,000 | Native reference rows |
+| `--max-transfer-transactions` | 10,000 | Transaction plus reference-event rows |
+| `--max-transfer-seconds` | 30 | Cooperative transfer-owner/CLI operation duration |
+| `--max-transfer-cache-bytes` | 512 MiB | Retained deduplicated chunk-file bytes |
+| `--max-transfer-cache-entries` | 100,000 | Retained chunk files |
+| `--max-transfer-sessions` | 16 | Retained transfer directories |
+
+A Sender or Receiver retains one owner deadline across its calls; reconstructing a new owner or starting another CLI invocation starts a new allowance. Nested native work inherits remaining time. Limits are capacity ceilings, not reserved physical disk or RSS. Retained manifest and assembled files, bounded unpublished temporaries, caller buffers, manifest metadata and stream buffers are separate from the deduplicated chunk-byte counter and native scratch ceiling.
+
+Publication shares the six cumulative typed reference-event audit axes across the preliminary verification and subsequent import: immutable fetches, immutable bytes, workspace revisions, row work, delta work and model edges. Earlier work is deducted before later passes. Scratch and decision-byte limits are serial peak bounds, not sums; duration is inherited rather than reset. `TransferImportReport.verification` and `.import` expose the distinct completed phases, and their nested reports keep typed work observable. A successful chunk hash does not bypass any native pass.
+
+## Explicit boundaries
+
+Complete source export, native manifest preparation, final verification and history union can each traverse complete retained history. This API does not provide sparse object negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization or semantic model validation. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
+
+The network protocol, credential handling, authenticated peer identity, remote service, automatic conflict policy and cache lifecycle policy remain separate work. The current commands offer a bounded local artifact interface on which an external transport can operate without changing existing bundle bytes.

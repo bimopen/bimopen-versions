@@ -1,0 +1,1134 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#![cfg(all(feature = "native", not(target_family = "wasm")))]
+//! Public transfer behavior over real protected histories and independent processes.
+use gitb_core::{
+    Change, CommitRequest, ContentId, ElementId, MaintenanceLimits, MergeCommitRequest,
+    MergeParentLimits, NodeId, ProjectId, Repository, TransactionId,
+};
+use gitb_exchange::{
+    ExchangeLimits, ImportRequest, PublishRequest, catalog_status, export, initialize, publish,
+    tracking_ref,
+    transfer::{ChunkKind, Limits, Manifest, Receiver, Sender, build_manifest},
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+fn private_tempdir() -> tempfile::TempDir {
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().unwrap()
+}
+const PROJECT: ProjectId = ProjectId::from_bytes([214; 16]);
+fn tx(n: u128) -> TransactionId {
+    TransactionId::from_bytes(n.to_be_bytes())
+}
+fn key(n: u128) -> ElementId {
+    ElementId::from_bytes(n.to_be_bytes())
+}
+fn value(n: u8) -> Vec<u8> {
+    let mut v = vec![n; 512];
+    v.extend_from_slice(&[0, 255, 193, n]);
+    v
+}
+fn commit(
+    repo: &Repository,
+    branch: &str,
+    parent: Option<ContentId>,
+    n: u128,
+    changes: Vec<Change>,
+) -> ContentId {
+    repo.commit(&CommitRequest {
+        branch: branch.into(),
+        transaction: tx(n),
+        expected_head: parent,
+        changes,
+        message: format!("Independent transfer fixture {n}"),
+    })
+    .unwrap()
+    .revision
+}
+fn create(path: &Path, project: ProjectId, n: u128) -> Repository {
+    let mut repo = Repository::create(path, project).unwrap();
+    initialize(&mut repo, tx(n), ExchangeLimits::default()).unwrap();
+    repo
+}
+fn advertise(repo: &mut Repository, n: u128) -> gitb_exchange::Advertisement {
+    let request = PublishRequest {
+        branch: "main".into(),
+        origin: NodeId::from_bytes([215; 16]),
+        expected_head: repo.head("main").unwrap(),
+        expected_catalog_head: catalog_status(repo, ExchangeLimits::default())
+            .unwrap()
+            .head,
+        transaction: tx(n),
+    };
+    publish(repo, &request, ExchangeLimits::default())
+        .unwrap()
+        .advertisement
+}
+fn evidence(repo: &Repository, path: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut archive = Vec::new();
+    repo.write_backup(&mut archive, MaintenanceLimits::default())
+        .unwrap();
+    (
+        archive,
+        fs::read(path.join("repository.redb")).unwrap(),
+        fs::read(path.join(".gitb-storage/witness.json")).unwrap(),
+    )
+}
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, at: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in fs::read_dir(at).unwrap() {
+            let p = e.unwrap().path();
+            let m = fs::symlink_metadata(&p).unwrap();
+            assert!(!m.file_type().is_symlink());
+            if m.is_dir() {
+                walk(root, &p, out)
+            } else {
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(p).unwrap(),
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+struct Fixture {
+    repo: Repository,
+    path: PathBuf,
+    bundle: PathBuf,
+    manifest: Manifest,
+    tip: ContentId,
+    advertisement: gitb_exchange::Advertisement,
+    directory: tempfile::TempDir,
+}
+fn fixture() -> Fixture {
+    let directory = private_tempdir();
+    let path = directory.path().join("source");
+    let mut repo = create(&path, PROJECT, 1);
+    let tip = commit(
+        &repo,
+        "main",
+        None,
+        2,
+        (0..24)
+            .map(|n| Change {
+                element: key(n),
+                expected: None,
+                value: Some(value(n as u8)),
+            })
+            .collect(),
+    );
+    repo.create_branch("unadvertised", Some(tip)).unwrap();
+    commit(
+        &repo,
+        "unadvertised",
+        Some(tip),
+        3,
+        vec![Change {
+            element: key(999),
+            expected: None,
+            value: Some(vec![255, 193, 0]),
+        }],
+    );
+    let advertisement = advertise(&mut repo, 4);
+    let bundle = directory.path().join("source.bundle");
+    export(
+        &mut repo,
+        &bundle,
+        directory.path(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    let manifest = build_manifest(
+        &bundle,
+        directory.path(),
+        Limits::default(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    Fixture {
+        repo,
+        path,
+        bundle,
+        manifest,
+        tip,
+        advertisement,
+        directory,
+    }
+}
+fn cache(at: &Path, name: &str) -> PathBuf {
+    let p = at.join(name);
+    {
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let mut builder = builder;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&p).unwrap();
+    }
+    p
+}
+fn receive_all(receiver: &mut Receiver, bundle: &Path) {
+    let mut sender = Sender::open(bundle, receiver.manifest().clone(), Limits::default()).unwrap();
+    for i in receiver.missing().unwrap().into_iter().rev() {
+        let bytes = sender.read_chunk(i).unwrap();
+        assert!(receiver.receive_chunk(i, &bytes).unwrap());
+        assert!(!receiver.receive_chunk(i, &bytes).unwrap());
+    }
+}
+fn input(repo: &Repository, m: &Manifest, n: u128) -> ImportRequest {
+    ImportRequest {
+        transaction: tx(n),
+        expected_catalog_head: catalog_status(repo, ExchangeLimits::default())
+            .unwrap()
+            .head,
+        expected_bundle: Some(m.checksum),
+    }
+}
+
+#[test]
+fn independent_owners_resume_exact_missing_chunks_and_readonly_observations_preserve_every_file() {
+    let f = fixture();
+    let root = cache(f.directory.path(), "cache");
+    let mut receiver = Receiver::open(&root, f.manifest.clone(), Limits::default()).unwrap();
+    let id = receiver.id();
+    let mut sender = Sender::open(&f.bundle, f.manifest.clone(), Limits::default()).unwrap();
+    let selected: Vec<_> = (0..f.manifest.chunks.len())
+        .filter(|i| i.is_multiple_of(2))
+        .collect();
+    for &i in selected.iter().rev() {
+        let bytes = sender.read_chunk(i).unwrap();
+        assert!(receiver.receive_chunk(i, &bytes).unwrap());
+    }
+    drop(receiver);
+    drop(sender);
+    let snapshot = files(&root);
+    let source = evidence(&f.repo, &f.path);
+    let mut receiver = Receiver::open_existing(&root, id, Limits::default()).unwrap();
+    let expected: Vec<_> = (0..f.manifest.chunks.len())
+        .filter(|i| !selected.contains(i))
+        .collect();
+    assert_eq!(receiver.missing().unwrap(), expected);
+    assert_eq!(receiver.id(), id);
+    assert_eq!(receiver.manifest(), &f.manifest);
+    assert_eq!(files(&root), snapshot);
+    assert_eq!(evidence(&f.repo, &f.path), source);
+    assert!(receiver.reconstruct().is_err());
+    assert_eq!(files(&root), snapshot);
+    receive_all(&mut receiver, &f.bundle);
+    assert_eq!(
+        fs::read(receiver.reconstruct().unwrap()).unwrap(),
+        fs::read(&f.bundle).unwrap()
+    );
+    let report = receiver
+        .verify(f.directory.path(), ExchangeLimits::default())
+        .unwrap();
+    assert_eq!(report.checksum, f.manifest.checksum);
+    drop(receiver);
+    let complete = files(&root);
+    let receiver = Receiver::open_existing(&root, id, Limits::default()).unwrap();
+    assert!(receiver.missing().unwrap().is_empty());
+    assert_eq!(files(&root), complete);
+}
+
+#[test]
+fn source_restart_keeps_old_snapshot_and_modified_original_chunk_never_enters_cache() {
+    let mut f = fixture();
+    let original = fs::read(&f.bundle).unwrap();
+    let next = commit(
+        &f.repo,
+        "main",
+        Some(f.tip),
+        5,
+        vec![Change {
+            element: key(7),
+            expected: Some(Repository::blob_id(&value(7))),
+            value: Some(vec![42]),
+        }],
+    );
+    advertise(&mut f.repo, 6);
+    let newer = f.directory.path().join("newer.bundle");
+    export(
+        &mut f.repo,
+        &newer,
+        f.directory.path(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    let newer_manifest = build_manifest(
+        &newer,
+        f.directory.path(),
+        Limits::default(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        f.manifest.id(Limits::default()).unwrap(),
+        newer_manifest.id(Limits::default()).unwrap()
+    );
+    assert_eq!(f.repo.value(f.tip, key(7)).unwrap(), Some(value(7)));
+    assert_eq!(f.repo.value(next, key(7)).unwrap(), Some(vec![42]));
+    let Fixture {
+        repo,
+        path,
+        bundle,
+        manifest,
+        tip: _,
+        advertisement: _,
+        directory,
+    } = f;
+    drop(repo);
+    fs::remove_dir_all(path).unwrap();
+    // Both exported snapshots survive complete loss of the original native store.
+    let root = cache(directory.path(), "cache");
+    let mut receiver = Receiver::open(&root, manifest.clone(), Limits::default()).unwrap();
+    receive_all(&mut receiver, &bundle);
+    assert_eq!(fs::read(receiver.reconstruct().unwrap()).unwrap(), original);
+    drop(receiver);
+    let mut newer_receiver =
+        Receiver::open(&root, newer_manifest.clone(), Limits::default()).unwrap();
+    let missing = newer_receiver.missing().unwrap();
+    assert!(missing.len() < newer_manifest.chunks.len());
+    receive_all(&mut newer_receiver, &newer);
+    drop(newer_receiver);
+    let changed = directory.path().join("changed.bundle");
+    let mut bytes = original;
+    let index = manifest
+        .chunks
+        .iter()
+        .position(|c| c.kind == ChunkKind::Object)
+        .unwrap();
+    let chunk = &manifest.chunks[index];
+    bytes[(chunk.offset + chunk.length - 1) as usize] ^= 1;
+    fs::write(&changed, bytes).unwrap();
+    let mut sender = Sender::open(&changed, manifest, Limits::default()).unwrap();
+    let snapshot = files(&root);
+    assert!(sender.read_chunk(index).is_err());
+    assert_eq!(files(&root), snapshot);
+}
+
+#[test]
+fn final_import_has_exact_catalog_and_checksum_guards_and_never_executes_remote_heads() {
+    let f = fixture();
+    let root = cache(f.directory.path(), "cache");
+    let mut receiver = Receiver::open(&root, f.manifest.clone(), Limits::default()).unwrap();
+    receive_all(&mut receiver, &f.bundle);
+    let target_path = f.directory.path().join("target");
+    let mut target = create(&target_path, PROJECT, 100);
+    let local = commit(
+        &target,
+        "main",
+        None,
+        101,
+        vec![Change {
+            element: key(777),
+            expected: None,
+            value: Some(b"local".to_vec()),
+        }],
+    );
+    let old = input(&target, &f.manifest, 102);
+    let before = evidence(&target, &target_path);
+    let absent = ImportRequest {
+        expected_bundle: None,
+        ..old
+    };
+    assert!(
+        receiver
+            .publish(
+                &mut target,
+                f.directory.path(),
+                &absent,
+                ExchangeLimits::default()
+            )
+            .is_err()
+    );
+    assert_eq!(evidence(&target, &target_path), before);
+    advertise(&mut target, 103);
+    let stable = evidence(&target, &target_path);
+    assert!(
+        receiver
+            .publish(
+                &mut target,
+                f.directory.path(),
+                &old,
+                ExchangeLimits::default()
+            )
+            .is_err()
+    );
+    assert_eq!(evidence(&target, &target_path), stable);
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    let request = input(&target, &f.manifest, 104);
+    let joined = receiver
+        .publish(
+            &mut target,
+            f.directory.path(),
+            &request,
+            ExchangeLimits::default(),
+        )
+        .unwrap();
+    assert!(joined.import.intake.objects_inserted > 0);
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(
+        target.head(&tracking_ref(f.advertisement.id())).unwrap(),
+        Some(f.tip)
+    );
+    assert!(target.head("unadvertised").is_err());
+    for n in 0..24 {
+        assert_eq!(target.value(f.tip, key(n)).unwrap(), Some(value(n as u8)));
+    }
+    advertise(&mut target, 105);
+    let later = evidence(&target, &target_path);
+    receiver
+        .publish(
+            &mut target,
+            f.directory.path(),
+            &request,
+            ExchangeLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(evidence(&target, &target_path), later);
+    assert_eq!(target.head("main").unwrap(), Some(local));
+}
+
+struct Worker(Child);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[test]
+#[ignore = "invoked by exclusive_cache_lock_survives_process_exit_and_prevents_quota_races"]
+fn receiver_lock_worker() {
+    let root = PathBuf::from(
+        std::env::var_os("GITB_TRANSFER_WORKER_CACHE").expect("parent invokes worker"),
+    );
+    let manifest_file = PathBuf::from(std::env::var_os("GITB_TRANSFER_WORKER_MANIFEST").unwrap());
+    let ready = PathBuf::from(std::env::var_os("GITB_TRANSFER_WORKER_READY").unwrap());
+    let manifest = Manifest::decode(&fs::read(manifest_file).unwrap(), Limits::default()).unwrap();
+    let _receiver = Receiver::open(&root, manifest, Limits::default()).unwrap();
+    fs::write(ready, b"locked").unwrap();
+    loop {
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+#[test]
+fn exclusive_cache_lock_survives_process_exit_and_prevents_quota_races() {
+    let f = fixture();
+    let root = cache(f.directory.path(), "cache");
+    let path = f.directory.path().join("manifest.bin");
+    fs::write(&path, f.manifest.encode(Limits::default()).unwrap()).unwrap();
+    let ready = f.directory.path().join("ready");
+    let mut worker = Worker(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "receiver_lock_worker",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("GITB_TRANSFER_WORKER_CACHE", &root)
+            .env("GITB_TRANSFER_WORKER_MANIFEST", &path)
+            .env("GITB_TRANSFER_WORKER_READY", &ready)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ready.exists() {
+        assert!(
+            worker.0.try_wait().unwrap().is_none(),
+            "worker exited before lock marker"
+        );
+        assert!(Instant::now() < deadline, "worker lock timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let held = files(&root);
+    assert!(Receiver::open(&root, f.manifest.clone(), Limits::default()).is_err());
+    assert!(
+        Receiver::open_existing(
+            &root,
+            f.manifest.id(Limits::default()).unwrap(),
+            Limits::default()
+        )
+        .is_err()
+    );
+    assert_eq!(files(&root), held);
+    worker.0.kill().unwrap();
+    worker.0.wait().unwrap();
+    drop(worker);
+    let mut receiver = Receiver::open_existing(
+        &root,
+        f.manifest.id(Limits::default()).unwrap(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(receiver.missing().unwrap().len(), f.manifest.chunks.len());
+    receive_all(&mut receiver, &f.bundle);
+    assert!(receiver.missing().unwrap().is_empty());
+}
+
+#[test]
+fn receiver_cache_quota_counts_shared_content_and_rejects_next_chunk_atomically() {
+    let f = fixture();
+    let root = cache(f.directory.path(), "cache");
+    let first = f.manifest.chunks[0].length;
+    let limits = Limits {
+        max_cache_bytes: first,
+        max_cache_entries: 1,
+        ..Limits::default()
+    };
+    let mut receiver = Receiver::open(&root, f.manifest.clone(), limits).unwrap();
+    let mut sender = Sender::open(&f.bundle, f.manifest.clone(), Limits::default()).unwrap();
+    let bytes = sender.read_chunk(0).unwrap();
+    assert!(receiver.receive_chunk(0, &bytes).unwrap());
+    assert!(!receiver.receive_chunk(0, &bytes).unwrap());
+    let before = files(&root);
+    assert!(
+        receiver
+            .receive_chunk(1, &sender.read_chunk(1).unwrap())
+            .is_err()
+    );
+    assert_eq!(files(&root), before);
+    drop(receiver);
+    let receiver = Receiver::open_existing(&root, f.manifest.id(limits).unwrap(), limits).unwrap();
+    let missing = receiver.missing().unwrap();
+    assert!(!missing.contains(&0));
+    assert!(missing.contains(&1));
+    assert_eq!(files(&root), before);
+}
+
+#[test]
+fn whole_record_chunk_limit_and_preflight_reject_before_checkpoint_or_native_publication() {
+    let f = fixture();
+    let root = cache(f.directory.path(), "cache");
+    let max = f.manifest.chunks.iter().map(|c| c.length).max().unwrap() as usize;
+    let exact = Limits {
+        max_chunk_bytes: max,
+        ..Limits::default()
+    };
+    let encoded = f.manifest.encode(exact).unwrap();
+    assert_eq!(Manifest::decode(&encoded, exact).unwrap(), f.manifest);
+    let low = Limits {
+        max_chunk_bytes: max - 1,
+        ..exact
+    };
+    let before = files(&root);
+    assert!(Receiver::open(&root, f.manifest.clone(), low).is_err());
+    assert_eq!(files(&root), before);
+    let closed = Limits {
+        max_bundle_bytes: f.manifest.total_bytes - 1,
+        ..Limits::default()
+    };
+    assert!(
+        build_manifest(
+            &f.bundle,
+            f.directory.path(),
+            closed,
+            ExchangeLimits::default()
+        )
+        .is_err()
+    );
+    assert_eq!(files(&root), before);
+    let source = evidence(&f.repo, &f.path);
+    assert!(Sender::open(&f.bundle, f.manifest.clone(), low).is_err());
+    assert_eq!(evidence(&f.repo, &f.path), source);
+}
+
+#[test]
+fn all_parent_dag_closure_survives_transfer_without_local_branch_adoption() {
+    let f = fixture();
+    let Fixture {
+        repo: mut source,
+        path: _,
+        bundle: _,
+        manifest: _,
+        tip,
+        advertisement: _,
+        directory,
+    } = f;
+    source.create_branch("side", Some(tip)).unwrap();
+    source
+        .upgrade_merge_dag(MaintenanceLimits::default())
+        .unwrap();
+    let theirs = commit(
+        &source,
+        "side",
+        Some(tip),
+        20,
+        vec![Change {
+            element: key(501),
+            expected: None,
+            value: Some(b"second-parent-only".to_vec()),
+        }],
+    );
+    let ours = commit(
+        &source,
+        "main",
+        Some(tip),
+        21,
+        vec![Change {
+            element: key(502),
+            expected: None,
+            value: Some(b"ours".to_vec()),
+        }],
+    );
+    let req = MergeCommitRequest {
+        branch: "main".into(),
+        transaction: tx(22),
+        expected_head: ours,
+        additional_parents: vec![theirs],
+        changes: vec![],
+        message: "Retain both actual parents".into(),
+    };
+    let proof = source
+        .prepare_merge_parents(ours, &[theirs], MergeParentLimits::default())
+        .unwrap();
+    let merged = source.commit_merge(&req, &proof).unwrap().revision;
+    drop(proof);
+    let ad = advertise(&mut source, 23);
+    let bundle = directory.path().join("dag.bundle");
+    export(
+        &mut source,
+        &bundle,
+        directory.path(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    let manifest = build_manifest(
+        &bundle,
+        directory.path(),
+        Limits::default(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    assert_eq!((manifest.exchange_profile, manifest.backup_profile), (2, 5));
+    let root = cache(directory.path(), "cache");
+    let mut receiver = Receiver::open(&root, manifest.clone(), Limits::default()).unwrap();
+    receive_all(&mut receiver, &bundle);
+    let path = directory.path().join("target");
+    let mut target = create(&path, PROJECT, 100);
+    target
+        .upgrade_merge_dag(MaintenanceLimits::default())
+        .unwrap();
+    let request = input(&target, &manifest, 101);
+    receiver
+        .publish(
+            &mut target,
+            directory.path(),
+            &request,
+            ExchangeLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        target.bounded_revision_envelope(merged).unwrap().parents(),
+        &[ours, theirs]
+    );
+    assert_eq!(
+        target.value(theirs, key(501)).unwrap(),
+        Some(b"second-parent-only".to_vec())
+    );
+    assert_eq!(target.value(merged, key(501)).unwrap(), None);
+    assert_eq!(target.head("main").unwrap(), None);
+    assert!(target.head("side").is_err());
+    assert_eq!(target.head(&tracking_ref(ad.id())).unwrap(), Some(merged));
+    target.verify(MaintenanceLimits::default()).unwrap();
+    drop(target);
+    drop(source);
+}
+
+mod event_fixture {
+    // SPDX-License-Identifier: AGPL-3.0-or-later
+    //! Real retained-event fixture adapted from GitB's exchange regression suite.
+    use gitb_core::{
+        Change, CommitRequest, ElementId, MaintenanceLimits, ProjectId, Repository, TransactionId,
+    };
+    use std::path::PathBuf;
+
+    fn transaction(n: u8) -> TransactionId {
+        TransactionId::from_bytes([n; 16])
+    }
+
+    pub(super) struct Published {
+        // Close native storage before removing its temporary parent on Windows.
+        pub(super) repository: Repository,
+        pub(super) path: PathBuf,
+        pub(super) event: gitb_core::ref_event::RefUpdateEvent,
+        pub(super) original: gitb_core::ContentId,
+        pub(super) boundary: gitb_core::ContentId,
+        pub(super) completion: gitb_core::ContentId,
+        pub(super) directory: tempfile::TempDir,
+    }
+
+    pub(super) fn published() -> Published {
+        use gitb_core::rebase_data::{
+            self, OriginalDeltaEntry, RebaseDecision, RebaseMode, RebasePlan, RebaseStepContext,
+        };
+        use gitb_core::ref_event::{RefGuard, RefOnto, RefState, RefUpdateEvent, RefUpdateRequest};
+        use gitb_core::{ContentId, RebaseOperationId};
+        let directory = super::private_tempdir();
+        let path = directory.path().join("source");
+        let repository = Repository::create(&path, ProjectId::from_bytes([180; 16])).unwrap();
+        let element = ElementId::from_bytes([7; 16]);
+        let boundary = repository
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: transaction(1),
+                expected_head: None,
+                changes: vec![Change {
+                    element,
+                    expected: None,
+                    value: Some(b"boundary".to_vec()),
+                }],
+                message: "Retained boundary".into(),
+            })
+            .unwrap()
+            .revision;
+        let original = repository
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: transaction(2),
+                expected_head: Some(boundary),
+                changes: vec![Change {
+                    element,
+                    expected: Some(Repository::blob_id(b"boundary")),
+                    value: Some(b"original".to_vec()),
+                }],
+                message: "Selected original change".into(),
+            })
+            .unwrap()
+            .revision;
+        repository.create_branch("onto", Some(boundary)).unwrap();
+        repository
+            .upgrade_merge_dag(MaintenanceLimits::default())
+            .unwrap();
+        repository
+            .upgrade_ref_events(MaintenanceLimits::default())
+            .unwrap();
+        let project = repository.project();
+        let operation = RebaseOperationId::from_bytes([190; 16]);
+        let sources = vec![original];
+        let selected_range_commitment =
+            rebase_data::range_commitment(project, operation, boundary, &sources).unwrap();
+        let plan = RebasePlan {
+            project,
+            operation,
+            adapter_profile: 1,
+            native_codec: 2,
+            projection: 1,
+            replay_mode: RebaseMode::LinearSource,
+            source: "main".into(),
+            original_tip: original,
+            boundary,
+            onto: RefOnto::ObservedHead {
+                branch: "onto".into(),
+                revision: boundary,
+            },
+            candidate: "candidate".into(),
+            archive: "archive".into(),
+            workspace: "workspace".into(),
+            sources,
+            selected_range_commitment,
+        };
+        let genesis = {
+            let prepared = repository
+                .prepare_rebase_start(&plan, MaintenanceLimits::default())
+                .unwrap();
+            repository
+                .start_rebase(&prepared, transaction(10))
+                .unwrap()
+                .revision
+        };
+        let old_delta_commitment = rebase_data::original_delta_commitment(
+            project,
+            boundary,
+            original,
+            &[OriginalDeltaEntry {
+                element,
+                old: Some(Repository::blob_id(b"boundary")),
+                new: Some(Repository::blob_id(b"original")),
+            }],
+            1,
+        )
+        .unwrap();
+        let decision = RebaseDecision {
+            context: RebaseStepContext {
+                project,
+                operation,
+                plan: plan.id().unwrap(),
+                selected_range_commitment,
+                index: 0,
+                original,
+                original_parent: boundary,
+                mapped_parent: boundary,
+                workspace_predecessor: genesis,
+                old_delta_commitment,
+                adapter_context_commitment: ContentId::hash(b"explicit opaque declared skip"),
+            },
+            decision_profile: 1,
+            payload: b"Declared generic choice; no native semantic proof".to_vec(),
+        };
+        let chosen = {
+            let prepared = repository
+                .prepare_rebase_workspace(genesis, genesis, MaintenanceLimits::default())
+                .unwrap();
+            repository
+                .record_rebase_decision(&prepared, &decision, transaction(11))
+                .unwrap()
+                .revision
+        };
+        let ready = {
+            let prepared = repository
+                .prepare_rebase_workspace(genesis, chosen, MaintenanceLimits::default())
+                .unwrap();
+            repository
+                .skip_rebase_step(&prepared, transaction(12))
+                .unwrap()
+                .revision
+        };
+        let mut guards = vec![
+            RefGuard {
+                branch: "archive".into(),
+                state: RefState::Present(original),
+            },
+            RefGuard {
+                branch: "candidate".into(),
+                state: RefState::Present(boundary),
+            },
+            RefGuard {
+                branch: "onto".into(),
+                state: RefState::Present(boundary),
+            },
+            RefGuard {
+                branch: "workspace".into(),
+                state: RefState::Present(ready),
+            },
+        ];
+        guards.sort_by(|a, b| a.branch.cmp(&b.branch));
+        let event = RefUpdateEvent::new(RefUpdateRequest {
+            project,
+            transaction: transaction(90),
+            operation,
+            source: "main".into(),
+            expected_source: RefState::Present(original),
+            replacement_source: RefState::Present(boundary),
+            plan_checkpoint: genesis,
+            mapping_checkpoint: ready,
+            ownership_checkpoint: genesis,
+            selected_range_commitment,
+            archive: "archive".into(),
+            archive_head: original,
+            onto: plan.onto.clone(),
+            candidate: "candidate".into(),
+            workspace: "workspace".into(),
+            completion_transaction: transaction(91),
+            completion_message: "Complete explicit declared publication".into(),
+            read_guards: guards,
+        })
+        .unwrap();
+        let receipt = {
+            let prepared = repository
+                .prepare_rebase_workspace(genesis, ready, MaintenanceLimits::default())
+                .unwrap();
+            repository
+                .publish_rebase(&prepared, &event.request)
+                .unwrap()
+        };
+        assert!(!receipt.replayed);
+        assert!(!receipt.completion.replayed);
+        assert_eq!(receipt.event_id, event.id().unwrap());
+        assert_eq!(repository.head("main").unwrap(), Some(boundary));
+        assert_eq!(repository.head("archive").unwrap(), Some(original));
+        assert_eq!(
+            repository.head("workspace").unwrap(),
+            Some(receipt.completion.revision)
+        );
+        Published {
+            repository,
+            path,
+            event,
+            original,
+            boundary,
+            completion: receipt.completion.revision,
+            directory,
+        }
+    }
+}
+
+fn audit_counts(report: gitb_core::RebaseAuditReport) -> [u64; 6] {
+    [
+        report.immutable_fetches,
+        report.immutable_bytes,
+        report.workspace_revisions,
+        report.row_work,
+        report.delta_work,
+        report.model_edges,
+    ]
+}
+fn audit_limit(limits: &mut gitb_core::RebaseAuditLimits, axis: usize, cap: u64) {
+    match axis {
+        0 => limits.max_immutable_fetches = cap,
+        1 => limits.max_immutable_bytes = cap,
+        2 => limits.max_workspace_revisions = cap,
+        3 => limits.max_row_work = cap,
+        4 => limits.max_delta_work = cap,
+        5 => limits.max_model_edges = cap,
+        _ => unreachable!(),
+    }
+}
+#[test]
+fn nonempty_event_transfer_preserves_immutable_history_and_cumulative_publication_audit_caps() {
+    let mut f = event_fixture::published();
+    let project = f.repository.project();
+    let catalog = initialize(&mut f.repository, tx(1000), ExchangeLimits::default()).unwrap();
+    let publication = publish(
+        &mut f.repository,
+        &PublishRequest {
+            branch: "main".into(),
+            origin: NodeId::from_bytes([216; 16]),
+            expected_head: Some(f.boundary),
+            expected_catalog_head: catalog.head,
+            transaction: tx(1001),
+        },
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    let bundle = f.directory.path().join("events.bundle");
+    export(
+        &mut f.repository,
+        &bundle,
+        f.directory.path(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    let manifest = build_manifest(
+        &bundle,
+        f.directory.path(),
+        Limits::default(),
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+    assert_eq!((manifest.exchange_profile, manifest.backup_profile), (3, 6));
+    let root = cache(f.directory.path(), "cache");
+    let mut receiver = Receiver::open(&root, manifest.clone(), Limits::default()).unwrap();
+    let event_index = manifest
+        .chunks
+        .iter()
+        .position(|c| c.kind == ChunkKind::RefEvent)
+        .unwrap();
+    let mut sender = Sender::open(&bundle, manifest.clone(), Limits::default()).unwrap();
+    let raw = sender.read_chunk(event_index).unwrap();
+    assert_eq!(&raw[..16], f.event.request.transaction.as_bytes());
+    assert_eq!(
+        &raw[16..24],
+        &(f.event.canonical_bytes().unwrap().len() as u64).to_be_bytes()
+    );
+    assert_eq!(&raw[24..], f.event.canonical_bytes().unwrap());
+    drop(sender);
+    receive_all(&mut receiver, &bundle);
+    let source_before = evidence(&f.repository, &f.path);
+    let preverified = receiver
+        .verify(f.directory.path(), ExchangeLimits::default())
+        .unwrap();
+    assert_eq!(preverified.verification.ref_events, 1);
+    let first = audit_counts(preverified.ref_event_audit);
+    assert!(first.iter().all(|&v| v > 0));
+    let path = f.directory.path().join("calibration");
+    let mut target = create(&path, project, 1100);
+    target
+        .upgrade_merge_dag(MaintenanceLimits::default())
+        .unwrap();
+    target
+        .upgrade_ref_events(MaintenanceLimits::default())
+        .unwrap();
+    let local = commit(
+        &target,
+        "main",
+        None,
+        1101,
+        vec![Change {
+            element: key(700),
+            expected: None,
+            value: Some(b"independent local result".to_vec()),
+        }],
+    );
+    let request = input(&target, &manifest, 1102);
+    let joined = receiver
+        .publish(
+            &mut target,
+            f.directory.path(),
+            &request,
+            ExchangeLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(audit_counts(joined.verification.ref_event_audit), first);
+    assert_eq!(joined.import.intake.ref_events_inserted, 1);
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(
+        target
+            .head(&tracking_ref(publication.advertisement.id()))
+            .unwrap(),
+        Some(f.boundary)
+    );
+    assert!(target.head("workspace").is_err());
+    assert!(target.head("archive").is_err());
+    assert_eq!(
+        target.bounded_revision(f.original).unwrap(),
+        f.repository.bounded_revision(f.original).unwrap()
+    );
+    assert_eq!(
+        target.bounded_revision(f.completion).unwrap(),
+        f.repository.bounded_revision(f.completion).unwrap()
+    );
+    assert_eq!(
+        target
+            .verify(MaintenanceLimits::default())
+            .unwrap()
+            .ref_events,
+        1
+    );
+    // Build one coherent event-bearing target, then restore its exact retained
+    // baseline for each independent boundary probe. Its event is shared content;
+    // the incoming advertisement is still absent and needs fresh publication.
+    let mut seed = event_fixture::published();
+    assert_eq!(seed.repository.project(), project);
+    assert_eq!(seed.event.id().unwrap(), f.event.id().unwrap());
+    initialize(&mut seed.repository, tx(1200), ExchangeLimits::default()).unwrap();
+    let seed_local = commit(
+        &seed.repository,
+        "main",
+        Some(seed.boundary),
+        1201,
+        vec![Change {
+            element: key(700),
+            expected: None,
+            value: Some(b"independent event-bearing target".to_vec()),
+        }],
+    );
+    let owned_workspace = seed.repository.head("workspace").unwrap();
+    let owned_archive = seed.repository.head("archive").unwrap();
+    let seed_request = input(&seed.repository, &manifest, 1202);
+    let seed_path = f.directory.path().join("target-seed.backup");
+    let mut file = fs::File::create(&seed_path).unwrap();
+    let backup = seed
+        .repository
+        .write_backup(&mut file, MaintenanceLimits::default())
+        .unwrap();
+    drop(file);
+    drop(seed);
+    let path = f.directory.path().join("nonzero-calibration");
+    let (mut calibration, _) = Repository::restore_backup(
+        &seed_path,
+        &path,
+        Some(backup.snapshot),
+        MaintenanceLimits::default(),
+    )
+    .unwrap();
+    let complete = receiver
+        .publish(
+            &mut calibration,
+            f.directory.path(),
+            &seed_request,
+            ExchangeLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(complete.import.intake.ref_events_inserted, 0);
+    assert_eq!(complete.import.intake.ref_events_deduplicated, 1);
+    assert!(!complete.import.intake.catalog.as_ref().unwrap().replayed);
+    assert_eq!(calibration.head("main").unwrap(), Some(seed_local));
+    assert_eq!(calibration.head("workspace").unwrap(), owned_workspace);
+    assert_eq!(calibration.head("archive").unwrap(), owned_archive);
+    let passes = [
+        audit_counts(complete.verification.ref_event_audit),
+        audit_counts(complete.import.bundle.ref_event_audit),
+        audit_counts(complete.import.intake.source.ref_event_audit),
+        audit_counts(complete.import.intake.target_before.ref_event_audit),
+    ];
+    let mut total = [0u64; 6];
+    for counts in passes {
+        assert!(
+            counts.iter().all(|&value| value > 0),
+            "each complete audit pass must do real work: {counts:?}"
+        );
+        for axis in 0..6 {
+            total[axis] = total[axis].checked_add(counts[axis]).unwrap();
+        }
+    }
+    drop(calibration);
+    // Identical logical baselines keep accepted work deterministic while each
+    // attempt has a fresh physical database and independently guarded writer.
+    for (axis, &maximum) in total.iter().enumerate() {
+        for below in [false, true] {
+            let path = f.directory.path().join(format!("bounded-{axis}-{below}"));
+            let (mut bounded, _) = Repository::restore_backup(
+                &seed_path,
+                &path,
+                Some(backup.snapshot),
+                MaintenanceLimits::default(),
+            )
+            .unwrap();
+            assert_eq!(bounded.head("main").unwrap(), Some(seed_local));
+            let before = evidence(&bounded, &path);
+            let mut limits = ExchangeLimits::default();
+            audit_limit(
+                &mut limits.maintenance.rebase_audit,
+                axis,
+                maximum - u64::from(below),
+            );
+            let result = receiver.publish(&mut bounded, f.directory.path(), &seed_request, limits);
+            if below {
+                assert!(
+                    matches!(result, Err(gitb_core::Error::Limit(_))),
+                    "axis {axis}: {result:?}"
+                );
+                assert_eq!(evidence(&bounded, &path), before);
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result.import.intake.ref_events_inserted, 0);
+                assert_eq!(result.import.intake.ref_events_deduplicated, 1);
+                assert!(!result.import.intake.catalog.as_ref().unwrap().replayed);
+                assert_eq!(bounded.head("main").unwrap(), Some(seed_local));
+                assert_eq!(bounded.head("workspace").unwrap(), owned_workspace);
+                assert_eq!(bounded.head("archive").unwrap(), owned_archive);
+            }
+        }
+    }
+    assert_eq!(evidence(&f.repository, &f.path), source_before);
+}
+
+#[cfg(unix)]
+#[test]
+fn source_sender_refuses_symlinks_and_fifos_before_opening_them() {
+    use std::os::unix::fs::symlink;
+    let f = fixture();
+    let symlink_path = f.directory.path().join("source-link");
+    symlink(&f.bundle, &symlink_path).unwrap();
+    assert!(Sender::open(&symlink_path, f.manifest.clone(), Limits::default()).is_err());
+    let fifo = f.directory.path().join("source-pipe");
+    let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(status.success());
+    // No writer ever opens this FIFO. A regular-file admission check must refuse
+    // before attempting a blocking File::open.
+    assert!(Sender::open(&fifo, f.manifest.clone(), Limits::default()).is_err());
+    assert_eq!(f.repo.head("main").unwrap(), Some(f.tip));
+}

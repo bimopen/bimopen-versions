@@ -1,0 +1,438 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Explicit local artifact transfer. Content identities do not authenticate peers.
+use super::{ExchangeBudget, Result, staging};
+use clap::{Args, Subcommand};
+use gitb_core::{ContentId, Repository, TransactionId};
+use gitb_exchange::{
+    ExchangeLimits,
+    transfer::{Limits, Manifest, Receiver, Sender},
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Subcommand)]
+pub(crate) enum TransferCommand {
+    /// Verify an exported bundle and publish its no-clobber transfer manifest.
+    Prepare {
+        bundle: PathBuf,
+        manifest: PathBuf,
+        #[arg(long)]
+        staging_directory: Option<PathBuf>,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Receive missing complete chunks from an exact exported bundle.
+    Receive {
+        cache: PathBuf,
+        bundle: PathBuf,
+        manifest: PathBuf,
+        #[arg(long)]
+        expected_manifest: ContentId,
+        /// Limit work in this invocation; received chunks remain resumable.
+        #[arg(long, default_value_t = usize::MAX)]
+        max_chunks_per_run: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Inspect existing transport state without creating or repairing it.
+    Status {
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long, default_value_t = 100)]
+        sample_limit: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// List a bounded page of missing chunk indexes for one immutable transfer.
+    Missing {
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long)]
+        after: Option<usize>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Verify and atomically retain incoming history under the exact catalog guard.
+    Import {
+        target: PathBuf,
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long)]
+        expected_manifest: ContentId,
+        #[arg(long)]
+        expected_bundle: ContentId,
+        #[arg(long)]
+        expected_catalog_head: ContentId,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[arg(long)]
+        staging_directory: Option<PathBuf>,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+}
+
+#[derive(Args)]
+pub(crate) struct TransferBudget {
+    #[arg(long, default_value_t = 64_u64 << 20)]
+    max_transfer_bytes: u64,
+    #[arg(long, default_value_t = 100_000)]
+    max_transfer_chunks: usize,
+    #[arg(long, default_value_t = 17_usize << 20)]
+    max_transfer_chunk_bytes: usize,
+    #[arg(long, default_value_t = 16_usize << 20)]
+    max_transfer_manifest_bytes: usize,
+    #[arg(long, default_value_t = 1_usize << 20)]
+    max_transfer_metadata_bytes: usize,
+    #[arg(long, default_value_t = 16_usize << 20)]
+    max_transfer_scratch_bytes: usize,
+    #[arg(long, default_value_t = 80_000)]
+    max_transfer_objects: u64,
+    #[arg(long, default_value_t = 10_000)]
+    max_transfer_branches: u64,
+    #[arg(long, default_value_t = 10_000)]
+    max_transfer_transactions: u64,
+    #[arg(long, default_value_t = 30)]
+    max_transfer_seconds: u64,
+    #[arg(long, default_value_t = 512_u64 << 20)]
+    max_transfer_cache_bytes: u64,
+    #[arg(long, default_value_t = 100_000)]
+    max_transfer_cache_entries: usize,
+    #[arg(long, default_value_t = 16)]
+    max_transfer_sessions: usize,
+}
+impl TransferBudget {
+    fn limits(&self, native: ExchangeLimits) -> Limits {
+        Limits {
+            max_bundle_bytes: self.max_transfer_bytes.min(native.max_bundle_bytes),
+            max_chunks: self.max_transfer_chunks,
+            max_chunk_bytes: self.max_transfer_chunk_bytes,
+            max_manifest_bytes: self.max_transfer_manifest_bytes,
+            max_metadata_bytes: self
+                .max_transfer_metadata_bytes
+                .min(native.max_metadata_bytes),
+            max_scratch_bytes: self
+                .max_transfer_scratch_bytes
+                .min(usize::try_from(native.maintenance.max_scratch_bytes).unwrap_or(usize::MAX)),
+            max_objects: self
+                .max_transfer_objects
+                .min(native.maintenance.max_objects),
+            max_branches: self
+                .max_transfer_branches
+                .min(native.maintenance.max_branches),
+            max_transactions: self
+                .max_transfer_transactions
+                .min(native.maintenance.max_transactions),
+            max_duration: Duration::from_secs(self.max_transfer_seconds)
+                .min(native.maintenance.max_duration),
+            max_cache_bytes: self.max_transfer_cache_bytes,
+            max_cache_entries: self.max_transfer_cache_entries,
+            max_transfers: self.max_transfer_sessions,
+        }
+    }
+}
+fn remaining(limits: Limits, started: Instant) -> Result<Limits> {
+    let max_duration = limits
+        .max_duration
+        .checked_sub(started.elapsed())
+        .filter(|d| !d.is_zero())
+        .ok_or("transfer duration exceeded")?;
+    Ok(Limits {
+        max_duration,
+        ..limits
+    })
+}
+// Native phase clocks inherit CLI setup time, including the independent typed
+// deadline, which can be stricter than the transfer owner's generic deadline.
+fn native_remaining(mut native: ExchangeLimits, elapsed: Duration) -> Result<ExchangeLimits> {
+    native.maintenance.max_duration = native
+        .maintenance
+        .max_duration
+        .checked_sub(elapsed)
+        .filter(|duration| !duration.is_zero())
+        .ok_or("exchange duration exceeded")?;
+    native.maintenance.rebase_audit.max_duration = native
+        .maintenance
+        .rebase_audit
+        .max_duration
+        .checked_sub(elapsed)
+        .unwrap_or_default();
+    Ok(native)
+}
+fn read_regular(path: &Path, maximum: usize, limits: Limits, started: Instant) -> Result<Vec<u8>> {
+    remaining(limits, started)?;
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file() || before.file_type().is_symlink() {
+        return Err("transfer input must be a regular file".into());
+    }
+    if before.len() > maximum as u64 {
+        return Err("transfer input exceeds its byte limit".into());
+    }
+    let mut file = File::open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || opened.len() != before.len() {
+        return Err("transfer input changed while opening".into());
+    }
+    let length = usize::try_from(opened.len())?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length)?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut left = length;
+    while left != 0 {
+        remaining(limits, started)?;
+        let count = left.min(buffer.len());
+        file.read_exact(&mut buffer[..count])?;
+        bytes.extend_from_slice(&buffer[..count]);
+        left -= count;
+    }
+    let mut extra = [0];
+    if file.read(&mut extra)? != 0 || file.metadata()?.len() != opened.len() {
+        return Err("transfer input changed while reading".into());
+    }
+    Ok(bytes)
+}
+fn manifest_file(path: &Path, limits: Limits, started: Instant) -> Result<(Manifest, ContentId)> {
+    let bytes = read_regular(path, limits.max_manifest_bytes, limits, started)?;
+    let manifest = Manifest::decode(&bytes, remaining(limits, started)?)?;
+    let id = manifest.id(remaining(limits, started)?)?;
+    Ok((manifest, id))
+}
+fn sync_parent(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let metadata = fs::symlink_metadata(parent)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("transfer output requires an existing real parent directory".into());
+    }
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".gitb-transfer-cli-")
+        .tempfile_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    let file = temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    file.sync_all()?;
+    sync_parent(parent)
+}
+fn initialize_cache(path: &Path) -> Result<()> {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
+        Ok(()) => sync_parent(path.parent().unwrap_or(Path::new("."))),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+fn page_limit(limit: usize) -> Result<()> {
+    if (1..=1000).contains(&limit) {
+        Ok(())
+    } else {
+        Err("transfer page limit must be between 1 and 1000".into())
+    }
+}
+pub(super) fn run(command: TransferCommand) -> Result<Value> {
+    let started = Instant::now();
+    let mut value = match command {
+        TransferCommand::Prepare {
+            bundle,
+            manifest,
+            staging_directory,
+            native,
+            transfer,
+        } => {
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let staging = staging(staging_directory)?;
+            let prepared = gitb_exchange::transfer::build_manifest(
+                &bundle,
+                staging.path(),
+                remaining(limits, started)?,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            let id = prepared.id(remaining(limits, started)?)?;
+            let bytes = prepared.encode(remaining(limits, started)?)?;
+            remaining(limits, started)?;
+            write_new(&manifest, &bytes)?;
+            json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
+                "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
+        }
+        TransferCommand::Receive {
+            cache,
+            bundle,
+            manifest,
+            expected_manifest,
+            max_chunks_per_run,
+            native,
+            transfer,
+        } => {
+            let limits = transfer.limits(native.exchange());
+            let (manifest, id) = manifest_file(&manifest, limits, started)?;
+            if id != expected_manifest {
+                return Err("unexpected transfer manifest identity".into());
+            }
+            // Pin and validate the existing source before creating receiver state.
+            let mut sender = Sender::open(&bundle, manifest.clone(), remaining(limits, started)?)?;
+            initialize_cache(&cache)?;
+            let mut receiver = Receiver::open(&cache, manifest, remaining(limits, started)?)?;
+            let missing = receiver.missing()?;
+            let mut received = 0usize;
+            for index in missing.into_iter().take(max_chunks_per_run) {
+                remaining(limits, started)?;
+                let bytes = sender.read_chunk(index)?;
+                if receiver.receive_chunk(index, &bytes)? {
+                    received += 1;
+                }
+            }
+            let missing = receiver.missing()?;
+            json!({"transfer_id":id,"received_chunks":received,"missing_chunks":missing.len(),
+                "total_chunks":receiver.manifest().chunks.len(),"transport_complete":missing.is_empty()})
+        }
+        TransferCommand::Status {
+            cache,
+            transfer_id,
+            sample_limit,
+            native,
+            transfer,
+        } => {
+            page_limit(sample_limit)?;
+            let limits = transfer.limits(native.exchange());
+            let receiver =
+                Receiver::open_existing(&cache, transfer_id, remaining(limits, started)?)?;
+            let missing = receiver.missing()?;
+            json!({"transfer_id":transfer_id,"project":receiver.manifest().project,
+                "total_chunks":receiver.manifest().chunks.len(),"missing_chunks":missing.len(),
+                "missing_samples":missing.iter().take(sample_limit).copied().collect::<Vec<_>>(),
+                "transport_complete":missing.is_empty(),"native_verification_required":true})
+        }
+        TransferCommand::Missing {
+            cache,
+            transfer_id,
+            after,
+            limit,
+            native,
+            transfer,
+        } => {
+            page_limit(limit)?;
+            let limits = transfer.limits(native.exchange());
+            let receiver =
+                Receiver::open_existing(&cache, transfer_id, remaining(limits, started)?)?;
+            let missing = receiver.missing()?;
+            let mut selected = missing
+                .iter()
+                .copied()
+                .filter(|i| after.is_none_or(|a| *i > a));
+            let indices = selected.by_ref().take(limit).collect::<Vec<_>>();
+            let next = if selected.next().is_some() {
+                indices.last().copied()
+            } else {
+                None
+            };
+            json!({"transfer_id":transfer_id,"missing_chunks":missing.len(),"indices":indices,"next":next})
+        }
+        TransferCommand::Import {
+            target,
+            cache,
+            transfer_id,
+            expected_manifest,
+            expected_bundle,
+            expected_catalog_head,
+            transaction,
+            staging_directory,
+            native,
+            transfer,
+        } => {
+            if expected_manifest != transfer_id {
+                return Err("unexpected transfer manifest identity".into());
+            }
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let mut receiver =
+                Receiver::resume_existing(&cache, transfer_id, remaining(limits, started)?)?;
+            if receiver.manifest().checksum != expected_bundle {
+                return Err("unexpected transfer bundle identity".into());
+            }
+            let staging = staging(staging_directory)?;
+            let mut target = Repository::open(target)?;
+            let exchange = receiver.publish(
+                &mut target,
+                staging.path(),
+                &gitb_exchange::ImportRequest {
+                    expected_catalog_head,
+                    transaction,
+                    expected_bundle: Some(expected_bundle),
+                },
+                native_remaining(native, started.elapsed())?,
+            )?;
+            // No fallible timeout or fresh target read follows authoritative ACK.
+            json!({"transfer_id":transfer_id,"exchange":exchange})
+        }
+    };
+    value["model_branches_updated"] = json!(false);
+    value["verified_user_identity"] = json!(false);
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_setup_consumes_stricter_native_and_typed_deadlines() {
+        let mut native = ExchangeLimits::default();
+        native.maintenance.max_duration = Duration::from_secs(9);
+        native.maintenance.rebase_audit.max_duration = Duration::from_secs(7);
+        let actual = native_remaining(native, Duration::from_secs(3)).unwrap();
+        assert_eq!(actual.maintenance.max_duration, Duration::from_secs(6));
+        assert_eq!(
+            actual.maintenance.rebase_audit.max_duration,
+            Duration::from_secs(4)
+        );
+        let exhausted_typed = native_remaining(native, Duration::from_secs(8)).unwrap();
+        assert_eq!(
+            exhausted_typed.maintenance.max_duration,
+            Duration::from_secs(1)
+        );
+        assert!(
+            exhausted_typed
+                .maintenance
+                .rebase_audit
+                .max_duration
+                .is_zero()
+        );
+        assert!(native_remaining(native, Duration::from_secs(9)).is_err());
+    }
+}

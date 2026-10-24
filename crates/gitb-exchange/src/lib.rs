@@ -13,6 +13,8 @@ mod bundle;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 mod catalog;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
+pub mod transfer;
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub use bundle::{BundleReport, StagedBundle, stage_bundle, write_bundle};
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub use catalog::{
