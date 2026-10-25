@@ -775,3 +775,751 @@ fn a_forged_retained_result_root_is_refused_and_retires_without_cursor_changes()
         before
     );
 }
+
+fn pair_fixture() -> Fixture {
+    let fixture = Fixture::new(3);
+    fixture.repository.create_branch("save-log", None).unwrap();
+    fixture
+}
+fn completion(n: u8, head: Option<ContentId>) -> CommitRequest {
+    let mut frame = vec![0x91, 0xfe];
+    frame.extend_from_slice(&[0; 32]);
+    frame.push(0xc1);
+    CommitRequest {
+        branch: "save-log".into(),
+        transaction: tx(n),
+        expected_head: head,
+        changes: vec![crate::Change {
+            element: ElementId::from_bytes([n; 16]),
+            expected: None,
+            value: Some(frame),
+        }],
+        message: "Bind exact saved model".into(),
+    }
+}
+fn revision_slot() -> crate::adapter::session::RevisionSlot {
+    crate::adapter::session::RevisionSlot {
+        change_index: 0,
+        byte_offset: 2,
+    }
+}
+fn bound_completion(template: &CommitRequest, model: ContentId) -> CommitRequest {
+    let mut request = template.clone();
+    request.changes[0].value.as_mut().unwrap()[2..34].copy_from_slice(model.as_bytes());
+    request
+}
+fn prepared_pair(
+    session: &RecordEditSession<'_>,
+    input: &RecordBatch,
+    template: &CommitRequest,
+) -> PreparedRecordPair {
+    let model = prepare(session, input);
+    context(OperationLimits::default(), |cx| {
+        let pair = session
+            .prepare_pair(model, template, revision_slot(), cx)
+            .unwrap();
+        assert_eq!(cx.work().staging_bytes, 0);
+        pair
+    })
+}
+fn ordinary_request(session: &RecordEditSession<'_>, input: &RecordBatch) -> CommitRequest {
+    context(OperationLimits::default(), |cx| {
+        crate::adapter::native::prepare_record_batch(session.snapshot(), input, cx)
+    })
+    .unwrap()
+}
+
+#[test]
+fn atomic_pairs_bind_exact_revision_bytes_and_historical_retry_preserves_later_saves() {
+    let fixture = pair_fixture();
+    let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let first_template = completion(20, None);
+    let first = prepared_pair(
+        &session,
+        &batch(&session, 2, vec![change(0, Some(&[0]), Some(&[]))]),
+        &first_template,
+    );
+    assert!(session.retained_pair_receipt(&first).unwrap().is_none());
+    let saved = session.commit_pair(&first).unwrap();
+    assert!(!saved.model.receipt.replayed && !saved.followup.replayed);
+    assert!(!saved.model.semantically_validated);
+    assert_eq!(
+        fixture
+            .repository
+            .value(saved.followup.revision, ElementId::from_bytes([20; 16]))
+            .unwrap(),
+        bound_completion(&first_template, saved.model.receipt.revision).changes[0].value
+    );
+    assert_model(
+        &session,
+        &[record(0, &[]), record(1, &[1]), record(2, &[2])],
+    );
+    let second_template = completion(21, Some(saved.followup.revision));
+    let second = prepared_pair(
+        &session,
+        &batch(&session, 3, vec![change(2, Some(&[2]), Some(&[7, 8]))]),
+        &second_template,
+    );
+    session.commit_pair(&second).unwrap();
+    let now = (
+        session.revision(),
+        session.summary(),
+        session.pending().unwrap(),
+        fixture.retained(),
+        fixture.repository.head("save-log").unwrap(),
+    );
+    for outcome in [
+        session.retained_pair_receipt(&first).unwrap().unwrap(),
+        session.commit_pair(&first).unwrap(),
+    ] {
+        assert!(outcome.model.receipt.replayed && outcome.followup.replayed);
+        assert_eq!(outcome.model.receipt.revision, saved.model.receipt.revision);
+        assert_eq!(outcome.followup.revision, saved.followup.revision);
+        assert_eq!(outcome.model.session_revision, now.0);
+    }
+    assert_eq!(
+        (
+            session.revision(),
+            session.summary(),
+            session.pending().unwrap(),
+            fixture.retained(),
+            fixture.repository.head("save-log").unwrap()
+        ),
+        now
+    );
+    assert_model(
+        &session,
+        &[record(0, &[]), record(1, &[1]), record(2, &[7, 8])],
+    );
+}
+
+#[test]
+fn pair_refusal_rolls_back_both_heads_and_leaves_owner_and_transaction_usable() {
+    let fixture = pair_fixture();
+    let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let pair = prepared_pair(&session, &input, &completion(20, None));
+    let before = fixture.retained();
+    assert!(
+        session
+            .commit_pair_observed(&pair, || Err(Error::Limit(
+                "explicit before-writer refusal"
+            )))
+            .is_err()
+    );
+    assert_eq!(fixture.retained(), before);
+    assert!(!session.is_retired());
+    assert_eq!(fixture.repository.head("save-log").unwrap(), None);
+    let stale = prepared_pair(
+        &session,
+        &input,
+        &completion(21, Some(ContentId::hash(b"absent completion predecessor"))),
+    );
+    assert!(matches!(
+        session.commit_pair(&stale),
+        Err(Error::HeadChanged)
+    ));
+    assert_eq!(fixture.retained(), before);
+    assert!(!session.is_retired());
+    assert!(!session.commit_pair(&pair).unwrap().model.receipt.replayed);
+}
+
+#[test]
+fn neither_direction_of_partially_retained_pair_can_publish_the_missing_half() {
+    for completion_only in [false, true] {
+        let fixture = pair_fixture();
+        let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+        let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+        let primary = ordinary_request(&session, &input);
+        let template = completion(20, None);
+        let pair = prepared_pair(&session, &input, &template);
+        if completion_only {
+            // A second complete replica independently derives the exact future
+            // model revision; only its matching completion is retained here.
+            let replica = Fixture::new(3);
+            assert_eq!(replica.revision, fixture.revision);
+            let predicted = replica.repository.commit(&primary).unwrap().revision;
+            fixture
+                .repository
+                .commit(&bound_completion(&template, predicted))
+                .unwrap();
+        } else {
+            fixture.repository.commit(&primary).unwrap();
+        }
+        let before = (
+            fixture.retained(),
+            fixture.repository.head("save-log").unwrap(),
+            session.revision(),
+            session.summary(),
+            session.pending().unwrap(),
+        );
+        assert!(session.commit_pair(&pair).is_err());
+        assert!(!session.is_retired());
+        assert_eq!(
+            (
+                fixture.retained(),
+                fixture.repository.head("save-log").unwrap(),
+                session.revision(),
+                session.summary(),
+                session.pending().unwrap()
+            ),
+            before
+        );
+    }
+}
+
+#[test]
+fn pair_retention_exact_caps_and_operation_failures_release_consumed_preparations() {
+    let fixture = pair_fixture();
+    let probe = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&probe, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let template = completion(20, None);
+    let bytes = prepared_pair(&probe, &input, &template).retained_bytes();
+    let before = fixture.retained();
+    for (leases, max_bytes) in [(1, usize::MAX), (2, bytes - 1), (2, bytes)] {
+        let session = fixture.open(
+            OperationLimits::default(),
+            SessionPendingLimits {
+                max_leases: leases,
+                max_bytes,
+            },
+        );
+        let model = prepare(&session, &input);
+        let result = context(OperationLimits::default(), |cx| {
+            cx.reserve_staging(17).unwrap();
+            let result = session.prepare_pair(model, &template, revision_slot(), cx);
+            assert_eq!(cx.work().staging_bytes, 17);
+            result
+        });
+        if leases < 2 || max_bytes < bytes {
+            assert!(matches!(
+                result,
+                Err(Error::Limit("session pending capacity"))
+            ));
+            assert_eq!(session.pending().unwrap(), SessionPendingUsage::default());
+        } else {
+            let pair = result.unwrap();
+            assert_eq!(
+                session.pending().unwrap(),
+                SessionPendingUsage { leases: 2, bytes }
+            );
+            assert!(context(OperationLimits::default(), |cx| session.prepare(&input, cx)).is_err());
+            drop(pair);
+            assert_eq!(session.pending().unwrap(), SessionPendingUsage::default());
+        }
+    }
+    let work = context(OperationLimits::default(), |cx| {
+        drop(
+            probe
+                .prepare_pair(prepare(&probe, &input), &template, revision_slot(), cx)
+                .unwrap(),
+        );
+        cx.work()
+    });
+    for limits in [
+        OperationLimits {
+            max_input_bytes: work.input_bytes - 1,
+            ..OperationLimits::default()
+        },
+        OperationLimits {
+            max_work: work.work - 1,
+            ..OperationLimits::default()
+        },
+        OperationLimits {
+            max_staging_bytes: work.peak_staging_bytes - 1,
+            ..OperationLimits::default()
+        },
+    ] {
+        let model = prepare(&probe, &input);
+        context(limits, |cx| {
+            assert!(
+                probe
+                    .prepare_pair(model, &template, revision_slot(), cx)
+                    .is_err()
+            );
+            assert_eq!(cx.work().staging_bytes, 0);
+        });
+        assert_eq!(probe.pending().unwrap(), SessionPendingUsage::default());
+        assert!(!probe.is_retired());
+    }
+    assert_eq!(fixture.retained(), before);
+}
+
+#[test]
+fn pair_preparation_late_cancel_and_deadline_leave_no_owned_request_or_write() {
+    let fixture = pair_fixture();
+    let session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let template = completion(20, None);
+    let measured = CountedClock {
+        calls: Cell::new(0),
+        expires_at: usize::MAX,
+    };
+    let mut cx =
+        OperationContext::new(OperationLimits::default(), &measured, &NeverCancelled).unwrap();
+    drop(
+        session
+            .prepare_pair(
+                prepare(&session, &input),
+                &template,
+                revision_slot(),
+                &mut cx,
+            )
+            .unwrap(),
+    );
+    let last = measured.calls.get();
+    let before = fixture.retained();
+    for deadline in [false, true] {
+        let model = prepare(&session, &input);
+        let clock = CountedClock {
+            calls: Cell::new(0),
+            expires_at: if deadline { last } else { usize::MAX },
+        };
+        let cancel = CancelAt {
+            clock: &clock,
+            call: last - 1,
+        };
+        let mut cx = OperationContext::new(
+            OperationLimits::default(),
+            &clock,
+            if deadline { &NeverCancelled } else { &cancel },
+        )
+        .unwrap();
+        let error = session
+            .prepare_pair(model, &template, revision_slot(), &mut cx)
+            .err()
+            .expect("late interruption");
+        if deadline {
+            assert!(matches!(error, Error::Limit("adapter duration")));
+        } else {
+            assert!(
+                matches!(error,Error::Invalid(message) if message=="adapter operation cancelled")
+            );
+        }
+        assert!(cx.work().input_bytes > 0 && cx.work().peak_staging_bytes > 0);
+        assert_eq!(cx.work().staging_bytes, 0);
+        assert_eq!(session.pending().unwrap(), SessionPendingUsage::default());
+        assert!(!session.is_retired());
+        assert_eq!(fixture.retained(), before);
+    }
+}
+
+#[test]
+fn followup_slots_frames_and_repository_caps_are_admitted_before_publication() {
+    use crate::adapter::session::{FixedRevisionFollowup, RevisionSlot};
+    let mut fixture = pair_fixture();
+    let mut limits = fixture.repository.draft_limits();
+    limits.max_value_bytes = 512;
+    limits.max_commit_bytes = 512;
+    limits.max_changes = 4;
+    fixture.repository.set_limits(limits).unwrap();
+    let session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let primary = ordinary_request(&session, &input);
+    let template = completion(20, None);
+    let before = fixture.retained();
+    for mode in 0..8 {
+        let mut write = template.clone();
+        let mut verify = template.clone();
+        let mut slot = revision_slot();
+        match mode {
+            0 => slot.change_index = usize::MAX,
+            1 => slot.byte_offset = usize::MAX,
+            2 => slot.byte_offset = 4,
+            3 => write.changes[0].value = None,
+            4 => write.changes[0].value.as_mut().unwrap()[2] = 1,
+            5 => verify.message.push('x'),
+            6 => write.message = "x".repeat(limits.max_message_bytes + 1),
+            _ => write.changes[0].value = Some(vec![0; limits.max_value_bytes + 1]),
+        }
+        assert!(FixedRevisionFollowup::from_staged(write, verify, slot, limits).is_err());
+    }
+    let mut large = template.clone();
+    large.changes[0].value = Some(vec![0; 500]);
+    let frames =
+        FixedRevisionFollowup::from_staged(large.clone(), large, revision_slot(), limits).unwrap();
+    assert!(matches!(
+        session.owner.publish_pair(&primary, frames),
+        Err(Error::Limit("paired changeset bytes"))
+    ));
+    // A caller-provided constructor allowance cannot widen the actual handle.
+    let mut wider = limits;
+    wider.max_value_bytes = 2048;
+    wider.max_commit_bytes = 2048;
+    let mut oversized = template.clone();
+    oversized.changes[0].value = Some(vec![0; 1024]);
+    let frames = FixedRevisionFollowup::from_staged(
+        oversized.clone(),
+        oversized,
+        RevisionSlot {
+            change_index: 0,
+            byte_offset: 2,
+        },
+        wider,
+    )
+    .unwrap();
+    assert!(matches!(
+        session.owner.publish_pair(&primary, frames),
+        Err(Error::Limit("followup value bytes"))
+    ));
+    assert_eq!(fixture.retained(), before);
+    assert_eq!(fixture.repository.head("save-log").unwrap(), None);
+    assert!(!session.is_retired());
+}
+
+#[test]
+fn raced_pair_replays_are_proved_without_adopting_historical_cursors() {
+    for changed in [false, true] {
+        let fixture = pair_fixture();
+        let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+        let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+        let primary = ordinary_request(&session, &input);
+        let template = completion(20, None);
+        let pair = prepared_pair(&session, &input, &template);
+        let current = (
+            session.revision(),
+            session.summary(),
+            session.pending().unwrap(),
+        );
+        let outcome = session.commit_pair_observed(&pair, || {
+            fixture.repository.commit_pair(&primary, |revision| {
+                let mut next = bound_completion(&template, revision);
+                if changed {
+                    next.changes[0].value.as_mut().unwrap()[0] ^= 1;
+                }
+                Ok(next)
+            })?;
+            Ok(())
+        });
+        if changed {
+            assert!(matches!(outcome, Err(Error::TransactionReused)));
+        } else {
+            let outcome = outcome.unwrap();
+            assert!(outcome.model.receipt.replayed && outcome.followup.replayed);
+        }
+        assert_eq!(
+            (
+                session.revision(),
+                session.summary(),
+                session.pending().unwrap()
+            ),
+            current
+        );
+        assert!(!session.is_retired());
+        let before = fixture.retained();
+        if changed {
+            assert!(session.commit_pair(&pair).is_err());
+        } else {
+            assert!(session.commit_pair(&pair).unwrap().model.receipt.replayed);
+        }
+        assert_eq!(fixture.retained(), before);
+    }
+}
+
+#[test]
+fn pair_format_drift_at_writer_entry_requires_fresh_opening_without_partial_save() {
+    let fixture = pair_fixture();
+    let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let template = completion(20, None);
+    let pair = prepared_pair(&session, &input, &template);
+    assert!(
+        session
+            .commit_pair_observed(&pair, || {
+                fixture
+                    .repository
+                    .upgrade_merge_dag(MaintenanceLimits::default())?;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(session.is_retired());
+    assert_eq!(
+        fixture.repository.head("main").unwrap(),
+        Some(fixture.revision)
+    );
+    assert_eq!(fixture.repository.head("save-log").unwrap(), None);
+    let mut fresh = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    assert!(fresh.commit_pair(&pair).is_err());
+    let pair = prepared_pair(&fresh, &input, &template);
+    assert!(!fresh.commit_pair(&pair).unwrap().model.receipt.replayed);
+}
+
+fn forge_followup_root(fixture: &Fixture, revision: ContentId, transaction: TransactionId) {
+    use redb::ReadableTable;
+    let mut forged = fixture.repository.revision(revision).unwrap();
+    forged.root = None;
+    let bytes = forged.encode();
+    let id = ContentId::hash(&bytes);
+    let write = fixture.repository.db.begin_write().unwrap();
+    {
+        let mut objects = write.open_table(crate::repository::OBJECTS).unwrap();
+        objects
+            .insert(id.as_bytes().as_slice(), bytes.as_slice())
+            .unwrap();
+        let mut transactions = write.open_table(crate::repository::TRANSACTIONS).unwrap();
+        let mut value = transactions
+            .get(transaction.as_bytes().as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        value[32..].copy_from_slice(id.as_bytes());
+        transactions
+            .insert(transaction.as_bytes().as_slice(), value.as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+}
+#[test]
+fn both_lookup_and_raced_pair_verification_refuse_forged_followup_roots() {
+    for race in [false, true] {
+        let fixture = pair_fixture();
+        let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+        let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+        let primary = ordinary_request(&session, &input);
+        let template = completion(20, None);
+        let pair = prepared_pair(&session, &input, &template);
+        let state = || {
+            (
+                std::fs::read(fixture._directory.path().join("model/repository.redb")).unwrap(),
+                std::fs::read(
+                    fixture
+                        ._directory
+                        .path()
+                        .join("model/.gitb-storage/witness.json"),
+                )
+                .unwrap(),
+                fixture.repository.head("main").unwrap(),
+                fixture.repository.head("save-log").unwrap(),
+            )
+        };
+        if race {
+            let current = (
+                session.revision(),
+                session.summary(),
+                session.pending().unwrap(),
+            );
+            let mut before = None;
+            assert!(
+                session
+                    .commit_pair_observed(&pair, || {
+                        let saved = fixture.repository.commit_pair(&primary, |revision| {
+                            Ok(bound_completion(&template, revision))
+                        })?;
+                        forge_followup_root(&fixture, saved.1.revision, tx(20));
+                        before = Some(state());
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            assert_eq!(state(), before.unwrap());
+            assert_eq!(
+                (
+                    session.revision(),
+                    session.summary(),
+                    session.pending().unwrap()
+                ),
+                current
+            );
+        } else {
+            let saved = session.commit_pair(&pair).unwrap();
+            forge_followup_root(&fixture, saved.followup.revision, tx(20));
+            let before = state();
+            let current = (
+                session.revision(),
+                session.summary(),
+                session.pending().unwrap(),
+            );
+            assert!(session.retained_pair_receipt(&pair).is_err());
+            assert_eq!(state(), before);
+            assert_eq!(
+                (
+                    session.revision(),
+                    session.summary(),
+                    session.pending().unwrap()
+                ),
+                current
+            );
+        }
+        assert!(session.is_retired());
+    }
+}
+
+#[test]
+fn pair_preparations_cannot_cross_owners_or_change_after_borrowed_template_copy() {
+    let fixture = pair_fixture();
+    let mut owner = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let mut other = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&owner, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let mut template = completion(20, None);
+    let original = template.clone();
+    let pair = prepared_pair(&owner, &input, &template);
+    let replica = pair_fixture();
+    assert_eq!(replica.revision, fixture.revision);
+    let mut physical = replica.open(OperationLimits::default(), SessionPendingLimits::default());
+    let before = (
+        fixture.retained(),
+        replica.retained(),
+        owner.pending().unwrap(),
+    );
+    assert!(other.retained_pair_receipt(&pair).is_err());
+    assert!(other.commit_pair(&pair).is_err());
+    assert!(physical.commit_pair(&pair).is_err());
+    assert_eq!(
+        (
+            fixture.retained(),
+            replica.retained(),
+            owner.pending().unwrap()
+        ),
+        before
+    );
+    let foreign_model = prepare(&owner, &input);
+    assert!(
+        context(OperationLimits::default(), |cx| other.prepare_pair(
+            foreign_model,
+            &original,
+            revision_slot(),
+            cx
+        ))
+        .is_err()
+    );
+    assert_eq!(owner.pending().unwrap().leases, 2);
+    template.changes[0].value.as_mut().unwrap().fill(99);
+    template.message.push_str(" changed after preparation");
+    let receipt = owner.commit_pair(&pair).unwrap();
+    assert_eq!(
+        fixture
+            .repository
+            .value(receipt.followup.revision, ElementId::from_bytes([20; 16]))
+            .unwrap(),
+        bound_completion(&original, receipt.model.receipt.revision).changes[0].value
+    );
+    assert!(!other.is_retired() && !physical.is_retired());
+}
+
+#[test]
+fn malformed_followup_data_refuses_before_preparation_without_retiring_valid_model() {
+    let fixture = pair_fixture();
+    let session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let before = fixture.retained();
+    for mode in 0..5 {
+        let mut template = completion(20, None);
+        let mut slot = revision_slot();
+        match mode {
+            0 => template.changes.push(template.changes[0].clone()),
+            1 => {
+                template.changes.clear();
+                slot.change_index = 0;
+            }
+            2 => template.branch = "main".into(),
+            3 => template.transaction = input.transaction,
+            _ => template.branch = "invalid branch".into(),
+        }
+        let model = prepare(&session, &input);
+        context(OperationLimits::default(), |cx| {
+            assert!(session.prepare_pair(model, &template, slot, cx).is_err());
+            assert_eq!(cx.work().staging_bytes, 0);
+        });
+        assert_eq!(session.pending().unwrap(), SessionPendingUsage::default());
+        assert!(!session.is_retired());
+        assert_eq!(fixture.retained(), before);
+    }
+    drop(prepared_pair(&session, &input, &completion(20, None)));
+}
+
+#[test]
+fn atomic_pair_history_restores_without_source_and_retries_original_inputs_without_head_changes() {
+    let fixture = pair_fixture();
+    let base = fixture.revision;
+    let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let input = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let template = completion(20, None);
+    let pair = prepared_pair(&session, &input, &template);
+    let saved = session.commit_pair(&pair).unwrap();
+    let later = prepare(
+        &session,
+        &batch(&session, 3, vec![change(1, Some(&[1]), Some(&[11]))]),
+    );
+    session.commit(&later).unwrap();
+    fixture
+        .repository
+        .commit(&bound_completion(
+            &completion(21, Some(saved.followup.revision)),
+            session.revision(),
+        ))
+        .unwrap();
+    let heads = (
+        fixture.repository.head("main").unwrap(),
+        fixture.repository.head("save-log").unwrap(),
+    );
+    let mut archive = Vec::new();
+    fixture
+        .repository
+        .write_backup(&mut archive, MaintenanceLimits::default())
+        .unwrap();
+    drop(pair);
+    drop(later);
+    drop(session);
+    let Fixture {
+        repository,
+        revision: _,
+        _directory: directory,
+    } = fixture;
+    let source = directory.path().join("model");
+    let backup = directory.path().join("portable.backup");
+    let destination = directory.path().join("restored");
+    std::fs::write(&backup, archive).unwrap();
+    drop(repository);
+    std::fs::remove_dir_all(&source).unwrap();
+    assert!(!source.exists());
+    let (restored, _) =
+        Repository::restore_backup(&backup, &destination, None, MaintenanceLimits::default())
+            .unwrap();
+    restored.verify(MaintenanceLimits::default()).unwrap();
+    let mut owner = context(OperationLimits::default(), |cx| {
+        RecordEditSession::open(
+            &restored,
+            "main".into(),
+            base,
+            SessionPendingLimits::default(),
+            cx,
+        )
+    })
+    .unwrap();
+    let pair = prepared_pair(&owner, &input, &template);
+    let mut before = Vec::new();
+    restored
+        .write_backup(&mut before, MaintenanceLimits::default())
+        .unwrap();
+    let database = std::fs::read(destination.join("repository.redb")).unwrap();
+    let witness = std::fs::read(destination.join(".gitb-storage/witness.json")).unwrap();
+    let result = owner.commit_pair(&pair).unwrap();
+    assert!(result.model.receipt.replayed && result.followup.replayed);
+    assert_eq!(
+        (result.model.receipt.revision, result.followup.revision),
+        (saved.model.receipt.revision, saved.followup.revision)
+    );
+    assert_eq!(owner.revision(), base);
+    assert_eq!(
+        (
+            restored.head("main").unwrap(),
+            restored.head("save-log").unwrap()
+        ),
+        heads
+    );
+    let mut after = Vec::new();
+    restored
+        .write_backup(&mut after, MaintenanceLimits::default())
+        .unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        std::fs::read(destination.join("repository.redb")).unwrap(),
+        database
+    );
+    assert_eq!(
+        std::fs::read(destination.join(".gitb-storage/witness.json")).unwrap(),
+        witness
+    );
+}

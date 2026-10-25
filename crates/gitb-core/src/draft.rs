@@ -61,11 +61,8 @@ pub(crate) fn branch_name(name: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn request_bytes(
-    project: ProjectId,
-    request: &CommitRequest,
-    limits: Limits,
-) -> Result<Vec<u8>> {
+/// Shared shape admission; this grants no model, storage or writer evidence.
+pub(crate) fn validate_request(request: &CommitRequest, limits: Limits) -> Result<()> {
     if limits.max_message_bytes > 4096 {
         return Err(Error::Invalid(
             "message limit exceeds profile maximum".into(),
@@ -99,6 +96,15 @@ pub fn request_bytes(
     if total > limits.max_commit_bytes {
         return Err(Error::Limit("changeset bytes"));
     }
+    Ok(())
+}
+
+pub fn request_bytes(
+    project: ProjectId,
+    request: &CommitRequest,
+    limits: Limits,
+) -> Result<Vec<u8>> {
+    validate_request(request, limits)?;
     let mut b = b"gitb/local-draft-request/v1\0".to_vec();
     b.extend_from_slice(project.as_bytes());
     b.extend_from_slice(request.transaction.as_bytes());

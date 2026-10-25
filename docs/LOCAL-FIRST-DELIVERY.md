@@ -22,7 +22,7 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 
 ## Roadmap and current boundary
 
-Current priority is completing the existing adapter's use of the [generic contract](ADAPTER-CONTRACT.md). Its portable boundary, conformance harness and opaque adapter are implemented; BIMopen now exposes raw contract views, including an unchanged projection-1 reader, and shares core session ownership/leases. Checked generic session advancement and shared single-model publication services are implemented; one generic integration/rebase path remains unfinished, with a migration proposal required before deleting old routes. This changes ownership and delivery order without claiming completed host integration. The opaque library does not yet add user-facing file commands or editor integration.
+Current priority is completing the existing adapter's use of the [generic contract](ADAPTER-CONTRACT.md). Its portable boundary, conformance harness and opaque adapter are implemented; BIMopen now exposes raw contract views, including an unchanged projection-1 reader, and shares core session ownership/leases. Checked generic session advancement and shared single-model/atomic-followup publication services are implemented; one generic integration/rebase path remains unfinished, with a migration proposal required before deleting old routes. This changes ownership and delivery order without claiming completed host integration. The opaque library does not yet add user-facing file commands or editor integration.
 
 | Phase | Current status | Remaining user-visible outcome |
 |---|---|---|

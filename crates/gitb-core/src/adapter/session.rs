@@ -14,6 +14,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) mod followup;
+pub use followup::{FixedRevisionFollowup, RetainedPair, RevisionSlot};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionPendingLimits {
     pub max_leases: usize,

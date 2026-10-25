@@ -861,40 +861,41 @@ impl<'repo> NativeEditSession<'repo> {
     ) -> Result<Option<journal::JournaledBatchReceipt>> {
         self.ready()?;
         journal::validate_binding(self, prepared, journal, intent)?;
-        let Some(model) = self.retained_receipt(prepared)? else {
+        let mut adapter_error = None;
+        let retained =
+            self.owner.retained_pair(
+                &prepared.request,
+                |revision| match journal::completion_request(journal, intent, revision) {
+                    Ok(request) => Ok(request),
+                    Err(error) => {
+                        adapter_error = Some(error);
+                        Err(gitb_core::Error::Limit("adapter followup builder refused"))
+                    }
+                },
+            );
+        if let Some(error) = adapter_error {
+            return Err(error);
+        }
+        let retained = retained.map_err(owner_error)?;
+        let Some(pair) = retained else {
             // A miss is an observation, never a transaction reservation or a
             // cancellation grant. The guarded pair handles any later race.
             self.ready()?;
             return Ok(None);
         };
-        let completion = journal::completion_request(journal, intent, model.receipt.revision)?;
-        let retained = match self
-            .owner
-            .repository()
-            .retained_draft_receipt_capabilities(&completion, self.owner.capabilities())
-        {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                if fatal_core_error(&error) {
-                    self.owner.retire();
-                }
-                return Err(error.into());
-            }
-        };
-        let Some(recorded) = retained else {
+        let Some(recorded) = pair.followup else {
             self.ready()?;
             return Err(Error::Invalid(
                 "native model retained without its exact journal outcome",
             ));
         };
-        if let Err(error) = self.owner.repository().verify_draft_revision(
-            recorded.revision,
-            &completion,
-            self.owner.repository().draft_limits(),
-        ) {
-            self.owner.retire();
-            return Err(error.into());
-        }
+        let model = BatchReceipt {
+            receipt: pair.primary,
+            session_revision: self.current.revision,
+            declared_records: prepared.request.changes.len(),
+            changed_records: prepared.changed_records,
+            work: prepared.work,
+        };
         self.ready()?;
         Ok(Some(journal::JournaledBatchReceipt {
             model,
@@ -937,52 +938,25 @@ impl<'repo> NativeEditSession<'repo> {
         // journal's shared pending reservation before either can allocate.
         // Inside the writer only the fixed final CID slot is overwritten.
         let placeholder = ContentId::from_bytes([0; 32]);
-        let mut completion = journal::completion_request(journal, intent, placeholder)?;
-        let mut verification = journal::completion_request(journal, intent, placeholder)?;
+        let completion = journal::completion_request(journal, intent, placeholder)?;
+        let verification = journal::completion_request(journal, intent, placeholder)?;
+        let slot = journal::model_slot(&completion);
+        let followup = gitb_core::adapter::session::FixedRevisionFollowup::from_staged(
+            completion,
+            verification,
+            slot,
+            self.core_limits,
+        )
+        .map_err(owner_error)?;
         let intent_revision = intent.intent_revision();
         let consumer = intent.consumer();
         let generation = intent.generation();
         before_fresh()?;
-        let (model, recorded) = match self
+        let (model, recorded) = self
             .owner
-            .repository()
-            .commit_pair_in_local_draft_capabilities(
-                &prepared.request,
-                self.owner.capabilities(),
-                move |revision| {
-                    journal::stamp_model(&mut completion, revision);
-                    Ok(completion)
-                },
-            ) {
-            Ok(receipts) => receipts,
-            Err(error) => {
-                if fatal_core_error(&error) {
-                    self.owner.retire();
-                }
-                return Err(error.into());
-            }
-        };
+            .publish_pair(&prepared.request, followup)
+            .map_err(owner_error)?;
         if model.replayed {
-            // Another writer may have retained both exact requests after our
-            // miss. The core applied no new state, so fallible proof checks are
-            // safe here and cannot turn a fresh ACK into an apparent failure.
-            if let Err(error) = self.owner.repository().verify_draft_revision(
-                model.revision,
-                &prepared.request,
-                self.core_limits,
-            ) {
-                self.owner.retire();
-                return Err(error.into());
-            }
-            journal::stamp_model(&mut verification, model.revision);
-            if let Err(error) = self.owner.repository().verify_draft_revision(
-                recorded.revision,
-                &verification,
-                self.owner.repository().draft_limits(),
-            ) {
-                self.owner.retire();
-                return Err(error.into());
-            }
             self.ready()?;
         } else {
             // Core guarantees both fresh or both historical. Nothing below a

@@ -16,7 +16,10 @@ use crate::{
 use std::{collections::BTreeMap, mem::size_of};
 
 mod session;
-pub use session::{PreparedRecordBatch, RecordBatchReceipt, RecordEditSession};
+pub use session::{
+    PreparedRecordBatch, PreparedRecordPair, RecordBatchReceipt, RecordEditSession,
+    RecordPairReceipt,
+};
 
 fn invalid(message: &'static str) -> Error {
     Error::Invalid(message.into())

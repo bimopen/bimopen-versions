@@ -488,12 +488,17 @@ mod tests {
         let Some(path) = std::env::var_os("GITB_DISCOVERY_WORKER_ROOT") else {
             return;
         };
-        maintenance(
-            Path::new(&path),
-            &request(),
-            Limits::default(),
-            MaintenanceLimits::default(),
-        )
+        // Concurrent subprocess launches can briefly inherit a quiescent
+        // fixture's lock until exec. Use the same bounded retry as the parent
+        // discovery checks; persistent contention still fails the test.
+        quiescent_cache(|| {
+            maintenance(
+                Path::new(&path),
+                &request(),
+                Limits::default(),
+                MaintenanceLimits::default(),
+            )
+        })
         .unwrap();
     }
     #[test]

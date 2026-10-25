@@ -14,6 +14,9 @@ use crate::{
 };
 use std::mem::size_of;
 
+mod pair;
+pub use pair::{PreparedRecordPair, RecordPairReceipt};
+
 /// An exact prepared request bound to one live session. No public constructor,
 /// mutable request access, Clone or Deserialize can mint preparation evidence.
 /// Its retention lease survives fresh contexts, retries and owner destruction.

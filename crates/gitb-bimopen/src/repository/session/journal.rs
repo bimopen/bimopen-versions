@@ -12,7 +12,7 @@ pub mod recovery;
 use super::owner_error;
 use super::{
     Association, BatchReceipt, NativeBatch, NativeEditSession, PendingLease, PreparedNativeBatch,
-    add, fatal_core_error, validate_key,
+    add, validate_key,
 };
 use crate::{Error, Result};
 use gitb_core::{Change, CommitRequest, ContentId, ElementId, Receipt, TransactionId};
@@ -282,6 +282,17 @@ pub(super) fn completion_request(
     stamp_model(&mut result, model);
     Ok(result)
 }
+/// The core receives only the bounded byte location, never native framing.
+pub(super) fn model_slot(request: &CommitRequest) -> gitb_core::adapter::session::RevisionSlot {
+    let bytes = request.changes[0]
+        .value
+        .as_ref()
+        .expect("private journal completion");
+    gitb_core::adapter::session::RevisionSlot {
+        change_index: 0,
+        byte_offset: bytes.len() - 32,
+    }
+}
 /// Private fixed-width stamp: no host callback, allocation, I/O or new framing.
 pub(super) fn stamp_model(request: &mut CommitRequest, model: ContentId) {
     let bytes = request.changes[0]
@@ -467,26 +478,12 @@ impl NativeEditSession<'_> {
         let mut token = pending_intent_token(self, journal)?;
         let retained = self
             .owner
-            .repository()
-            .retained_draft_receipt_capabilities(&journal.stage, self.owner.capabilities())
-            .map_err(|error| {
-                if fatal_core_error(&error) {
-                    self.owner.retire();
-                }
-                Error::Core(error)
-            })?;
+            .retained_request(&journal.stage)
+            .map_err(owner_error)?;
         let Some(receipt) = retained else {
             self.ready()?;
             return Ok(None);
         };
-        if let Err(error) = self.owner.repository().verify_draft_revision(
-            receipt.revision,
-            &journal.stage,
-            self.owner.repository().draft_limits(),
-        ) {
-            self.owner.retire();
-            return Err(error.into());
-        }
         self.ready()?;
         token.intent_revision = receipt.revision;
         Ok(Some(token))
@@ -515,25 +512,9 @@ impl NativeEditSession<'_> {
         }
         let receipt = self
             .owner
-            .repository()
-            .commit_in_local_draft_capabilities(&journal.stage, self.owner.capabilities())
-            .map_err(|error| {
-                if fatal_core_error(&error) {
-                    self.owner.retire();
-                }
-                Error::Core(error)
-            })?;
-        // Another exact writer can win after the read-only miss. That path
-        // applies no new state and requires actual transition verification.
+            .publish_request(&journal.stage)
+            .map_err(owner_error)?;
         if receipt.replayed {
-            if let Err(error) = self.owner.repository().verify_draft_revision(
-                receipt.revision,
-                &journal.stage,
-                self.owner.repository().draft_limits(),
-            ) {
-                self.owner.retire();
-                return Err(error.into());
-            }
             self.ready()?;
         }
         token.intent_revision = receipt.revision;
