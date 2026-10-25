@@ -55,6 +55,21 @@ pub enum RecordReadEvent<'a> {
     Verified { element: ElementId, value: &'a [u8] },
 }
 
+/// Read-only structural gates and exact immutable BLOB identity changes.
+/// No payload or unverified bytes are exposed by structural preflights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordChangeEvent {
+    BeforeStructureHash {
+        max_encoded_bytes: usize,
+    },
+    BeforeTask,
+    Changed {
+        element: ElementId,
+        before: Option<ContentId>,
+        after: Option<ContentId>,
+    },
+}
+
 /// Visit the values of a tree through a portable immutable object provider.
 ///
 /// Values are delivered in strictly increasing element-ID order. Empty values
@@ -199,6 +214,29 @@ mod native {
         }
     }
 
+    struct ChangeObjects<T, F> {
+        inner: ReadObjects<T>,
+        visitor: F,
+    }
+    impl<T, F> Objects for ChangeObjects<T, F>
+    where
+        T: ReadableTable<&'static [u8], &'static [u8]>,
+        F: FnMut(RecordChangeEvent) -> Result<()>,
+    {
+        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+            (self.visitor)(RecordChangeEvent::BeforeStructureHash {
+                // Preserve the legacy provider's kind/error ordering. A bad
+                // node link can name a bounded revision before tree decoding
+                // rejects it, so precharge its larger possible hash as well.
+                max_encoded_bytes: crate::revision::MAX_MERGE_REVISION_BYTES,
+            })?;
+            self.inner.get(id)
+        }
+        fn put(&mut self, _: &[u8]) -> Result<ContentId> {
+            Err(Error::Invalid("read-only change comparison".into()))
+        }
+    }
+
     impl Repository {
         /// Visit changed opaque record identities between two immutable revisions.
         ///
@@ -219,7 +257,30 @@ mod native {
             before: ContentId,
             after: ContentId,
             limits: tree::ChangeLimits,
-            visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+            mut visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+        ) -> Result<tree::ChangeReport> {
+            self.visit_changes_preflight(before, after, limits, |event| match event {
+                RecordChangeEvent::BeforeStructureHash { .. } | RecordChangeEvent::BeforeTask => {
+                    Ok(())
+                }
+                RecordChangeEvent::Changed {
+                    element,
+                    before,
+                    after,
+                } => visitor(element, before, after),
+            })
+        }
+        /// Gate each revision/node hash and task before it runs. All events use
+        /// one pinned native read; callers stage provisional changes until Ok.
+        /// Tree counters retain their legacy meanings. Provider memory and
+        /// callback work remain separate from ChangeLimits; gates can charge a
+        /// shared caller context without resetting it between comparisons.
+        pub fn visit_changes_preflight(
+            &self,
+            before: ContentId,
+            after: ContentId,
+            limits: tree::ChangeLimits,
+            visitor: impl FnMut(RecordChangeEvent) -> Result<()>,
         ) -> Result<tree::ChangeReport> {
             let tx = self.db.begin_read()?;
             let profile = crate::schema::read_profile(&tx)?;
@@ -232,16 +293,45 @@ mod native {
                     "repository project identity changed".into(),
                 ));
             }
-            let mut store = ReadObjects {
-                table: tx.open_table(OBJECTS)?,
-                max_value_bytes: 0,
+            let mut store = ChangeObjects {
+                inner: ReadObjects {
+                    table: tx.open_table(OBJECTS)?,
+                    max_value_bytes: 0,
+                },
+                visitor,
             };
-            let before = crate::merge_store::envelope(&store.table, before, profile.has_dag())?;
-            let after = crate::merge_store::envelope(&store.table, after, profile.has_dag())?;
+            (store.visitor)(RecordChangeEvent::BeforeStructureHash {
+                max_encoded_bytes: crate::revision::MAX_MERGE_REVISION_BYTES,
+            })?;
+            let before =
+                crate::merge_store::envelope(&store.inner.table, before, profile.has_dag())?;
+            (store.visitor)(RecordChangeEvent::BeforeStructureHash {
+                max_encoded_bytes: crate::revision::MAX_MERGE_REVISION_BYTES,
+            })?;
+            let after = crate::merge_store::envelope(&store.inner.table, after, profile.has_dag())?;
             if before.project() != self.project || after.project() != self.project {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
-            tree::visit_changes(&mut store, before.root(), after.root(), limits, visitor)
+            tree::visit_changes_preflight(
+                &mut store,
+                before.root(),
+                after.root(),
+                limits,
+                |store, event| {
+                    (store.visitor)(match event {
+                        tree::ChangeEvent::BeforeTask => RecordChangeEvent::BeforeTask,
+                        tree::ChangeEvent::Changed {
+                            element,
+                            before,
+                            after,
+                        } => RecordChangeEvent::Changed {
+                            element,
+                            before,
+                            after,
+                        },
+                    })
+                },
+            )
         }
 
         /// Visit one revision's complete opaque record state in element order.

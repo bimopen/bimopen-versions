@@ -149,6 +149,17 @@ pub struct RecordRef<'a> {
     pub address: RecordAddressRef<'a>,
     pub value: &'a [u8],
 }
+/// Exact changed raw record bytes. BLOB commitments identify projected core
+/// envelopes, not raw payload hashes. Deliveries borrow one callback and remain
+/// provisional until the complete comparison succeeds; they grant no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordDeltaRef<'a> {
+    pub address: RecordAddressRef<'a>,
+    pub before: Option<&'a [u8]>,
+    pub after: Option<&'a [u8]>,
+    pub before_blob: Option<ContentId>,
+    pub after_blob: Option<ContentId>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordAddress {
     pub namespace: Vec<u8>,

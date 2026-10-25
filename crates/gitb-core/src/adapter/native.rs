@@ -15,6 +15,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, mem::size_of};
 
+mod changes;
 mod session;
 pub use session::{
     PreparedRecordBatch, PreparedRecordPair, RecordBatchReceipt, RecordEditSession,

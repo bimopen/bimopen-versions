@@ -62,6 +62,17 @@ pub struct ChangeReport {
     pub removed: usize,
     pub modified: usize,
 }
+/// Preflight hooks share the same traversal as the legacy ID-only visitor.
+/// Earlier events are provisional until the complete comparison succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeEvent {
+    BeforeTask,
+    Changed {
+        element: ElementId,
+        before: Option<ContentId>,
+        after: Option<ContentId>,
+    },
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Bounds {
     lower: Option<ElementId>,
@@ -147,9 +158,7 @@ struct Walk<'a, O, F> {
     pending: Vec<Task>,
     previous: Option<ElementId>,
 }
-impl<O: Objects, F: FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>>
-    Walk<'_, O, F>
-{
+impl<O: Objects, F: FnMut(&mut O, ChangeEvent) -> Result<()>> Walk<'_, O, F> {
     fn push(&mut self, tasks: &[Task]) -> Result<()> {
         let next = self
             .pending
@@ -328,7 +337,14 @@ impl<O: Objects, F: FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Re
         if self.report.changes >= self.limits.max_changes {
             return Err(Error::Limit("change count"));
         }
-        (self.visitor)(key, before, after)?;
+        (self.visitor)(
+            self.store,
+            ChangeEvent::Changed {
+                element: key,
+                before,
+                after,
+            },
+        )?;
         self.previous = Some(key);
         self.report.changes += 1;
         match (before, after) {
@@ -364,7 +380,27 @@ pub fn visit_changes<O: Objects>(
     before: Option<ContentId>,
     after: Option<ContentId>,
     limits: ChangeLimits,
-    visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+    mut visitor: impl FnMut(ElementId, Option<ContentId>, Option<ContentId>) -> Result<()>,
+) -> Result<ChangeReport> {
+    visit_changes_preflight(store, before, after, limits, |_, event| match event {
+        ChangeEvent::BeforeTask => Ok(()),
+        ChangeEvent::Changed {
+            element,
+            before,
+            after,
+        } => visitor(element, before, after),
+    })
+}
+/// Same comparison and counters, with a gate before every task. The provider is
+/// passed to the gate so wrappers can share one callback with pre-hash reads.
+/// Providers/callbacks remain trusted code; successful comparison still skips
+/// equal interiors and does not establish complete closure or writer authority.
+pub fn visit_changes_preflight<O: Objects>(
+    store: &mut O,
+    before: Option<ContentId>,
+    after: Option<ContentId>,
+    limits: ChangeLimits,
+    visitor: impl FnMut(&mut O, ChangeEvent) -> Result<()>,
 ) -> Result<ChangeReport> {
     let mut walk = Walk {
         store,
@@ -383,6 +419,7 @@ pub fn visit_changes<O: Objects>(
         if walk.report.work >= walk.limits.max_work {
             return Err(Error::Limit("change work"));
         }
+        (walk.visitor)(walk.store, ChangeEvent::BeforeTask)?;
         walk.report.work += 1;
         match task {
             Task::Compare {
@@ -464,6 +501,68 @@ mod tests {
                 (old != new).then_some((key, old, new))
             })
             .collect()
+    }
+    #[test]
+    fn preflight_preserves_legacy_changes_counters_and_provider_reads() {
+        let mut store = Memory::default();
+        let before: BTreeMap<_, _> = (0..64).map(|n| (key(n), value(n))).collect();
+        let mut after = before.clone();
+        after.remove(&key(10));
+        after.insert(key(20), value(999));
+        after.insert(key(100), value(100));
+        let a = root(&mut store, &before);
+        let b = root(&mut store, &after);
+        let (expected, report) = run(&mut store, a, b);
+        let reads = std::mem::take(&mut store.reads);
+        let puts = store.puts;
+        let mut actual = Vec::new();
+        let mut tasks = 0;
+        let preflight =
+            visit_changes_preflight(&mut store, a, b, ChangeLimits::default(), |_, event| {
+                match event {
+                    ChangeEvent::BeforeTask => tasks += 1,
+                    ChangeEvent::Changed {
+                        element,
+                        before,
+                        after,
+                    } => {
+                        actual.push((element, before, after));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(preflight, report);
+        assert_eq!(tasks, report.work);
+        assert_eq!(store.reads, reads);
+        assert_eq!(store.puts, puts);
+    }
+    #[test]
+    fn preflight_refusal_precedes_provider_reads_and_equal_tree_skips() {
+        let mut store = Memory::default();
+        let root = root(&mut store, &BTreeMap::from([(key(1), value(1))]));
+        let puts = store.puts;
+        store.reads.clear();
+        for before in [None, root] {
+            let mut calls = 0;
+            let error = visit_changes_preflight(
+                &mut store,
+                before,
+                root,
+                ChangeLimits::default(),
+                |_, event| {
+                    calls += 1;
+                    assert_eq!(event, ChangeEvent::BeforeTask);
+                    Err(Error::Limit("before first task"))
+                },
+            )
+            .unwrap_err();
+            assert!(matches!(error, Error::Limit("before first task")));
+            assert_eq!(calls, 1);
+            assert!(store.reads.is_empty());
+            assert_eq!(store.puts, puts);
+        }
     }
     #[test]
     fn changed_ids_match_ordered_maps_across_insert_delete_and_value_updates() {
@@ -719,7 +818,7 @@ mod tests {
         ));
         let mut walk = Walk {
             store: &mut store,
-            visitor: |_, _, _| Ok(()),
+            visitor: |_: &mut Memory, _: ChangeEvent| Ok(()),
             limits: ChangeLimits::default(),
             report: ChangeReport::default(),
             pending: Vec::new(),
@@ -928,7 +1027,7 @@ mod tests {
         );
         let mut walk = Walk {
             store: &mut store,
-            visitor: |_, _, _| Ok(()),
+            visitor: |_: &mut Memory, _: ChangeEvent| Ok(()),
             limits: ChangeLimits::default(),
             report: ChangeReport::default(),
             pending: Vec::new(),

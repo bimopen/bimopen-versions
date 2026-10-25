@@ -4,7 +4,9 @@ use crate::codec::{self, Reader};
 use crate::{ContentId, ElementId, Error, Result};
 use sha2::{Digest, Sha256};
 
-pub use crate::tree_changes::{ChangeLimits, ChangeReport, visit_changes};
+pub use crate::tree_changes::{
+    ChangeEvent, ChangeLimits, ChangeReport, visit_changes, visit_changes_preflight,
+};
 
 pub const MAX_DEPTH: usize = 256;
 
