@@ -6,7 +6,7 @@
 //! identity nor model/reference/geometry validity. Summary hashes are not core
 //! object addresses, repository revision IDs, signatures or shared admission.
 use crate::{AdapterLimits, Error, NativeSnapshot, RecordKey, Result};
-use gitb_core::ContentId;
+use gitb_core::{ContentId, adapter::merge as common};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +53,31 @@ pub enum ResolutionChoice {
     Ours,
     Theirs,
     Delete,
+}
+impl ResolutionChoice {
+    pub(crate) fn common(self) -> common::Choice {
+        match self {
+            Self::Base => common::Choice::Base,
+            Self::Ours => common::Choice::Ours,
+            Self::Theirs => common::Choice::Theirs,
+            Self::Delete => common::Choice::Delete,
+        }
+    }
+}
+/// Native decoration stays with the adapter. Core alternatives include exact
+/// native keys, so equal payload bytes cannot hide an incompatible placement.
+pub(crate) fn native_conflict(
+    conflict: common::Conflict,
+    element: bool,
+    ours: Option<&RecordKey>,
+    theirs: Option<&RecordKey>,
+) -> ConflictKind {
+    match conflict {
+        common::Conflict::ConcurrentAdd => ConflictKind::ConcurrentAdd,
+        common::Conflict::EditDelete => ConflictKind::EditDelete,
+        common::Conflict::EditEdit if element && ours != theirs => ConflictKind::Placement,
+        common::Conflict::EditEdit => ConflictKind::EditEdit,
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeResolution {
@@ -229,28 +254,15 @@ impl<'a> Inputs<'a> {
     }
     fn decision(&self, key: Key<'a>) -> Decision<'a> {
         let [base, ours, theirs] = self.versions(key);
-        if base.is_none() && ours.is_some() && theirs.is_some() {
-            // Equal bytes cannot establish common identity for two additions.
-            return Decision::Conflict(ConflictKind::ConcurrentAdd);
+        match common::classify(base, ours, theirs) {
+            common::Decision::Selected(value) => Decision::Selected(value),
+            common::Decision::Conflict(kind) => Decision::Conflict(native_conflict(
+                kind,
+                matches!(key, Key::Element(_)),
+                ours.map(|row| row.key),
+                theirs.map(|row| row.key),
+            )),
         }
-        if ours == theirs {
-            return Decision::Selected(ours);
-        }
-        if ours == base {
-            return Decision::Selected(theirs);
-        }
-        if theirs == base {
-            return Decision::Selected(ours);
-        }
-        Decision::Conflict(match (ours, theirs) {
-            (None, _) | (_, None) => ConflictKind::EditDelete,
-            (Some(ours), Some(theirs))
-                if matches!(key, Key::Element(_)) && ours.key != theirs.key =>
-            {
-                ConflictKind::Placement
-            }
-            _ => ConflictKind::EditEdit,
-        })
     }
 }
 fn conflict_id(plan: ContentId, conflict: &MergeConflict) -> Result<ContentId> {
@@ -400,16 +412,11 @@ pub fn apply_resolutions(
             Decision::Selected(selected) => selected,
             Decision::Conflict(_) => {
                 let [base, ours, theirs] = inputs.versions(key);
-                match by_key
+                let choice = by_key
                     .get(&key.owned())
                     .copied()
-                    .ok_or(Error::Invalid("missing merge resolution"))?
-                {
-                    ResolutionChoice::Base => base,
-                    ResolutionChoice::Ours => ours,
-                    ResolutionChoice::Theirs => theirs,
-                    ResolutionChoice::Delete => None,
-                }
+                    .ok_or(Error::Invalid("missing merge resolution"))?;
+                common::choose(base, ours, theirs, choice.common())
             }
         };
         if let Some(row) = selected {
@@ -479,16 +486,18 @@ pub fn apply_record_resolutions(
             Decision::Selected(selected) => selected,
             Decision::Conflict(_) => {
                 let [base, ours, theirs] = inputs.versions(key);
-                match by_key
+                let choice = by_key
                     .get(&key.owned())
                     .copied()
-                    .ok_or(Error::Invalid("missing merge resolution"))?
-                {
-                    RecordResolutionChoice::Base => base,
-                    RecordResolutionChoice::Ours => ours,
-                    RecordResolutionChoice::Theirs => theirs,
-                    RecordResolutionChoice::Delete => None,
+                    .ok_or(Error::Invalid("missing merge resolution"))?;
+                match choice {
                     RecordResolutionChoice::Edited { key, raw } => Some(Row { key, bytes: raw }),
+                    _ => common::choose(
+                        base,
+                        ours,
+                        theirs,
+                        choice.as_legacy().expect("unedited alternative").common(),
+                    ),
                 }
             }
         };

@@ -8,6 +8,7 @@
 pub mod codec;
 pub mod conformance;
 mod context;
+pub mod merge;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub mod native;
 pub mod opaque;

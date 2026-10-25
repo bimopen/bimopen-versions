@@ -11,7 +11,7 @@ use crate::{
         ConflictKind, MergeAlternative, MergeConflict, MergeKey, MergeResolution, ResolutionChoice,
     },
 };
-use gitb_core::{ContentId, ProjectId};
+use gitb_core::{ContentId, ProjectId, adapter::merge as common};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -90,21 +90,15 @@ fn validate_row(row: &LogicalVersions) -> Result<()> {
 /// Classification assumes well-formed logical alternatives. `plan` and
 /// `selected` independently check that condition before accepting a row.
 pub fn conflict_kind(row: &LogicalVersions) -> Option<ConflictKind> {
-    if row.base.is_none() && row.ours.is_some() && row.theirs.is_some() {
-        return Some(ConflictKind::ConcurrentAdd);
+    match common::classify(row.base.as_ref(), row.ours.as_ref(), row.theirs.as_ref()) {
+        common::Decision::Selected(_) => None,
+        common::Decision::Conflict(kind) => Some(crate::merge::native_conflict(
+            kind,
+            matches!(row.key, MergeKey::Element(_)),
+            row.ours.as_ref().map(|value| &value.key),
+            row.theirs.as_ref().map(|value| &value.key),
+        )),
     }
-    if row.ours == row.theirs || row.ours == row.base || row.theirs == row.base {
-        return None;
-    }
-    Some(match (&row.ours, &row.theirs) {
-        (None, _) | (_, None) => ConflictKind::EditDelete,
-        (Some(ours), Some(theirs))
-            if matches!(row.key, MergeKey::Element(_)) && ours.key != theirs.key =>
-        {
-            ConflictKind::Placement
-        }
-        _ => ConflictKind::EditEdit,
-    })
 }
 
 /// Select exact whole-record content. Incomplete conflicts fail; automatic
@@ -115,25 +109,19 @@ pub fn selected(
     choice: Option<ResolutionChoice>,
 ) -> Result<Option<&MergeAlternative>> {
     validate_row(row)?;
-    if conflict_kind(row).is_some() {
-        return Ok(
-            match choice.ok_or(Error::Invalid("unresolved integration conflict"))? {
-                ResolutionChoice::Base => row.base.as_ref(),
-                ResolutionChoice::Ours => row.ours.as_ref(),
-                ResolutionChoice::Theirs => row.theirs.as_ref(),
-                ResolutionChoice::Delete => None,
-            },
-        );
-    }
-    if choice.is_some() {
-        return Err(Error::Invalid(
-            "resolution supplied for automatic integration row",
-        ));
-    }
-    Ok(if row.ours == row.theirs || row.theirs == row.base {
-        row.ours.as_ref()
-    } else {
-        row.theirs.as_ref()
+    common::select(
+        row.base.as_ref(),
+        row.ours.as_ref(),
+        row.theirs.as_ref(),
+        choice.map(ResolutionChoice::common),
+    )
+    .map_err(|error| match error {
+        common::SelectionError::UnresolvedConflict => {
+            Error::Invalid("unresolved integration conflict")
+        }
+        common::SelectionError::ChoiceForAutomaticRecord => {
+            Error::Invalid("resolution supplied for automatic integration row")
+        }
     })
 }
 

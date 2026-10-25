@@ -302,3 +302,188 @@ fn opaque_fields_and_large_native_ids_survive_without_payloads_in_summary() {
     assert_eq!(candidate, ours);
     assert_eq!(snapshot_id(&candidate, limits).unwrap(), plan.ours);
 }
+
+#[test]
+fn full_and_delta_resource_decisions_reconstruct_every_exact_explicit_alternative() {
+    use gitb_bimopen::{
+        delta_merge::{self, LogicalVersions},
+        merge::MergeAlternative,
+    };
+    let key = RecordKey::Blob(vec![0, 255, 1]);
+    let values: [Option<&[u8]>; 4] = [None, Some(b""), Some(b"A"), Some(b"B")];
+    let snapshot = |value: Option<&[u8]>| {
+        let mut model = saved(&[]);
+        if let Some(raw) = value {
+            model.records.insert(key.clone(), raw.to_vec());
+        }
+        model
+    };
+    let alternative = |value: Option<&[u8]>| {
+        value.map(|raw| MergeAlternative {
+            key: key.clone(),
+            content: ContentId::hash(raw),
+        })
+    };
+    let limits = AdapterLimits::default();
+    for b in values {
+        for o in values {
+            for t in values {
+                let (base, ours, theirs) = (snapshot(b), snapshot(o), snapshot(t));
+                let original = (base.clone(), ours.clone(), theirs.clone());
+                let row = LogicalVersions {
+                    key: MergeKey::Record(key.clone()),
+                    base: alternative(b),
+                    ours: alternative(o),
+                    theirs: alternative(t),
+                };
+                let full = plan_three_way(&base, &ours, &theirs, limits).unwrap();
+                // An all-absent logical row is not a valid affected delta row.
+                if [b, o, t] == [None, None, None] {
+                    assert!(full.conflicts.is_empty());
+                    assert!(delta_merge::selected(&row, None).is_err());
+                    continue;
+                }
+                let delta = delta_merge::plan(
+                    gitb_core::ProjectId::from_bytes([203; 16]),
+                    snapshot_id(&base, limits).unwrap(),
+                    snapshot_id(&ours, limits).unwrap(),
+                    snapshot_id(&theirs, limits).unwrap(),
+                    std::slice::from_ref(&row),
+                )
+                .unwrap();
+                assert_eq!(full.automatic_changes, delta.automatic_changes);
+                assert_eq!(full.conflicts.len(), delta.conflicts.len());
+                assert!(!full.semantically_validated && !delta.semantically_validated);
+                if let Some(conflict) = full.conflicts.first() {
+                    let other = &delta.conflicts[0];
+                    assert_eq!(conflict.kind, other.kind);
+                    assert_eq!(conflict.key, other.key);
+                    assert_eq!(conflict.base, other.base);
+                    assert_eq!(conflict.ours, other.ours);
+                    assert_eq!(conflict.theirs, other.theirs);
+                    for (choice, raw) in [
+                        (ResolutionChoice::Base, b),
+                        (ResolutionChoice::Ours, o),
+                        (ResolutionChoice::Theirs, t),
+                        (ResolutionChoice::Delete, None),
+                    ] {
+                        assert_eq!(
+                            delta_merge::selected(&row, Some(choice)).unwrap(),
+                            alternative(raw).as_ref()
+                        );
+                        let output = apply_resolutions(
+                            &base,
+                            &ours,
+                            &theirs,
+                            &[self::choice(conflict.id, choice)],
+                            limits,
+                        )
+                        .unwrap();
+                        assert_eq!(output, snapshot(raw));
+                    }
+                } else {
+                    let selected = delta_merge::selected(&row, None).unwrap();
+                    let raw = selected.map(|selected| {
+                        values
+                            .into_iter()
+                            .flatten()
+                            .find(|value| ContentId::hash(value) == selected.content)
+                            .unwrap()
+                    });
+                    assert_eq!(
+                        apply_resolutions(&base, &ours, &theirs, &[], limits).unwrap(),
+                        snapshot(raw)
+                    );
+                }
+                assert_eq!((base, ours, theirs), original);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_decisions_preserve_native_placement_and_explicit_edited_candidates() {
+    use gitb_bimopen::{
+        delta_merge::{self, LogicalVersions},
+        merge::{MergeAlternative, apply_record_resolutions},
+        resolution::{RecordResolution, RecordResolutionChoice},
+    };
+    let variants = [
+        None,
+        Some((RecordKey::Element(7), envelope(7, 1))),
+        Some((RecordKey::Element(7), envelope(7, 2))),
+        Some((RecordKey::Type(7), envelope(7, 1))),
+        Some((RecordKey::View(7), envelope(7, 1))),
+    ];
+    let snapshot = |value: &Option<(RecordKey, Vec<u8>)>| {
+        let mut model = saved(&[]);
+        if let Some((key, raw)) = value {
+            model.records.insert(key.clone(), raw.clone());
+        }
+        model
+    };
+    let alternative = |value: &Option<(RecordKey, Vec<u8>)>| {
+        value.as_ref().map(|(key, raw)| MergeAlternative {
+            key: key.clone(),
+            content: ContentId::hash(raw),
+        })
+    };
+    let limits = AdapterLimits::default();
+    for b in &variants {
+        for o in &variants {
+            for t in &variants {
+                if [b, o, t].iter().all(|value| value.is_none()) {
+                    continue;
+                }
+                let (base, ours, theirs) = (snapshot(b), snapshot(o), snapshot(t));
+                let row = LogicalVersions {
+                    key: MergeKey::Element(7),
+                    base: alternative(b),
+                    ours: alternative(o),
+                    theirs: alternative(t),
+                };
+                let full = plan_three_way(&base, &ours, &theirs, limits).unwrap();
+                assert_eq!(
+                    full.conflicts.first().map(|conflict| conflict.kind),
+                    delta_merge::conflict_kind(&row)
+                );
+                if let Some(conflict) = full.conflicts.first() {
+                    for (choice, raw) in [
+                        (ResolutionChoice::Base, b),
+                        (ResolutionChoice::Ours, o),
+                        (ResolutionChoice::Theirs, t),
+                        (ResolutionChoice::Delete, &None),
+                    ] {
+                        assert_eq!(
+                            apply_resolutions(
+                                &base,
+                                &ours,
+                                &theirs,
+                                &[self::choice(conflict.id, choice)],
+                                limits,
+                            )
+                            .unwrap(),
+                            snapshot(raw)
+                        );
+                    }
+                    let edited = Some((RecordKey::View(7), envelope(7, 9)));
+                    let output = apply_record_resolutions(
+                        &base,
+                        &ours,
+                        &theirs,
+                        &[RecordResolution {
+                            conflict: conflict.id,
+                            choice: RecordResolutionChoice::Edited {
+                                key: RecordKey::View(7),
+                                raw: envelope(7, 9),
+                            },
+                        }],
+                        limits,
+                    )
+                    .unwrap();
+                    assert_eq!(output, snapshot(&edited));
+                }
+            }
+        }
+    }
+}
