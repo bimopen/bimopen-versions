@@ -99,6 +99,26 @@ pub(crate) fn validate_request(request: &CommitRequest, limits: Limits) -> Resul
     Ok(())
 }
 
+/// Conservative profile-1 encoded length with every optional commitment charged
+/// as present. This performs checked length arithmetic only: it neither copies
+/// data nor validates a request, grants writer authority or reserves resources.
+/// Callers admit this allowance before invoking the canonical encoder.
+pub fn request_encoding_bound(request: &CommitRequest) -> Result<usize> {
+    fn add(a: usize, b: usize) -> Result<usize> {
+        a.checked_add(b)
+            .ok_or(Error::Limit("canonical request bytes"))
+    }
+    let mut size = b"gitb/local-draft-request/v1\0".len() + 16 + 16 + 8 + 33 + 8 + 8;
+    size = add(size, add(request.branch.len(), request.message.len())?)?;
+    for change in &request.changes {
+        size = add(size, 16 + 33 + 1)?;
+        if let Some(value) = &change.value {
+            size = add(size, add(8, value.len())?)?;
+        }
+    }
+    Ok(size)
+}
+
 pub fn request_bytes(
     project: ProjectId,
     request: &CommitRequest,
@@ -131,4 +151,72 @@ pub fn blob_id(value: &[u8]) -> ContentId {
     hash.update([b'G', b'B', 1, codec::BLOB]);
     hash.update(value);
     ContentId::from_bytes(hash.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encoding_allowance_covers_every_optional_frame_and_preserves_empty_values() {
+        let project = ProjectId::from_bytes([1; 16]);
+        for head in [None, Some(ContentId::from_bytes([2; 32]))] {
+            for expected in [None, Some(ContentId::from_bytes([3; 32]))] {
+                for value in [None, Some(vec![]), Some(vec![0, 255])] {
+                    let request = CommitRequest {
+                        branch: "main".into(),
+                        transaction: TransactionId::from_bytes([4; 16]),
+                        expected_head: head,
+                        message: "Δ".into(),
+                        changes: vec![Change {
+                            element: ElementId::from_bytes([5; 16]),
+                            expected,
+                            value,
+                        }],
+                    };
+                    let bound = request_encoding_bound(&request).unwrap();
+                    let fixed = 173;
+                    assert_eq!(
+                        bound,
+                        fixed + request.changes[0].value.as_ref().map_or(0, |v| 8 + v.len())
+                    );
+                    let bytes = request_bytes(project, &request, Limits::default()).unwrap();
+                    assert_eq!(
+                        bound - bytes.len(),
+                        32 * (usize::from(head.is_none()) + usize::from(expected.is_none()))
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn encoding_allowance_never_substitutes_for_shape_or_writer_limits() {
+        let project = ProjectId::from_bytes([1; 16]);
+        let mut request = CommitRequest {
+            branch: "main".into(),
+            transaction: TransactionId::from_bytes([2; 16]),
+            expected_head: None,
+            message: "message".into(),
+            changes: vec![Change {
+                element: ElementId::from_bytes([3; 16]),
+                expected: None,
+                value: Some(vec![9]),
+            }],
+        };
+        for axis in 0..3 {
+            let mut limits = Limits::default();
+            match axis {
+                0 => limits.max_changes = 0,
+                1 => limits.max_value_bytes = 0,
+                _ => limits.max_message_bytes = 0,
+            }
+            assert!(request_encoding_bound(&request).is_ok());
+            assert!(request_bytes(project, &request, limits).is_err());
+        }
+        request.changes.push(request.changes[0].clone());
+        assert!(request_encoding_bound(&request).is_ok());
+        assert!(request_bytes(project, &request, Limits::default()).is_err());
+        request.changes.clear();
+        assert!(request_encoding_bound(&request).is_ok());
+        assert!(request_bytes(project, &request, Limits::default()).is_err());
+    }
 }
