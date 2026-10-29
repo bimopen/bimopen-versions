@@ -88,6 +88,29 @@ pub struct SessionLease {
     ledger: Arc<PendingLedger>,
     bytes: usize,
 }
+impl SessionLease {
+    /// Internal incremental admission before retaining another owned buffer.
+    /// This never creates a lease or resets the shared lifetime allowance.
+    pub(crate) fn grow(&mut self, additional: usize) -> Result<()> {
+        let own = self
+            .bytes
+            .checked_add(additional)
+            .ok_or(Error::Limit("session lease byte overflow"))?;
+        let mut usage = self
+            .ledger
+            .usage
+            .lock()
+            .map_err(|_| Error::Invalid("session pending ledger poisoned".into()))?;
+        let total = usage
+            .bytes
+            .checked_add(additional)
+            .filter(|n| *n <= self.ledger.limits.max_bytes)
+            .ok_or(Error::Limit("session pending capacity"))?;
+        usage.bytes = total;
+        self.bytes = own;
+        Ok(())
+    }
+}
 impl std::fmt::Debug for SessionLease {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.debug_struct("SessionLease")
@@ -346,6 +369,35 @@ mod tests {
             )
             .unwrap()
         }
+    }
+    #[test]
+    fn growing_a_lease_is_atomic_shared_and_released_after_owner_drop() {
+        let f = Fixture::new();
+        let owner = f.owner(2, 10);
+        let related = owner.related().unwrap();
+        let mut lease = owner.reserve(3).unwrap();
+        let other = related.reserve(2).unwrap();
+        lease.grow(5).unwrap();
+        let full = SessionPendingUsage {
+            leases: 2,
+            bytes: 10,
+        };
+        assert_eq!(owner.pending().unwrap(), full);
+        assert!(lease.grow(1).is_err());
+        assert!(lease.grow(usize::MAX).is_err());
+        assert_eq!(related.pending().unwrap(), full);
+        lease.grow(0).unwrap();
+        drop(owner);
+        drop(lease);
+        assert_eq!(
+            related.pending().unwrap(),
+            SessionPendingUsage {
+                leases: 1,
+                bytes: 2
+            }
+        );
+        drop(other);
+        assert_eq!(related.pending().unwrap(), SessionPendingUsage::default());
     }
     #[test]
     fn related_owner_rechecks_branch_presence_without_resetting_pending_usage() {

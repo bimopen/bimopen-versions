@@ -16,6 +16,8 @@ use std::mem::size_of;
 
 mod pair;
 pub use pair::{PreparedRecordPair, RecordPairReceipt};
+mod merge;
+pub use merge::{RecordMergeLimits, RecordMergePlan, RecordMergeRowRef, RecordMergeSummary};
 
 /// An exact prepared request bound to one live session. No public constructor,
 /// mutable request access, Clone or Deserialize can mint preparation evidence.

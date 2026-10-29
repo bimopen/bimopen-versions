@@ -19,7 +19,7 @@ mod changes;
 mod session;
 pub use session::{
     PreparedRecordBatch, PreparedRecordPair, RecordBatchReceipt, RecordEditSession,
-    RecordPairReceipt,
+    RecordMergeLimits, RecordMergePlan, RecordMergeRowRef, RecordMergeSummary, RecordPairReceipt,
 };
 
 fn invalid(message: &'static str) -> Error {
