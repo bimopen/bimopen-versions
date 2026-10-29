@@ -18,8 +18,10 @@ use std::{collections::BTreeMap, mem::size_of};
 mod changes;
 mod session;
 pub use session::{
-    PreparedRecordBatch, PreparedRecordPair, RecordBatchReceipt, RecordEditSession,
-    RecordMergeLimits, RecordMergePlan, RecordMergeRowRef, RecordMergeSummary, RecordPairReceipt,
+    PreparedRecordBatch, PreparedRecordMergeCandidate, PreparedRecordPair, RecordBatchReceipt,
+    RecordEditSession, RecordMergeCandidateLimits, RecordMergeContext, RecordMergeLimits,
+    RecordMergePlan, RecordMergeRequest, RecordMergeResolution, RecordMergeResolutionChoice,
+    RecordMergeRowRef, RecordMergeSummary, RecordPairReceipt,
 };
 
 fn invalid(message: &'static str) -> Error {

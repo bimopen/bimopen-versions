@@ -160,6 +160,14 @@ pub struct RecordDeltaRef<'a> {
     pub before_blob: Option<ContentId>,
     pub after_blob: Option<ContentId>,
 }
+/// Proposed exact whole-record replacement/deletion, borrowing one callback.
+/// expected_blob names the projected core preimage, not raw payload identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordChangeRef<'a> {
+    pub address: RecordAddressRef<'a>,
+    pub expected_blob: Option<ContentId>,
+    pub value: Option<&'a [u8]>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordAddress {
     pub namespace: Vec<u8>,

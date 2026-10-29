@@ -8,6 +8,7 @@ use crate::adapter::{
 use crate::{Change, ProjectId, TransactionId};
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, time::Duration};
+mod candidate;
 struct Still;
 impl Clock for Still {
     fn now(&self) -> Duration {

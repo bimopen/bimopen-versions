@@ -7,6 +7,11 @@ use crate::adapter::{
 };
 use crate::{ElementId, tree};
 use std::collections::BTreeMap;
+mod candidate;
+pub use candidate::{
+    PreparedRecordMergeCandidate, RecordMergeCandidateLimits, RecordMergeContext,
+    RecordMergeRequest, RecordMergeResolution, RecordMergeResolutionChoice,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct RecordMergeLimits {
