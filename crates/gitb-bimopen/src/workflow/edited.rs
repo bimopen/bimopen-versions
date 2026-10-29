@@ -25,9 +25,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-const HEADER: &[u8] = b"gitb/bimopen-integration/v4\0";
+pub(super) const HEADER: &[u8] = b"gitb/bimopen-integration/v4\0";
 const DECISION: &[u8] = b"gitb/bimopen-resolution/v4\0";
-const MAX_STATE: usize = 16 << 10;
+pub(super) const MAX_STATE: usize = 16 << 10;
 
 const START_MESSAGE: &str = "Begin edited native integration draft";
 const RESOLVE_MESSAGE: &str = "Record edited native integration resolution";
@@ -352,7 +352,7 @@ fn decode<T: serde::de::DeserializeOwned + Serialize>(
     Ok(value)
 }
 
-fn state_id() -> ElementId {
+pub(super) fn state_id() -> ElementId {
     super::identifier(b"gitb/bimopen-workflow-state-id/v4\0", &[])
 }
 fn decision_id(conflict: ContentId) -> ElementId {
@@ -1016,6 +1016,13 @@ fn inspect_with_session(
     let head = repository
         .head(workspace)?
         .ok_or(Error::Invalid("empty edited integration workspace"))?;
+    inspect_with_session_at(integration, workspace, head)
+}
+fn inspect_with_session_at(
+    integration: &EditedIntegrationSession<'_>,
+    workspace: &str,
+    head: ContentId,
+) -> Result<EditedIntegrationInspection> {
     let loaded = loaded(integration, workspace, head)?;
     let unresolved = loaded
         .preview
@@ -1412,7 +1419,16 @@ pub fn inspect_edited_integration(
     let head = repository
         .head(workspace)?
         .ok_or(Error::Invalid("empty edited integration workspace"))?;
-    open_for_workspace(repository, workspace, head, limits)?.inspect(workspace)
+    inspect_at(repository, workspace, head, limits)
+}
+pub(super) fn inspect_at(
+    repository: &Repository,
+    workspace: &str,
+    head: ContentId,
+    limits: EditedIntegrationLimits,
+) -> Result<EditedIntegrationInspection> {
+    let integration = open_for_workspace(repository, workspace, head, limits)?;
+    inspect_with_session_at(&integration, workspace, head)
 }
 pub fn resolve_edited_integration(
     repository: &Repository,

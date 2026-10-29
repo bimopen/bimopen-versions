@@ -25,9 +25,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-const HEADER: &[u8] = b"gitb/bimopen-integration/v3\0";
+pub(super) const HEADER: &[u8] = b"gitb/bimopen-integration/v3\0";
 const DECISION: &[u8] = b"gitb/bimopen-resolution/v3\0";
-const MAX_STATE: usize = 16 << 10;
+pub(super) const MAX_STATE: usize = 16 << 10;
 const MAX_DECISION: usize = 2048;
 const START_MESSAGE: &str = "Begin DAG native integration draft";
 const RESOLVE_MESSAGE: &str = "Record DAG native integration resolution";
@@ -191,7 +191,7 @@ impl AuditBudget {
         Ok(value)
     }
 }
-fn state_id() -> ElementId {
+pub(super) fn state_id() -> ElementId {
     super::identifier(b"gitb/bimopen-workflow-state-id/v3\0", &[])
 }
 fn decision_id(conflict: ContentId) -> ElementId {
@@ -728,6 +728,13 @@ fn inspect_with_session(
     let head = repository
         .head(workspace)?
         .ok_or(Error::Invalid("empty DAG integration workspace"))?;
+    inspect_with_session_at(integration, workspace, head)
+}
+fn inspect_with_session_at(
+    integration: &DagIntegrationSession<'_>,
+    workspace: &str,
+    head: ContentId,
+) -> Result<DagIntegrationInspection> {
     let loaded = loaded(integration, workspace, head)?;
     let unresolved = loaded
         .preview
@@ -1113,7 +1120,16 @@ pub fn inspect_dag_integration(
     let head = repository
         .head(workspace)?
         .ok_or(Error::Invalid("empty DAG integration workspace"))?;
-    open_for_workspace(repository, workspace, head, limits)?.inspect(workspace)
+    inspect_at(repository, workspace, head, limits)
+}
+pub(super) fn inspect_at(
+    repository: &Repository,
+    workspace: &str,
+    head: ContentId,
+    limits: DagIntegrationLimits,
+) -> Result<DagIntegrationInspection> {
+    let integration = open_for_workspace(repository, workspace, head, limits)?;
+    inspect_with_session_at(&integration, workspace, head)
 }
 pub fn resolve_dag_integration(
     repository: &Repository,

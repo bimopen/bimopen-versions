@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub mod dag;
 pub mod edited;
+pub mod history;
 pub mod incremental;
 
 const HEADER: &[u8] = b"gitb/bimopen-integration/v1\0";
@@ -679,6 +680,14 @@ pub fn inspect_integration(
     let head = repository
         .head(workspace)?
         .ok_or(Error::Invalid("empty integration workspace"))?;
+    inspect_at(repository, workspace, head, limits)
+}
+pub(super) fn inspect_at(
+    repository: &Repository,
+    workspace: &str,
+    head: ContentId,
+    limits: IntegrationLimits,
+) -> Result<IntegrationInspection> {
     let loaded = loaded(repository, workspace, head, limits)?;
     let unresolved = loaded.plan.conflicts.len() - loaded.raw.decisions.len();
     let candidate_error = if unresolved == 0 {
