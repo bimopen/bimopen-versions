@@ -32,6 +32,10 @@ Temporary loss is handled by autonomous work and later integration. The case whe
 
 Proposed clarification: use prearranged recovery authority, document the recoverable state selected, and create a new authority domain/epoch. This is not an ordinary election by the old quorum, and it does not prove that the selected snapshot includes every update ever confirmed elsewhere. Preserve original history and evidence. Returning old nodes cannot automatically govern the new domain. An isolated old partition cannot learn a revocation or recovery decision it has never received; the procedure cannot promise to stop it remotely.
 
+## Pending generic workflow persistence decision
+
+W-01 in the [adapter contract](ADAPTER-CONTRACT.md#w-01-proposed-common-workflow-persistence) compares A, one tagged core-owned workflow schema, with B, shared immutable context/choices and separately versioned Integration/LinearReplay payloads. Both retain one record/storage engine, original legacy readers/handlers and separately gated writer-default changes. Neither alternative is selected. This is the user's pending architectural decision, not another enabled profile or a change to accepted A-01 through A-04. Implementation of the new durable codec awaits that decision; independent qualification/consolidation can continue.
+
 ## Implemented local policy subset
 
 Independent host root confirmation and remembered policy checkpoints now have an experimental implementation in [host trust](HOST-TRUST.md). Exact public pending inputs and a protected redo witness cover the implemented two-store policy write/recovery subset of D-02/D-05. Invalid requested changes cannot erase valid observed policy, and pending recovery preserves newly observed competing policies while retaining its barrier. This does not close D-02/D-05, root rotation or C-04.

@@ -214,7 +214,99 @@ The incremental native candidate implementation now has one preparation engine f
 
 The two historical native rebase facades now delegate to one private replay driver. Its codec/choice policies preserve the original decision/context bytes, sorted inputs, family-specific staging units and candidate preparation; public session, prepared-step, choice and outcome types remain distinct wrappers. One control flow owns Active-checkpoint guards, shared pending leases, source/mapped endpoint separation, retained decision introduction, Apply/Skip, uncertain-storage retirement and infallible acknowledgment. Indexed diagnostics use that same driver. This is native compatibility consolidation inside the adapter, not a new contract-managed rebase format, schema or generic declaration. The generic record-session replay binding, durable workflow encoding and historical-reader normalization remain unfinished.
 
-The generic workflow's canonical encoding and cutover defaults remain design decisions for that later proposal, rather than an additional experimental legacy profile introduced now. Host GUID/schema projection changes remain a separate explicit integration; consolidation does not invent an identity mapping or silently migrate model roots.
+### W-01: proposed common workflow persistence
+
+Status: **two alternatives under review; neither is selected and no codec or writer is enabled by this text**. A-01 through A-04 remain accepted. This proposal addresses the previously open workflow encoding, without changing the portable adapter contract or reopening historical coexistence.
+
+Future delivery criteria apply to both alternatives:
+
+- Desktop, CLI and a future optional web client use the same Rust engine and application operations. A versioned transport/API representation is separate from the canonical persisted workflow bytes; a browser need not decode or manufacture private preparation evidence.
+- The workflow binds opaque namespaced records and the exact root-committed adapter declaration. Native BIMopen, IFC and other future CAD/BIM formats supply their interpretation through adapters, without format-specific fields or application identities in the workflow engine.
+- A web request's actor name, validation flag or diagnostic report is not authentication, authorization or publication evidence. Any future application gateway must reconstruct/check original inputs and enforce the same guarded core operations; local unsigned drafts retain their explicit attribution limits.
+- Supporting multiple adapters does not establish cross-application semantic equivalence. Different declarations remain incompatible for direct record merging until an explicit, verified interoperability/mapping policy exists. Host identity/reference schemas must not be invented to bridge that gap.
+- Optional web implementation and cross-application interoperability remain outside the current implementation goal. These are compatibility criteria, not authorization to build either subsystem or move/create adapter repositories now.
+
+**Option A — one tagged workflow schema.** One core-owned versioned workflow schema for newly created contract-managed operations, with an explicit operation kind for Integration or LinearReplay. Use one bounded canonical binary envelope and one whole-record choice representation; the operation kind selects parent/Skip/state rules, not another format-specific integration profile. Adapters provide record interpretation and declared optional validation through the existing contract. They do not define another history engine.
+
+| Component | Proposed retained meaning |
+|---|---|
+| Common context | Workflow schema version, operation identity/kind, exact project, root-committed adapter declaration CID and branch roles. No invented adapter identity, lineage, GUID or schema. |
+| Selected inputs | Exact immutable endpoints and ordered source-range context where needed; complete corresponding declarations must agree. Existing opaque whole-artifact resolution stays separate from record merging. |
+| Choices | Exact context plus namespaced address, complete base/ours/theirs/delete choice or explicitly edited record bytes. Missing, duplicate, foreign and automatic-row choices refuse. Field proposals remain reserved and unimplemented. |
+| Integration completion | Actual model CID, exact resolved predecessor/request context and both ordered model parents. A genuinely unchanged result still records integration; DAG capability activation remains explicit. |
+| Replay completion | Original source and mapped result remain distinct; Applied records one model parent and a mapping, while genuine Skip records a mapping without inventing a model revision. |
+| Validation | Explicit NotValidated by default and the existing unvalidated local opt-in. Declared scoped validation must name its coverage and affected closure; a serialized report is not private publication evidence. |
+| Publication/retry | Protected same-handle prepared state, complete captured format, exact branch/CAS guards and atomic model/completion. Retained-first lookup, independently verified raced outcomes, refusal of partial repair and infallible fresh-ACK handoff. |
+
+**Option B — shared context and choices, separate operation states.** Keep one generic record/preparation/storage engine, but give Integration and LinearReplay distinct, small state codecs. Both reference the same immutable operation context and use the same record-choice codec. Each operation payload schema covers its immutable inputs, states and mappings; its version evolves explicitly and independently of the common context; there is no per-format or per-application workflow family.
+
+Both alternatives share this application boundary. The diagrams are proposals, not implemented web or interoperability components:
+
+```text
+CLI / desktop / future optional web
+                 |
+        Versioned application API
+                 |
+          One Rust core engine <----- Format adapters
+                 |
+          Persisted operation data
+
+A: one workflow schema version       B: shared context/choice versions
+   Workflow v1                          Context v1 + Choices v1
+      |                                      |
+      +-- Integration                        +-- Integration payload v1
+      +-- LinearReplay                       +-- Replay payload v1
+
+Both reuse immutable records/trees, guarded atomic writes and retained history.
+Neither diagram adds a second storage engine or a canonical CAD/BIM format.
+```
+
+Illustrative responsibilities, not a binary layout or selected API:
+
+```text
+OperationContext v1
+  project + operation + kind + operation-payload schema version
+  exact adapter declaration CID + selected-inputs CID + branch roles
+
+RecordChoice v1 -> OperationContext CID
+  exact step/endpoints + original introduction
+  namespaced address + explicit whole-record selection/edited bytes
+
+Integration payload schema v1
+  immutable selected inputs; Active / Finalized / Cancelled states
+  states reference OperationContext and exact completion facts
+
+Replay payload schema v1
+  immutable source-range inputs; states and Applied/Skipped mappings
+  states reference OperationContext, source index, mapped tip and mapping digest
+```
+
+The immutable selected-input record is encoded first and has no back-reference to the context that commits its CID, avoiding a content-address cycle. Context, choices and operation records live in the existing immutable versioned trees; there is no second authoritative event journal. Small context references do not imply copying the model, and separately versioned states still complete in the same atomic native transaction as their model effects. The engine must rederive actual context, transition and model evidence; public context/state/choice data is not a prepared-operation certificate. A reader accepts only explicitly supported context/kind/body-version combinations, and refuses unknown combinations without executing adapters or silently skipping history.
+
+| Concern | Option A: tagged schema | Option B: shared context, typed states |
+|---|---|---|
+| Core engine and format boundary | One shared engine; format semantics stay in adapters. | The same shared engine and boundary; two operation validators are not two storage engines. |
+| Compatibility axes | One main workflow-schema version and tagged operation bodies; a global envelope change can couple compatibility policy. A disciplined reader can still preserve earlier kinds. | Common-context, common-choice and two explicit operation-payload versions. More supported-version combinations must be bounded and tested. |
+| State-specific changes | A replay change is specified within the common tagged schema. | A replay-only payload change can leave the integration payload version unchanged; context changes still affect both. |
+| Existing code | Requires an explicit bridge from current rebase plan/state/mapping into the shared union. | Makes separate rebase/integration payload boundaries explicit. Existing guarded algorithms can also be reused under A; B is not uniquely able to reuse code. |
+| Failure and security | Exact immutable inputs, protected guards, checked versions and atomic completion are mandatory. | The same guarantees; independent body versioning must never become independently committed model/workspace effects. |
+| Large models | Content sharing, sparse record preparation, complete-parent verification and retained limits determine cost. | The same dominant costs. Separating metadata codecs is not evidence of a speed or memory improvement. |
+| Historical compatibility | Existing readers/handlers and explicit later cutover remain required. | The same historical obligations; extra codec modularity does not remove compatibility debt. |
+
+| Alternative | Advantages | Disadvantages |
+|---|---|---|
+| A: one tagged schema | Fewer public compatibility/version axes; one workflow format to document and qualify; fits the priority of avoiding artificial profile growth. Integration and replay can still have separate, strictly typed Rust state machines. | Changes to the outer schema need coordinated compatibility handling; the tagged format can grow; unrelated operation changes can share a release/version boundary. Old readers still need support. |
+| B: shared context and separate payload schemas | Integration/replay payloads can evolve independently; state-specific encoding boundaries are explicit; useful if operation protocols truly need independent release cycles. | More version combinations and decoder/compatibility tests; extra manifest/body consistency rules; shared-context changes still affect both. No automatic performance or reliability improvement. |
+
+Engineering assessment for review: **A is the simpler starting point for GitB's stated consolidation priority**, unless independent operation-payload evolution becomes a demonstrated requirement. A tagged union can contain separate strictly typed states; it need not be a flat bag of optional fields, duplicate algorithms or weaken state validation. B remains a valid alternative, with a real version-combination cost. Current rebase algorithm reuse is possible in both designs and does not by itself decide the persistence layout. This assessment is not a user decision or a measured performance result.
+
+The existing rebase plan's `adapter_profile`, `native_codec` and `projection` fields do not commit the full generic adapter declaration. Option B therefore cannot reinterpret old bytes or merely rename those fields. New declaration-bound records need an explicit codec/binding and retained legacy interpretation; current guarded branch/history algorithms can be shared behind that boundary. Neither option supplies host GUID/schema mappings or enables a generic workflow today.
+
+Keep integration profiles 1–4 and native rebase decision codecs 1/2 readable and resumable through their existing guarded handlers. Their original namespaces, request/choice commitments, state bytes, parent order and transactions are never relabeled as the new schema. Native placement groups are not silently converted to independent generic addresses. A historical model lacking a declaration cannot acquire one merely by being opened.
+
+New-schema qualification must cover literal byte vectors, malformed and unknown versions, all operation states, source-deleted restore, complete independent record oracles, outstanding/cumulative limits, cancellation/deadlines, stale/foreign inputs, both partial directions and publication races. New creation remains explicit during qualification. Existing CLI creation defaults and writers stay available; switching defaults or removing a route still requires the separate migration/deprecation decision already required by A-04.
+
+**Decision requested (W-01): select A (one tagged workflow schema) or B (shared context/choices with separately versioned Integration/LinearReplay payloads), or request further review before implementation.** No new durable format will be frozen while this decision is pending. Host GUID/schema projection changes remain separately coordinated and cannot be inferred by the engine.
 
 The current internal CLI mode/preflight cleanup is preparatory consolidation only. It does not deliver the generic path, remove formats or change old defaults. Unrelated feature growth remains stopped while the ordered contract/conformance/adapter consolidation proceeds. Steps are reviewed in batches with green tests before each signed commit; no commit count or automated/agent review is presented as independent human review.
 
