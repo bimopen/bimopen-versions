@@ -565,3 +565,69 @@ fn edited_decisions_and_mapping_survive_source_deleted_restore() {
     drop(repo);
     drop(directory);
 }
+
+#[test]
+fn historical_replay_vectors_remain_exact() {
+    for (index, (key, raw)) in [
+        (RecordKey::Element(7), element(7, 2)),
+        (RecordKey::Type(7), element(7, 9)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let f = Fixture::simple();
+        let mut s =
+            NativeRebaseSession::open(&f.repo, f.genesis, f.genesis, NativeRebaseLimits::default())
+                .unwrap();
+        let p = s.prepare_step(f.genesis).unwrap();
+        let c = choice(p.plan(), raw, key);
+        let d = s.record_decision(&p, &[c], tx(80)).unwrap();
+        let outcome = s
+            .complete_step(
+                d.revision,
+                tx(81),
+                tx(82),
+                "Frozen historical replay".into(),
+                true,
+            )
+            .unwrap();
+        let mut archive = Vec::new();
+        f.repo
+            .write_backup(&mut archive, MaintenanceLimits::default())
+            .unwrap();
+        // Captured from the original handler before replay-driver consolidation.
+        let expected = [
+            (
+                "2b538409975e37cb55b15797106fdd4660a6d3a05703159d09891d85ddc73ffb",
+                "skip",
+                "c12b530926ccbec4ee484293e39b2018bdc7efa3c522230c5a9f54408a9e4c7b",
+                "85e66b1ed60b8230977161544356bf81c22756feb6d5d3f26dfc8f71717f3dc7",
+            ),
+            (
+                "33116054517a475b3a27d73cf91fb184c900b61091cd8fdf95835144eb415683",
+                "93a90ac01cc7e40413e1d054bd77be4387c9b51a8323d7ef4ef604c0d9be3694",
+                "f074838d4c94918bea35642ffa0a2101d10455b7aa6ff5a9b42cd47a774ac4ab",
+                "9c1f703b55356b67819179bfe4f26efcd21e1c6ddefdb5b6cc38839bbfb97ef9",
+            ),
+        ];
+        let actual = (
+            d.revision.to_string(),
+            outcome
+                .model
+                .as_ref()
+                .map(|r| r.revision.to_string())
+                .unwrap_or_else(|| "skip".into()),
+            outcome.completion.revision.to_string(),
+            ContentId::hash(&archive).to_string(),
+        );
+        assert_eq!(
+            (
+                actual.0.as_str(),
+                actual.1.as_str(),
+                actual.2.as_str(),
+                actual.3.as_str()
+            ),
+            expected[index]
+        );
+    }
+}

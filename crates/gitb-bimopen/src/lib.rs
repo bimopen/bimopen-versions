@@ -18,6 +18,8 @@ pub mod rebase;
 #[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
 mod rebase_decision;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
+mod rebase_driver;
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod rebase_edited;
 #[cfg(any(test, all(feature = "native", not(target_family = "wasm"))))]
 mod rebase_edited_decision;

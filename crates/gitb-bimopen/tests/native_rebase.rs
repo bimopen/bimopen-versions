@@ -1185,3 +1185,71 @@ fn retained_core_plan_and_decision_share_the_native_pending_ledger() {
     drop(replacement);
     assert_eq!(session.pending().unwrap().batches, 0);
 }
+
+#[test]
+fn historical_replay_vectors_remain_exact() {
+    for (index, selected) in [ResolutionChoice::Ours, ResolutionChoice::Theirs]
+        .into_iter()
+        .enumerate()
+    {
+        let f = Fixture::simple();
+        let mut s = NativeRebaseSession::open(
+            &f.repository,
+            f.genesis,
+            f.genesis,
+            NativeRebaseLimits::default(),
+        )
+        .unwrap();
+        let p = s.prepare_step(f.genesis).unwrap();
+        let d = s
+            .record_decision(&p, &choices(p.plan(), selected), tx(80))
+            .unwrap();
+        let outcome = s
+            .complete_step(
+                d.revision,
+                tx(81),
+                tx(82),
+                "Frozen historical replay".into(),
+                true,
+            )
+            .unwrap();
+        let mut archive = Vec::new();
+        f.repository
+            .write_backup(&mut archive, MaintenanceLimits::default())
+            .unwrap();
+        // Captured from the original handler before replay-driver consolidation.
+        let expected = [
+            (
+                "f5b520db076c63abfb1381fdea34fba036388edb45cc9c20f98db00cf04fa55c",
+                "skip",
+                "b55b37c889c8061fdb60588410e8e8c8fb6f52b9f831ec1c0e31f1dca2bc333d",
+                "cc7130e63d852f469c4b5cb82534d49cdf0f105297d092d1f5f0cf7dbb7b07f2",
+            ),
+            (
+                "7ffc60b557860ac3c1c9ee923d85e6ba7cfece35aa2cbb5fa045873130f185d6",
+                "ef74cf2809ec001315b1d0511080154af7f502f248a0c09994ebafe3e83b5180",
+                "34df17bc744de8955ffe48d52caaf9df3f3345ac769ef68fc99b24c70ed6d434",
+                "e46d9a869424355b510edef5e3fdf53aa251d8c668667e186ec55b257e18c66b",
+            ),
+        ];
+        let actual = (
+            d.revision.to_string(),
+            outcome
+                .model
+                .as_ref()
+                .map(|r| r.revision.to_string())
+                .unwrap_or_else(|| "skip".into()),
+            outcome.completion.revision.to_string(),
+            ContentId::hash(&archive).to_string(),
+        );
+        assert_eq!(
+            (
+                actual.0.as_str(),
+                actual.1.as_str(),
+                actual.2.as_str(),
+                actual.3.as_str()
+            ),
+            expected[index]
+        );
+    }
+}
