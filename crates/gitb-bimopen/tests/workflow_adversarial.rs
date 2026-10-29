@@ -173,6 +173,56 @@ fn row(repo: &Repository, head: ContentId, prefix: &[u8]) -> (ElementId, Vec<u8>
         .find(|(_, value)| value.starts_with(prefix))
         .unwrap()
 }
+
+#[test]
+fn linear_pair_vectors_remain_exact() {
+    for (index, choice) in [ResolutionChoice::Ours, ResolutionChoice::Theirs]
+        .into_iter()
+        .enumerate()
+    {
+        let mut f = Fixture::new(false);
+        let begun = f.begin();
+        let plan = inspect_integration(&f.repo, WORKSPACE, IntegrationLimits::default()).unwrap();
+        let mut head = begun;
+        for (i, c) in plan.plan.conflicts.iter().enumerate() {
+            head = f.decide(head, c.id, choice, 20 + i as u8);
+        }
+        let input = f.final_request(head);
+        let result =
+            finalize_integration(&mut f.repo, &input, IntegrationLimits::default()).unwrap();
+        let model = f
+            .repo
+            .bounded_revision_envelope(result.target.revision)
+            .unwrap();
+        assert_eq!(model.parents(), &[f.start.ours]);
+        let mut archive = Vec::new();
+        f.repo
+            .write_backup(&mut archive, MaintenanceLimits::default())
+            .unwrap();
+        // Frozen from the original handlers before shared-writer consolidation.
+        let expected = [
+            (
+                "d0f3b80c2947b250f4fec0e43ef5c6b9aa01f472afbed2a69b9dd59a7fbd003c",
+                "59cfdf4ec7c9a42b54fbd9931085d8af450fff2d6bcd4f14a2b8613cab18c493",
+                "00614ffaa798354050974a489bf24fbfac695891d73475bed85b086f96633896",
+            ),
+            (
+                "34351c7fb4b6bbc3236016aabbd76650043bd994ca527c1ed9ce7bb90cce3cc6",
+                "767ea996f8e8a999eae1f5ff20f44acfe8e20dd338b859fa0afcbfa1e41bb3f5",
+                "c23193b208693256395a405a3f8c36cb2a29abce641410d086e795c98bf3f2c0",
+            ),
+        ];
+        let actual = (
+            result.target.revision.to_string(),
+            result.workspace.revision.to_string(),
+            ContentId::hash(&archive).to_string(),
+        );
+        assert_eq!(
+            (actual.0.as_str(), actual.1.as_str(), actual.2.as_str()),
+            expected[index]
+        );
+    }
+}
 fn replace(
     repo: &Repository,
     head: ContentId,

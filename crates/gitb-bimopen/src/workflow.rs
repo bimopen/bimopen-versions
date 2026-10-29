@@ -812,6 +812,8 @@ pub fn finalize_integration(
             "semantic validation is unavailable; explicit unvalidated local integration is required",
         ));
     }
+    local(repository)?;
+    let expected_capabilities = repository.local_draft_capabilities()?;
     let loaded = loaded(
         repository,
         &request.workspace,
@@ -838,7 +840,8 @@ pub fn finalize_integration(
         &request.message,
         limits,
     )?;
-    let mut caps = repository::import_limits(limits.adapter)?;
+    let model_caps = repository::import_limits(limits.adapter)?;
+    let mut caps = model_caps;
     caps.max_value_bytes = caps.max_value_bytes.max(MAX_STATE);
     caps.max_commit_bytes = caps
         .max_commit_bytes
@@ -853,8 +856,9 @@ pub fn finalize_integration(
     let decision_bytes = workspace_bytes(&loaded)?
         .checked_sub(loaded.raw.state_bytes.len())
         .ok_or(Error::Invalid("integration byte accounting"))?;
-    let mut followup_request = None;
-    let (target, workspace) = repository.commit_pair(&target_request, |result| {
+    // Keep the original profile-1 history and writer-entry ordering. All host
+    // serialization now finishes before the native transaction is opened.
+    let completion = |result: ContentId| -> gitb_core::Result<CommitRequest> {
         let mut metadata = loaded.raw.metadata.clone();
         metadata.status = IntegrationStatus::Finalized(FinalizedIntegration {
             result,
@@ -872,7 +876,7 @@ pub fn finalize_integration(
         {
             return Err(gitb_core::Error::Limit("integration workspace bytes"));
         }
-        let followup = CommitRequest {
+        Ok(CommitRequest {
             branch: request.workspace.clone(),
             transaction: request.transaction,
             expected_head: Some(request.expected_head),
@@ -882,22 +886,29 @@ pub fn finalize_integration(
                 value: Some(bytes),
             }],
             message: FINAL_MESSAGE.into(),
-        };
-        followup_request = Some(followup.clone());
-        Ok(followup)
-    })?;
-    if target.replayed {
-        repository.verify_draft_revision(
-            target.revision,
-            &target_request,
-            repository::import_limits(limits.adapter)?,
-        )?;
-        repository.verify_draft_revision(
-            workspace.revision,
-            &followup_request.ok_or(Error::Invalid("missing integration followup"))?,
-            workspace_limits(limits)?,
-        )?;
+        })
+    };
+    let frames = gitb_core::adapter::session::FixedRevisionFollowup::from_hex_templates(
+        completion(ContentId::from_bytes([0; 32]))?,
+        completion(ContentId::from_bytes([255; 32]))?,
+        workspace_limits(limits)?,
+    )?;
+    let owner = gitb_core::adapter::session::SessionOwner::capture_history(
+        repository,
+        target_request.branch.clone(),
+        Default::default(),
+    )?;
+    if owner.capabilities() != expected_capabilities {
+        return Err(Error::Invalid(
+            "integration format changed during preparation",
+        ));
     }
+    let (target, workspace) = owner.publish_pair_bounded(
+        &target_request,
+        frames,
+        model_caps,
+        workspace_limits(limits)?,
+    )?;
     Ok(FinalizationReceipt {
         target,
         workspace,

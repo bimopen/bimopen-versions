@@ -36,6 +36,51 @@ fn final_request(head: ContentId) -> FinalizeIntegration {
         message: "Explicit incremental whole-record integration".into(),
     }
 }
+
+#[test]
+fn linear_pair_vectors_remain_exact() {
+    for (index, choice) in [ResolutionChoice::Ours, ResolutionChoice::Theirs]
+        .into_iter()
+        .enumerate()
+    {
+        let f = Fixture::mixed();
+        let limits = IncrementalIntegrationLimits::default();
+        let begun = start(&f.repository, &f.start, limits).unwrap();
+        let (head, _) = decide_all(&f, begun.revision, choice, limits);
+        let result = finalize(&f.repository, &final_request(head), limits).unwrap();
+        let model = f
+            .repository
+            .bounded_revision_envelope(result.target.revision)
+            .unwrap();
+        assert_eq!(model.parents(), &[f.start.ours]);
+        let mut archive = Vec::new();
+        f.repository
+            .write_backup(&mut archive, MaintenanceLimits::default())
+            .unwrap();
+        // Frozen from the original handlers before shared-writer consolidation.
+        let expected = [
+            (
+                "39ac604f56b9deb2828cd51f6c9487309d12dabdab0858b017ee0235e5fa771d",
+                "c4534d1ca7b0d99bfd0b795d406442522c038c5c71a8818c59990634c2b674e8",
+                "731a1cbbe242a3d4081164ac4710dc2ceef45cda26346d839ad944d5956cb141",
+            ),
+            (
+                "3f2900af9cabd5b387b394d0520a1caa2a9695efc9914bc00d708f6dc7216751",
+                "571f11ad9f2ce8f829cc6e7e45cfc26120a08f22b3e3d09dd15c6b4c3d138bc7",
+                "519ff672742718278969372d7ab19d180d462ad0ee8dfcff724e48d63c098f65",
+            ),
+        ];
+        let actual = (
+            result.target.revision.to_string(),
+            result.workspace.revision.to_string(),
+            ContentId::hash(&archive).to_string(),
+        );
+        assert_eq!(
+            (actual.0.as_str(), actual.1.as_str(), actual.2.as_str()),
+            expected[index]
+        );
+    }
+}
 fn assert_plan_equivalent(actual: &DeltaMergePlan, expected: &MergePlan) {
     assert_eq!(actual.profile, 2);
     assert!(!actual.semantically_validated);

@@ -320,15 +320,35 @@ impl SessionOwner<'_> {
         primary: &CommitRequest,
         build: impl FnOnce(ContentId) -> Result<CommitRequest>,
     ) -> Result<Option<RetainedPair>> {
-        let Some(receipt) = self.retained_request(primary)? else {
+        let limits = self.repository.draft_limits();
+        self.retained_pair_bounded(primary, limits, limits, build)
+    }
+    /// Same exact facts with distinct host model/completion verification
+    /// ceilings. Host builder errors are preserved outside the writer.
+    pub fn retained_pair_bounded<E: From<Error>>(
+        &self,
+        primary: &CommitRequest,
+        model_limits: Limits,
+        completion_limits: Limits,
+        build: impl FnOnce(ContentId) -> std::result::Result<CommitRequest, E>,
+    ) -> std::result::Result<Option<RetainedPair>, E> {
+        verification_limits(model_limits).map_err(E::from)?;
+        verification_limits(completion_limits).map_err(E::from)?;
+        request_size(primary, model_limits).map_err(E::from)?;
+        let Some(receipt) = self
+            .retained_request_bounded(primary, model_limits)
+            .map_err(E::from)?
+        else {
             return Ok(None);
         };
         let followup = build(receipt.revision)?;
-        request_size(&followup, self.repository.draft_limits())?;
-        crate::draft::validate_request(&followup, self.repository.draft_limits())?;
-        check_pair(primary, &followup, self.repository.draft_limits())?;
-        let recorded = self.retained_request(&followup)?;
-        self.ready()?;
+        request_size(&followup, completion_limits).map_err(E::from)?;
+        crate::draft::validate_request(&followup, completion_limits).map_err(E::from)?;
+        check_pair(primary, &followup, self.repository.draft_limits()).map_err(E::from)?;
+        let recorded = self
+            .retained_request_bounded(&followup, completion_limits)
+            .map_err(E::from)?;
+        self.ready().map_err(E::from)?;
         Ok(Some(RetainedPair {
             primary: receipt,
             followup: recorded,
@@ -344,11 +364,25 @@ impl SessionOwner<'_> {
         primary: &CommitRequest,
         followup: FixedRevisionFollowup,
     ) -> Result<(Receipt, Receipt)> {
+        let limits = self.repository.draft_limits();
+        self.publish_pair_bounded(primary, followup, limits, limits)
+    }
+    /// Native writer bounds still govern the combined pair. Separate model
+    /// and completion ceilings also govern fresh admission and raced proofs.
+    pub fn publish_pair_bounded(
+        &self,
+        primary: &CommitRequest,
+        followup: FixedRevisionFollowup,
+        model_limits: Limits,
+        completion_limits: Limits,
+    ) -> Result<(Receipt, Receipt)> {
         self.ready()?;
         let limits = self.repository.draft_limits();
-        request_size(primary, limits)?;
-        request_size(&followup.write, limits)?;
-        request_size(&followup.verify, limits)?;
+        verification_limits(model_limits)?;
+        verification_limits(completion_limits)?;
+        request_size(primary, model_limits)?;
+        request_size(&followup.write, completion_limits)?;
+        request_size(&followup.verify, completion_limits)?;
         check_pair(primary, &followup.write, limits)?;
         let FixedRevisionFollowup {
             mut write,
@@ -365,10 +399,13 @@ impl SessionOwner<'_> {
             .map_err(|error| self.publication_error(error))?;
         if pair.0.replayed {
             slot.stamp(&mut verify, pair.0.revision, encoding);
-            for (receipt, request) in [(&pair.0, primary), (&pair.1, &verify)] {
+            for (receipt, request, cap) in [
+                (&pair.0, primary, model_limits),
+                (&pair.1, &verify, completion_limits),
+            ] {
                 if let Err(error) =
                     self.repository
-                        .verify_draft_revision(receipt.revision, request, limits)
+                        .verify_draft_revision(receipt.revision, request, cap)
                 {
                     self.retire();
                     return Err(error);
@@ -378,4 +415,12 @@ impl SessionOwner<'_> {
         }
         Ok(pair)
     }
+}
+fn verification_limits(limits: Limits) -> Result<()> {
+    if limits.max_message_bytes > 4096 {
+        return Err(Error::Invalid(
+            "message limit exceeds profile maximum".into(),
+        ));
+    }
+    Ok(())
 }

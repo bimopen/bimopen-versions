@@ -529,3 +529,175 @@ fn source_deleted_backup_restores_exact_pair_facts_without_moving_heads() {
         witness
     );
 }
+
+#[test]
+fn linear_pair_verifier_ceilings_remain_independent_before_and_after_publication() {
+    let f = Fixture::new(true);
+    let owner = f.owner();
+    let primary = linear("main", Some(f.ours), 10, 2, None, b"theirs".to_vec());
+    let model = Limits {
+        max_changes: 1,
+        max_value_bytes: 6,
+        max_commit_bytes: 6,
+        ..Default::default()
+    };
+    let n = completion(ContentId::from_bytes([0; 32]), true).changes[0]
+        .value
+        .as_ref()
+        .unwrap()
+        .len();
+    let workspace = Limits {
+        max_changes: 1,
+        max_value_bytes: n,
+        max_commit_bytes: n,
+        ..Default::default()
+    };
+    let image = f.image();
+    for mode in 0..3 {
+        let mut a = model;
+        let mut b = workspace;
+        match mode {
+            0 => a.max_value_bytes -= 1,
+            1 => b.max_value_bytes -= 1,
+            _ => a.max_message_bytes = 4097,
+        }
+        assert!(
+            owner
+                .publish_pair_bounded(&primary, packet(true), a, b)
+                .is_err()
+        );
+        assert!(!owner.is_retired());
+        assert_eq!(f.image(), image);
+    }
+    let saved = owner
+        .publish_pair_bounded(&primary, packet(true), model, workspace)
+        .unwrap();
+    assert!(!saved.0.replayed && !saved.1.replayed);
+    assert_eq!(
+        f.repo
+            .bounded_revision_envelope(saved.0.revision)
+            .unwrap()
+            .parents(),
+        &[f.ours]
+    );
+    let image = f.image();
+    let mut too_small = model;
+    too_small.max_value_bytes = 5;
+    assert!(
+        owner
+            .retained_pair_bounded::<Error>(&primary, too_small, workspace, |id| Ok(completion(
+                id, true
+            )))
+            .is_err()
+    );
+    assert!(!owner.is_retired());
+    let observed = owner
+        .retained_pair_bounded::<Error>(&primary, model, workspace, |id| Ok(completion(id, true)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(observed.primary.revision, saved.0.revision);
+    assert_eq!(observed.followup.unwrap().revision, saved.1.revision);
+    let raced = owner
+        .publish_pair_bounded(&primary, packet(true), model, workspace)
+        .unwrap();
+    assert!(raced.0.replayed && raced.1.replayed);
+    assert_eq!(f.image(), image);
+}
+#[test]
+fn bounded_linear_lookup_preserves_host_errors_and_does_not_build_on_a_miss() {
+    #[derive(Debug, PartialEq, Eq)]
+    enum HostError {
+        Core,
+        Refused,
+    }
+    impl From<Error> for HostError {
+        fn from(_: Error) -> Self {
+            Self::Core
+        }
+    }
+    let f = Fixture::new(false);
+    let owner = f.owner();
+    let primary = linear("main", Some(f.ours), 10, 2, None, b"theirs".to_vec());
+    let mut calls = 0;
+    let image = f.image();
+    let miss = owner
+        .retained_pair_bounded::<HostError>(&primary, Limits::default(), Limits::default(), |_| {
+            calls += 1;
+            Err(HostError::Refused)
+        })
+        .unwrap();
+    assert!(miss.is_none());
+    assert_eq!(calls, 0);
+    assert_eq!(f.image(), image);
+    f.repo.commit(&primary).unwrap();
+    let image = f.image();
+    let refusal = owner.retained_pair_bounded::<HostError>(
+        &primary,
+        Limits::default(),
+        Limits::default(),
+        |_| Err(HostError::Refused),
+    );
+    assert!(matches!(refusal, Err(HostError::Refused)));
+    assert!(!owner.is_retired());
+    assert_eq!(f.image(), image);
+    assert!(
+        owner
+            .retained_pair_bounded::<Error>(
+                &primary,
+                Limits::default(),
+                Limits::default(),
+                |id| Ok(completion(id, true))
+            )
+            .unwrap()
+            .unwrap()
+            .followup
+            .is_none()
+    );
+    assert!(matches!(
+        owner.publish_pair_bounded(&primary, packet(true), Limits::default(), Limits::default()),
+        Err(Error::TransactionReused)
+    ));
+    assert_eq!(f.image(), image);
+}
+#[test]
+fn history_scope_reads_exact_facts_without_minting_or_requiring_a_live_ref() {
+    let f = Fixture::new(false);
+    let primary = linear("main", Some(f.ours), 10, 2, None, b"theirs".to_vec());
+    let saved = f.repo.commit(&primary).unwrap();
+    let write = f.repo.db.begin_write().unwrap();
+    write
+        .open_table(crate::repository::REFS)
+        .unwrap()
+        .remove("main")
+        .unwrap();
+    write.commit().unwrap();
+    let root = f._dir.path().join("model");
+    let database = std::fs::read(root.join("repository.redb")).unwrap();
+    let witness = std::fs::read(root.join(".gitb-storage/witness.json")).unwrap();
+    assert!(SessionOwner::capture(&f.repo, "main".into(), Default::default()).is_err());
+    let history =
+        SessionOwner::capture_history(&f.repo, "main".into(), Default::default()).unwrap();
+    assert_eq!(
+        history
+            .retained_request(&primary)
+            .unwrap()
+            .unwrap()
+            .revision,
+        saved.revision
+    );
+    assert!(f.repo.head("main").is_err());
+    assert!(
+        SessionOwner::capture_history(&f.repo, "../invalid".into(), Default::default()).is_err()
+    );
+    let fresh = linear("main", Some(saved.revision), 12, 3, None, b"new".to_vec());
+    assert!(history.publish_request(&fresh).is_err());
+    assert!(f.repo.head("main").is_err());
+    assert_eq!(
+        std::fs::read(root.join("repository.redb")).unwrap(),
+        database
+    );
+    assert_eq!(
+        std::fs::read(root.join(".gitb-storage/witness.json")).unwrap(),
+        witness
+    );
+}

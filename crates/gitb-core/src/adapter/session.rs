@@ -216,6 +216,25 @@ impl<'repo> SessionOwner<'repo> {
         branch: String,
         limits: SessionPendingLimits,
     ) -> Result<Self> {
+        Self::capture_checked(repository, branch, limits, true)
+    }
+    /// Capture a raw storage/history scope without requiring a live branch
+    /// name. This grants no branch existence, freshness or model evidence.
+    /// Fresh publication still enforces native branch/CAS guards; exact old
+    /// facts can be observed after names have moved or disappeared.
+    pub fn capture_history(
+        repository: &'repo Repository,
+        branch: String,
+        limits: SessionPendingLimits,
+    ) -> Result<Self> {
+        Self::capture_checked(repository, branch, limits, false)
+    }
+    fn capture_checked(
+        repository: &'repo Repository,
+        branch: String,
+        limits: SessionPendingLimits,
+        require_branch: bool,
+    ) -> Result<Self> {
         repository.check_storage_health()?;
         if repository.profile()? != RepositoryProfile::LocalDraft {
             return Err(Error::Invalid(
@@ -223,7 +242,11 @@ impl<'repo> SessionOwner<'repo> {
             ));
         }
         let capabilities = repository.local_draft_capabilities()?;
-        repository.head(&branch)?;
+        if require_branch {
+            repository.head(&branch)?;
+        } else {
+            crate::draft::branch_name(&branch)?;
+        }
         repository.check_local_draft_capabilities(capabilities)?;
         Ok(Self {
             repository,
