@@ -161,17 +161,22 @@ impl<'repo> SessionOwner<'repo> {
     /// This is a storage service, not prepared model evidence or permission to
     /// adopt a cursor. A miss neither reserves a transaction nor publishes it.
     pub fn retained_request(&self, request: &CommitRequest) -> Result<Option<Receipt>> {
+        self.retained_request_bounded(request, self.repository.draft_limits())
+    }
+    fn retained_request_bounded(
+        &self,
+        request: &CommitRequest,
+        limits: crate::Limits,
+    ) -> Result<Option<Receipt>> {
         self.ready()?;
         let retained = self
             .repository
             .retained_draft_receipt_capabilities(request, self.capabilities)
             .map_err(|error| self.publication_error(error))?;
         if let Some(receipt) = &retained
-            && let Err(error) = self.repository.verify_draft_revision(
-                receipt.revision,
-                request,
-                self.repository.draft_limits(),
-            )
+            && let Err(error) =
+                self.repository
+                    .verify_draft_revision(receipt.revision, request, limits)
         {
             self.retire();
             return Err(error);

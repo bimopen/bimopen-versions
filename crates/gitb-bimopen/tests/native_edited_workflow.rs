@@ -74,6 +74,50 @@ fn element_conflict(f: &Fixture) -> (ContentId, ContentId) {
             .id,
     )
 }
+
+#[test]
+fn legacy_pair_vectors_remain_exact() {
+    let f = migrated(Fixture::mixed());
+    let limits = EditedIntegrationLimits::default();
+    let begun = start(&f.repository, &f.start, limits).unwrap();
+    let plan = inspect(&f.repository, WORKSPACE, limits).unwrap();
+    let mut head = begun.revision;
+    for (i, c) in plan.plan.conflicts.iter().enumerate() {
+        let choice = if c.key == MergeKey::Element(7) {
+            Choice::Edited {
+                key: RecordKey::Element(7),
+                raw: element(7, 23),
+            }
+        } else {
+            Choice::Ours
+        };
+        head = resolve(
+            &f.repository,
+            &decision(head, c.id, choice, 20 + i as u128),
+            limits,
+        )
+        .unwrap()
+        .revision;
+    }
+    let receipt = finalize(&f.repository, &finish_request(head), limits).unwrap();
+    let mut archive = Vec::new();
+    f.repository
+        .write_backup(&mut archive, MaintenanceLimits::default())
+        .unwrap();
+    // Frozen from the retained handlers before atomic-service consolidation.
+    assert_eq!(
+        (
+            receipt.target.revision.to_string(),
+            receipt.workspace.revision.to_string(),
+            gitb_core::ContentId::hash(&archive).to_string()
+        ),
+        (
+            "7723ea0a349eb2f1f49320edd50b9877cb566e254d2abad75776675b4c1b9d2c".to_string(),
+            "b66d91e2cd32b5500fd33e1b5d9b438f761eaf41cbc48671dad0fe199f134da3".to_string(),
+            "8d014bd08dbc29dcf391a7e8ce394afd54c9f3883e0264bd1b19b87a232df74b".to_string()
+        )
+    );
+}
 #[test]
 fn mixed_edited_alternatives_match_manual_full_snapshot_and_real_parent_oracle() {
     let f = migrated(Fixture::mixed());

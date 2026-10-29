@@ -1271,7 +1271,7 @@ fn finalize_with_session(
     let commitment = prepared.commitment();
     // Every result identifier has the same canonical 64-character encoding.
     // This exact-size placeholder preflights the complete pair BEFORE a writer
-    // or a temporary model tree is acquired. The callback checks actual bytes.
+    // or a temporary model tree is acquired. A fixed stamp binds actual bytes.
     let placeholder = completion_request(
         &loaded,
         request,
@@ -1281,33 +1281,14 @@ fn finalize_with_session(
         limits,
     )?;
     pair_preflight(repository, prepared.request(), &placeholder, limits)?;
-    if let Some(target) = repository.retained_merge_receipt_capabilities(
+    if let Some(pair) = integration.session.storage_owner().retained_merge_pair(
         prepared.request(),
-        integration.session.capabilities(),
+        workspace_limits(repository, limits)?,
+        |result| completion_request(&loaded, request, commitment, transaction, result, limits),
     )? {
-        let followup = completion_request(
-            &loaded,
-            request,
-            commitment,
-            transaction,
-            target.revision,
-            limits,
-        )?;
-        let workspace = repository
-            .retained_draft_receipt_capabilities(&followup, integration.session.capabilities())?
-            .ok_or(gitb_core::Error::TransactionReused)?;
-        repository.verify_merge_revision(
-            target.revision,
-            prepared.request(),
-            repository.draft_limits(),
-        )?;
-        repository.verify_draft_revision(
-            workspace.revision,
-            &followup,
-            workspace_limits(repository, limits)?,
-        )?;
+        let workspace = pair.followup.ok_or(gitb_core::Error::TransactionReused)?;
         return Ok(FinalizationReceipt {
-            target,
+            target: pair.primary,
             workspace,
             semantically_validated: false,
         });
@@ -1320,33 +1301,33 @@ fn finalize_with_session(
         .checked_add(placeholder.changes[0].value.as_ref().map_or(0, Vec::len))
         .ok_or(Error::Limit("integration history bytes"))?;
     history_room(&loaded, history_extra, limits)?;
-    let mut followup_request = None;
+    // The host codec constructs both bounded probes outside the writer. The
+    // core verifies one fixed hexadecimal CID slot and stamps no other bytes.
+    let probe = completion_request(
+        &loaded,
+        request,
+        commitment,
+        transaction,
+        ContentId::from_bytes([255; 32]),
+        limits,
+    )?;
+    let followup = gitb_core::adapter::session::FixedRevisionFollowup::from_hex_templates(
+        placeholder,
+        probe,
+        workspace_limits(repository, limits)?,
+    )?;
     let parents = repository.prepare_merge_parents_capabilities(
         prepared.request().expected_head,
         &prepared.request().additional_parents,
         limits.parents,
         integration.session.capabilities(),
     )?;
-    let (target, workspace) =
-        repository.commit_merge_pair(prepared.request(), &parents, |result| {
-            let followup =
-                completion_request(&loaded, request, commitment, transaction, result, limits)
-                    .map_err(|e| gitb_core::Error::Invalid(e.to_string()))?;
-            followup_request = Some(followup.clone());
-            Ok(followup)
-        })?;
-    if target.replayed {
-        repository.verify_merge_revision(
-            target.revision,
-            prepared.request(),
-            repository.draft_limits(),
-        )?;
-        repository.verify_draft_revision(
-            workspace.revision,
-            &followup_request.ok_or(Error::Invalid("missing incremental followup"))?,
-            workspace_limits(repository, limits)?,
-        )?;
-    }
+    let (target, workspace) = integration.session.storage_owner().publish_merge_pair(
+        prepared.request(),
+        &parents,
+        followup,
+        workspace_limits(repository, limits)?,
+    )?;
     Ok(FinalizationReceipt {
         target,
         workspace,

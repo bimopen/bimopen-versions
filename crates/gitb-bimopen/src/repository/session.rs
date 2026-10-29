@@ -478,6 +478,10 @@ impl<'repo> NativeEditSession<'repo> {
     pub(crate) fn capabilities(&self) -> gitb_core::LocalDraftCapabilities {
         self.owner.capabilities()
     }
+    /// Storage services only; this owner cannot mint native model evidence.
+    pub(crate) fn storage_owner(&self) -> &SessionOwner<'repo> {
+        &self.owner
+    }
     /// Rebase-owned bytes participate in the same per-session outstanding
     /// count/byte ledger as native batches, comparisons and candidate leases.
     pub(crate) fn reserve_rebase_bytes(&self, bytes: usize) -> Result<PendingLease> {

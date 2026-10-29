@@ -4,6 +4,13 @@
 use super::SessionOwner;
 use crate::{Change, CommitRequest, ContentId, Error, Limits, Receipt, Result};
 use std::mem::size_of;
+mod dag;
+
+#[derive(Clone, Copy)]
+enum RevisionEncoding {
+    Binary,
+    Hex,
+}
 
 /// One 32-byte placeholder in one replacement value. The host owns the frame
 /// meaning. This location is data, not a journal, model or admission proof.
@@ -34,12 +41,23 @@ impl RevisionSlot {
         Ok(())
     }
     // Only called after check on a privately owned, otherwise unchanged frame.
-    fn stamp(self, request: &mut CommitRequest, revision: ContentId) {
+    fn stamp(self, request: &mut CommitRequest, revision: ContentId, encoding: RevisionEncoding) {
         let value = request.changes[self.change_index]
             .value
             .as_mut()
             .expect("checked replacement");
-        value[self.byte_offset..self.byte_offset + 32].copy_from_slice(revision.as_bytes());
+        match encoding {
+            RevisionEncoding::Binary => {
+                value[self.byte_offset..self.byte_offset + 32].copy_from_slice(revision.as_bytes())
+            }
+            RevisionEncoding::Hex => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                for (n, byte) in revision.as_bytes().iter().enumerate() {
+                    value[self.byte_offset + 2 * n] = HEX[usize::from(byte >> 4)];
+                    value[self.byte_offset + 2 * n + 1] = HEX[usize::from(byte & 15)];
+                }
+            }
+        }
     }
 }
 fn add(a: usize, b: usize) -> Result<usize> {
@@ -84,20 +102,35 @@ pub(crate) fn check_pair(
     followup: &CommitRequest,
     limits: Limits,
 ) -> Result<()> {
-    if primary.branch == followup.branch {
+    check_pair_parts(
+        &primary.branch,
+        primary.transaction,
+        &primary.changes,
+        followup,
+        limits,
+    )
+}
+fn check_pair_parts(
+    branch: &str,
+    transaction: crate::TransactionId,
+    changes: &[Change],
+    followup: &CommitRequest,
+    limits: Limits,
+) -> Result<()> {
+    if branch == followup.branch {
         return Err(Error::Invalid(
             "paired commits require distinct branches".into(),
         ));
     }
-    if primary.transaction == followup.transaction {
+    if transaction == followup.transaction {
         return Err(Error::TransactionReused);
     }
-    let count = add(primary.changes.len(), followup.changes.len())?;
+    let count = add(changes.len(), followup.changes.len())?;
     if count > limits.max_changes {
         return Err(Error::Limit("paired changes"));
     }
     let mut bytes = 0;
-    for change in primary.changes.iter().chain(&followup.changes) {
+    for change in changes.iter().chain(&followup.changes) {
         if let Some(value) = &change.value {
             bytes = add(bytes, value.len())?;
         }
@@ -155,6 +188,7 @@ pub struct FixedRevisionFollowup {
     write: CommitRequest,
     verify: CommitRequest,
     slot: RevisionSlot,
+    encoding: RevisionEncoding,
 }
 impl FixedRevisionFollowup {
     pub fn from_staged(
@@ -176,6 +210,72 @@ impl FixedRevisionFollowup {
             write,
             verify,
             slot,
+            encoding: RevisionEncoding::Binary,
+        })
+    }
+    /// Infer exactly one fixed 64-byte lowercase CID slot by comparing two
+    /// host-built frames: all-zero and all-ff revision probes. Other fields and
+    /// bytes must coincide. Existing zero text elsewhere is never searched or
+    /// guessed. Host codecs/framing remain outside the core; input is bounded
+    /// before equality scans. Both retained frames are normalized before entry.
+    pub fn from_hex_templates(
+        write: CommitRequest,
+        mut probe: CommitRequest,
+        limits: Limits,
+    ) -> Result<Self> {
+        request_size(&write, limits)?;
+        request_size(&probe, limits)?;
+        crate::draft::validate_request(&write, limits)?;
+        crate::draft::validate_request(&probe, limits)?;
+        if write.branch != probe.branch
+            || write.transaction != probe.transaction
+            || write.expected_head != probe.expected_head
+            || write.message != probe.message
+            || write.changes.len() != probe.changes.len()
+        {
+            return Err(Error::Invalid("followup probe metadata differs".into()));
+        }
+        let mut slot = None;
+        for (index, (a, b)) in write.changes.iter().zip(&probe.changes).enumerate() {
+            if a.element != b.element || a.expected != b.expected {
+                return Err(Error::Invalid(
+                    "followup probe key or preimage differs".into(),
+                ));
+            }
+            match (a.value.as_deref(), b.value.as_deref()) {
+                (None, None) => {}
+                (Some(a), Some(b)) if a.len() == b.len() => {
+                    if let Some(start) = a.iter().zip(b).position(|(a, b)| a != b) {
+                        let end = add(start, 64)?;
+                        if slot.is_some()
+                            || a.get(start..end) != Some([b'0'; 64].as_slice())
+                            || b.get(start..end) != Some([b'f'; 64].as_slice())
+                            || a[end..] != b[end..]
+                        {
+                            return Err(Error::Invalid(
+                                "followup probe is not one fixed CID slot".into(),
+                            ));
+                        }
+                        slot = Some(RevisionSlot {
+                            change_index: index,
+                            byte_offset: start,
+                        });
+                    }
+                }
+                _ => return Err(Error::Invalid("followup probe value shape differs".into())),
+            }
+        }
+        let slot = slot.ok_or_else(|| Error::Invalid("followup probe has no CID slot".into()))?;
+        probe.changes[slot.change_index]
+            .value
+            .as_mut()
+            .expect("checked probe replacement")[slot.byte_offset..slot.byte_offset + 64]
+            .fill(b'0');
+        Ok(Self {
+            write,
+            verify: probe,
+            slot,
+            encoding: RevisionEncoding::Hex,
         })
     }
     pub(crate) fn copy_from(
@@ -202,7 +302,7 @@ pub(crate) fn bound_request(
     request_size(template, limits)?;
     slot.check(template)?;
     let mut request = copy_request(template, limits)?;
-    slot.stamp(&mut request, revision);
+    slot.stamp(&mut request, revision, RevisionEncoding::Binary);
     Ok(request)
 }
 /// Exact retained facts, not proof that the two were originally atomic.
@@ -254,16 +354,17 @@ impl SessionOwner<'_> {
             mut write,
             mut verify,
             slot,
+            encoding,
         } = followup;
         let pair = self
             .repository
             .commit_pair_in_local_draft_capabilities(primary, self.capabilities, move |revision| {
-                slot.stamp(&mut write, revision);
+                slot.stamp(&mut write, revision, encoding);
                 Ok(write)
             })
             .map_err(|error| self.publication_error(error))?;
         if pair.0.replayed {
-            slot.stamp(&mut verify, pair.0.revision);
+            slot.stamp(&mut verify, pair.0.revision, encoding);
             for (receipt, request) in [(&pair.0, primary), (&pair.1, &verify)] {
                 if let Err(error) =
                     self.repository

@@ -83,6 +83,30 @@ fn full_oracle(fixture: &Fixture, choice: ResolutionChoice) -> NativeSnapshot {
 }
 
 #[test]
+fn legacy_pair_vectors_remain_exact() {
+    let fixture = migrated(Fixture::mixed());
+    let (_, receipt) = finish(&fixture, ResolutionChoice::Theirs);
+    let mut archive = Vec::new();
+    fixture
+        .repository
+        .write_backup(&mut archive, MaintenanceLimits::default())
+        .unwrap();
+    // Frozen from the retained handlers before atomic-service consolidation.
+    assert_eq!(
+        (
+            receipt.target.revision.to_string(),
+            receipt.workspace.revision.to_string(),
+            gitb_core::ContentId::hash(&archive).to_string()
+        ),
+        (
+            "cd2bfe661cf016b3b7c5c5bf96a516ed98621fa9dfffa09fa77b306c08f354c3".to_string(),
+            "470db19860e10909b256c812b7b949ab24f15681d1fbd7473001640b4b50df68".to_string(),
+            "62d58415531adfc1175c39d3aefbeb141177d81dac1bd4c3b3277701cbdbf42c".to_string()
+        )
+    );
+}
+
+#[test]
 fn all_choices_preserve_true_parent_edges_and_match_complete_native_oracle() {
     for choice in [
         ResolutionChoice::Base,

@@ -32,6 +32,8 @@ GitB is an independent Rust core library with a CLI and an optional persistent l
         Local work: available without shared quorum
 ```
 
+An optional web client is a planned evolution after core/adapter consolidation. It should expose history, branches, record differences/conflicts, integration requests, comments and permissions through the same Rust engine and authenticated local-service API. A workstation or a dedicated node may host the service for LAN/WAN access; opening a browser must not make native offline work depend on shared-service availability. Browser-native offline storage needs separate design and qualification. Format adapters supply any model geometry/previews for a 3D viewer; the core stays format-independent. The web client, HTTP/WebSocket API and remote deployment are not implemented by this plan.
+
 The local service is a process role, not a mandatory central BIMopen server. A workstation may host an editor, a replica, a voter, and a worker at once. CPU and storage availability may guide worker scheduling and reserve selection; they cannot independently grant voting authority. A shared membership change requires the current authority's safe transition procedure.
 
 ## Common core and adapters
