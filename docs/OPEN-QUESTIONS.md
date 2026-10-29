@@ -32,9 +32,9 @@ Temporary loss is handled by autonomous work and later integration. The case whe
 
 Proposed clarification: use prearranged recovery authority, document the recoverable state selected, and create a new authority domain/epoch. This is not an ordinary election by the old quorum, and it does not prove that the selected snapshot includes every update ever confirmed elsewhere. Preserve original history and evidence. Returning old nodes cannot automatically govern the new domain. An isolated old partition cannot learn a revocation or recovery decision it has never received; the procedure cannot promise to stop it remotely.
 
-## Pending generic workflow persistence decision
+## Generic workflow persistence decision W-01
 
-W-01 in the [adapter contract](ADAPTER-CONTRACT.md#w-01-proposed-common-workflow-persistence) compares A, one tagged core-owned workflow schema, with B, shared immutable context/choices and separately versioned Integration/LinearReplay payloads. Both retain one record/storage engine, original legacy readers/handlers and separately gated writer-default changes. Neither alternative is selected. This is the user's pending architectural decision, not another enabled profile or a change to accepted A-01 through A-04. Implementation of the new durable codec awaits that decision; independent qualification/consolidation can continue.
+The user accepted **A on 2026-10-29**: one tagged core-owned workflow schema shared by Integration and LinearReplay, with distinct typed state machines and common record/storage algorithms. The [adapter contract](ADAPTER-CONTRACT.md#w-01-proposed-common-workflow-persistence) retains B as the reviewed, unselected alternative. Generic codec/writer implementation and qualification remain unfinished. Original legacy readers/handlers and separately gated writer-default changes remain required; W-01 does not reopen A-01 through A-04 or authorize host adapter transfers, optional web implementation or cross-application interoperability.
 
 ## Implemented local policy subset
 
