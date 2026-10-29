@@ -110,7 +110,7 @@ pub(crate) fn check_pair(
         limits,
     )
 }
-fn check_pair_parts(
+pub(crate) fn check_pair_parts(
     branch: &str,
     transaction: crate::TransactionId,
     changes: &[Change],

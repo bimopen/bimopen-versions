@@ -18,9 +18,10 @@ mod pair;
 pub use pair::{PreparedRecordPair, RecordPairReceipt};
 mod merge;
 pub use merge::{
-    PreparedRecordMergeCandidate, RecordMergeCandidateLimits, RecordMergeContext,
-    RecordMergeLimits, RecordMergePlan, RecordMergeRequest, RecordMergeResolution,
-    RecordMergeResolutionChoice, RecordMergeRowRef, RecordMergeSummary,
+    PreparedRecordMergeCandidate, PreparedRecordMergePair, RecordMergeCandidateLimits,
+    RecordMergeContext, RecordMergeLimits, RecordMergePairReceipt, RecordMergePlan,
+    RecordMergeRequest, RecordMergeResolution, RecordMergeResolutionChoice, RecordMergeRowRef,
+    RecordMergeSummary,
 };
 
 /// An exact prepared request bound to one live session. No public constructor,

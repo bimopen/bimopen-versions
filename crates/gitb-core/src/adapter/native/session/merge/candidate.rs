@@ -4,7 +4,7 @@
 use super::*;
 use crate::adapter::native::{check_captured_lengths, check_scope};
 use crate::adapter::{RecordChangeRef, RecordRef};
-use crate::{Change, ProjectId, TransactionId};
+use crate::{Change, MergeCommitRequest, ProjectId, TransactionId};
 
 /// Rust input/diagnostics only, not a persisted workflow or decision encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,40 @@ pub struct PreparedRecordMergeCandidate {
     next: SnapshotSummary,
     retained_bytes: usize,
 }
+pub(super) struct MergeCandidateParts {
+    pub(super) association: SessionAssociation,
+    _lease: SessionLease,
+    pub(super) request: MergeCommitRequest,
+    pub(super) context: RecordMergeContext,
+    pub(super) next: SnapshotSummary,
+}
 impl PreparedRecordMergeCandidate {
+    // Only an admitted pair preparation supplies this already allocated parent
+    // vector. All model buffers and their original lease move without copying.
+    pub(super) fn into_merge_parts(self, additional: Vec<ContentId>) -> MergeCandidateParts {
+        let Self {
+            association,
+            _lease,
+            request,
+            context,
+            next,
+            ..
+        } = self;
+        MergeCandidateParts {
+            association,
+            _lease,
+            context,
+            next,
+            request: MergeCommitRequest {
+                branch: request.branch,
+                transaction: request.transaction,
+                expected_head: context.ours,
+                additional_parents: additional,
+                changes: request.changes,
+                message: request.message,
+            },
+        }
+    }
     pub fn context(&self) -> RecordMergeContext {
         self.context
     }
@@ -457,6 +490,18 @@ impl RecordMergePlan<'_, '_> {
     }
 }
 impl RecordEditSession<'_> {
+    pub(super) fn check_merge_candidate(
+        &self,
+        candidate: &PreparedRecordMergeCandidate,
+    ) -> Result<()> {
+        self.owner.ready()?;
+        if !self.owner.matches(&candidate.association) {
+            return Err(Error::Invalid(
+                "record merge candidate owner mismatch".into(),
+            ));
+        }
+        Ok(())
+    }
     /// Inspect a retained candidate from this actual owner, without checking
     /// branch freshness or granting permission to publish it. Bytes borrow one
     /// callback. No writer or cursor adoption is performed by this method.
@@ -467,12 +512,7 @@ impl RecordEditSession<'_> {
         mut visitor: impl FnMut(RecordChangeRef<'_>, &mut OperationContext<'_>) -> Result<()>,
     ) -> Result<()> {
         cx.check()?;
-        self.owner.ready()?;
-        if !self.owner.matches(&candidate.association) {
-            return Err(Error::Invalid(
-                "record merge candidate owner mismatch".into(),
-            ));
-        }
+        self.check_merge_candidate(candidate)?;
         let scope = cx.scope();
         for (change, address) in candidate.request.changes.iter().zip(&candidate.addresses) {
             cx.check_address(address.as_ref())?;
