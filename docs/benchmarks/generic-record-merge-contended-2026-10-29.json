@@ -1,0 +1,1364 @@
+{
+  "report": "generic-record-merge-contended-qualification",
+  "report_version": 1,
+  "date_utc": "2026-10-29",
+  "source_commit": "4622fa6e4f1345f09d9abf48427bd4832a722808",
+  "producer_signature": "verified",
+  "source_inputs": {
+    "Cargo.lock": "d8f84293c9e31c7a661a2c98d8666da84ca410684e8564878e4a45b4e4305855",
+    "Cargo.toml": "a72112933c5a54dbe1eb509788b72ee5c35570defe72f7b87585147f9584c224",
+    "crates/gitb-bimopen/Cargo.toml": "791fcc6a63dcdcea29c6bffd24d245469056d2f097b6c337d92b21c9fd5ba8f2",
+    "crates/gitb-bimopen/examples/dag_integration_scale.rs": "4de2d4fe059f55eeffd707fd65875d78ce587ea92a7c6a7dedc491a83b64ca30",
+    "crates/gitb-bimopen/examples/incremental_integration_scale.rs": "75c80cc2d6a95eddb5bde5871fa00800ab1503988f9c0560c69fb93361f4d079",
+    "crates/gitb-bimopen/examples/incremental_native_scale.rs": "9414630dc1e7f820afd97c82ce869a89068d477e6d33f553ca2e60cd9d47f933",
+    "crates/gitb-bimopen/examples/local_integration_scale.rs": "16ba14ed010aad2570377a5825edffdb06fc8d537fe8d343b91ec34261e822e5",
+    "crates/gitb-bimopen/examples/native_comparison_scale.rs": "b28ea54fd1ac51c396812f3f65d03a69bb26db8bf97152ed5ba97016880aab7f",
+    "crates/gitb-bimopen/examples/native_record_scale.rs": "e6d2a2e0fd6fc1bcf0f77f2475d99f3a0be8118b27f5533214da4694fa1bb36e",
+    "crates/gitb-bimopen/examples/native_reference_index_scale.rs": "dcf68317208970f41b67713ba1f7694b2d80750934dc8933010bb6d271f70976",
+    "crates/gitb-bimopen/examples/native_reference_scale.rs": "1ae9aab6b241425c5a1c46a48e9c330ff8eb8f6694dfcda734f7a9d9f015aea3",
+    "crates/gitb-bimopen/examples/reference_index_scale_support/fixture.rs": "3d6b064a7c0ca03f5c08d74643cd268b2adfb5cee9ec4ed3c11e0e8c9a9ede2a",
+    "crates/gitb-bimopen/examples/reference_index_scale_support/oracle.rs": "6cb5a4261b4e682fe50c0ae889b30e6842bdacbf4b3f0483489c91af454c2a67",
+    "crates/gitb-bimopen/src/adapter/native.rs": "76e90bb12b26a6fa718a1a5b2315963ff82008211dc8246d7cd1f0a5b9be980c",
+    "crates/gitb-bimopen/src/adapter.rs": "2c49adbb6fee83f53173f62f6a92aea8c16414dd6585209ae1cb8ea06ce2f8a6",
+    "crates/gitb-bimopen/src/compare.rs": "d99938e22720852c343b45d97fd08247fa880d72c5ba61b19c370e6dd925fe3d",
+    "crates/gitb-bimopen/src/delta_merge.rs": "f190d9069fefa9af190e7b53409cd619440891124d316e16c6519d5c42f2d261",
+    "crates/gitb-bimopen/src/impact.rs": "d0bc466c9942e04428d3f28e6ce08aacb7b99b5aaa7addbe0088b21330957904",
+    "crates/gitb-bimopen/src/lib.rs": "62f1eeeb41de591269ddd3e7c05f8db9ddc3b0ed1f23dc27d1c6d7c82c87abfc",
+    "crates/gitb-bimopen/src/merge.rs": "e8009b9806684110b087aac60f71935c491b64b0399403c9a944ff270aed5351",
+    "crates/gitb-bimopen/src/msgpack.rs": "57cc2c666a332c23cdcff0f18b4cd20a76adef0b42949fcc5273d7b55e75889b",
+    "crates/gitb-bimopen/src/msgpack_view.rs": "eef1f2ff8202f24a25001f31a98b4f5dc92954516bfd6c25888779c837165610",
+    "crates/gitb-bimopen/src/native.rs": "28d198743414aff124d1d5445585005791ff22cdda8194483aca17bef8333dd6",
+    "crates/gitb-bimopen/src/rebase.rs": "63b50ad92cbe5f9e515fe45a85148b0af84333c1f268d561136b4f63e17aadaf",
+    "crates/gitb-bimopen/src/rebase_decision.rs": "d0a1ba75c6ce8cc15912c088319ddc70a6d6448479b6615fdce7ef3e04d63495",
+    "crates/gitb-bimopen/src/rebase_driver/policy.rs": "c33238db7b1ba656876f9e57595874d14658611df25254c448fdfcc7ed0e5932",
+    "crates/gitb-bimopen/src/rebase_driver.rs": "6e6bece9c781fda84e9c85ce918039bb8c538f0e40be4496442cdf05bf94fed1",
+    "crates/gitb-bimopen/src/rebase_edited.rs": "daee42f223cfcb6ee5fa7418f7392fc9f05b74aa35a5133d58a2736b0c6a3e34",
+    "crates/gitb-bimopen/src/rebase_edited_decision.rs": "5ae2a6922b2ee06cd59aedeba6795bdf6f9651283a24efbd228b8448b44e31a9",
+    "crates/gitb-bimopen/src/reference_index/tests.rs": "8410e88296cea045622c88d94da16cbbaa1f9cb2d9fbe8336578b58e004a9993",
+    "crates/gitb-bimopen/src/reference_index/tree.rs": "648f68ef9164aff76ca235121c31ebc21bc9d86c4b4690c1899c9d3099fcabd6",
+    "crates/gitb-bimopen/src/reference_index.rs": "88b75f256ed8d7bc294147d528ad347642de5bcaf418b95024c535904e73690f",
+    "crates/gitb-bimopen/src/references/rules.rs": "220af4f811a35b46977d44d2dd01be911775b4c9ceab83ae445790b2c4911c6e",
+    "crates/gitb-bimopen/src/references.rs": "c426e80deb64051aa440e5c990eb804e2043b211a399007df676ac9880593bc6",
+    "crates/gitb-bimopen/src/repository/session/comparison.rs": "1d2220694f89037b7c564371ba60ece7a9afc30916e875dd341af2f1dbf3bed7",
+    "crates/gitb-bimopen/src/repository/session/indexed/tests.rs": "6fb4c5d1cf56ddfc7a643363239f1152bfb76a095de52b863004358a2084be7a",
+    "crates/gitb-bimopen/src/repository/session/indexed.rs": "1b63e619cbb09619a793c9ec8d09a43284b9e026e9f2e923f0d0140381b0db04",
+    "crates/gitb-bimopen/src/repository/session/integration/choices.rs": "159fa593b48555b839753d97851422afcfb21007789be5a4a712787d1b18ba49",
+    "crates/gitb-bimopen/src/repository/session/integration.rs": "c674735ce0de56328cb2fa56c2ee033482ec118dade3fe1ba9e7392330dfcd9d",
+    "crates/gitb-bimopen/src/repository/session/journal.rs": "087b284140fb3120b944f14c1dd0685f3b8f0738efc6ffa8a08a36d3aa89c1d8",
+    "crates/gitb-bimopen/src/repository/session/journal_codec.rs": "7bd85b3a1dd0c09a2e5e8c4a191a77b82b31bfc686663fcde8eb58cd3d618c74",
+    "crates/gitb-bimopen/src/repository/session/journal_codec_tests.rs": "130d5434a66df4258abb313738f4d618243a15283bc6f4a992f3d1d4506180aa",
+    "crates/gitb-bimopen/src/repository/session/journal_intent_tests.rs": "506c511d70299cc38f8624c8ed7770acc3c732ca74873796f52924745ec373dc",
+    "crates/gitb-bimopen/src/repository/session/journal_pair_tests.rs": "da8a28932e069dbeb5252d40e90059277e78c56f6493e46cecc01493da977b14",
+    "crates/gitb-bimopen/src/repository/session/journal_recovery.rs": "8a1cb00036e399ec2b4f839c5609c2c5506e17984e12f859edac9cc8ca61cb0f",
+    "crates/gitb-bimopen/src/repository/session/opening_tests.rs": "bcde868fad609fd8b7986e78184030ec026c8007abb13af18e5d52c318d318a6",
+    "crates/gitb-bimopen/src/repository/session/rebase_index.rs": "20fb4d3e5e17221a9dd05c979329af61ccb91f81537f0f441435f94952989e98",
+    "crates/gitb-bimopen/src/repository/session/receipt_tests.rs": "31bf61c51775751d9be0213dd28bacaa8500d78988c24068f5c012fff8548442",
+    "crates/gitb-bimopen/src/repository/session.rs": "d702a648b99f4a47eefc0fd66043619972cd7c190f0b3cca0970d326fc7d71ea",
+    "crates/gitb-bimopen/src/repository.rs": "8a8f1a37e73510966b13888ff415dd44d063973139f5a265ef8ced30892d75cd",
+    "crates/gitb-bimopen/src/resolution.rs": "7edc3ac1b66b411e0cf254c064604c0a4ba7c753f45bd21c145736c680a87ec0",
+    "crates/gitb-bimopen/src/validation.rs": "d4c3e06969a7062c94b80b7f2494ee5237fe9d9e3ca6a7ce7b75e3b144790a1b",
+    "crates/gitb-bimopen/src/workflow/dag.rs": "00fb5364ec4bd1f0561c09e068ac4dd789f64a588bbb938056841d7e3a7a1688",
+    "crates/gitb-bimopen/src/workflow/edited.rs": "7d2e4a3c733a25e3b45a8134128b276d399204a8d5bf89328a3368331ae7a260",
+    "crates/gitb-bimopen/src/workflow/history.rs": "f5c7d67a7b1727c0f1b106414b4401142a789bee96512ddd5390e3e9705c3fd4",
+    "crates/gitb-bimopen/src/workflow/incremental.rs": "faf1c1a059fd99298659fc6eaa2a50a629a3dbfd73a1c73410825fbd699e1e66",
+    "crates/gitb-bimopen/src/workflow.rs": "f10a498366f1cbadd95f1bcd0e67e3271331c8b181fc02cf4128d0d4c5291a9c",
+    "crates/gitb-bimopen/tests/adapter_contract.rs": "1938559b7e17dae21397b9923261513834349c41892b908f892aded39dc4f5a5",
+    "crates/gitb-bimopen/tests/dag_workflow.rs": "12a59671aac49a31d0f85d0387e3ddbd10de6e82e8a8d9efeff746ead3728ecd",
+    "crates/gitb-bimopen/tests/edited_impact.rs": "f375e956c878f3f9a0d88e6790c981b7d017548b3a855c2a49969986e54e759f",
+    "crates/gitb-bimopen/tests/edited_resolution_vectors.rs": "32213f9f043349a78d788b7247493cb0bff238c931a4d30ea2d73d9a367bcc8e",
+    "crates/gitb-bimopen/tests/fixtures/legacy_projection1/checksums.json": "6aded70316b9ea9ece36b42945a1bc2435506c7cc38c2cce4fd78ebb8f3720de",
+    "crates/gitb-bimopen/tests/fixtures/legacy_projection1/corpus.json": "9e5c071bbf82362fea0772f5805889d243e92563c8da6c118a0156eca39c5b8d",
+    "crates/gitb-bimopen/tests/fixtures/legacy_projection1/retained.backup": "9ff45fc5ee00de29e91704733324d5ab0e00afbefeedb7e5f2cb2ebf93bc5d2d",
+    "crates/gitb-bimopen/tests/hostile_storage.rs": "f323ba7dea80f0731db14578f3c4172a057624368b5d813d7dc972eb7cf3f903",
+    "crates/gitb-bimopen/tests/incremental_session.rs": "f08a7c549cf0fbcbca4ead2380c0cfcbcd325fd3da174aeb1de15feb0378ee59",
+    "crates/gitb-bimopen/tests/incremental_workflow.rs": "63d4880e6111a9b8c85a407b79c519c9798e639cab7dcfc290f5ed9d0347f0a6",
+    "crates/gitb-bimopen/tests/incremental_workflow_adversarial.rs": "f66150ca5a170d6e357f4d9456ba7b7ff54fffcfc3f758b42f0423d5f9f9911a",
+    "crates/gitb-bimopen/tests/legacy_integration_readers.rs": "5b5e6ef47da5e4e7247c478e8f7d2111d4a72473f0600388635d7d25b6089212",
+    "crates/gitb-bimopen/tests/local_workflow.rs": "d35100c73b44c80ddbc42ad506c4a29ef518d46002f2f29659a2e4ecc66102bc",
+    "crates/gitb-bimopen/tests/merge.rs": "e768e18c48ea9d60c2d540d6ee3a202f87521f45055a57531849e058ef47335c",
+    "crates/gitb-bimopen/tests/native_comparison.rs": "187b9fe96968816db2faa392feb0579cf7b53ff3afa61e07ccb2949f3297363c",
+    "crates/gitb-bimopen/tests/native_comparison_safety.rs": "09e4418620286da7df97d076d5e09cc40d98423ff12016c2cbde2e61f1b32588",
+    "crates/gitb-bimopen/tests/native_edited_rebase.rs": "21576f9b10ecfb9537eeb838a7b6c599d0d4a396047596e94f9da61a51b0877a",
+    "crates/gitb-bimopen/tests/native_edited_workflow.rs": "99e501b8881701cfa75c1b449a1c4dfaea3b04577b57a385caae5e9e7c7ddb6c",
+    "crates/gitb-bimopen/tests/native_index_adoption.rs": "8e732d985568ba82bd2b1fa6d0a359ae654156b483344b76dce4a589786837d7",
+    "crates/gitb-bimopen/tests/native_index_open.rs": "bdc44ceca121c37ffa90b96f273ee936541c162d642aff583748264af618c5d4",
+    "crates/gitb-bimopen/tests/native_indexed_rebase.rs": "79bf9bc173bbbe0e78e7f4201fd8bc55fcdb82f29b1149800e26ccd0d19e73b1",
+    "crates/gitb-bimopen/tests/native_journaled_save.rs": "1b58b2cb1809e40716880e060675dfeff8ba06bc326327a70b8476f4cf2e1aca",
+    "crates/gitb-bimopen/tests/native_rebase.rs": "3f56f989a7b12d49357f6f2e0756c7e246f30a1a7154f966f643bf982cd23ecc",
+    "crates/gitb-bimopen/tests/native_receipt_lookup.rs": "d4c74283d4c41a15ef2d78539b7dd5638217c725e4afb355532842457d1c2caf",
+    "crates/gitb-bimopen/tests/native_reference_index.rs": "9bc6e35e38fdc0bd8eb616e370eb49e6492e450f2c23e1b577293fc21c27bacd",
+    "crates/gitb-bimopen/tests/native_references.rs": "55fe3ec5da0eb3a95fbf0a9bc8afde80b4c837b1312d31010c0e738a73dbfa80",
+    "crates/gitb-bimopen/tests/native_selected_save_recovery.rs": "b82a42aee94550b4cafd1d50cf138ab0cb19be8943b1f137ea71dfc0db1c0de4",
+    "crates/gitb-bimopen/tests/portable_compare.rs": "6800ed63172b6bae0ae7d365b7876150c52eacd34c87315633f9919710454464",
+    "crates/gitb-bimopen/tests/reference_catalog_vectors.rs": "0399906156aa3ec0f37436030618cbbc8a0f516838e8f49cbea807ddfe9855ff",
+    "crates/gitb-bimopen/tests/reference_scale_vectors.rs": "0fd92de4088769748a994331fa56764b49a78110028b7b22f7e852efb93c17d9",
+    "crates/gitb-bimopen/tests/streaming_baseline.rs": "9f2e5928b7fb13d1f5ad900d9d54a07ec22337721d6ecf44c1f91480f49bbf7d",
+    "crates/gitb-bimopen/tests/support/incremental_workflow_fixtures.rs": "675b39a9f364c9f477b5753af441052f828e6b43a98980b702fdc9e2564afd59",
+    "crates/gitb-bimopen/tests/support/native_comparison_fixtures.rs": "475b1151d5902c4a52af33e26bf57a7d20bb37fe95a811626705b50fec33539c",
+    "crates/gitb-bimopen/tests/workflow_adversarial.rs": "e54e43aa99cdadbdd505e328e602040705dcf627c7d5b161355f28a909684f63",
+    "crates/gitb-cli/Cargo.toml": "03109012475183c5f4c5755585c54885d4fe3207c7ac0989b5de7a10811b99d2",
+    "crates/gitb-cli/examples/prepared_recovery_scale.rs": "56f8caf4911032b215c73b990f96aa155709096d424108eab12ef4e8d66d2a52",
+    "crates/gitb-cli/src/bimopen.rs": "2fdadc011c0426ad3d6b0a59fe4c65df4ade019774b4e6529e29bb58d6738042",
+    "crates/gitb-cli/src/bimopen_edited.rs": "330c1f6cab673c9205c4efbeaaead390bfbd0c02a8e23caafa560ff45b9378cd",
+    "crates/gitb-cli/src/bimopen_rebase.rs": "d330fa1121cfac5e546543e89fe9d9276d00e852e62dff1a83d14a708a330166",
+    "crates/gitb-cli/src/bimopen_references.rs": "6a8bb67e9350803c48b3c486e911dbdb0822e65523f28b3e218e008927771481",
+    "crates/gitb-cli/src/credentials.rs": "d88a20b89e1c14864d081083667b8ead44de432a9d5e37f165c3682e58c80432",
+    "crates/gitb-cli/src/exchange.rs": "58de8f6865f5e1e2859339abb1ca5714d8cd1cde78fb5428e26995b6a62fba30",
+    "crates/gitb-cli/src/exchange_difference.rs": "4a9a838cc5b96490fb54157e2b31c80558c97bbac9e528f1df1ef58b300acf36",
+    "crates/gitb-cli/src/exchange_difference_tests.rs": "95c50169629f164a4cc052cec38a98f7ecaf4f791db4348233225e2451cb8cc5",
+    "crates/gitb-cli/src/exchange_transfer.rs": "3d08fdbd9ff00d1b45ee34bb7ffb15fedabe2b4fd88f6eaf31306ee3f4794707",
+    "crates/gitb-cli/src/main.rs": "35eadf74d6218b3551b01a28b5d9f48e7f4c6f415b4d1505306f7630f26905cf",
+    "crates/gitb-cli/src/rebase.rs": "3e90e68367f5dd75381d960fb68e9760111042bb1844bb10f0b8abc1e4597bc5",
+    "crates/gitb-cli/src/storage.rs": "e34d957ed82b29651bc85d74135b6e72b3102a55ecc62b902b37a5858146b086",
+    "crates/gitb-cli/src/trust.rs": "c992012feee5dce3521a322988c778fc082642c003c0bada37ba9f2b40325b6d",
+    "crates/gitb-cli/tests/bimopen.rs": "f77c87dea4d354a64d19ae96e5a786f00659102a5424b24ab464686977028ea4",
+    "crates/gitb-cli/tests/bimopen_integration.rs": "d3e71c7b7a9300d3952e9a336686c6f07f08a812e119ba7ebf94f48dce319151",
+    "crates/gitb-cli/tests/bimopen_rebase.rs": "f3a9197d1ab9cea218a632a211dcea28ee9ec3b62583ea6dd09842c90053da0a",
+    "crates/gitb-cli/tests/bimopen_references.rs": "d37b3844775db4c854b4fdc34d90209644b62dc96378a1189f4b35eb69cbb26c",
+    "crates/gitb-cli/tests/cache_discovery.rs": "418faf1c75de9edb016ddf794542ef9d79cf789464f81ed6a0fbf12954bbb1f9",
+    "crates/gitb-cli/tests/cache_lifecycle.rs": "ca68b9bd7e46989861e26451c3d2b5094a9ded8b4392773810556985d7254ed0",
+    "crates/gitb-cli/tests/cli.rs": "5efe4704d0e6cbc87f49d45818a9665163507c29249fe5c8adc1766b21e6581a",
+    "crates/gitb-cli/tests/common/mod.rs": "c9a8beee4db08efdab63272b0f003b29b807fc1e1d6e0cf9aeb93b6b12a27720",
+    "crates/gitb-cli/tests/credentials.rs": "d95494dfdd7c43d866edc0af99bb7b4b7f74833c8723132e39a4e0e798cf7fb3",
+    "crates/gitb-cli/tests/dag_integration.rs": "0dbc6eb33997e5fa424161eff03395705b2b91806c3870201429547743e1fc0e",
+    "crates/gitb-cli/tests/edited_native.rs": "d1056696640ce19231c28b8c249140a4894707b761857e67b75008c17df8ee26",
+    "crates/gitb-cli/tests/exchange.rs": "d7edde9d5641687969c773c27086c336b9dbcbe5f0ff33009ada13c45abefe3a",
+    "crates/gitb-cli/tests/identity.rs": "3334b39afffca4f93a87d503dfc78f0c49ebbfc3820dfc9af2daf0146f85c798",
+    "crates/gitb-cli/tests/incremental_integration.rs": "05c3459fbcb2995ac0e8f4afd4c93b99f801963ae5857a5d9a642eb38607955f",
+    "crates/gitb-cli/tests/journal.rs": "21bc01c919621af538942cdf343d9704af7bb3d51e8a0bbe108e67e2670fbaab",
+    "crates/gitb-cli/tests/parallel.rs": "5c8f0606a8be7af73d7f0e05c78aaf565177fd1278e0aa9b96737ae58ea51209",
+    "crates/gitb-cli/tests/realize.rs": "582fd625c4d622c395ff0b3a49f08d6edede12f36361cd3cfb835d1d9181b929",
+    "crates/gitb-cli/tests/rebase.rs": "9360ab5690af6216424e22a32db9af32be821b8ff28bcc6106bfd86a056c8c97",
+    "crates/gitb-cli/tests/ref_events.rs": "8d8e115c5ea500ae8caa24494eccf0a238c4e2e6bc94416f50f7d42e7cbabc67",
+    "crates/gitb-cli/tests/replica_inventory_difference.rs": "f1b03905146120682ed269efc222393213d8157bd07b23fd8d76e0067db6dfd0",
+    "crates/gitb-cli/tests/resumable_exchange.rs": "b8b28a44093fece80c588d4d209cb5ff59f8d76dfbf5ef250f5ea791b01a85b1",
+    "crates/gitb-cli/tests/storage_pending.rs": "42b0004802713d1bf1c86a428c91084d5aa63b3af107000dd00dad63aebb34fe",
+    "crates/gitb-cli/tests/trust.rs": "9a2e8ad33848ed7ce0537952dac89436c601bc6200dccf2eda54ecd0141b717e",
+    "crates/gitb-core/Cargo.toml": "98f07cacf850eebafc17623aaa9605a3245f938601fadf051eba977709fc3ca2",
+    "crates/gitb-core/examples/authority_scale.rs": "fceac740fafc514265372ab9a15a21e199cecf4fab37a82c501edf575480b93b",
+    "crates/gitb-core/examples/cached_structural_edit_scale.rs": "c66de81a604a0936012a0c39b52708cef2a6e4dfa028101fb4af41779b53ad09",
+    "crates/gitb-core/examples/generic_record_merge_scale.rs": "e78da1fcabcc9b6fb66094372c5a0a6418fae1bcd896107ab8f0a0fb82af0d78",
+    "crates/gitb-core/examples/incremental_compare_scale.rs": "d41756515473e97d030226073385582881c97a0864646175c95831331b5359bd",
+    "crates/gitb-core/examples/local_scale.rs": "9054671eaaa07a8604aecfd8437da1a2af0d4fee22482dbd728366cc6584de8c",
+    "crates/gitb-core/examples/maintenance_scale.rs": "3fc7811adee8cc3975541739563a6c266babf337a0f6b9b65de2dbdf319a37da",
+    "crates/gitb-core/examples/parallel_write_scale.rs": "7786142e6e0781d9b694d3b802ea8921caea08d3e9e0b88e315679577614c4cb",
+    "crates/gitb-core/examples/signed_scale.rs": "8aa05d7105cd85575fe600a760fb13697b3224bdb70c67a26bb7387b4e49814d",
+    "crates/gitb-core/examples/structural_edit_scale.rs": "ea041879004205510b93aaab63f65f84482db6c256458b6078db25d2edb256fc",
+    "crates/gitb-core/src/adapter/codec.rs": "6099569d73da594fafd7f7a5175aef94f4e1d094051cb57995928242470d97ad",
+    "crates/gitb-core/src/adapter/conformance.rs": "838c08eda5d25ca1ff6901fb68fe1e153e09fa8bf4c9d09fb5127f46bdb5152a",
+    "crates/gitb-core/src/adapter/context.rs": "30b80dbbcc750538d0eaa50d6e42bf7c048d8e31580f75cb7a6f9f00276e0ed8",
+    "crates/gitb-core/src/adapter/merge/tests.rs": "478c133fff3b60e77113ee4a00104526072514fce86e6b6c784bf6211d2068e3",
+    "crates/gitb-core/src/adapter/merge.rs": "0e4169bf6d4dd813f551fe59cb0aab2d6a0cdec00ee8945073e3d95466bc5db5",
+    "crates/gitb-core/src/adapter/mod.rs": "0e9955a8230c1efc79f97f6fbbfc66f10450dd79a666bdbe409ac68f096e8009",
+    "crates/gitb-core/src/adapter/native/changes/tests.rs": "4a326979c003feb9567eef61c59d53c989bdedf9c4950bfd4155aef21a59de65",
+    "crates/gitb-core/src/adapter/native/changes.rs": "7850739b1e30c88a166dc4ec4eaa51a06fcea9e769b28aad6e99cc056d403ab9",
+    "crates/gitb-core/src/adapter/native/session/merge/candidate.rs": "bb6f5ab193fc481fdcb912617efc51c545a19f79eaa1a2119cbd28e2712cc803",
+    "crates/gitb-core/src/adapter/native/session/merge/finalize.rs": "f689f85c0efd87964c100bc9dd9c31538e5b1793a1d3bccff7c747ed9e5ac694",
+    "crates/gitb-core/src/adapter/native/session/merge/tests/candidate/finalize.rs": "b627c91542f966319424850f0c665c9a1277f7d8380466262eda3bff92307953",
+    "crates/gitb-core/src/adapter/native/session/merge/tests/candidate.rs": "d1487a47edfd049bcbca7029a166f5f828a46e498f5ff86d9cb304cfef9580bb",
+    "crates/gitb-core/src/adapter/native/session/merge/tests.rs": "d20260e05d5eaa741bdeb72b3d132389d332139498a8e451e6c67ddaa0f017d0",
+    "crates/gitb-core/src/adapter/native/session/merge.rs": "0d28d916608071463da9fe67a306fe8f638a956dbfa257f1fd5a62667cee62d4",
+    "crates/gitb-core/src/adapter/native/session/pair.rs": "f7d0476660459a746cd17337611ca5e0b1f0bd416ae1baf8f4d48c43d3ebb109",
+    "crates/gitb-core/src/adapter/native/session/tests.rs": "cdb1a412b3cdf3481bd038575675ab3cea7c7c93f4d1234df71e200ed7ad5ccb",
+    "crates/gitb-core/src/adapter/native/session.rs": "5d0f61a9a9282919c8428b7611388af011cc65029f9d62c1a5afe514d13bca9c",
+    "crates/gitb-core/src/adapter/native.rs": "2c238bcfd65fdb2b025956e3dd99ccaaf4bdb022d912b851e9cae45de728ae8b",
+    "crates/gitb-core/src/adapter/opaque.rs": "6dcd42b1a5ae0d6e3da1d3240a113c0956fa74dbb1b0748786be99298b5c6be1",
+    "crates/gitb-core/src/adapter/opaque_diff.rs": "d6b028035c49ffc21fe61860d518a7498ad7946fbe01d21e97d5f5a05878b942",
+    "crates/gitb-core/src/adapter/session/followup/dag/tests.rs": "0b8ef953efc8fb81672e33b82139ee0e3c31311aca3b1e7223cb34070ca10dfc",
+    "crates/gitb-core/src/adapter/session/followup/dag.rs": "d0b86526459c24b72380e72830ba6f429453f8cbc9cc6380728e3d6313bda32c",
+    "crates/gitb-core/src/adapter/session/followup.rs": "3be43b604dc4b3190b80a0f4d14cdc58844ee14c77f5df5bed0128af3ba3558c",
+    "crates/gitb-core/src/adapter/session.rs": "3a40bccf1f96b5bfd04f85cad437c84bfbaa9a87ed2e44b8ce893508dfe25414",
+    "crates/gitb-core/src/adapter/types.rs": "8bfa5f8796cac01f3b6a7ec36ca3997e1314281a2712c7586b21231ac274c68f",
+    "crates/gitb-core/src/authority_store.rs": "472257d3cc9e09a0b2049ce0ae9c54eb5f66edfd70309681a8bd10ec1ffbe6fc",
+    "crates/gitb-core/src/authority_verification.rs": "efa08c2d6b1dcab8b373f5b71db90d1cb81328f5b77dffaf4236e96d4ae9fa65",
+    "crates/gitb-core/src/backup.rs": "c1615a8c8473e041bd622b323f7428a9bfa49fc04ee4ae97f430212fed78230a",
+    "crates/gitb-core/src/blob_hashing.rs": "73462dfc1821b34cdee581d301ad166dcadaa5bd7c6d923f00c3232e07180dcb",
+    "crates/gitb-core/src/codec.rs": "3db030bc1318f6508f4ca46f496e83c35cc3ff9e92a2d6044f6df84e174a6659",
+    "crates/gitb-core/src/credential_store.rs": "359deec3bda4b7287e3a91cd72a7b4ed0818069243c1b482e71f62c7216572d0",
+    "crates/gitb-core/src/credential_verification.rs": "005c401442abffb9aa9c1ea7694d585aa50bb5a81fae0f78c0430d5c22b24e7d",
+    "crates/gitb-core/src/dag_upgrade.rs": "6fe1f269d81bc9c0dde0353c9e81dd60590b74dd4bf9f1b1e428240fd2fd1d10",
+    "crates/gitb-core/src/draft.rs": "69a7297583aab418d60f33af620234a27219f5cb904dd59f927351cbf23e7e79",
+    "crates/gitb-core/src/draft_pair.rs": "1661566ea3ab2c6d47dbd74defd7f6e4a2f22833148a68faef6eb715a30dcbf2",
+    "crates/gitb-core/src/draft_profile.rs": "6e042a384fed3f981134902552060319686b8da8946e83bb9cb06b6425e65c70",
+    "crates/gitb-core/src/draft_replay.rs": "e488207e8ea426eb4b81c5f40fc48f09818bfbe5c17e6b61c67b1d8b5964cec6",
+    "crates/gitb-core/src/edit.rs": "0141c1faa61741f4f741d139a4cdda373e09e2ac09ed4e38371f6cc44255d760",
+    "crates/gitb-core/src/error.rs": "76e04bb47f51beae83a559fbead628e32b01e0bb900630ae1bd9ad434f40a977",
+    "crates/gitb-core/src/id.rs": "c6c10073d97ecc03eed31d790149bfdf3b953c7a431acb6283afcc404b2c9c1e",
+    "crates/gitb-core/src/identity/action.rs": "0be264aa9c056c661cfa37a4f3f507f57f3b382dbe2c208f59f08dfb88991dd6",
+    "crates/gitb-core/src/identity/crypto.rs": "3d8d9e823a5390c5836eabbe9159d3249f54cd183192bea200545ebc55cccbd0",
+    "crates/gitb-core/src/identity/dossier.rs": "2e2b6eabdf88c0a0450cc6097d9ad092cc575e0cdca58f2857ed32dd7b8c45f1",
+    "crates/gitb-core/src/identity/enrollment.rs": "2ab9cbb9aa650a3a3d50170599fd716ba4dd07654551ba45359607edcec95c15",
+    "crates/gitb-core/src/identity/mod.rs": "6ec798674444076520afa0b9f40151c10d445ace18b56ee92211b83873ca1c6f",
+    "crates/gitb-core/src/identity/policy.rs": "2cfe7dc6da7935b89562cbb98f7bc2ef84c7e728baf3f6224972df3b37898937",
+    "crates/gitb-core/src/identity/trust.rs": "7c9ca60ee24ad2adb78543d0f6209196308bc4ab118b5927c83ea106bca0737e",
+    "crates/gitb-core/src/lib.rs": "ad9f8307717b624db39868869ec8062f21fcc55221035ddd99f1343478521322",
+    "crates/gitb-core/src/merge_commit.rs": "355183c82dedf91f91787e9b8200c34c53b3842ee5fae9b7661f1a6b92f9ee95",
+    "crates/gitb-core/src/merge_store.rs": "38939ab4ad1c4b6c7d74d919859ba39031a4bc28b477187d9a85879df04a6298",
+    "crates/gitb-core/src/native_write.rs": "408011ec4761c1dd621f02bca2cfc17050ee0257adf79295d48019882a49b456",
+    "crates/gitb-core/src/policy_write.rs": "962266565ce36bf4e730c7cbfa61b3647b03d2ea124de5442cc23879e5e1a0f2",
+    "crates/gitb-core/src/private_temp.rs": "1c8927ba99f353de968e0f33fd003ab6288444b93b456c33f0d7cf5c26c9b65b",
+    "crates/gitb-core/src/realization_data.rs": "718528d431c8f98cb5017307b511b4f1d4b381ef2a5a5607dad629ed1355e451",
+    "crates/gitb-core/src/realization_store.rs": "baebe7f383303b561b5a90f3435e07189720e4459f2dfc6bdac0230691038037",
+    "crates/gitb-core/src/realization_verification.rs": "cd44d7b0f7440c84ae21194dea37823bacde0a72fb6aad405ee46e816e18be44",
+    "crates/gitb-core/src/rebase_audit_limits.rs": "d7d1fd2a2211bcde28e7a32a230962ac05d8af0cec8464ea41a8ee0f889f635e",
+    "crates/gitb-core/src/rebase_data.rs": "b77cc4d771032b2d2030e70c677f5e8b92a8742c24c9be519593f802414c4474",
+    "crates/gitb-core/src/rebase_guarded.rs": "43c91c6aa61f5433c65ac8a84508eeddcb94ba5ebfd516afcded6a64835bb571",
+    "crates/gitb-core/src/rebase_request.rs": "8d39f5535b3c5dc7b65aac04ed6e638afe62fcb3e9e296714db56f2bfd5eec7e",
+    "crates/gitb-core/src/rebase_store.rs": "a2b5a80ddd9de47d5fc1b121137f4ddb5259adc7883bdba1d4a09113cec4b9c3",
+    "crates/gitb-core/src/rebase_store_tests.rs": "0fe7de9c7ad6af5274645e45fb1c0621cc0fc78b716603315e5e75e086ad0db8",
+    "crates/gitb-core/src/rebase_verification.rs": "c248ed39a7f845de062219831d020bf9a442f5ffa404e7f027ea5acfdd2362c4",
+    "crates/gitb-core/src/rebase_verification_tests.rs": "b8fc785f5c3c3a3eb515892956726921915b2f42b3159a019c376347622ff97a",
+    "crates/gitb-core/src/rebase_writer_limits.rs": "856038484ef27b806f9aa3f5bf0a242fcff4d98d4a163a202bc979a431d67af7",
+    "crates/gitb-core/src/record_read.rs": "21742e40b674dc0d6bdf4df0cf06c8fbd97d5686cf499ed42a89f809c2d66741",
+    "crates/gitb-core/src/ref_event.rs": "bce4bc1699e68e39464c4160be925130f446aa981a1ffb5c3a45b6055ae8afc2",
+    "crates/gitb-core/src/ref_namespace.rs": "3c0b35c581ed281e28f22038ea18d0e1f7846fce5b8950b54860368518876b53",
+    "crates/gitb-core/src/ref_store.rs": "a7269777c9eb5b3bcc0e372cfb5d909917443daed956e0f7b73a2a794cf8da65",
+    "crates/gitb-core/src/ref_upgrade.rs": "6e13f70281fc0d3bf9a8acd2a4f216a230d0d926e3f594638e7bd3223cee7fa3",
+    "crates/gitb-core/src/ref_verification.rs": "20ed90aeeabe8bbe9e77bcbcca0101d20f6be6706fae4014e769adb5eba52415",
+    "crates/gitb-core/src/ref_verification_fixture.rs": "d2376a22d0e90b163b03dbf6c93b7f652f6dc3c241f74a04ed67d20e3f70f5c1",
+    "crates/gitb-core/src/ref_verification_tests.rs": "200a75fae8e940dc1fd26508d0f2bed4f041252a14d1d1614d0965e9bb6c1b06",
+    "crates/gitb-core/src/replica_intake.rs": "a7696e445bf8cff474f79ccbbd736acd2cdf59d80aa6155d0229da54f5b55a1d",
+    "crates/gitb-core/src/replica_inventory.rs": "c41ddaff38bc83dd539718a57b9235ccfec4e3bcf3f7d475f9ab4af52ecc1bc7",
+    "crates/gitb-core/src/replica_inventory_checkpoint.rs": "1e05d88a11cb8832e1580259107f45438ab09b801f334e4122ecc6a795bba9dd",
+    "crates/gitb-core/src/replica_inventory_difference.rs": "28f0a41ddd1055517b8a2ca1a2e74e5cd2daa6d19208c16085d0bcd89a8ff202",
+    "crates/gitb-core/src/replica_inventory_difference_tests.rs": "bfefb72ddcc7a513468ba6cb9e450e7cb710f043473340ae28e55a376722fa5b",
+    "crates/gitb-core/src/replica_inventory_tests.rs": "9bac18880e1e06019ddd8e39d4c62523f5f9aebf976b0ed4811a3154391081c8",
+    "crates/gitb-core/src/repository.rs": "9e9e2f11a928a7136dd7cffa540293af11c42ed7a4d39f73d6a6bba426055cbd",
+    "crates/gitb-core/src/revision.rs": "61726f54dbdd4bd2b0b49ede6f3babd0b7a046f191953fd2f10549019c9116c6",
+    "crates/gitb-core/src/revision_graph.rs": "773783fe7e423380ce2bfd743b9c8d6d4f14f124c64f2b24cc29741e3aa9e775",
+    "crates/gitb-core/src/schema.rs": "742df1a4bb22431b370b80e7547bf1d6d4d1de9d0508d657142f07b0eadb175a",
+    "crates/gitb-core/src/shape_cache.rs": "add31777a210b48b5e3ae7124aa94cc10d765bc75ead2df54dfe46ba2edbfdaf",
+    "crates/gitb-core/src/storage_delta.rs": "502fa40e4ade67a653eb5ebaefe42c956247fcf4c9b3cba71c365004b18c3977",
+    "crates/gitb-core/src/storage_floor.rs": "d942ded129a3c9cd781eead9297dea51d8db299b1bf9abae6b196722491e9e58",
+    "crates/gitb-core/src/storage_pending.rs": "5d9a64de595a56a42d600e3b6b5bffd327dd3645ba64a8a31ddb41d56a819cac",
+    "crates/gitb-core/src/storage_pending_crash.rs": "db19c3e3418b565a0aa0d09dd45de6379540d469bdff1a6563c6f8b58c3a835d",
+    "crates/gitb-core/src/storage_recovery.rs": "8336cda92265b5ed670a4cfb975427b555ed28b0994f62d0aef628bfcceb1770",
+    "crates/gitb-core/src/storage_status.rs": "133fcd4cbeac8b7e40ef2471008ab28f1e7d921a0b640594fc31206b2d54b324",
+    "crates/gitb-core/src/tree.rs": "cd34fe4897767c7e00f1c34d9fa5d79831f219a39681a99047a8ba14b600c0c3",
+    "crates/gitb-core/src/tree_changes.rs": "fa85043dad66de34c56197c5e6cd3f68526e3df0a6ba62a39cff60202da15206",
+    "crates/gitb-core/src/verification.rs": "289ce9c54fddab6cb52d2d6a66b2e69fc122916004886e539fed6c7c845694cd",
+    "crates/gitb-core/tests/adapter_conformance.rs": "ecd9ed758ff9f63d143fe60a0f7de0c78cd6a2a1b1e929bdd7e13c5e7a70cd7b",
+    "crates/gitb-core/tests/authority_backup.rs": "2bf31da352b333d8c2d23a061b90a2453ebd3d377ab7072f6dcf85b858f8a507",
+    "crates/gitb-core/tests/authority_crash.rs": "e8e69cd8133446fa38df0ec62fc366600727e4ce7fe5ba8a9dfd73bd72514b61",
+    "crates/gitb-core/tests/backup.rs": "40126ed942a05b4121a41444f7da0291ea8782d6fe4787374d12c3a504af3eb8",
+    "crates/gitb-core/tests/credential_crash.rs": "0c2f20c301162a144165dc42488024755ab78709278b0f3475986f592e60d002",
+    "crates/gitb-core/tests/credential_lifecycle.rs": "82cde293834005fcc7ae75298772afefd603577e62f0c0de7143e50b4cf96e34",
+    "crates/gitb-core/tests/dag_storage.rs": "7c713d75c7c0dc910ba3f7036962bc020c41f7e31aede074b2fb31fb2b76a01b",
+    "crates/gitb-core/tests/identity_dossier.rs": "cf914bfb0c781aeea006c31122a3009e3ff4cbd977fb12fc544d29f3bd138f9b",
+    "crates/gitb-core/tests/merge_request_vectors.rs": "bbef21c3a7bd0e3919b187e4eeb56610905a0c84c353d67aa56c2a7148ac38e5",
+    "crates/gitb-core/tests/opaque_conformance.rs": "72fdcaf660e8a1ff7cbb331e2c8055d3f6f4d439cb4e2a41ea3207ec3d70bc89",
+    "crates/gitb-core/tests/opaque_diff.rs": "72fac3fd4703cdaa16b41c27375bd885a18b04f3de920e8600524573d8b14947",
+    "crates/gitb-core/tests/parallel_rebase.rs": "0d5f3bd10c241c32cd70465faf5af798dee200f4333749dcc808b88edb922189",
+    "crates/gitb-core/tests/parallel_writes.rs": "69bf270b969389973a7ce49b390c19e1bbc784275c56d0585fa9f4e3c9ae5824",
+    "crates/gitb-core/tests/rebase_audit.rs": "0fd9753642fb48bc5d63edcfc4a04c5750e4705b0d6e099f43f5ffc9a65f3ebb",
+    "crates/gitb-core/tests/rebase_cancel.rs": "135f8dac83d049745abc93c0f3416b683ce053f6626424a00254556e22965f49",
+    "crates/gitb-core/tests/rebase_cancellation_vectors.rs": "e952f02887236ca3398125fd8e2a689c9aecb792159d2bbdf4ac9c077e8d436f",
+    "crates/gitb-core/tests/rebase_data_vectors.rs": "136d428a22a98e60fb3aecd0bddabe80088aea30e70b627c13691649d0d382d7",
+    "crates/gitb-core/tests/rebase_guarded_vectors.rs": "b47caa429b46bbe9400b01c005ebd022ec1f1b792c42eb5a0fa74ac3516ea907",
+    "crates/gitb-core/tests/rebase_native.rs": "44b3b53d77fe271fb00d513ac82dffde80ec4fb15edd0bbd652e9d8a14f84962",
+    "crates/gitb-core/tests/rebase_request_vectors.rs": "725dcfbbf35d932c8bf58ae04674325380772eed5779d09efdab1df9f50741d4",
+    "crates/gitb-core/tests/ref_event_vectors.rs": "5855d3d9eed6646c047db48763c0ee706e23a3b1e25b017ad8ff90cc5a164cd7",
+    "crates/gitb-core/tests/ref_events_lifecycle.rs": "dba5bfd8c5bbe4f77aa8561bc1883906237a85116e60c725f2960e8e111c32cf",
+    "crates/gitb-core/tests/ref_namespace_operations.rs": "382ae18eea9122de8b564d824089bfc0a8d469cd6bf79c49f5d767f9cff62bbe",
+    "crates/gitb-core/tests/ref_publication.rs": "0f8bb0aa6b997abd41b0311c3bfed6f8d4d38a141725581713064d8d4007728b",
+    "crates/gitb-core/tests/replica_inventory.rs": "fe407d7229c3d96a6b37a5ec79acdc4a2d90daffacecbeab592909d304b5ac20",
+    "crates/gitb-core/tests/replica_inventory_difference.rs": "5392ef04b4ddae060ea83e8e00eeac94d0f456d0688d16ac3084b570ecf7d310",
+    "crates/gitb-core/tests/repository.rs": "3a50ab72941b3c79e0a5d604851f8db72788350ffd2e7fc39db00255735baae4",
+    "crates/gitb-core/tests/revision_graph_differential.rs": "92b9180bc415ddfed6e6376da30eee0174d15222bc263513af1582ab73eef9fa",
+    "crates/gitb-core/tests/shape_cache.rs": "f3e66d9d444f844d8c2f3cf9f60d9ca71535d50d83ecd3baf73db8bf1debd040",
+    "crates/gitb-core/tests/signed_realization.rs": "3cad506905da85efb30bb1c94d004bd260ffe371bfcba2507973c4f84dfc0f24",
+    "crates/gitb-core/tests/signed_realization_crash.rs": "14b6c1af6b4df7ed5c06a1a60d97014d1ae8f10c7b7d6068f668189d82ffbbbf",
+    "crates/gitb-core/tests/storage_crash.rs": "94d5563051611a0198a49ecc8e5a1388493a91b65c27aeec3e4d36b3487ed4f5",
+    "crates/gitb-core/tests/tree_depth.rs": "7e440d8137a27217cd743c00be7feaa5cda84356dcf846181dd8cdd5ef029727",
+    "crates/gitb-credentials/Cargo.toml": "fb5db6be895227cbe2176568eca91e39194f68ad9d6e9ca6d7d20daf5b224b46",
+    "crates/gitb-credentials/examples/native_probe.rs": "8b39b2069b5f71117e16f877f1b751323523916a75917de97471bd99b27e6e6a",
+    "crates/gitb-credentials/src/lib.rs": "042c21155e7b89bdb45934a89bc76d6b5d97c713554a09779cf8ae899efd6464",
+    "crates/gitb-credentials/src/native.rs": "456d1481e4f12e15bab69340af11b698c28fa7b60dc2e66e2318f48f579f4908",
+    "crates/gitb-credentials/tests/native_disposable.rs": "bc6758e0f04de303b994a3b6cfdee5335de692e0b64fa8539c5dd140164f734e",
+    "crates/gitb-exchange/Cargo.toml": "845d6433937ccdf8c71510b1efdd9fcaef9ca1c5cb7a031182eea781b3bc8ce1",
+    "crates/gitb-exchange/examples/offline_scale.rs": "859ecf3a1f52965c947a8fd2741d11e48614a023267dd362b752b6ca4f40bc8b",
+    "crates/gitb-exchange/src/bundle.rs": "ccb8807b6cff5bf6185e2975adf7abd8e94d713414a33d5f64116644b3fd0119",
+    "crates/gitb-exchange/src/catalog.rs": "64c63eec42163f6ad78ed22c33c2f71f7f42ea96a9c9b8b6c71b498a7b050bc5",
+    "crates/gitb-exchange/src/lib.rs": "1f51ebce3836e7aa6db86e9fff923a9e524173187de52cf998832709fdb1cdf5",
+    "crates/gitb-exchange/src/transfer/discovery.rs": "0bc1b00c2c1a87a0d91a551cccea4290c18d8d0d1361007665de7e0802843b3e",
+    "crates/gitb-exchange/src/transfer/maintenance.rs": "e4bcc65b26f443c631d858d88b76124fbd86aa1cdc1d5b16fd5bd815f7974ba2",
+    "crates/gitb-exchange/src/transfer/manifest.rs": "1e68b27facf08b10435267c39847109d364d117424effa7a29acd82c2f9616f5",
+    "crates/gitb-exchange/src/transfer/manifest_tests.rs": "108b7acc7c2179629bff7b5ca98e0bb92540436d10942f9a89d32d3766fa2ec2",
+    "crates/gitb-exchange/src/transfer/receiver.rs": "b70c614b86527a47587037bb29c03d122d51d136b0f9570f8b5def6a8490a9eb",
+    "crates/gitb-exchange/src/transfer/receiver_cache.rs": "0441af6938bd6f3ebe2bc9f78f43275cb81df6abc64bfba4f947b5a918d58c4a",
+    "crates/gitb-exchange/src/transfer/sender.rs": "2a560a42dfb0b65b2779c3e208755bddef5bec1df65e46644dbd7d6bcfd48588",
+    "crates/gitb-exchange/src/transfer.rs": "4e3956d23e996e8e168c31191898534c61518fbcd51ec43e7dd9a7b710fca31d",
+    "crates/gitb-exchange/tests/bundle.rs": "64d103d54526a9a122c2e47b36bd618580f565cf5a5cfea49aad7cff469d3fd1",
+    "crates/gitb-exchange/tests/cache_discovery.rs": "cb2fe1a7f79505818e3405976f73a0fd6095096ea0e0b624314e86d311b82db2",
+    "crates/gitb-exchange/tests/cache_lifecycle.rs": "85e6ea38c67a00ae1444adc98c6e0cb85aaeeba45649451c778d7c368177dd1e",
+    "crates/gitb-exchange/tests/catalog_acknowledgment.rs": "e43c56442f05cc7b71123ac70aca8f4f706dfe0ce8a37ea7f2f72a044a4d64fb",
+    "crates/gitb-exchange/tests/catalog_hostile.rs": "909350e3804a6dc26a9a04366e875ad8dd5c5458427a4cded25e03fde0ce571b",
+    "crates/gitb-exchange/tests/catalog_review.rs": "1864803f86ebf28b401da31c2220e5f255584bad7b1e3bd31a53fc492b9cdc4f",
+    "crates/gitb-exchange/tests/dag_exchange.rs": "f4cb12805d22d58c5ff91b9064a3d5c380cf534ce3a3e5d22720cf102ea1178e",
+    "crates/gitb-exchange/tests/ref_event_exchange.rs": "f28fa8a3ee3220d18d6a657bbcfcfdd72b8383bee32de13f11d839fe779076aa",
+    "crates/gitb-exchange/tests/resumable_transfer.rs": "e1f304be2c7ab2ecdc260cdf043c0afc3f8dc895624feabd22315fd3cd30e39f",
+    "crates/gitb-trust/Cargo.toml": "81495840569c97cbc22393caf9c587700df6b47d2249c378ae8a8c5be711ac5c",
+    "crates/gitb-trust/examples/host_trust_scale.rs": "e3a8152d797e5cb7d80be81ffd54f22decaacc71465fe95263a10524a72e3b1a",
+    "crates/gitb-trust/src/lib.rs": "2dbaa6dc003a4249f4b8db8b63ff6eb047a8e9aa775a8897625ef4debb1a667d",
+    "crates/gitb-trust/src/protection.rs": "e45eb047bb3c55fe52f20c77574fe1b28b0f798f5a71b3fe5223ecd2d881f1e9",
+    "crates/gitb-trust/src/repository.rs": "d955803f0b93f9bab529ad0124d1811cf9aa3d7bbad517ed3749d6bf19cf0a6b",
+    "crates/gitb-trust/src/storage_recovery.rs": "ffcb2ef148a8e0f1a1233e76be686ebff7ee229f08e4c63a684d10663b7eae25",
+    "crates/gitb-trust/src/witness.rs": "ba29210d894b155c573699ea71486d878f7a82777b45305f5c2c87c7c93cb2e7",
+    "crates/gitb-trust/tests/protected_aliases.rs": "86d8b8393fb3e81e84cb6f73815fdbc54f1ae308ae9c54241d899f3034d04120",
+    "crates/gitb-trust/tests/repository.rs": "d0bdf9907c11f3df5d90f1238cedcc00149e2c49a6e96cfb8e0c989e9f5a7e47",
+    "crates/gitb-trust/tests/storage_recovery.rs": "20c4d72a94ce673b082271b4148121f405b6ebb58ccf17d2aa3ac9ab87e3522b"
+  },
+  "binary_sha256": "1a7d52cda23d0d33ee3496f72e7adf3f1e08560b49705d3619d6420cbfc3a24f",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1",
+  "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+  "hardware": {
+    "cpu_model": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "logical_cpus": 16,
+    "inherited_cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "memory_total_kib": 64474372,
+    "system": "Linux",
+    "release": "7.0.0-38-generic",
+    "machine": "x86_64"
+  },
+  "conditions": {
+    "performance_classification": "contended host observations; not isolated performance qualification",
+    "concurrent_builds_reported": true,
+    "contention_basis": "operator report during the series",
+    "contention_reported_at_utc": "2026-10-29T21:52:33.555019+00:00",
+    "overlap_start_unknown": true,
+    "scope": "Conservatively apply contention qualification to the entire series; exact build overlap is unknown.",
+    "agent_launched_concurrent_heavy_builds_or_tests": false,
+    "load_average_at_report": [
+      5.77490234375,
+      5.404296875,
+      5.55126953125
+    ],
+    "memory_available_kib_at_report": 44725004,
+    "cpu_execution": "default serial independent-value hashing policy; no worker opt-in",
+    "runtime_cpu_affinity": "inherited, recorded in hardware"
+  },
+  "limitations": [
+    "One serial process/sample per size; no latency percentile claim.",
+    "Synthetic namespaced records with 32-byte nonempty raw values, no geometry or real model semantics.",
+    "Fixture import and independent base oracle precede openings; OS and storage caches remain shared.",
+    "Process RSS/elapsed include fixture construction, caches, all oracles, default-operation probe, verification and teardown.",
+    "Stage timings do not sum to complete process elapsed; setup/teardown/default-operation probe are outside those timers.",
+    "Sparse preparation does not imply sparse publication: complete selected-parent closure is required.",
+    "Ordinary LocalDraft merge/followup facade, not the future W-01 persistent generic workflow.",
+    "Other concurrent host builds were reported; elapsed/RSS observations cannot establish idle-host latency, reproducibility or a scaling curve.",
+    "Per-process peak RSS excludes other builds but includes this process's fixtures, caches, full oracles and verification; system contention can affect residency.",
+    "Different record sizes, large resources, geometry, dependency graphs, long histories, network synchronization and multiple clients remain unqualified by this fixture."
+  ],
+  "cases": [
+    {
+      "execution": {
+        "records": 100000,
+        "exit_code": 0,
+        "wall_seconds": 7.0061280069930945,
+        "started": "2026-10-29T21:46:45.103436+00:00",
+        "finished": "2026-10-29T21:46:52.109667+00:00",
+        "load_average_before": [
+          3.8291015625,
+          4.82177734375,
+          5.5244140625
+        ],
+        "load_average_after": [
+          3.84326171875,
+          4.80810546875,
+          5.51611328125
+        ],
+        "peak_rss_kib": 106808
+      },
+      "measurement": {
+        "base": "607eb0051c42e75629307f0230525e40fb7ce3293f78d4f0682408018ac24545",
+        "candidate_changes": 5,
+        "complete_independent_base_and_result_oracles": true,
+        "completion": "a9c9b978d60dc8918094fb2e61eff579df50fd86d0ddf56fdcdd53aad7cc7275",
+        "default_operation_probe_with_raised_repository_limits": {
+          "accepted": true,
+          "operation_work": {
+            "input_bytes": 7700130,
+            "metadata_bytes": 162,
+            "output_bytes": 0,
+            "peak_staging_bytes": 162,
+            "record_bytes": 4699968,
+            "records": 100000,
+            "retained_operation_staging_bytes": 0,
+            "work_units": 29204910
+          }
+        },
+        "exact_retry_no_storage_generation_change": true,
+        "ordinary_local_draft_pair_not_generic_workflow": true,
+        "ours": "f13f884b256d8a84130644320bcc41916182e8b420b2f90dda7d5425839b6217",
+        "pair_pending": {
+          "bytes": 3476,
+          "leases": 2
+        },
+        "plan": {
+          "affected_records": 6,
+          "automatic_changes": 4,
+          "conflicts": 1,
+          "retained_bytes": 2154
+        },
+        "process_scope": "fixture import, warm-process openings, sparse preparations, complete parent proof/publication, exact retry, independent full oracles and complete verification; shared OS/storage caches",
+        "raised_limits": {
+          "duration_seconds": 3600,
+          "input_bytes": 52248576,
+          "maintenance_bytes": 410648576,
+          "maintenance_objects": 410000,
+          "maintenance_scratch_bytes": 52248576,
+          "maintenance_shape_reads": 6410000,
+          "output_bytes": 52248576,
+          "record_bytes": 52248576,
+          "records": 300016,
+          "staging_bytes": 103448576,
+          "work": 410648576,
+          "writer_changes": 100001,
+          "writer_payload_bytes": 12804096,
+          "writer_value_bytes": 4096
+        },
+        "raw_value_bytes_per_nonempty_record": 32,
+        "records": 100000,
+        "reference_coverage": "not_inspected",
+        "result": "d2321ee653ec2c39a40c5f267b71b76c626e021c42b83d536771b89de14f58e1",
+        "schema": "gitb-generic-record-merge-measurement/v1",
+        "semantically_validated": false,
+        "stages": [
+          {
+            "milliseconds": 1565.592182,
+            "operation_work": {
+              "input_bytes": 0,
+              "metadata_bytes": 162,
+              "output_bytes": 7700162,
+              "peak_staging_bytes": 31700416,
+              "record_bytes": 4700000,
+              "records": 100000,
+              "retained_operation_staging_bytes": 31700416,
+              "work_units": 12400224
+            },
+            "stage": "import_complete_fixture"
+          },
+          {
+            "milliseconds": 417.76925,
+            "stage": "independent_base_oracle"
+          },
+          {
+            "milliseconds": 8.817775,
+            "stage": "create_ours_endpoint"
+          },
+          {
+            "milliseconds": 9.655706,
+            "stage": "create_theirs_endpoint"
+          },
+          {
+            "milliseconds": 534.599156,
+            "operation_work": {
+              "input_bytes": 7700162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 4700000,
+              "records": 100000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 29204974
+            },
+            "stage": "open_complete_ours_session"
+          },
+          {
+            "milliseconds": 513.453902,
+            "operation_work": {
+              "input_bytes": 7700162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 4700000,
+              "records": 100000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 29204974
+            },
+            "stage": "open_complete_base"
+          },
+          {
+            "milliseconds": 501.618975,
+            "operation_work": {
+              "input_bytes": 7700130,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 4699968,
+              "records": 100000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 29204910
+            },
+            "stage": "open_complete_theirs"
+          },
+          {
+            "milliseconds": 5.599673999999999,
+            "operation_work": {
+              "input_bytes": 892,
+              "metadata_bytes": 0,
+              "output_bytes": 0,
+              "peak_staging_bytes": 2308,
+              "record_bytes": 532,
+              "records": 12,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 1757152
+            },
+            "stage": "sparse_record_plan"
+          },
+          {
+            "milliseconds": 2.9917569999999998,
+            "operation_work": {
+              "input_bytes": 585,
+              "metadata_bytes": 0,
+              "output_bytes": 386,
+              "peak_staging_bytes": 1727,
+              "record_bytes": 344,
+              "records": 8,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 285383
+            },
+            "stage": "sparse_explicit_candidate"
+          },
+          {
+            "milliseconds": 0.363817,
+            "operation_work": {
+              "input_bytes": 82,
+              "metadata_bytes": 0,
+              "output_bytes": 114,
+              "peak_staging_bytes": 322,
+              "record_bytes": 0,
+              "records": 0,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 386
+            },
+            "stage": "prepare_atomic_pair"
+          },
+          {
+            "milliseconds": 1165.3340540000002,
+            "stage": "publish_with_complete_parent_proof"
+          },
+          {
+            "milliseconds": 2.291483,
+            "stage": "exact_retained_pair_retry"
+          },
+          {
+            "milliseconds": 434.364716,
+            "stage": "independent_complete_result_oracle"
+          },
+          {
+            "milliseconds": 1285.754442,
+            "stage": "complete_repository_verification"
+          }
+        ],
+        "theirs": "95d35302b1dab8874b356b71252e60226215d49c77d4c5c91df176fc07d61645",
+        "verification": {
+          "authorities": 0,
+          "authority_bytes": 0,
+          "authority_controls": 0,
+          "blobs": 100009,
+          "branches": 3,
+          "credential_bytes": 0,
+          "edit_descriptors": 0,
+          "edit_realizations": 0,
+          "edit_resources": 0,
+          "enrollment_challenges": 0,
+          "merge_revisions": 1,
+          "nodes": 100181,
+          "object_bytes": 16722070,
+          "objects": 200195,
+          "project": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+          "project_credentials": 0,
+          "realization_branches": 0,
+          "realization_bytes": 0,
+          "realization_transactions": 0,
+          "ref_event_audit": {
+            "delta_work": 0,
+            "immutable_bytes": 0,
+            "immutable_fetches": 0,
+            "model_edges": 0,
+            "peak_decision_bytes": 0,
+            "peak_scratch_bytes": 0,
+            "row_work": 0,
+            "workspace_revisions": 0
+          },
+          "ref_event_bytes": 0,
+          "ref_events": 0,
+          "retained_actions": 0,
+          "revision_parent_edges": 4,
+          "revisions": 5,
+          "transactions": 5
+        }
+      },
+      "evidence_sha256": {
+        "native.json": "0007c9b37b6580687722684d9813087221dc21f006aab9b3cdfd543b8e9ac020",
+        "native.log": "47807381ca85ba33cefef48acf1a5969b88e11b814b6110401c2eb48a62f4a6b",
+        "process.time": "376f0678be6b8fb8e3d1e8a1c983d5452dc848605d58614d757657f1afba2fb7",
+        "execution.json": "8a68ac4f156668a6f8aa9c474f0b0b5e5a7f938a98e197a5496c1cca4e185b80"
+      }
+    },
+    {
+      "execution": {
+        "records": 500000,
+        "exit_code": 0,
+        "wall_seconds": 38.37140642301529,
+        "started": "2026-10-29T21:46:52.144898+00:00",
+        "finished": "2026-10-29T21:47:30.516368+00:00",
+        "load_average_before": [
+          3.84326171875,
+          4.80810546875,
+          5.51611328125
+        ],
+        "load_average_after": [
+          3.86328125,
+          4.6787109375,
+          5.44091796875
+        ],
+        "peak_rss_kib": 486480
+      },
+      "measurement": {
+        "base": "641278768e69b2bb9dd0942ba35ca00fcede4bd7cd9f0969f52e7fa15a592918",
+        "candidate_changes": 5,
+        "complete_independent_base_and_result_oracles": true,
+        "completion": "8e9d0747858e0cabbfef6557a339a60ac6ce0222f23dd8e69b2f7e8a2f614f60",
+        "default_operation_probe_with_raised_repository_limits": {
+          "accepted": false,
+          "error": "configured limit exceeded: adapter work",
+          "operation_work": {
+            "input_bytes": 13183324,
+            "metadata_bytes": 0,
+            "output_bytes": 0,
+            "peak_staging_bytes": 0,
+            "record_bytes": 8046917,
+            "records": 171211,
+            "retained_operation_staging_bytes": 0,
+            "work_units": 49999943
+          }
+        },
+        "exact_retry_no_storage_generation_change": true,
+        "ordinary_local_draft_pair_not_generic_workflow": true,
+        "ours": "8971c356416ed553264ae33f1ecc4a4e447a34eff304b78dafe780488525f506",
+        "pair_pending": {
+          "bytes": 3476,
+          "leases": 2
+        },
+        "plan": {
+          "affected_records": 6,
+          "automatic_changes": 4,
+          "conflicts": 1,
+          "retained_bytes": 2154
+        },
+        "process_scope": "fixture import, warm-process openings, sparse preparations, complete parent proof/publication, exact retry, independent full oracles and complete verification; shared OS/storage caches",
+        "raised_limits": {
+          "duration_seconds": 3600,
+          "input_bytes": 257048576,
+          "maintenance_bytes": 2049048576,
+          "maintenance_objects": 2010000,
+          "maintenance_scratch_bytes": 257048576,
+          "maintenance_shape_reads": 32010000,
+          "output_bytes": 257048576,
+          "record_bytes": 257048576,
+          "records": 1500016,
+          "staging_bytes": 513048576,
+          "work": 2049048576,
+          "writer_changes": 500001,
+          "writer_payload_bytes": 64004096,
+          "writer_value_bytes": 4096
+        },
+        "raw_value_bytes_per_nonempty_record": 32,
+        "records": 500000,
+        "reference_coverage": "not_inspected",
+        "result": "9d033f65fd4ea3f06718baa3daea7ed557ca5309e610126f04e39a534030a2d5",
+        "schema": "gitb-generic-record-merge-measurement/v1",
+        "semantically_validated": false,
+        "stages": [
+          {
+            "milliseconds": 8092.898679999999,
+            "operation_work": {
+              "input_bytes": 0,
+              "metadata_bytes": 162,
+              "output_bytes": 38500162,
+              "peak_staging_bytes": 158500416,
+              "record_bytes": 23500000,
+              "records": 500000,
+              "retained_operation_staging_bytes": 158500416,
+              "work_units": 62000224
+            },
+            "stage": "import_complete_fixture"
+          },
+          {
+            "milliseconds": 2365.4647,
+            "stage": "independent_base_oracle"
+          },
+          {
+            "milliseconds": 12.171701,
+            "stage": "create_ours_endpoint"
+          },
+          {
+            "milliseconds": 10.931237999999999,
+            "stage": "create_theirs_endpoint"
+          },
+          {
+            "milliseconds": 2677.841226,
+            "operation_work": {
+              "input_bytes": 38500162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 23500000,
+              "records": 500000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 146004974
+            },
+            "stage": "open_complete_ours_session"
+          },
+          {
+            "milliseconds": 2724.435463,
+            "operation_work": {
+              "input_bytes": 38500162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 23500000,
+              "records": 500000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 146004974
+            },
+            "stage": "open_complete_base"
+          },
+          {
+            "milliseconds": 2700.069098,
+            "operation_work": {
+              "input_bytes": 38500130,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 23499968,
+              "records": 500000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 146004910
+            },
+            "stage": "open_complete_theirs"
+          },
+          {
+            "milliseconds": 5.630798,
+            "operation_work": {
+              "input_bytes": 892,
+              "metadata_bytes": 0,
+              "output_bytes": 0,
+              "peak_staging_bytes": 2231,
+              "record_bytes": 532,
+              "records": 12,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 1725895
+            },
+            "stage": "sparse_record_plan"
+          },
+          {
+            "milliseconds": 2.713959,
+            "operation_work": {
+              "input_bytes": 585,
+              "metadata_bytes": 0,
+              "output_bytes": 386,
+              "peak_staging_bytes": 1650,
+              "record_bytes": 344,
+              "records": 8,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 285383
+            },
+            "stage": "sparse_explicit_candidate"
+          },
+          {
+            "milliseconds": 0.410663,
+            "operation_work": {
+              "input_bytes": 82,
+              "metadata_bytes": 0,
+              "output_bytes": 114,
+              "peak_staging_bytes": 322,
+              "record_bytes": 0,
+              "records": 0,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 386
+            },
+            "stage": "prepare_atomic_pair"
+          },
+          {
+            "milliseconds": 7862.3493069999995,
+            "stage": "publish_with_complete_parent_proof"
+          },
+          {
+            "milliseconds": 1.96182,
+            "stage": "exact_retained_pair_retry"
+          },
+          {
+            "milliseconds": 2345.253935,
+            "stage": "independent_complete_result_oracle"
+          },
+          {
+            "milliseconds": 8571.060964,
+            "stage": "complete_repository_verification"
+          }
+        ],
+        "theirs": "be9fa0076cc86ec328b907b219c9635ef8b3ddd535697bc4e5f0edcac1c4d827",
+        "verification": {
+          "authorities": 0,
+          "authority_bytes": 0,
+          "authority_controls": 0,
+          "blobs": 500009,
+          "branches": 3,
+          "credential_bytes": 0,
+          "edit_descriptors": 0,
+          "edit_realizations": 0,
+          "edit_resources": 0,
+          "enrollment_challenges": 0,
+          "merge_revisions": 1,
+          "nodes": 500188,
+          "object_bytes": 83523152,
+          "objects": 1000202,
+          "project": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+          "project_credentials": 0,
+          "realization_branches": 0,
+          "realization_bytes": 0,
+          "realization_transactions": 0,
+          "ref_event_audit": {
+            "delta_work": 0,
+            "immutable_bytes": 0,
+            "immutable_fetches": 0,
+            "model_edges": 0,
+            "peak_decision_bytes": 0,
+            "peak_scratch_bytes": 0,
+            "row_work": 0,
+            "workspace_revisions": 0
+          },
+          "ref_event_bytes": 0,
+          "ref_events": 0,
+          "retained_actions": 0,
+          "revision_parent_edges": 4,
+          "revisions": 5,
+          "transactions": 5
+        }
+      },
+      "evidence_sha256": {
+        "native.json": "90dd2e3afa3ba952acac3300d02158e46c384607e530507da0321e0ddbbebb96",
+        "native.log": "47807381ca85ba33cefef48acf1a5969b88e11b814b6110401c2eb48a62f4a6b",
+        "process.time": "172927271c4ab0affbc433f00625b814b1d6049fa267cf50cba4dbea8470600c",
+        "execution.json": "5d584f8498ace2ef3139b52ed6241453da40613c472d4a36b6716bac74637a4f"
+      }
+    },
+    {
+      "execution": {
+        "records": 1000000,
+        "exit_code": 0,
+        "wall_seconds": 87.6845583160175,
+        "started": "2026-10-29T21:47:30.554148+00:00",
+        "finished": "2026-10-29T21:48:58.238775+00:00",
+        "load_average_before": [
+          3.86328125,
+          4.6787109375,
+          5.44091796875
+        ],
+        "load_average_after": [
+          5.68115234375,
+          4.99951171875,
+          5.4814453125
+        ],
+        "peak_rss_kib": 960440
+      },
+      "measurement": {
+        "base": "61ac9ec59e13bfee4df256032305d84c27a069cf91396d80422b3df78909adcf",
+        "candidate_changes": 5,
+        "complete_independent_base_and_result_oracles": true,
+        "completion": "b73aa1b30d0d799b44c99b634077f0861741c382541259333779c5fe5ee07988",
+        "default_operation_probe_with_raised_repository_limits": {
+          "accepted": false,
+          "error": "configured limit exceeded: adapter work",
+          "operation_work": {
+            "input_bytes": 13183478,
+            "metadata_bytes": 0,
+            "output_bytes": 0,
+            "peak_staging_bytes": 0,
+            "record_bytes": 8047011,
+            "records": 171213,
+            "retained_operation_staging_bytes": 0,
+            "work_units": 49999932
+          }
+        },
+        "exact_retry_no_storage_generation_change": true,
+        "ordinary_local_draft_pair_not_generic_workflow": true,
+        "ours": "57123ca3baa4ead52804b7335059402f350b2d0d93fabe137c780dfd03b6c239",
+        "pair_pending": {
+          "bytes": 3476,
+          "leases": 2
+        },
+        "plan": {
+          "affected_records": 6,
+          "automatic_changes": 4,
+          "conflicts": 1,
+          "retained_bytes": 2154
+        },
+        "process_scope": "fixture import, warm-process openings, sparse preparations, complete parent proof/publication, exact retry, independent full oracles and complete verification; shared OS/storage caches",
+        "raised_limits": {
+          "duration_seconds": 3600,
+          "input_bytes": 513048576,
+          "maintenance_bytes": 4097048576,
+          "maintenance_objects": 4010000,
+          "maintenance_scratch_bytes": 513048576,
+          "maintenance_shape_reads": 64010000,
+          "output_bytes": 513048576,
+          "record_bytes": 513048576,
+          "records": 3000016,
+          "staging_bytes": 1025048576,
+          "work": 4097048576,
+          "writer_changes": 1000001,
+          "writer_payload_bytes": 128004096,
+          "writer_value_bytes": 4096
+        },
+        "raw_value_bytes_per_nonempty_record": 32,
+        "records": 1000000,
+        "reference_coverage": "not_inspected",
+        "result": "741e3694f14e4010044cc0a243e57adee98395e44fe19a190142e6bdb1195468",
+        "schema": "gitb-generic-record-merge-measurement/v1",
+        "semantically_validated": false,
+        "stages": [
+          {
+            "milliseconds": 16385.92586,
+            "operation_work": {
+              "input_bytes": 0,
+              "metadata_bytes": 162,
+              "output_bytes": 77000162,
+              "peak_staging_bytes": 317000416,
+              "record_bytes": 47000000,
+              "records": 1000000,
+              "retained_operation_staging_bytes": 317000416,
+              "work_units": 124000224
+            },
+            "stage": "import_complete_fixture"
+          },
+          {
+            "milliseconds": 5047.183939,
+            "stage": "independent_base_oracle"
+          },
+          {
+            "milliseconds": 10.273205,
+            "stage": "create_ours_endpoint"
+          },
+          {
+            "milliseconds": 12.147559000000001,
+            "stage": "create_theirs_endpoint"
+          },
+          {
+            "milliseconds": 5841.871529999999,
+            "operation_work": {
+              "input_bytes": 77000162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 47000000,
+              "records": 1000000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 292004974
+            },
+            "stage": "open_complete_ours_session"
+          },
+          {
+            "milliseconds": 6139.116341,
+            "operation_work": {
+              "input_bytes": 77000162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 47000000,
+              "records": 1000000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 292004974
+            },
+            "stage": "open_complete_base"
+          },
+          {
+            "milliseconds": 6149.9722280000005,
+            "operation_work": {
+              "input_bytes": 77000130,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 46999968,
+              "records": 1000000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 292004910
+            },
+            "stage": "open_complete_theirs"
+          },
+          {
+            "milliseconds": 6.783897,
+            "operation_work": {
+              "input_bytes": 892,
+              "metadata_bytes": 0,
+              "output_bytes": 0,
+              "peak_staging_bytes": 2308,
+              "record_bytes": 532,
+              "records": 12,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 1984923
+            },
+            "stage": "sparse_record_plan"
+          },
+          {
+            "milliseconds": 2.8741320000000004,
+            "operation_work": {
+              "input_bytes": 585,
+              "metadata_bytes": 0,
+              "output_bytes": 386,
+              "peak_staging_bytes": 1727,
+              "record_bytes": 344,
+              "records": 8,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 285383
+            },
+            "stage": "sparse_explicit_candidate"
+          },
+          {
+            "milliseconds": 0.392238,
+            "operation_work": {
+              "input_bytes": 82,
+              "metadata_bytes": 0,
+              "output_bytes": 114,
+              "peak_staging_bytes": 322,
+              "record_bytes": 0,
+              "records": 0,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 386
+            },
+            "stage": "prepare_atomic_pair"
+          },
+          {
+            "milliseconds": 19974.672071,
+            "stage": "publish_with_complete_parent_proof"
+          },
+          {
+            "milliseconds": 2.277872,
+            "stage": "exact_retained_pair_retry"
+          },
+          {
+            "milliseconds": 6013.45564,
+            "stage": "independent_complete_result_oracle"
+          },
+          {
+            "milliseconds": 20876.845473999998,
+            "stage": "complete_repository_verification"
+          }
+        ],
+        "theirs": "0001db7fd5438bf4ce794740f8072a6f415a3bc49d737c098f9867f4557daa7f",
+        "verification": {
+          "authorities": 0,
+          "authority_bytes": 0,
+          "authority_controls": 0,
+          "blobs": 1000009,
+          "branches": 3,
+          "credential_bytes": 0,
+          "edit_descriptors": 0,
+          "edit_realizations": 0,
+          "edit_resources": 0,
+          "enrollment_challenges": 0,
+          "merge_revisions": 1,
+          "nodes": 1000218,
+          "object_bytes": 167026628,
+          "objects": 2000232,
+          "project": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+          "project_credentials": 0,
+          "realization_branches": 0,
+          "realization_bytes": 0,
+          "realization_transactions": 0,
+          "ref_event_audit": {
+            "delta_work": 0,
+            "immutable_bytes": 0,
+            "immutable_fetches": 0,
+            "model_edges": 0,
+            "peak_decision_bytes": 0,
+            "peak_scratch_bytes": 0,
+            "row_work": 0,
+            "workspace_revisions": 0
+          },
+          "ref_event_bytes": 0,
+          "ref_events": 0,
+          "retained_actions": 0,
+          "revision_parent_edges": 4,
+          "revisions": 5,
+          "transactions": 5
+        }
+      },
+      "evidence_sha256": {
+        "native.json": "485900d9d944e5b56d88c6b140f8b318c18ed254c86bac215ec456217a397375",
+        "native.log": "47807381ca85ba33cefef48acf1a5969b88e11b814b6110401c2eb48a62f4a6b",
+        "process.time": "a7330682102cc1ec13d27d5e209208da736d927f0eae9f95c38e11fba67ff7f2",
+        "execution.json": "da3e5cbf7ad452f925bea46e13a37d4d92458e7fc4872fdc21f7a4dbd1c40334"
+      }
+    },
+    {
+      "execution": {
+        "records": 10000000,
+        "exit_code": 0,
+        "wall_seconds": 1503.2503528580128,
+        "started": "2026-10-29T21:48:58.276699+00:00",
+        "finished": "2026-10-29T22:14:01.527124+00:00",
+        "load_average_before": [
+          5.68115234375,
+          4.99951171875,
+          5.4814453125
+        ],
+        "load_average_after": [
+          4.5791015625,
+          5.1728515625,
+          5.21044921875
+        ],
+        "peak_rss_kib": 6389344
+      },
+      "measurement": {
+        "base": "c2eacacf1390fb0da28ad3974e08a244cd625fddb53341483bf48657ff5eb924",
+        "candidate_changes": 5,
+        "complete_independent_base_and_result_oracles": true,
+        "completion": "bbc4362f9fd461f839d104aa9f19330558b3b10ec58f50701dd77a86a5786821",
+        "default_operation_probe_with_raised_repository_limits": {
+          "accepted": false,
+          "error": "configured limit exceeded: adapter work",
+          "operation_work": {
+            "input_bytes": 13183170,
+            "metadata_bytes": 0,
+            "output_bytes": 0,
+            "peak_staging_bytes": 0,
+            "record_bytes": 8046870,
+            "records": 171210,
+            "retained_operation_staging_bytes": 0,
+            "work_units": 49999927
+          }
+        },
+        "exact_retry_no_storage_generation_change": true,
+        "ordinary_local_draft_pair_not_generic_workflow": true,
+        "ours": "50b9cba0885e6db23e384dda37b838d83f09b7b5cb6c3c48f43ec2a97c2c889a",
+        "pair_pending": {
+          "bytes": 3476,
+          "leases": 2
+        },
+        "plan": {
+          "affected_records": 6,
+          "automatic_changes": 4,
+          "conflicts": 1,
+          "retained_bytes": 2154
+        },
+        "process_scope": "fixture import, warm-process openings, sparse preparations, complete parent proof/publication, exact retry, independent full oracles and complete verification; shared OS/storage caches",
+        "raised_limits": {
+          "duration_seconds": 3600,
+          "input_bytes": 5121048576,
+          "maintenance_bytes": 40961048576,
+          "maintenance_objects": 40010000,
+          "maintenance_scratch_bytes": 5121048576,
+          "maintenance_shape_reads": 640010000,
+          "output_bytes": 5121048576,
+          "record_bytes": 5121048576,
+          "records": 30000016,
+          "staging_bytes": 10241048576,
+          "work": 40961048576,
+          "writer_changes": 10000001,
+          "writer_payload_bytes": 1280004096,
+          "writer_value_bytes": 4096
+        },
+        "raw_value_bytes_per_nonempty_record": 32,
+        "records": 10000000,
+        "reference_coverage": "not_inspected",
+        "result": "7680bd60f5cbafed5e50feb93c5cded1c092b789b9ad92eb97c0c47105a2c68a",
+        "schema": "gitb-generic-record-merge-measurement/v1",
+        "semantically_validated": false,
+        "stages": [
+          {
+            "milliseconds": 242109.126503,
+            "operation_work": {
+              "input_bytes": 0,
+              "metadata_bytes": 162,
+              "output_bytes": 770000162,
+              "peak_staging_bytes": 3170000416,
+              "record_bytes": 470000000,
+              "records": 10000000,
+              "retained_operation_staging_bytes": 3170000416,
+              "work_units": 1240000224
+            },
+            "stage": "import_complete_fixture"
+          },
+          {
+            "milliseconds": 119486.357106,
+            "stage": "independent_base_oracle"
+          },
+          {
+            "milliseconds": 9.994157,
+            "stage": "create_ours_endpoint"
+          },
+          {
+            "milliseconds": 16.006744,
+            "stage": "create_theirs_endpoint"
+          },
+          {
+            "milliseconds": 130193.72017399999,
+            "operation_work": {
+              "input_bytes": 770000162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 470000000,
+              "records": 10000000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 2920004974
+            },
+            "stage": "open_complete_ours_session"
+          },
+          {
+            "milliseconds": 132064.390164,
+            "operation_work": {
+              "input_bytes": 770000162,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 470000000,
+              "records": 10000000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 2920004974
+            },
+            "stage": "open_complete_base"
+          },
+          {
+            "milliseconds": 128016.46795100001,
+            "operation_work": {
+              "input_bytes": 770000130,
+              "metadata_bytes": 162,
+              "output_bytes": 0,
+              "peak_staging_bytes": 162,
+              "record_bytes": 469999968,
+              "records": 10000000,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 2920004910
+            },
+            "stage": "open_complete_theirs"
+          },
+          {
+            "milliseconds": 8.027686,
+            "operation_work": {
+              "input_bytes": 892,
+              "metadata_bytes": 0,
+              "output_bytes": 0,
+              "peak_staging_bytes": 2308,
+              "record_bytes": 532,
+              "records": 12,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 2235013
+            },
+            "stage": "sparse_record_plan"
+          },
+          {
+            "milliseconds": 2.8885170000000002,
+            "operation_work": {
+              "input_bytes": 585,
+              "metadata_bytes": 0,
+              "output_bytes": 386,
+              "peak_staging_bytes": 1727,
+              "record_bytes": 344,
+              "records": 8,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 285383
+            },
+            "stage": "sparse_explicit_candidate"
+          },
+          {
+            "milliseconds": 0.426427,
+            "operation_work": {
+              "input_bytes": 82,
+              "metadata_bytes": 0,
+              "output_bytes": 114,
+              "peak_staging_bytes": 322,
+              "record_bytes": 0,
+              "records": 0,
+              "retained_operation_staging_bytes": 0,
+              "work_units": 386
+            },
+            "stage": "prepare_atomic_pair"
+          },
+          {
+            "milliseconds": 305911.231416,
+            "stage": "publish_with_complete_parent_proof"
+          },
+          {
+            "milliseconds": 2.565509,
+            "stage": "exact_retained_pair_retry"
+          },
+          {
+            "milliseconds": 124289.373195,
+            "stage": "independent_complete_result_oracle"
+          },
+          {
+            "milliseconds": 318640.92229699995,
+            "stage": "complete_repository_verification"
+          }
+        ],
+        "theirs": "f0a1d31acb988c5d8c4bad9d5de40f8703188ca001b59423b17e8d5289f1668a",
+        "verification": {
+          "authorities": 0,
+          "authority_bytes": 0,
+          "authority_controls": 0,
+          "blobs": 10000009,
+          "branches": 3,
+          "credential_bytes": 0,
+          "edit_descriptors": 0,
+          "edit_realizations": 0,
+          "edit_resources": 0,
+          "enrollment_challenges": 0,
+          "merge_revisions": 1,
+          "nodes": 10000236,
+          "object_bytes": 1670028816,
+          "objects": 20000250,
+          "project": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+          "project_credentials": 0,
+          "realization_branches": 0,
+          "realization_bytes": 0,
+          "realization_transactions": 0,
+          "ref_event_audit": {
+            "delta_work": 0,
+            "immutable_bytes": 0,
+            "immutable_fetches": 0,
+            "model_edges": 0,
+            "peak_decision_bytes": 0,
+            "peak_scratch_bytes": 0,
+            "row_work": 0,
+            "workspace_revisions": 0
+          },
+          "ref_event_bytes": 0,
+          "ref_events": 0,
+          "retained_actions": 0,
+          "revision_parent_edges": 4,
+          "revisions": 5,
+          "transactions": 5
+        }
+      },
+      "evidence_sha256": {
+        "native.json": "6f128e24fb06925d2fd981034682631a745396547bac86738e9556ecab317869",
+        "native.log": "5e1505822118ce3cedbfe058cfbe9fb08fa3286c26bbd83bf846daf3c65c4cf0",
+        "process.time": "0ed52201a2c323610a87cdbe8b962edff5cc7374a26f5c5662e7bde6ba1b81bf",
+        "execution.json": "5f1995eaed52fc06d075e4c83a08bce095a647c771cfc445ec3a9f1942ec0609"
+      }
+    }
+  ],
+  "all_cases_functionally_qualified": true,
+  "idle_host_performance_qualified": false
+}

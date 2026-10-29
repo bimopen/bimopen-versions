@@ -3,6 +3,46 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
+## Generic structured-record merge under concurrent host builds (2026-10-29)
+
+The [raw generic record report](benchmarks/generic-record-merge-contended-2026-10-29.json) records signed producer `4622fa6e4f1345f09d9abf48427bd4832a722808`, 302 fixed Rust/Cargo/compatibility inputs and executable `1a7d52cda23d0d33ee3496f72e7adf3f1e08560b49705d3619d6420cbfc3a24f`. Four release processes ran serially in fresh repositories at 100k, 500k, 1M and 10M synthetic namespaced records. One immutable source snapshot and copied executable were verified throughout. All four cases passed complete independent raw-address/byte oracles, actual ordered model-parent and literal completion checks, exact retry without a storage-generation change, lease release and complete repository verification.
+
+**Host condition: multiple concurrent builds were reported during this series. Their exact overlap with each case is unknown, so the entire series is conservatively classified as contended observations and functional qualification under load, not isolated performance qualification.** The agent launched no concurrent heavy build/test during the native cases. Times are single observations, not percentiles or an idle-host scaling curve. They must not be normalized or compared with other runs as though host contention, caches and workload were controlled.
+
+The host reports an Intel Core i9-9880H, 16 logical CPUs and 64,474,372 KiB physical memory; runtime affinity inherited CPUs 0–15. Default independent-value hashing stayed serial. The fixture has 32-byte nonempty raw values, one declared reusable lineage and no geometry, large resources, references or semantic validation. Two branches affect six addresses; one explicit edited conflict yields five actual changes, including deletion, addition and a present empty value. The main measurements use explicitly raised model/import/maintenance limits, with a fixed two-MiB/four-lease pending allowance. This is the existing ordinary LocalDraft merge/followup facade, **not** the accepted W-01 persistent generic workflow or a shared authenticated integration.
+
+### Observed operation phases
+
+Three complete openings sum the ours session, base snapshot and alternate snapshot within a process already warmed by fixture construction and its independent base oracle. Sparse-plan and candidate columns cover preparation, not the full user operation. Publication includes complete selected-parent closure proof and atomic model/completion storage. No phase quantiles or phase sum is a user-operation percentile.
+
+| Records | Three full openings s | Sparse plan ms | Explicit candidate ms | Publication incl. full parent proof s | Exact retry ms | Whole-process peak RSS MiB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.549672 | 5.599674 | 2.991757 | 1.165334 | 2.291483 | 104.30 |
+| 500,000 | 8.102346 | 5.630798 | 2.713959 | 7.862349 | 1.961820 | 475.08 |
+| 1,000,000 | 18.130960 | 6.783897 | 2.874132 | 19.974672 | 2.277872 | 937.93 |
+| 10,000,000 | 390.274578 | 8.027686 | 2.888517 | 305.911231 | 2.565509 | 6239.59 |
+
+### Complete process and default-operation probe
+
+| Records | Process elapsed s | Peak RSS MiB | Default operation limits, raised repository writer limits |
+|---:|---:|---:|---|
+| 100,000 | 7.006 | 104.30 | accepted |
+| 500,000 | 38.371 | 475.08 | refused: adapter work |
+| 1,000,000 | 87.685 | 937.93 | refused: adapter work |
+| 10,000,000 | 1503.250 | 6239.59 | refused: adapter work |
+
+The process includes repository/fixture creation, all staged timings, independent complete base/result oracles, the default-operation probe, complete verification and teardown. It is not one merge latency. Peak RSS includes this process's fixture/import, storage caches and oracle buffers, excludes other builds, and is not steady editing memory; contention can affect residency. Stage timings exclude some setup/teardown and the default-operation probe and therefore do not sum to process elapsed.
+
+The default-operation probe accepts the 100k result and refuses 500k/1M/10M at the existing 50-million-work-unit cap, after about 171k decoded records. Repository writer limits remain raised in that probe, so it does not establish untouched-default import or deployment capacity. The raw report retains each exact counter, bound, phase and refusal.
+
+### Findings and limits
+
+For this six-address fixture, the plan retains 2,154 logical bytes and the final pair 3,476 bytes in two shared leases at every size. These are retained preparation allowances, not process RSS. Sparse planning/candidate preparation observes only the affected paths/records; complete endpoint opening, selected-parent verification and full integrity checks remain substantial whole-model/history work. The observed 10M publication is 305.911231 seconds and the three openings total 390.274578 seconds under the reported contention; this is not evidence of interactive end-to-end 10M merge latency.
+
+The useful result is exact preservation and bounded sparse preparation through 10M synthetic records under the observed load. The remaining performance issue is the complete validation/publication path, rather than the fixed five-record candidate alone. Reducing repeated whole-history work requires separately qualified private evidence reuse or another proved optimization; integrity, full replicas, exact retries and explicit validation absence cannot simply be removed. This series does not isolate the contribution of CPU contention, cache thresholds, allocation or storage access, and proves no universal timing growth law.
+
+Real heterogeneous models, large payloads, complete dependencies, long histories, multi-client synchronization, geometry/editor integration, other-platform runtimes and physical power loss remain outside this fixture. `semantically_validated` stays false and references remain NotInspected. Repeatable idle-host performance qualification requires a separately controlled run. Existing historical benchmark artifacts are retained unchanged; this report adds a new workload rather than rewriting old measurements.
+
 ## Explicit multiple-parent native integration (2026-10-23)
 
 The [DAG integration report](benchmarks/dag-integration-2026-10-23.json) records signed implementation `b152287b25727aef56f4ab6fe8f4fd5b73826f02`, `150` unchanged Rust/Cargo input hashes and executable `521eb3d109ff2b106255a16e55eba38010d637b710dc845c57e9b7640bffb1d6`. One serial local process per size uses N synthetic clean-saved native Element rows plus eight metadata/Type/View/Blob/Family rows. One opaque one-MiB Blob remains unchanged. This workload selects native capability family v5 and integration workspace profile 3, with unchanged native codec 2 and adapter projection 1.
