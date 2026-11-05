@@ -105,7 +105,7 @@ pub struct RebasePlan {
     pub sources: Vec<ContentId>,
     pub selected_range_commitment: ContentId,
 }
-fn validate_sources(
+pub(crate) fn validate_sources(
     boundary: ContentId,
     count: usize,
     get: impl Fn(usize) -> ContentId,

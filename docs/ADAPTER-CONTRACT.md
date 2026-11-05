@@ -216,7 +216,7 @@ The two historical native rebase facades now delegate to one private replay driv
 
 ### W-01: proposed common workflow persistence
 
-Status: **Option A accepted by the user on 2026-10-29; the new generic codec/writer remains to be implemented and qualified**. A-01 through A-04 remain accepted. This proposal addresses the previously open workflow encoding, without changing the portable adapter contract or reopening historical coexistence.
+Status: **Option A accepted by the user on 2026-10-29. The portable input, context and choice codec is implemented. Typed lifecycle records and the guarded writer remain open.** A-01 through A-04 remain accepted. This proposal addresses the previously open workflow encoding, without changing the portable adapter contract or reopening historical coexistence.
 
 Future delivery criteria apply to both alternatives:
 
@@ -262,27 +262,27 @@ Both reuse immutable records/trees, guarded atomic writes and retained history.
 Neither diagram adds a second storage engine or a canonical CAD/BIM format.
 ```
 
-Illustrative responsibilities, not a binary layout or selected API:
+Illustrative responsibilities of the accepted option:
 
 ```text
 OperationContext v1
-  project + operation + kind + operation-payload schema version
+  project + operation + kind under the common workflow schema version
   exact adapter declaration CID + selected-inputs CID + branch roles
 
 RecordChoice v1 -> OperationContext CID
   exact step/endpoints + original introduction
   namespaced address + explicit whole-record selection/edited bytes
 
-Integration payload schema v1
+Integration state
   immutable selected inputs; Active / Finalized / Cancelled states
   states reference OperationContext and exact completion facts
 
-Replay payload schema v1
+LinearReplay state
   immutable source-range inputs; states and Applied/Skipped mappings
   states reference OperationContext, source index, mapped tip and mapping digest
 ```
 
-The immutable selected-input record is encoded first and has no back-reference to the context that commits its CID, avoiding a content-address cycle. Context, choices and operation records live in the existing immutable versioned trees; there is no second authoritative event journal. Small context references do not imply copying the model, and separately versioned states still complete in the same atomic native transaction as their model effects. The engine must rederive actual context, transition and model evidence; public context/state/choice data is not a prepared-operation certificate. A reader accepts only explicitly supported context/kind/body-version combinations, and refuses unknown combinations without executing adapters or silently skipping history.
+The immutable selected-input record is encoded first and has no back-reference to the context that commits its CID, avoiding a content-address cycle. Context, choices and operation records live in the existing immutable versioned trees; there is no second authoritative event journal. Context references share the existing model data. Workflow completion and its model effect must publish in the same atomic native transaction in either design. The engine must rederive actual context, transition and model evidence; public context/state/choice data is not a prepared-operation certificate. A reader accepts only explicitly supported schema, kind and record combinations, and refuses unknown combinations without executing adapters or silently skipping history.
 
 | Concern | Option A: tagged schema | Option B: shared context, typed states |
 |---|---|---|
@@ -310,6 +310,53 @@ New-schema qualification must cover literal byte vectors, malformed and unknown 
 **Accepted decision W-01: implement A, one core-owned tagged workflow schema shared by Integration and LinearReplay, retaining distinct typed state machines and shared record/storage algorithms.** B is retained here as the reviewed, unselected alternative. The decision authorizes design/implementation of the generic codec, not a claim that it is already available or qualified. Existing writers/defaults and histories retain the A-04 safeguards; the later migration/deprecation decision remains separate. Host GUID/schema projection changes remain separately coordinated and cannot be inferred by the engine.
 
 The current internal CLI mode/preflight cleanup is preparatory consolidation only. It does not deliver the generic path, remove formats or change old defaults. Unrelated feature growth remains stopped while the ordered contract/conformance/adapter consolidation proceeds. Steps are reviewed in batches with green tests before each signed commit; no commit count or automated/agent review is presented as independent human review.
+
+#### Implemented workflow data
+
+The portable `gitb_core::workflow` module defines the first three record types
+of the staged workflow schema. All begin with ASCII `GBWF`, a big-endian u16
+version (1), a u8 record tag and a u8 kind tag. Kind 0 is Integration and kind 1
+is LinearReplay. Integers are unsigned and big-endian. A field marked
+`bytes` is a u64 length followed by exactly that many bytes. Project and
+operation identifiers are 16 bytes each. Digests and revision CIDs are 32
+bytes each. The codec rejects trailing bytes and unknown tags or versions.
+
+| Tag | Kind | Ordered body |
+|---|---|---|
+| 0 Inputs | Integration | Base, target parent, incoming parent. The parents must be distinct. |
+| 0 Inputs | LinearReplay | Boundary, original tip, onto tag (0 pinned or 1 observed), observed branch if present (bytes), onto revision, u32 source count and source revisions in oldest-first order. |
+| 1 Context | Integration | Project, operation, adapter declaration digest, Inputs digest, then target, source and workspace branch names (bytes). |
+| 1 Context | LinearReplay | Project, operation, adapter declaration digest, Inputs digest, then source, candidate, archive and workspace branch names (bytes). |
+| 2 Choice | Integration | Context digest, the three Integration input CIDs, then the common choice tail. |
+| 2 Choice | LinearReplay | Context digest, zero-based u32 source index, original parent, original revision, mapped parent, then the common choice tail. |
+
+The common choice tail contains the workspace predecessor of the decision's
+introduction, the namespace (bytes), the key (bytes) and a u8 selection tag.
+Tags 0–3 select Base, Ours, Theirs or Delete, respectively. Tag 4 carries the
+complete edited record (bytes), including a zero-length present value.
+The predecessor is bound separately from the current workspace checkpoint.
+It can be known before storing the choice and avoids a content-address cycle.
+The branch names use the core's portable branch syntax, at most 128 bytes,
+and the roles are distinct, including any observed onto branch. The replay
+range contains 1–4096 distinct source CIDs, excludes the boundary and ends
+at the original tip. Graph ancestry requires separate repository verification.
+
+Inputs and Context digests are raw SHA-256 of the complete corresponding
+workflow record, including the envelope. The adapter declaration digest is
+raw SHA-256 of its own canonical root-committed bytes. Each differs from
+the storage BLOB CID over a core object envelope. Plan decoding checks the
+Inputs digest and kind and exposes the Context digest. Choice binding also
+checks the selected inputs and the expected step and introduction predecessor.
+The initial replay step must use the selected onto revision as mapped parent.
+The caller still has to prove the actual mapped cursor, retained history,
+conflict address and complete choice set.
+
+Decoding borrows variable fields under cumulative operation input, metadata,
+record and work limits. Encoding admits output and staging before allocation.
+Staging covers construction, and callers retaining the encoded bytes must
+account for their lifetime. Lifecycle records, native authorization, protected
+publication, adapter validation and the compatibility cutover are subsequent
+qualification steps.
 
 ## Licensing boundary
 

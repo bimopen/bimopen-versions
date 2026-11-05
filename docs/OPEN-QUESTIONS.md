@@ -34,7 +34,7 @@ Proposed clarification: use prearranged recovery authority, document the recover
 
 ## Generic workflow persistence decision W-01
 
-The user accepted **A on 2026-10-29**: one tagged core-owned workflow schema shared by Integration and LinearReplay, with distinct typed state machines and common record/storage algorithms. The [adapter contract](ADAPTER-CONTRACT.md#w-01-proposed-common-workflow-persistence) retains B as the reviewed, unselected alternative. Generic codec/writer implementation and qualification remain unfinished. Original legacy readers/handlers and separately gated writer-default changes remain required; W-01 does not reopen A-01 through A-04 or authorize host adapter transfers, optional web implementation or cross-application interoperability.
+The user accepted **A on 2026-10-29**: one tagged core-owned workflow schema shared by Integration and LinearReplay, with distinct typed state machines and common record/storage algorithms. The [adapter contract](ADAPTER-CONTRACT.md#w-01-proposed-common-workflow-persistence) retains B as the reviewed, unselected alternative. The [portable input, context and choice codec](ADAPTER-CONTRACT.md#implemented-workflow-data) is implemented. Lifecycle records, the guarded writer and end-to-end qualification remain unfinished. Original legacy readers/handlers and separately gated writer-default changes remain required; W-01 does not reopen A-01 through A-04 or authorize host adapter transfers, optional web implementation or cross-application interoperability.
 
 ## Implemented local policy subset
 

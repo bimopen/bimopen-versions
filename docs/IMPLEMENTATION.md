@@ -615,6 +615,26 @@ A 16-record release smoke case and four serial release cases at 100k, 500k, 1M a
 
 The complete host suite passes **1,542 tests, zero failures**, across **108 summaries**, on **299 unchanged Rust/Cargo inputs and three frozen compatibility fixtures**. Portable core/adapter suites pass **259/90 cases**, with no failures or ignores. All nine local format, strict workspace lint, portable suites/lint, Windows GNU strict all-target lint, Android ARM64, portable WebAssembly and complete-host gates pass. The same fifteen top-level exclusions remain fourteen parent-invoked subprocess workers and the separately authorized native-vault test, not repeated. Cross-target compilation remains separate from target-runtime and physical power-loss qualification. Prior raw benchmark reports remain unchanged; the new contended generic-record report is separate. No hosted job or native-vault operation ran.
 
+The portable W-01 schema now gives Integration and LinearReplay one
+canonical envelope for selected inputs, declaration-bound context and
+whole-record choices. Borrowed decoding bounds input, metadata, record and
+work costs. Plan binding checks the exact selected-input digest, original
+source range, operation kind and branch roles. Choices bind that plan,
+the original and mapped endpoints, and the decision's introduction
+predecessor. This is portable data admission with independent byte and
+digest vectors. Typed lifecycle transitions, protected native workspace
+history, complete conflict-set checks and atomic workflow publication
+remain to be bound to the existing guarded engine. Historical encodings
+and creation defaults continue through their existing routes.
+
+The W-01 data checkpoint passed all nine local checks on 302 Rust/Cargo
+inputs and three frozen compatibility fixtures. The Linux workspace suite
+passed **1,550 tests** with zero failures, including eight workflow tests.
+The 15 direct exclusions were 14 workers invoked by parent tests and the
+separately authorized vault test. The portable core and adapter suites passed
+267 and 90 tests, respectively. Windows, Android and WebAssembly checks
+covered compilation and, where applicable, lint. Runtime evidence is Linux.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

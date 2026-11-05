@@ -30,12 +30,19 @@ pub(crate) struct Reader<'a> {
 }
 impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8], kind: u8) -> Result<Self> {
-        if bytes.get(..4) != Some(header(kind).as_slice()) {
+        Self::with_prefix(bytes, &header(kind))
+    }
+
+    pub(crate) fn with_prefix(bytes: &'a [u8], prefix: &[u8]) -> Result<Self> {
+        if !bytes.starts_with(prefix) {
             return Err(Error::Integrity(
                 "unsupported object profile or kind".into(),
             ));
         }
-        Ok(Self { bytes, position: 4 })
+        Ok(Self {
+            bytes,
+            position: prefix.len(),
+        })
     }
     pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8]> {
         let end = self

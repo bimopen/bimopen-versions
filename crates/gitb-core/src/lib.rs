@@ -122,6 +122,7 @@ pub mod tree;
 mod tree_changes;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod verification;
+pub mod workflow;
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use authority_store::{RetainedAction, RetainedActionReceipt};
@@ -131,7 +132,7 @@ pub use draft::{Change, CommitRequest, Limits};
 pub use error::{Error, Result};
 pub use id::{
     ActionId, BranchId, ContentId, CredentialId, DomainId, ElementId, EnrollmentId, NodeId,
-    ProjectId, RebaseOperationId, ServiceId, SessionId, TransactionId, UserId,
+    ProjectId, RebaseOperationId, ServiceId, SessionId, TransactionId, UserId, WorkflowOperationId,
 };
 pub use merge_commit::MergeCommitRequest;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
