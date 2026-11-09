@@ -192,14 +192,25 @@ fn bounded(depth: usize) -> Result<()> {
 
 pub fn get(
     store: &mut impl Objects,
+    root: Option<ContentId>,
+    key: ElementId,
+) -> Result<Option<ContentId>> {
+    get_with(root, key, |id| Node::load(store, id))
+}
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) const MAX_NODE_BYTES: usize = 118;
+
+pub(crate) fn get_with(
     mut root: Option<ContentId>,
     key: ElementId,
+    mut load: impl FnMut(ContentId) -> Result<Node>,
 ) -> Result<Option<ContentId>> {
     for _ in 0..=MAX_DEPTH {
         let Some(id) = root else {
             return Ok(None);
         };
-        let node = Node::load(store, id)?;
+        let node = load(id)?;
         match key.cmp(&node.key) {
             std::cmp::Ordering::Equal => return Ok(Some(node.value)),
             std::cmp::Ordering::Less => root = node.left,

@@ -40,6 +40,10 @@ impl RevisionSlot {
         }
         Ok(())
     }
+    /// Bind a privately owned frame after its binary slot has been checked.
+    pub(crate) fn stamp_binary(self, request: &mut CommitRequest, revision: ContentId) {
+        self.stamp(request, revision, RevisionEncoding::Binary);
+    }
     // Only called after check on a privately owned, otherwise unchanged frame.
     fn stamp(self, request: &mut CommitRequest, revision: ContentId, encoding: RevisionEncoding) {
         let value = request.changes[self.change_index]

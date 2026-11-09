@@ -1,0 +1,809 @@
+{
+  "report": "gitb-structured-workflow-cli-shared-opening",
+  "report_version": 1,
+  "date_utc": "2026-11-09",
+  "baseline": {
+    "commit": "f000dec32d026d10613c2fef51e3a9eeee57b5ec",
+    "source_signature": "locally verified GPG signature",
+    "executable_sha256": "ad144959f67ca298f4119641215f386f2dbf4048cf3b31f3c9de30c43cb59ef3",
+    "source_manifest_sha256": "77cdfe5ddee04f2c6afecbe0c1a0fa5d5809906384cdd78febd8280c694cc824",
+    "source_inputs": 328
+  },
+  "optimized": {
+    "commit": "7c8459d69a2e368e6a372b94bedcd9f611b39531",
+    "source_signature": "locally verified GPG signature",
+    "executable_sha256": "6bf6b308fc1f0f450235648ba52139693c4741ed0b9a2756a50014607d049d6e",
+    "source_manifest_sha256": "aa1a9981cbf39abaf984e8198d68a0a3f19e3f52684af9d2914056cc8388507c",
+    "source_inputs": 330
+  },
+  "runner_sha256": "4842d9a35c1771db34a63ea73b8012569dd7793a32636677484ff6f5da7b2047",
+  "source_fixture_report": "structured-workflow-cli-2026-11-09.json",
+  "source_fixture_report_sha256": "c527f9e349e711f9463c7664ec0d999652692934a785596e7d9527fb3c49947f",
+  "completed_run_sha256": "27cf873ffabe60e02dfbba463cea166534c781184ab01567b7a3ef6a87812fa9",
+  "host": {
+    "platform": "Linux",
+    "kernel": "7.0.0-42-generic",
+    "architecture": "x86_64",
+    "cpu_model": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "logical_cpus": 16,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ]
+  },
+  "methodology": {
+    "serial_processes": true,
+    "shared_filesystem_caches": true,
+    "controlled_idle_host": false,
+    "samples_per_binary_size_and_phase": 1,
+    "fixture": "Same previously verified local Integration repository and immutable checkpoints for each pair.",
+    "order": "Alternated binary order by size and reversed it for retained finish retries.",
+    "recorded_observations": "Complete parsed conflict JSON and exact retained model and workspace receipts match the earlier fixture. Storage witness stayed unchanged after each observation.",
+    "wall_clock": "Monotonic elapsed time around each CLI process. GNU time records process CPU, peak RSS and page faults. Host load is sampled before and after.",
+    "limits": "Successful comparisons use the earlier explicit limits for both binaries. A separate conflict probe uses command defaults.",
+    "scope": "Conflict listing and exact retained finish retry only. Fresh writes, new complete repository verification, large LinearReplay, real models, semantic and geometry validation, and multi-user deployment are outside this run."
+  },
+  "cases": [
+    {
+      "records": 100000,
+      "phases": {
+        "conflicts": [
+          {
+            "label": "conflicts_baseline",
+            "exit_code": 0,
+            "wall_seconds": 1.714388838969171,
+            "user_cpu_seconds": 1.64,
+            "system_cpu_seconds": 0.03,
+            "peak_rss_kib": 45732,
+            "major_faults": 0,
+            "minor_faults": 9565,
+            "started": "2026-11-09T20:44:23.997357+00:00",
+            "finished": "2026-11-09T20:44:25.711794+00:00",
+            "load_average_before": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ],
+            "load_average_after": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ]
+          },
+          {
+            "label": "conflicts_optimized",
+            "exit_code": 0,
+            "wall_seconds": 0.5669891840079799,
+            "user_cpu_seconds": 0.52,
+            "system_cpu_seconds": 0.03,
+            "peak_rss_kib": 50956,
+            "major_faults": 0,
+            "minor_faults": 10692,
+            "started": "2026-11-09T20:44:25.750162+00:00",
+            "finished": "2026-11-09T20:44:26.317202+00:00",
+            "load_average_before": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ],
+            "load_average_after": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ]
+          }
+        ],
+        "finish_retry": [
+          {
+            "label": "finish_retry_optimized",
+            "exit_code": 0,
+            "wall_seconds": 0.6168444709619507,
+            "user_cpu_seconds": 0.56,
+            "system_cpu_seconds": 0.03,
+            "peak_rss_kib": 50856,
+            "major_faults": 0,
+            "minor_faults": 10693,
+            "started": "2026-11-09T20:44:26.357151+00:00",
+            "finished": "2026-11-09T20:44:26.974036+00:00",
+            "load_average_before": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ],
+            "load_average_after": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ]
+          },
+          {
+            "label": "finish_retry_baseline",
+            "exit_code": 0,
+            "wall_seconds": 1.6389357950538397,
+            "user_cpu_seconds": 1.6,
+            "system_cpu_seconds": 0.03,
+            "peak_rss_kib": 45988,
+            "major_faults": 0,
+            "minor_faults": 9563,
+            "started": "2026-11-09T20:44:27.013571+00:00",
+            "finished": "2026-11-09T20:44:28.652558+00:00",
+            "load_average_before": [
+              5.04052734375,
+              8.87109375,
+              9.2431640625
+            ],
+            "load_average_after": [
+              4.876953125,
+              8.7734375,
+              9.20947265625
+            ]
+          }
+        ]
+      },
+      "default_conflicts": [
+        {
+          "label": "defaults_baseline",
+          "exit_code": 1,
+          "wall_seconds": 1.0237964859697968,
+          "user_cpu_seconds": 0.99,
+          "system_cpu_seconds": 0.01,
+          "peak_rss_kib": 45620,
+          "major_faults": 0,
+          "minor_faults": 9556,
+          "started": "2026-11-09T20:44:28.652766+00:00",
+          "finished": "2026-11-09T20:44:29.676624+00:00",
+          "load_average_before": [
+            4.876953125,
+            8.7734375,
+            9.20947265625
+          ],
+          "load_average_after": [
+            4.876953125,
+            8.7734375,
+            9.20947265625
+          ],
+          "error": "configured limit exceeded: adapter work"
+        },
+        {
+          "label": "defaults_optimized",
+          "exit_code": 0,
+          "wall_seconds": 0.5936583540169522,
+          "user_cpu_seconds": 0.54,
+          "system_cpu_seconds": 0.03,
+          "peak_rss_kib": 50864,
+          "major_faults": 0,
+          "minor_faults": 10691,
+          "started": "2026-11-09T20:44:29.676815+00:00",
+          "finished": "2026-11-09T20:44:30.270555+00:00",
+          "load_average_before": [
+            4.876953125,
+            8.7734375,
+            9.20947265625
+          ],
+          "load_average_after": [
+            4.876953125,
+            8.7734375,
+            9.20947265625
+          ]
+        }
+      ],
+      "explicit_limits": {
+        "max_operation_records": 401024,
+        "max_operation_record_bytes": 52248576,
+        "max_operation_input_bytes": 52248576,
+        "max_operation_work": 410648576,
+        "max_operation_seconds": 3600,
+        "max_seconds": 3600,
+        "max_rebase_seconds": 3600,
+        "max_objects": 410000,
+        "max_bytes": 410648576,
+        "max_scratch_bytes": 52248576,
+        "max_shape_reads": 6410000
+      },
+      "genesis": "35cb2783fab859e0350485be67f94f8849956ca62a1d101e00b7687a6a70bdc7",
+      "resolved": "d88050672e4b16944c37099916a07f4a38ad8ecc1adaa81ae69709c748c1b686",
+      "terminal": "b8cbea347b3560cddf9aceb633b87d69c4c7f67bdd2c513fff30dddca77bdf13",
+      "model_revision": "4c3f45a88391e4aaaef11b6fc1cb41f84e032336b613855da91c710dfc960115",
+      "exact_conflict_observation": true,
+      "exact_retained_receipts": true,
+      "unchanged_witness": true,
+      "terminal_storage_witness_sha256": "3c995dddd422836842e25723f884690b359cc9630f2eca4b7d426eaa53170b6c",
+      "local_evidence_sha256": {
+        "conflicts_baseline.json": "64241ecb43d8117fd5f48793a10d8d9d7430113aaaa394f936375767ac693dbe",
+        "conflicts_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_baseline.time": "ef92ae33e8568745655e7aec229bb3cb109b6d4f6be1ab921c74977b298c5c81",
+        "conflicts_optimized.json": "64241ecb43d8117fd5f48793a10d8d9d7430113aaaa394f936375767ac693dbe",
+        "conflicts_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_optimized.time": "18dcf8f2f33e7f27b660c181a8fe367cb045e64c6876d41575f9f2ebad687458",
+        "defaults_baseline.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_baseline.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_baseline.time": "e831f0bf32906b7a57a9c660f56704a4491a42e216bac28ef7aa132daeed638e",
+        "defaults_optimized.json": "64241ecb43d8117fd5f48793a10d8d9d7430113aaaa394f936375767ac693dbe",
+        "defaults_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_optimized.time": "e072a5b71281d8fceffb3f22ea81388e93327a853a447ab191e120de52376fdf",
+        "finish_retry_baseline.json": "8c8872726a3daa32bf7d659443128da37845b65b46164ec360f1787183948601",
+        "finish_retry_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_baseline.time": "8ad68e85e8ce676257e959884d5a752342228d1d148a4c2643240218de37df32",
+        "finish_retry_optimized.json": "8c8872726a3daa32bf7d659443128da37845b65b46164ec360f1787183948601",
+        "finish_retry_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_optimized.time": "86fcde17de92223327c51ca3a8dca27906d975f49aa39c4a0b7caa06e7cfb193",
+        "qualified.json": "67f04acb48449ca2fddd6c5057f0bb5183fdc785d56c0ae045fa63a1a9a44925"
+      }
+    },
+    {
+      "records": 500000,
+      "phases": {
+        "conflicts": [
+          {
+            "label": "conflicts_optimized",
+            "exit_code": 0,
+            "wall_seconds": 3.327844721963629,
+            "user_cpu_seconds": 2.96,
+            "system_cpu_seconds": 0.18,
+            "peak_rss_kib": 195792,
+            "major_faults": 0,
+            "minor_faults": 47064,
+            "started": "2026-11-09T20:44:30.319547+00:00",
+            "finished": "2026-11-09T20:44:33.647424+00:00",
+            "load_average_before": [
+              4.876953125,
+              8.7734375,
+              9.20947265625
+            ],
+            "load_average_after": [
+              4.806640625,
+              8.69384765625,
+              9.18115234375
+            ]
+          },
+          {
+            "label": "conflicts_baseline",
+            "exit_code": 0,
+            "wall_seconds": 9.281430157949217,
+            "user_cpu_seconds": 9.13,
+            "system_cpu_seconds": 0.13,
+            "peak_rss_kib": 191304,
+            "major_faults": 0,
+            "minor_faults": 45928,
+            "started": "2026-11-09T20:44:33.687182+00:00",
+            "finished": "2026-11-09T20:44:42.968669+00:00",
+            "load_average_before": [
+              4.806640625,
+              8.69384765625,
+              9.18115234375
+            ],
+            "load_average_after": [
+              4.5283203125,
+              8.505859375,
+              9.11474609375
+            ]
+          }
+        ],
+        "finish_retry": [
+          {
+            "label": "finish_retry_baseline",
+            "exit_code": 0,
+            "wall_seconds": 10.347357508027926,
+            "user_cpu_seconds": 10.04,
+            "system_cpu_seconds": 0.14,
+            "peak_rss_kib": 191304,
+            "major_faults": 0,
+            "minor_faults": 45931,
+            "started": "2026-11-09T20:44:43.010854+00:00",
+            "finished": "2026-11-09T20:44:53.358277+00:00",
+            "load_average_before": [
+              4.5283203125,
+              8.505859375,
+              9.11474609375
+            ],
+            "load_average_after": [
+              5.322265625,
+              8.53955078125,
+              9.11865234375
+            ]
+          },
+          {
+            "label": "finish_retry_optimized",
+            "exit_code": 0,
+            "wall_seconds": 5.227433303953148,
+            "user_cpu_seconds": 4.81,
+            "system_cpu_seconds": 0.22,
+            "peak_rss_kib": 195668,
+            "major_faults": 0,
+            "minor_faults": 47099,
+            "started": "2026-11-09T20:44:53.412053+00:00",
+            "finished": "2026-11-09T20:44:58.639588+00:00",
+            "load_average_before": [
+              5.322265625,
+              8.53955078125,
+              9.11865234375
+            ],
+            "load_average_after": [
+              6.498046875,
+              8.72998046875,
+              9.17724609375
+            ]
+          }
+        ]
+      },
+      "default_conflicts": [
+        {
+          "label": "defaults_optimized",
+          "exit_code": 1,
+          "wall_seconds": 2.2013623360544443,
+          "user_cpu_seconds": 1.91,
+          "system_cpu_seconds": 0.2,
+          "peak_rss_kib": 196216,
+          "major_faults": 0,
+          "minor_faults": 47048,
+          "started": "2026-11-09T20:44:58.640416+00:00",
+          "finished": "2026-11-09T20:45:00.841877+00:00",
+          "load_average_before": [
+            6.498046875,
+            8.72998046875,
+            9.17724609375
+          ],
+          "load_average_after": [
+            6.498046875,
+            8.72998046875,
+            9.17724609375
+          ],
+          "error": "configured limit exceeded: adapter work"
+        },
+        {
+          "label": "defaults_baseline",
+          "exit_code": 1,
+          "wall_seconds": 1.8510184190236032,
+          "user_cpu_seconds": 1.51,
+          "system_cpu_seconds": 0.24,
+          "peak_rss_kib": 190988,
+          "major_faults": 0,
+          "minor_faults": 45908,
+          "started": "2026-11-09T20:45:00.846529+00:00",
+          "finished": "2026-11-09T20:45:02.697603+00:00",
+          "load_average_before": [
+            6.498046875,
+            8.72998046875,
+            9.17724609375
+          ],
+          "load_average_after": [
+            6.4580078125,
+            8.6845703125,
+            9.16015625
+          ],
+          "error": "configured limit exceeded: adapter work"
+        }
+      ],
+      "explicit_limits": {
+        "max_operation_records": 2001024,
+        "max_operation_record_bytes": 257048576,
+        "max_operation_input_bytes": 257048576,
+        "max_operation_work": 2049048576,
+        "max_operation_seconds": 3600,
+        "max_seconds": 3600,
+        "max_rebase_seconds": 3600,
+        "max_objects": 2010000,
+        "max_bytes": 2049048576,
+        "max_scratch_bytes": 257048576,
+        "max_shape_reads": 32010000
+      },
+      "genesis": "99b4ddc3b2d11510824c825b02e14ba3ef83105284f3492fac4822f01022bb4a",
+      "resolved": "9dc7e0552256776fae8010818d5f80825dfbf4508f722f5453ecb0eb50c4dd34",
+      "terminal": "4830f3228f8b1eccf02e7eafd8e1495f06cc06b8464d2d451cb2921fe2488c15",
+      "model_revision": "a2427872dda6c5784002a8741e5718e99ef37b6ffb67041de246e718388a6b0a",
+      "exact_conflict_observation": true,
+      "exact_retained_receipts": true,
+      "unchanged_witness": true,
+      "terminal_storage_witness_sha256": "0b0abb7cfed767adde60558bcba135eb5a96ba67f8ed9c3b0ab741d4c1e3f776",
+      "local_evidence_sha256": {
+        "conflicts_baseline.json": "8f073c926c00b92b969cbde3eeedc6c63b784dea394b58862d01ba392817fdd0",
+        "conflicts_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_baseline.time": "836ae103ce1a62001461d7af1db1c1f092c0002535a272ebe00a8c3b5f135127",
+        "conflicts_optimized.json": "8f073c926c00b92b969cbde3eeedc6c63b784dea394b58862d01ba392817fdd0",
+        "conflicts_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_optimized.time": "e5c82d32a98b06748101463a0c8ec96c2dded5ef0342040da3c054c8b6842862",
+        "defaults_baseline.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_baseline.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_baseline.time": "25c39e5c635bd9cdc389d7b32cd9e5574b6815821348c1ac273950b97f143e77",
+        "defaults_optimized.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_optimized.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_optimized.time": "385b312f9fbaf6b5ca4e26f214ce21620af1d8821eb38f8314a99a00622fa656",
+        "finish_retry_baseline.json": "c92fd4ed0265493fea84cfd0696aad0444257b69d96f038a691cb0b1295b914a",
+        "finish_retry_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_baseline.time": "9e9bf6f1ed98278d183bc0357b4335d46f03377f826e993af73dcd265c9ed76d",
+        "finish_retry_optimized.json": "c92fd4ed0265493fea84cfd0696aad0444257b69d96f038a691cb0b1295b914a",
+        "finish_retry_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_optimized.time": "2a4131e3a7af7f92ca3f35a980cce41d6f5a417f10d568fc6a789918ca73d178",
+        "qualified.json": "73412d8c997a40a535a23b7465c75e110b9688fb01efb8a72976b10b015cbec7"
+      }
+    },
+    {
+      "records": 1000000,
+      "phases": {
+        "conflicts": [
+          {
+            "label": "conflicts_baseline",
+            "exit_code": 0,
+            "wall_seconds": 21.547844064887613,
+            "user_cpu_seconds": 20.64,
+            "system_cpu_seconds": 0.44,
+            "peak_rss_kib": 372824,
+            "major_faults": 0,
+            "minor_faults": 91501,
+            "started": "2026-11-09T20:45:02.750333+00:00",
+            "finished": "2026-11-09T20:45:24.298243+00:00",
+            "load_average_before": [
+              6.4580078125,
+              8.6845703125,
+              9.16015625
+            ],
+            "load_average_after": [
+              7.232421875,
+              8.75830078125,
+              9.1767578125
+            ]
+          },
+          {
+            "label": "conflicts_optimized",
+            "exit_code": 0,
+            "wall_seconds": 6.411476116976701,
+            "user_cpu_seconds": 6.12,
+            "system_cpu_seconds": 0.27,
+            "peak_rss_kib": 378600,
+            "major_faults": 0,
+            "minor_faults": 92634,
+            "started": "2026-11-09T20:45:24.337808+00:00",
+            "finished": "2026-11-09T20:45:30.749343+00:00",
+            "load_average_before": [
+              7.232421875,
+              8.75830078125,
+              9.1767578125
+            ],
+            "load_average_after": [
+              6.97314453125,
+              8.67919921875,
+              9.14892578125
+            ]
+          }
+        ],
+        "finish_retry": [
+          {
+            "label": "finish_retry_optimized",
+            "exit_code": 0,
+            "wall_seconds": 6.726280526956543,
+            "user_cpu_seconds": 6.45,
+            "system_cpu_seconds": 0.26,
+            "peak_rss_kib": 378468,
+            "major_faults": 0,
+            "minor_faults": 92633,
+            "started": "2026-11-09T20:45:30.789780+00:00",
+            "finished": "2026-11-09T20:45:37.516131+00:00",
+            "load_average_before": [
+              6.97314453125,
+              8.67919921875,
+              9.14892578125
+            ],
+            "load_average_after": [
+              6.435546875,
+              8.5078125,
+              9.087890625
+            ]
+          },
+          {
+            "label": "finish_retry_baseline",
+            "exit_code": 0,
+            "wall_seconds": 20.173620227957144,
+            "user_cpu_seconds": 19.85,
+            "system_cpu_seconds": 0.29,
+            "peak_rss_kib": 373912,
+            "major_faults": 0,
+            "minor_faults": 91503,
+            "started": "2026-11-09T20:45:37.555298+00:00",
+            "finished": "2026-11-09T20:45:57.728970+00:00",
+            "load_average_before": [
+              6.435546875,
+              8.5078125,
+              9.087890625
+            ],
+            "load_average_after": [
+              5.6796875,
+              8.19873046875,
+              8.97314453125
+            ]
+          }
+        ]
+      },
+      "default_conflicts": [
+        {
+          "label": "defaults_baseline",
+          "exit_code": 1,
+          "wall_seconds": 1.3673697530757636,
+          "user_cpu_seconds": 1.13,
+          "system_cpu_seconds": 0.21,
+          "peak_rss_kib": 366720,
+          "major_faults": 0,
+          "minor_faults": 89858,
+          "started": "2026-11-09T20:45:57.729217+00:00",
+          "finished": "2026-11-09T20:45:59.096645+00:00",
+          "load_average_before": [
+            5.6796875,
+            8.19873046875,
+            8.97314453125
+          ],
+          "load_average_after": [
+            5.6796875,
+            8.19873046875,
+            8.97314453125
+          ],
+          "error": "configured limit exceeded: adapter work"
+        },
+        {
+          "label": "defaults_optimized",
+          "exit_code": 1,
+          "wall_seconds": 1.2790445069549605,
+          "user_cpu_seconds": 1.01,
+          "system_cpu_seconds": 0.24,
+          "peak_rss_kib": 371972,
+          "major_faults": 0,
+          "minor_faults": 90996,
+          "started": "2026-11-09T20:45:59.096824+00:00",
+          "finished": "2026-11-09T20:46:00.375947+00:00",
+          "load_average_before": [
+            5.6796875,
+            8.19873046875,
+            8.97314453125
+          ],
+          "load_average_after": [
+            5.6796875,
+            8.19873046875,
+            8.97314453125
+          ],
+          "error": "configured limit exceeded: adapter work"
+        }
+      ],
+      "explicit_limits": {
+        "max_operation_records": 4001024,
+        "max_operation_record_bytes": 513048576,
+        "max_operation_input_bytes": 513048576,
+        "max_operation_work": 4097048576,
+        "max_operation_seconds": 3600,
+        "max_seconds": 3600,
+        "max_rebase_seconds": 3600,
+        "max_objects": 4010000,
+        "max_bytes": 4097048576,
+        "max_scratch_bytes": 513048576,
+        "max_shape_reads": 64010000
+      },
+      "genesis": "5541138b3143e2317a11b129a34c5da662928f30137b0fa13fe0fb753f2c5f00",
+      "resolved": "ede195fcf15a16344fefd54f51832504aad43058dcd465311b563cf4da126323",
+      "terminal": "1db8dbf045358b970f2ccaf8ddee8441bb53b35df9f1dd9a0e0ef4c769d1adf2",
+      "model_revision": "cade405e3f31852cef1230c24c54ce0a4cb1badfaf75f6bac2bdeb5574cb0a76",
+      "exact_conflict_observation": true,
+      "exact_retained_receipts": true,
+      "unchanged_witness": true,
+      "terminal_storage_witness_sha256": "0f2ee6cb3fa3856d3afe8e09d770baeb6e0338103172e47ce2ff86630431ef97",
+      "local_evidence_sha256": {
+        "conflicts_baseline.json": "62bbf1ef5f5a152244071861a14c9ee0ab656800a3d0f013e92c00f4c59bcdd9",
+        "conflicts_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_baseline.time": "273e4491c70c51b167cb114e0b8b196dc359e26b7fdc3a762372dc614275beb3",
+        "conflicts_optimized.json": "62bbf1ef5f5a152244071861a14c9ee0ab656800a3d0f013e92c00f4c59bcdd9",
+        "conflicts_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_optimized.time": "113a3af6ca5c6593efa167b4c752f7eb5204650771d35fe12c545223fff65132",
+        "defaults_baseline.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_baseline.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_baseline.time": "4b1bc69742dc80243e6ade7d55f61ac53aca65adf5a521fd25d8e049572f8232",
+        "defaults_optimized.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_optimized.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_optimized.time": "99997de781f9431507602ac4d994c7b7801b226968c9643b745e1c2fd23fa8fd",
+        "finish_retry_baseline.json": "f10565f003382b7283c0456a0cae4f66cff94e8c952d557f53b9012ff1c5361b",
+        "finish_retry_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_baseline.time": "c7c14c2b48df88ca62afe1de77a01d600c170a50f07200e97dfef1b12ed78d5b",
+        "finish_retry_optimized.json": "f10565f003382b7283c0456a0cae4f66cff94e8c952d557f53b9012ff1c5361b",
+        "finish_retry_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_optimized.time": "5eed783d3ccb54279f31240343f13855d8b2035e423b807bdd860e78a6917d4c",
+        "qualified.json": "359f9d03ecd4b1868849cebbe2f4fcd1f29e2f117b8cfe1312dd4a5441ff60b6"
+      }
+    },
+    {
+      "records": 10000000,
+      "phases": {
+        "conflicts": [
+          {
+            "label": "conflicts_optimized",
+            "exit_code": 0,
+            "wall_seconds": 96.43727152701467,
+            "user_cpu_seconds": 77.29,
+            "system_cpu_seconds": 17.61,
+            "peak_rss_kib": 1109764,
+            "major_faults": 0,
+            "minor_faults": 280193,
+            "started": "2026-11-09T20:46:00.425020+00:00",
+            "finished": "2026-11-09T20:47:36.862382+00:00",
+            "load_average_before": [
+              5.6796875,
+              8.19873046875,
+              8.97314453125
+            ],
+            "load_average_after": [
+              5.2080078125,
+              7.23583984375,
+              8.544921875
+            ]
+          },
+          {
+            "label": "conflicts_baseline",
+            "exit_code": 0,
+            "wall_seconds": 427.28814642399084,
+            "user_cpu_seconds": 342.28,
+            "system_cpu_seconds": 75.06,
+            "peak_rss_kib": 1106048,
+            "major_faults": 0,
+            "minor_faults": 279295,
+            "started": "2026-11-09T20:47:36.903993+00:00",
+            "finished": "2026-11-09T20:54:44.192208+00:00",
+            "load_average_before": [
+              5.2080078125,
+              7.23583984375,
+              8.544921875
+            ],
+            "load_average_after": [
+              7.47607421875,
+              9.8310546875,
+              9.67724609375
+            ]
+          }
+        ],
+        "finish_retry": [
+          {
+            "label": "finish_retry_baseline",
+            "exit_code": 0,
+            "wall_seconds": 345.00450491404627,
+            "user_cpu_seconds": 280.26,
+            "system_cpu_seconds": 60.21,
+            "peak_rss_kib": 1106184,
+            "major_faults": 0,
+            "minor_faults": 279201,
+            "started": "2026-11-09T20:54:44.231529+00:00",
+            "finished": "2026-11-09T21:00:29.236174+00:00",
+            "load_average_before": [
+              7.47607421875,
+              9.8310546875,
+              9.67724609375
+            ],
+            "load_average_after": [
+              6.54736328125,
+              9.4580078125,
+              9.75732421875
+            ]
+          },
+          {
+            "label": "finish_retry_optimized",
+            "exit_code": 0,
+            "wall_seconds": 99.45552256901283,
+            "user_cpu_seconds": 81.24,
+            "system_cpu_seconds": 18.14,
+            "peak_rss_kib": 1110624,
+            "major_faults": 0,
+            "minor_faults": 280206,
+            "started": "2026-11-09T21:00:29.305212+00:00",
+            "finished": "2026-11-09T21:02:08.760786+00:00",
+            "load_average_before": [
+              6.54736328125,
+              9.4580078125,
+              9.75732421875
+            ],
+            "load_average_after": [
+              5.2978515625,
+              8.25537109375,
+              9.2958984375
+            ]
+          }
+        ]
+      },
+      "default_conflicts": [
+        {
+          "label": "defaults_optimized",
+          "exit_code": 1,
+          "wall_seconds": 2.7464614139171317,
+          "user_cpu_seconds": 1.71,
+          "system_cpu_seconds": 0.95,
+          "peak_rss_kib": 1092432,
+          "major_faults": 0,
+          "minor_faults": 271459,
+          "started": "2026-11-09T21:02:08.760992+00:00",
+          "finished": "2026-11-09T21:02:11.507646+00:00",
+          "load_average_before": [
+            5.2978515625,
+            8.25537109375,
+            9.2958984375
+          ],
+          "load_average_after": [
+            5.2978515625,
+            8.25537109375,
+            9.2958984375
+          ],
+          "error": "configured limit exceeded: adapter work"
+        },
+        {
+          "label": "defaults_baseline",
+          "exit_code": 1,
+          "wall_seconds": 2.0352134369313717,
+          "user_cpu_seconds": 1.32,
+          "system_cpu_seconds": 0.68,
+          "peak_rss_kib": 1088720,
+          "major_faults": 0,
+          "minor_faults": 270430,
+          "started": "2026-11-09T21:02:11.508209+00:00",
+          "finished": "2026-11-09T21:02:13.543483+00:00",
+          "load_average_before": [
+            5.2978515625,
+            8.25537109375,
+            9.2958984375
+          ],
+          "load_average_after": [
+            5.03369140625,
+            8.1513671875,
+            9.25634765625
+          ],
+          "error": "configured limit exceeded: adapter work"
+        }
+      ],
+      "explicit_limits": {
+        "max_operation_records": 40001024,
+        "max_operation_record_bytes": 5121048576,
+        "max_operation_input_bytes": 5121048576,
+        "max_operation_work": 40961048576,
+        "max_operation_seconds": 3600,
+        "max_seconds": 3600,
+        "max_rebase_seconds": 3600,
+        "max_objects": 40010000,
+        "max_bytes": 40961048576,
+        "max_scratch_bytes": 5121048576,
+        "max_shape_reads": 640010000
+      },
+      "genesis": "288ac5d5911ffd4e317de3e38e9333520d946af141476d235241869538a71447",
+      "resolved": "9338ac32e2bf88495146063691a5675d4f546f58d83782e732c2f2c5e220263a",
+      "terminal": "bf8913997b05181ca6295298a3e74f9be139897bc3335446372e8e5348a94bcf",
+      "model_revision": "dc5aa9a9e1d66d399b05f4c14102edde1e6027d825b14c1bce38060580401ed1",
+      "exact_conflict_observation": true,
+      "exact_retained_receipts": true,
+      "unchanged_witness": true,
+      "terminal_storage_witness_sha256": "d64c9b5e3322abd9bb051d0a968bf0e9e3faf3b4b3f5a4b5a01fe56628bb67bb",
+      "local_evidence_sha256": {
+        "conflicts_baseline.json": "c4d7865ef61ee278cbaf79d2e2b796a9372f55017b345e0fc276fa17d53254b9",
+        "conflicts_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_baseline.time": "a46753abf928c860e20805364bd89104eebb410b9425eb33ff79dbf62e89b126",
+        "conflicts_optimized.json": "c4d7865ef61ee278cbaf79d2e2b796a9372f55017b345e0fc276fa17d53254b9",
+        "conflicts_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "conflicts_optimized.time": "a74713ca78f9cfa512b2cd94b1c1db6588151a945468347a2360a714940ba074",
+        "defaults_baseline.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_baseline.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_baseline.time": "7a7820bdbd26c168ddef0f6751858b404882ac95f559886e76aae8e89efc374c",
+        "defaults_optimized.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "defaults_optimized.log": "b416bffef7cb36d1085bdfeea8271bcf3dcdb9e0d92960e9d4f4554aeef0b37c",
+        "defaults_optimized.time": "bedb64b460824d37c986dee096ac8aee407e50fe9b32211a3b13f69dcb1ca5c6",
+        "finish_retry_baseline.json": "9de210d30b88532fc0c6d1ebfd056ef208be8c2c1baa7b8d97acf58f2853c1f4",
+        "finish_retry_baseline.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_baseline.time": "35c59cf8dc0fcf52e4505553f6dccb67afe4532e234adf17a3be8f0cab52ff5c",
+        "finish_retry_optimized.json": "9de210d30b88532fc0c6d1ebfd056ef208be8c2c1baa7b8d97acf58f2853c1f4",
+        "finish_retry_optimized.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "finish_retry_optimized.time": "6e04fa5b493a6cab33c76cb8531d2924b1d7c23c08a8fef3cbb86863e138196f",
+        "qualified.json": "be0b0aa94624218c4d39ae3bf976975814021aa4c87468d45c1216c5bdd82fd9"
+      }
+    }
+  ]
+}

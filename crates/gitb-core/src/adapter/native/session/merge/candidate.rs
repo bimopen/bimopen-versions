@@ -27,6 +27,25 @@ pub struct RecordMergeResolution {
     pub address: RecordAddress,
     pub choice: RecordMergeResolutionChoice,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct RecordMergeResolutionRef<'a> {
+    pub(crate) address: RecordAddressRef<'a>,
+    pub(crate) selection: crate::workflow::Selection<'a>,
+}
+
+impl<'a> From<&'a RecordMergeResolution> for RecordMergeResolutionRef<'a> {
+    fn from(resolution: &'a RecordMergeResolution) -> Self {
+        use crate::workflow::Selection;
+        Self {
+            address: resolution.address.as_ref(),
+            selection: match &resolution.choice {
+                RecordMergeResolutionChoice::Choose(choice) => Selection::Choose(*choice),
+                RecordMergeResolutionChoice::Edited(value) => Selection::Edited(value),
+            },
+        }
+    }
+}
+
 pub struct RecordMergeRequest<'a> {
     pub context: RecordMergeContext,
     pub transaction: TransactionId,
@@ -97,6 +116,10 @@ impl PreparedRecordMergeCandidate {
     pub fn context(&self) -> RecordMergeContext {
         self.context
     }
+    pub(crate) fn workflow_model_request(&self) -> &CommitRequest {
+        &self.request
+    }
+
     pub fn resulting_summary(&self) -> SnapshotSummary {
         self.next
     }
@@ -184,10 +207,32 @@ impl RecordMergePlan<'_, '_> {
         limits: RecordMergeCandidateLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<PreparedRecordMergeCandidate> {
+        self.prepare_borrowed_candidate(
+            request.context,
+            request.transaction,
+            request.message,
+            request
+                .resolutions
+                .iter()
+                .map(RecordMergeResolutionRef::from),
+            limits,
+            cx,
+        )
+    }
+
+    pub(crate) fn prepare_borrowed_candidate<'a>(
+        &self,
+        context: RecordMergeContext,
+        transaction: TransactionId,
+        message: &str,
+        resolutions: impl ExactSizeIterator<Item = RecordMergeResolutionRef<'a>> + Clone,
+        limits: RecordMergeCandidateLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<PreparedRecordMergeCandidate> {
         self.session
             .check_merge_endpoints(self.base, self.theirs, cx)?;
         cx.charge_work(5 * 32)?;
-        if request.context != self.context() {
+        if context != self.context() {
             return Err(Error::Invalid(
                 "record merge request context mismatch".into(),
             ));
@@ -198,10 +243,10 @@ impl RecordMergePlan<'_, '_> {
                 "message limit exceeds profile maximum".into(),
             ));
         }
-        if request.message.len() > core.max_message_bytes {
+        if message.len() > core.max_message_bytes {
             return Err(Error::Limit("record merge message bytes"));
         }
-        if request.resolutions.len() != self.summary.conflicts {
+        if resolutions.len() != self.summary.conflicts {
             return Err(Error::Invalid("record merge conflict choice count".into()));
         }
         let capacity = self
@@ -216,7 +261,7 @@ impl RecordMergePlan<'_, '_> {
             size_of::<PreparedRecordMergeCandidate>(),
             add(
                 metadata,
-                add(self.session.owner.branch().len(), request.message.len())?,
+                add(self.session.owner.branch().len(), message.len())?,
             )?,
         )?;
         if initial > limits.max_retained_bytes {
@@ -224,22 +269,19 @@ impl RecordMergePlan<'_, '_> {
         }
         // Complete borrowed input admission before copying edited payloads or
         // retaining result frames. No canonical decision codec is invented.
-        cx.charge_input(request.message.len())?;
-        cx.charge_work(add(
-            request.message.len(),
-            self.session.owner.branch().len(),
-        )?)?;
-        for resolution in request.resolutions {
-            cx.check_address(resolution.address.as_ref())?;
-            check_captured_lengths(self.session.current.limits, resolution.address.as_ref(), 0)?;
+        cx.charge_input(message.len())?;
+        cx.charge_work(add(message.len(), self.session.owner.branch().len())?)?;
+        for resolution in resolutions.clone() {
+            cx.check_address(resolution.address)?;
+            check_captured_lengths(self.session.current.limits, resolution.address, 0)?;
             let mut input = add(
                 resolution.address.namespace.len(),
                 resolution.address.key.len(),
             )?;
-            if let RecordMergeResolutionChoice::Edited(value) = &resolution.choice {
+            if let crate::workflow::Selection::Edited(value) = resolution.selection {
                 check_captured_lengths(
                     self.session.current.limits,
-                    resolution.address.as_ref(),
+                    resolution.address,
                     value.len(),
                 )?;
                 cx.check_record_lengths(
@@ -273,16 +315,17 @@ impl RecordMergePlan<'_, '_> {
         let result = (|| {
             cx.reserve_staging(initial)?;
             owned = initial;
-            let map_bytes = request
-                .resolutions
+            // Keep the existing conservative per-entry allowance. The
+            // borrowed selection fits within the included entry overhead.
+            let map_bytes = resolutions
                 .len()
                 .checked_mul(size_of::<(ElementId, &RecordMergeResolution)>() + 128)
                 .ok_or(Error::Limit("record merge choice metadata"))?;
             cx.reserve_staging(map_bytes)?;
             owned = add(owned, map_bytes)?;
             let mut choices = BTreeMap::new();
-            for resolution in request.resolutions {
-                let id = codec::record_id(resolution.address.as_ref(), cx)?;
+            for resolution in resolutions {
+                let id = codec::record_id(resolution.address, cx)?;
                 cx.charge_work(
                     128 * ((usize::BITS - self.rows.len().max(choices.len()).leading_zeros())
                         as usize
@@ -293,9 +336,9 @@ impl RecordMergePlan<'_, '_> {
                     .get(&id)
                     .ok_or_else(|| Error::Invalid("record merge choice outside plan".into()))?;
                 cx.charge_work(add(row.address.namespace.len(), row.address.key.len())?)?;
-                if row.address != resolution.address
+                if row.address.as_ref() != resolution.address
                     || !matches!(row.as_ref().decision, merge::Decision::Conflict(_))
-                    || choices.insert(id, resolution).is_some()
+                    || choices.insert(id, resolution.selection).is_some()
                 {
                     return Err(Error::Invalid(
                         "duplicate or automatic record merge choice".into(),
@@ -312,16 +355,16 @@ impl RecordMergePlan<'_, '_> {
                 cx.charge_work(
                     128 * ((usize::BITS - self.rows.len().leading_zeros()) as usize + 1),
                 )?;
-                let choice = choices.get(id).map(|r| &r.choice);
+                let choice = choices.get(id).copied();
                 let selected = match choice {
-                    Some(RecordMergeResolutionChoice::Edited(raw)) => Selection::Edited(raw),
+                    Some(crate::workflow::Selection::Edited(raw)) => Selection::Edited(raw),
                     _ => Selection::Existing(
                         merge::select(
                             row.versions[0],
                             row.versions[1],
                             row.versions[2],
                             choice.map(|choice| match choice {
-                                RecordMergeResolutionChoice::Choose(choice) => *choice,
+                                crate::workflow::Selection::Choose(choice) => choice,
                                 _ => unreachable!("edited selection handled separately"),
                             }),
                         )
@@ -446,19 +489,16 @@ impl RecordMergePlan<'_, '_> {
             {
                 return Err(Error::Limit("record merge resulting model bounds"));
             }
-            cx.charge_output(add(
-                self.session.owner.branch().len(),
-                request.message.len(),
-            )?)?;
+            cx.charge_output(add(self.session.owner.branch().len(), message.len())?)?;
             let branch = String::from_utf8(copy(self.session.owner.branch().as_bytes())?)
                 .expect("copied branch UTF-8");
             let message =
-                String::from_utf8(copy(request.message.as_bytes())?).expect("copied message UTF-8");
+                String::from_utf8(copy(message.as_bytes())?).expect("copied message UTF-8");
             self.session
                 .check_merge_endpoints(self.base, self.theirs, cx)?;
             Ok(CommitRequest {
                 branch,
-                transaction: request.transaction,
+                transaction,
                 expected_head: Some(self.ours()),
                 changes,
                 message,

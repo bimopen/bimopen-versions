@@ -1,0 +1,580 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Run the same canonical local workflow across independent CLI invocations.
+
+use gitb_core::{
+    ContentId, MaintenanceLimits, ProjectId, Repository, TransactionId, WorkflowOperationId,
+    adapter::{
+        AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
+        OperationContext, OperationLimits, ReconstructionKind, RecordAddress, RecordAddressRef,
+        RecordBatch, RecordChange, RecordRef, RecordSink, RecordSource, ReferenceCoverage, codec,
+        native::{ImportModel, RecordEditSession, import_new_model},
+        session::SessionPendingLimits,
+    },
+    workflow::{
+        self, Context, Endpoints, Inputs, Onto, Record, ReplayInputs, Roles, SourceRevisions,
+    },
+};
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::Duration,
+};
+
+struct TestClock;
+impl Clock for TestClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+fn cx() -> OperationContext<'static> {
+    OperationContext::new(OperationLimits::default(), &TestClock, &NeverCancelled).unwrap()
+}
+fn tx(mark: u8) -> TransactionId {
+    TransactionId::from_bytes([mark; 16])
+}
+
+fn address(key: &[u8]) -> RecordAddressRef<'_> {
+    RecordAddressRef {
+        namespace: b"elements",
+        key,
+    }
+}
+
+struct Initial;
+impl RecordSource for Initial {
+    fn visit(
+        &self,
+        sink: &mut dyn RecordSink,
+        cx: &mut OperationContext<'_>,
+    ) -> gitb_core::Result<()> {
+        sink.record(
+            RecordRef {
+                address: address(b"base"),
+                value: b"unchanged",
+            },
+            cx,
+        )
+    }
+
+    fn read(
+        &self,
+        requested: RecordAddressRef<'_>,
+        sink: &mut dyn RecordSink,
+        cx: &mut OperationContext<'_>,
+    ) -> gitb_core::Result<bool> {
+        if requested != address(b"base") {
+            return Ok(false);
+        }
+        self.visit(sink, cx)?;
+        Ok(true)
+    }
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gitb"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn success(args: &[&str]) -> Value {
+    let output = run(args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    value["result"].clone()
+}
+fn refusal(args: &[&str], message: &str) {
+    let output = run(args);
+    assert!(!output.status.success(), "{args:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(message),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+fn p(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    path: PathBuf,
+    project: ProjectId,
+    base: ContentId,
+    declaration: ContentId,
+}
+
+impl Fixture {
+    fn new(reference_events: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project");
+        let project = ProjectId::from_bytes([1; 16]);
+        let repo = Repository::create(&path, project).unwrap();
+        repo.upgrade_merge_dag(MaintenanceLimits::default())
+            .unwrap();
+        if reference_events {
+            repo.upgrade_ref_events(MaintenanceLimits::default())
+                .unwrap();
+        }
+        let declaration = AdapterDeclaration {
+            project,
+            lineage: b"cli-workflow-lineage".to_vec(),
+            descriptor: AdapterDescriptor {
+                adapter_id: "org.gitb.test.structured-cli".into(),
+                implementation_version: "1".into(),
+                contract_version: 1,
+                projection_version: 1,
+                payload_read_version: 1,
+                payload_write_version: 1,
+                identity: IdentityKind::PermanentBirth,
+                identity_scheme: "test-permanent-key".into(),
+                identity_version: 1,
+                reconstruction: ReconstructionKind::ExactRecords,
+                references: ReferenceCoverage::NotInspected,
+                reference_schema: None,
+                descriptions: false,
+                incremental: false,
+                candidate_validation: false,
+                incremental_validation: false,
+                field_merge_proposals: false,
+            },
+        };
+        let base = import_new_model(
+            &repo,
+            &ImportModel {
+                branch: "main",
+                transaction: tx(1),
+                declaration: &declaration,
+                message: "Initial structured model",
+            },
+            &Initial,
+            &mut cx(),
+        )
+        .unwrap()
+        .revision;
+        repo.create_branch("topic", Some(base)).unwrap();
+        let declaration =
+            ContentId::hash(&codec::encode_declaration(&declaration, &mut cx()).unwrap());
+        Self {
+            dir,
+            path,
+            project,
+            base,
+            declaration,
+        }
+    }
+
+    fn edit(&self, branch: &str, mark: u8, values: &[(&[u8], &[u8])]) -> ContentId {
+        let repo = Repository::open(&self.path).unwrap();
+        let head = repo.head(branch).unwrap().unwrap();
+        let mut session = RecordEditSession::open(
+            &repo,
+            branch.into(),
+            head,
+            SessionPendingLimits::default(),
+            &mut cx(),
+        )
+        .unwrap();
+        let changes = values
+            .iter()
+            .map(|(key, value)| {
+                let id = codec::record_id(address(key), &mut cx()).unwrap();
+                let expected_blob = repo
+                    .value_bounded(head, id, 1024)
+                    .unwrap()
+                    .as_deref()
+                    .map(Repository::blob_id);
+                RecordChange {
+                    address: RecordAddress {
+                        namespace: b"elements".to_vec(),
+                        key: key.to_vec(),
+                    },
+                    expected_blob,
+                    value: Some(value.to_vec()),
+                }
+            })
+            .collect();
+        let prepared = session
+            .prepare(
+                &RecordBatch {
+                    project: self.project,
+                    branch: branch.into(),
+                    base: head,
+                    declaration: self.declaration,
+                    transaction: tx(mark),
+                    changes,
+                    message: "Edit structured test model".into(),
+                },
+                &mut cx(),
+            )
+            .unwrap();
+        session.commit(&prepared).unwrap().receipt.revision
+    }
+
+    fn plan(&self, inputs: Inputs<'_>, roles: Roles<'_>) -> (PathBuf, PathBuf) {
+        let input = workflow::encode(Record::Inputs(inputs), &mut cx()).unwrap();
+        let context = workflow::encode(
+            Record::Context(Context {
+                project: self.project,
+                operation: WorkflowOperationId::from_bytes([11; 16]),
+                declaration: self.declaration,
+                inputs: ContentId::hash(&input),
+                roles,
+            }),
+            &mut cx(),
+        )
+        .unwrap();
+        let context_file = self.dir.path().join("context.gbwf");
+        let input_file = self.dir.path().join("inputs.gbwf");
+        fs::write(&context_file, context).unwrap();
+        fs::write(&input_file, input).unwrap();
+        (context_file, input_file)
+    }
+
+    fn integration_plan(&self, ours: ContentId, theirs: ContentId) -> (PathBuf, PathBuf) {
+        self.plan(
+            Inputs::Integration(Endpoints {
+                base: self.base,
+                ours,
+                theirs,
+            }),
+            Roles::Integration {
+                target: "main",
+                source: "topic",
+                workspace: "review/integration",
+            },
+        )
+    }
+
+    fn start(&self, files: &(PathBuf, PathBuf)) -> Value {
+        success(&[
+            "workflow",
+            "start",
+            p(&self.path),
+            "--context",
+            p(&files.0),
+            "--inputs",
+            p(&files.1),
+            "--transaction",
+            &tx(10).to_string(),
+        ])
+    }
+}
+
+fn selected<'a>(
+    path: &'a Path,
+    command: &'a str,
+    genesis: &'a str,
+    checkpoint: &'a str,
+) -> Vec<&'a str> {
+    vec![
+        "workflow",
+        command,
+        p(path),
+        "--genesis",
+        genesis,
+        "--checkpoint",
+        checkpoint,
+    ]
+}
+
+fn value(repo: &Repository, revision: ContentId, key: &[u8]) -> Vec<u8> {
+    let element = codec::record_id(address(key), &mut cx()).unwrap();
+    let bytes = repo
+        .value_bounded(revision, element, 1024)
+        .unwrap()
+        .unwrap();
+    codec::decode_record(element, &bytes, &mut cx())
+        .unwrap()
+        .value
+        .to_vec()
+}
+
+#[test]
+fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
+    let fixture = Fixture::new(false);
+    let ours = fixture.edit(
+        "main",
+        2,
+        &[(b"\x80\xff", b"ours"), (b"other", b"ours other")],
+    );
+    let theirs = fixture.edit(
+        "topic",
+        3,
+        &[(b"\x80\xff", b"theirs"), (b"other", b"theirs other")],
+    );
+    let files = fixture.integration_plan(ours, theirs);
+    let started = fixture.start(&files);
+    let genesis = started["genesis"].as_str().unwrap();
+    assert_eq!(started["schema_version"], 1);
+    assert_eq!(started["semantically_validated"], false);
+    assert_eq!(fixture.start(&files)["workspace_receipt"]["replayed"], true);
+    let listed = success(&selected(&fixture.path, "conflicts", genesis, genesis));
+    assert_eq!(listed["total_conflicts"], 2);
+    assert_eq!(listed["unresolved_conflicts"], 2);
+    assert_eq!(listed["workflow"]["model_branch"], "main");
+    let entry = listed["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key_hex"] == "80ff")
+        .unwrap();
+    assert_eq!(entry["namespace_hex"], "656c656d656e7473");
+    assert_eq!(entry["choice_recorded"], false);
+
+    let mut resolve = selected(&fixture.path, "resolve", genesis, genesis);
+    let first_tx = tx(11).to_string();
+    resolve.extend([
+        "--namespace-hex",
+        "656c656d656e7473",
+        "--key-hex",
+        "80ff",
+        "--take",
+        "theirs",
+        "--transaction",
+        &first_tx,
+    ]);
+    let first = success(&resolve);
+    assert_eq!(success(&resolve)["workspace_receipt"]["replayed"], true);
+    let first_checkpoint = first["checkpoint"].as_str().unwrap();
+    let listed = success(&selected(
+        &fixture.path,
+        "conflicts",
+        genesis,
+        first_checkpoint,
+    ));
+    assert_eq!(listed["unresolved_conflicts"], 1);
+    assert_eq!(listed["workflow"]["retained_choices"], 1);
+    assert!(
+        listed["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["key_hex"] == "80ff" && row["choice_recorded"] == true)
+    );
+    let mut count_only = selected(&fixture.path, "conflicts", genesis, first_checkpoint);
+    count_only.extend(["--limit", "0"]);
+    let counts = success(&count_only);
+    assert_eq!(counts["unresolved_conflicts"], 1);
+    assert!(counts["conflicts"].as_array().unwrap().is_empty());
+    assert_eq!(counts["truncated"], true);
+
+    let edited = fixture.dir.path().join("empty-record");
+    fs::write(&edited, []).unwrap();
+    let mut resolve = selected(&fixture.path, "resolve", genesis, first_checkpoint);
+    let second_tx = tx(12).to_string();
+    resolve.extend([
+        "--namespace-hex",
+        "656c656d656e7473",
+        "--key-hex",
+        "6f74686572",
+        "--edited-file",
+        p(&edited),
+        "--transaction",
+        &second_tx,
+    ]);
+    let second = success(&resolve);
+    let checkpoint = second["checkpoint"].as_str().unwrap();
+
+    let mut finish = selected(&fixture.path, "finish", genesis, checkpoint);
+    let model_tx = tx(20).to_string();
+    let workspace_tx = tx(21).to_string();
+    finish.extend([
+        "--model-transaction",
+        &model_tx,
+        "--workspace-transaction",
+        &workspace_tx,
+        "--message",
+        "Resolve exact workflow",
+    ]);
+    refusal(&finish, "--allow-unvalidated");
+    finish.push("--allow-unvalidated");
+    let completed = success(&finish);
+    assert_eq!(completed["outcome"], "finalized");
+    assert_eq!(completed["semantically_validated"], false);
+    let revision = completed["model_receipt"]["revision"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let workspace_tip = completed["checkpoint"].as_str().unwrap();
+    let terminal = success(&selected(&fixture.path, "status", genesis, workspace_tip));
+    assert_eq!(terminal["state"]["phase"], "finalized");
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(
+        repo.bounded_revision_envelope(revision).unwrap().parents(),
+        [ours, theirs]
+    );
+    assert_eq!(value(&repo, revision, b"\x80\xff"), b"theirs");
+    assert_eq!(value(&repo, revision, b"other"), b"");
+    assert_eq!(value(&repo, revision, b"base"), b"unchanged");
+    drop(repo);
+
+    let later = fixture.edit("main", 22, &[(b"later", b"keep")]);
+    assert_eq!(success(&finish)["workspace_receipt"]["replayed"], true);
+    let backup = fixture.dir.path().join("workflow.backup");
+    let restored = fixture.dir.path().join("restored");
+    success(&["backup", p(&fixture.path), p(&backup)]);
+    fs::remove_dir_all(&fixture.path).unwrap();
+    success(&["restore", p(&backup), p(&restored)]);
+    assert_eq!(
+        success(&selected(&restored, "status", genesis, workspace_tip)),
+        terminal
+    );
+    finish[2] = p(&restored);
+    assert_eq!(success(&finish)["model_receipt"]["replayed"], true);
+    assert_eq!(
+        Repository::open(restored).unwrap().head("main").unwrap(),
+        Some(later)
+    );
+}
+
+#[test]
+fn replay_skips_applies_and_publishes_from_separate_commands() {
+    let fixture = Fixture::new(true);
+    let onto = fixture.edit("main", 2, &[(b"k", b"onto")]);
+    let original = fixture.edit("topic", 3, &[(b"k", b"source")]);
+    let original_tip = fixture.edit("topic", 4, &[(b"k", b"updated")]);
+    let files = fixture.plan(
+        Inputs::LinearReplay(ReplayInputs {
+            boundary: fixture.base,
+            original_tip,
+            onto: Onto::Observed {
+                branch: "main",
+                revision: onto,
+            },
+            sources: SourceRevisions::new(&[original, original_tip]),
+        }),
+        Roles::LinearReplay {
+            source: "topic",
+            candidate: "candidate",
+            archive: "archive",
+            workspace: "review/replay",
+        },
+    );
+    let start = fixture.start(&files);
+    let genesis = start["genesis"].as_str().unwrap();
+    let mut checkpoint = genesis.to_owned();
+    for (index, take) in ["ours", "theirs"].into_iter().enumerate() {
+        let mut resolve = selected(&fixture.path, "resolve", genesis, &checkpoint);
+        let choice_tx = tx(11 + index as u8).to_string();
+        resolve.extend([
+            "--namespace-hex",
+            "656c656d656e7473",
+            "--key-hex",
+            "6b",
+            "--take",
+            take,
+            "--transaction",
+            &choice_tx,
+        ]);
+        let chosen = success(&resolve);
+        let mut finish = selected(
+            &fixture.path,
+            "finish",
+            genesis,
+            chosen["checkpoint"].as_str().unwrap(),
+        );
+        let model_tx = tx(20 + 2 * index as u8).to_string();
+        let workspace_tx = tx(21 + 2 * index as u8).to_string();
+        finish.extend([
+            "--model-transaction",
+            &model_tx,
+            "--workspace-transaction",
+            &workspace_tx,
+            "--message",
+            "Advance replay",
+            "--allow-unvalidated",
+        ]);
+        let advanced = success(&finish);
+        assert_eq!(advanced["model_receipt"].is_null(), index == 0);
+        assert_eq!(
+            advanced["outcome"],
+            if index == 0 { "skipped" } else { "applied" }
+        );
+        assert_eq!(advanced["state"]["next_index"], index + 1);
+        assert_eq!(success(&finish)["workspace_receipt"]["replayed"], true);
+        checkpoint = advanced["checkpoint"].as_str().unwrap().to_owned();
+    }
+    let ready = success(&selected(&fixture.path, "status", genesis, &checkpoint));
+    assert_eq!(ready["state"]["phase"], "ready");
+    let mapped = ready["state"]["mapped_tip"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut publish = selected(&fixture.path, "publish", genesis, &checkpoint);
+    let event_tx = tx(30).to_string();
+    let workspace_tx = tx(31).to_string();
+    publish.extend([
+        "--event-transaction",
+        &event_tx,
+        "--workspace-transaction",
+        &workspace_tx,
+        "--allow-unvalidated",
+    ]);
+    let published = success(&publish);
+    assert_eq!(published["state"]["phase"], "published");
+    assert_eq!(success(&publish)["workspace_receipt"]["replayed"], true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("topic").unwrap(), Some(mapped));
+    assert_eq!(repo.head("archive").unwrap(), Some(original_tip));
+    assert_eq!(repo.head("main").unwrap(), Some(onto));
+    assert_eq!(value(&repo, mapped, b"k"), b"updated");
+    assert_eq!(
+        repo.verify(MaintenanceLimits::default())
+            .unwrap()
+            .ref_events,
+        1
+    );
+}
+
+#[test]
+fn rejects_oversized_input_and_allows_exact_cancellation() {
+    let fixture = Fixture::new(false);
+    let ours = fixture.edit("main", 2, &[(b"left", b"ours")]);
+    let theirs = fixture.edit("topic", 3, &[(b"right", b"theirs")]);
+    let files = fixture.integration_plan(ours, theirs);
+    let excessive = fixture.dir.path().join("excessive");
+    fs::write(&excessive, vec![0; 1025]).unwrap();
+    refusal(
+        &[
+            "workflow",
+            "start",
+            p(&fixture.path),
+            "--context",
+            p(&excessive),
+            "--inputs",
+            p(&files.1),
+            "--transaction",
+            &tx(10).to_string(),
+        ],
+        "workflow input bytes",
+    );
+    let started = fixture.start(&files);
+    let genesis = started["genesis"].as_str().unwrap();
+    let mut cancel = selected(&fixture.path, "cancel", genesis, genesis);
+    let transaction = tx(29).to_string();
+    cancel.extend(["--transaction", &transaction]);
+    let receipt = success(&cancel);
+    assert_eq!(success(&cancel)["workspace_receipt"]["replayed"], true);
+    let status = success(&selected(
+        &fixture.path,
+        "status",
+        genesis,
+        receipt["checkpoint"].as_str().unwrap(),
+    ));
+    assert_eq!(status["state"]["phase"], "cancelled");
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(ours));
+    assert_eq!(repo.head("topic").unwrap(), Some(theirs));
+}

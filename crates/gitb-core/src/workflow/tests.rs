@@ -509,3 +509,6 @@ fn checks_cancellation_and_deadline_before_processing() {
     ));
     assert_eq!(cx.work().staging_bytes, 0);
 }
+
+#[path = "lifecycle/tests.rs"]
+mod lifecycle_tests;

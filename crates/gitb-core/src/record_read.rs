@@ -143,7 +143,7 @@ mod native {
 
     // Canonical node and revision encodings have fixed bounded structural
     // overhead; revision messages are at most 4096 bytes in every profile.
-    const MAX_NODE_BYTES: usize = 118;
+    use crate::tree::MAX_NODE_BYTES;
     const MAX_REVISION_BYTES: usize = crate::revision::MAX_LINEAR_REVISION_BYTES;
 
     struct ReadObjects<T> {

@@ -10,5 +10,6 @@
 - Follow `docs/SPECIFICATION.md` and track unresolved contracts in `docs/OPEN-QUESTIONS.md`. Do not claim proposed features are implemented or unexecuted tests have passed.
 - Keep original third-party evidence separate from maintained project content. Preserve applicable notices and do not relicense external code.
 - License GitB-owned implementation and maintained documentation under `AGPL-3.0-or-later`. Rust packages must declare or inherit this SPDX expression.
+- Give each GitB-owned source file the `SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>` and `SPDX-License-Identifier: AGPL-3.0-or-later` headers. Use the file's native comment syntax. Keep generated and binary files covered by `REUSE.toml`.
 - AI-assisted contributions require the same review, testing, and qualification as other contributions.
 - Target all operating systems and as many BIMopen-supported platforms as practical. Keep portable logic separate from storage, transport, credential, and editor integration backends; record cross-checks separately from runtime qualification.

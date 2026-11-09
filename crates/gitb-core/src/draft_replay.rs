@@ -6,6 +6,7 @@
 use crate::{
     CommitRequest, ContentId, ElementId, Error, Limits, Repository, Result, Revision,
     codec::{self, Reader},
+    rebase_writer_limits::WriterBudget,
     repository::{META, OBJECTS},
     tree::{self, Objects},
 };
@@ -18,6 +19,7 @@ const MAX_REVISION_BYTES: usize = crate::revision::MAX_LINEAR_REVISION_BYTES;
 struct NativeObjects<T> {
     table: T,
     remaining: usize,
+    bounds: Option<(WriterBudget, u64)>,
 }
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> NativeObjects<T> {
     fn value(&self, id: ContentId, limit: usize) -> Result<Vec<u8>> {
@@ -42,6 +44,9 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T
             .remaining
             .checked_sub(1)
             .ok_or(Error::Limit("draft replay object reads"))?;
+        if let Some((budget, _)) = &self.bounds {
+            budget.fetch(0)?;
+        }
         let guard = self
             .table
             .get(id.as_bytes().as_slice())?
@@ -63,6 +68,12 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T
                 "stored structural object exceeds its fixed encoded size".into(),
             ));
         }
+        if let Some((budget, cap)) = &self.bounds {
+            if bytes.len() as u64 > *cap {
+                return Err(Error::Limit("retained model object bytes"));
+            }
+            budget.immutable_bytes(bytes.len() as u64)?;
+        }
         if ContentId::hash(bytes) != id {
             return Err(Error::Integrity(format!("content hash mismatch: {id}")));
         }
@@ -78,9 +89,13 @@ struct Overlay<T> {
     remaining_reads: usize,
     remaining_puts: usize,
     remaining_bytes: usize,
+    retained_charge: u64,
 }
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
     fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        if let Some((budget, _)) = &self.native.bounds {
+            budget.delta_work(1)?;
+        }
         self.remaining_reads = self
             .remaining_reads
             .checked_sub(1)
@@ -113,6 +128,12 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
             .remaining_puts
             .checked_sub(1)
             .ok_or(Error::Limit("draft replay generated objects"))?;
+        if let Some((budget, cap)) = &self.native.bounds {
+            if bytes.len() as u64 > *cap {
+                return Err(Error::Limit("retained model object bytes"));
+            }
+            budget.delta_work(1)?;
+        }
         let id = ContentId::hash(bytes);
         if let Some(previous) = self.objects.get(&id) {
             if previous != bytes {
@@ -127,6 +148,16 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
                 .remaining_bytes
                 .checked_sub(charge)
                 .ok_or(Error::Limit("draft replay scratch bytes"))?;
+            if let Some((budget, _)) = &self.native.bounds {
+                let charge = (charge as u64)
+                    .checked_add(128)
+                    .ok_or(Error::Limit("retained model scratch bytes"))?;
+                budget.reserve(charge)?;
+                self.retained_charge = self
+                    .retained_charge
+                    .checked_add(charge)
+                    .ok_or(Error::Limit("retained model scratch bytes"))?;
+            }
             self.objects.insert(id, bytes.to_vec());
         }
         Ok(id)
@@ -151,6 +182,9 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Overlay<T> {
                     .remaining
                     .checked_sub(1)
                     .ok_or(Error::Limit("draft replay retained objects"))?;
+                if let Some((budget, _)) = &self.native.bounds {
+                    budget.fetch(0)?;
+                }
                 let guard = self
                     .native
                     .table
@@ -158,6 +192,12 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Overlay<T> {
                     .ok_or(Error::Missing(id))?;
                 // Generated identities already hash these exact bounded bytes.
                 // Compare borrowed native content without cloning value payloads.
+                if let Some((budget, cap)) = &self.native.bounds {
+                    if guard.value().len() as u64 > *cap {
+                        return Err(Error::Limit("retained model object bytes"));
+                    }
+                    budget.immutable_bytes(guard.value().len() as u64)?;
+                }
                 if guard.value() != expected.as_slice() {
                     return Err(Error::Integrity(
                         "retained draft replay content mismatch".into(),
@@ -238,6 +278,7 @@ impl Repository {
         let mut store = NativeObjects {
             table: tx.open_table(OBJECTS)?,
             remaining: 1,
+            bounds: None,
         };
         revision(&mut store, id, self)
     }
@@ -255,6 +296,7 @@ impl Repository {
         let mut store = NativeObjects {
             table: tx.open_table(OBJECTS)?,
             remaining: tree::MAX_DEPTH + 2,
+            bounds: None,
         };
         let revision = revision_envelope(&mut store, revision_id, self, profile.has_dag())?;
         tree::get(&mut store, revision.root(), element)?
@@ -312,7 +354,19 @@ impl Repository {
         _limits: Limits,
     ) -> Result<()> {
         let tx = self.db.begin_read()?;
-        let profile = crate::schema::read_profile(&tx)?;
+        self.verify_model_revision_at(&tx, revision_id, request, fingerprint, additional, None)
+    }
+
+    pub(crate) fn verify_model_revision_at(
+        &self,
+        tx: &redb::ReadTransaction,
+        revision_id: ContentId,
+        request: crate::merge_commit::ModelRequest<'_>,
+        fingerprint: ContentId,
+        additional: Option<&[ContentId]>,
+        bounds: Option<(&WriterBudget, u64)>,
+    ) -> Result<()> {
+        let profile = crate::schema::read_profile(tx)?;
         if profile.base() != crate::schema::Profile::Draft
             || (additional.is_some() && !profile.has_dag())
         {
@@ -334,10 +388,18 @@ impl Repository {
         let read_work = work
             .checked_add(tree::DEFAULT_MAX_SHAPE_READS)
             .ok_or(Error::Limit("draft replay read work"))?;
+        let base_charge = (request.changes.len() as u64)
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(16 << 10))
+            .ok_or(Error::Limit("retained model scratch bytes"))?;
+        if let Some((budget, _)) = bounds {
+            budget.reserve(base_charge)?;
+        }
         let mut shape_budget = tree::EditBudget::default();
         let mut native = NativeObjects {
             table: tx.open_table(OBJECTS)?,
             remaining: read_work,
+            bounds: bounds.map(|(budget, cap)| (budget.clone(), cap)),
         };
         let actual = revision_envelope(&mut native, revision_id, self, profile.has_dag())?;
         if actual.transaction() != request.transaction
@@ -378,6 +440,7 @@ impl Repository {
             remaining_reads: read_work,
             remaining_puts: work,
             remaining_bytes: scratch,
+            retained_charge: 0,
         };
         for change in request.changes {
             if tree::get(&mut store, parent_root, change.element)? != change.expected {
@@ -395,9 +458,21 @@ impl Repository {
                 .value
                 .as_ref()
                 .map(|value| {
+                    let charge = value.len() as u64 + 4;
+                    if let Some((budget, cap)) = bounds {
+                        if charge > cap {
+                            return Err(Error::Limit("retained model object bytes"));
+                        }
+                        budget.reserve(charge)?;
+                    }
                     let mut bytes = codec::header(codec::BLOB);
                     bytes.extend_from_slice(value);
-                    store.put(&bytes)
+                    let result = store.put(&bytes);
+                    drop(bytes);
+                    if let Some((budget, _)) = bounds {
+                        budget.release(charge)?;
+                    }
+                    result
                 })
                 .transpose()?;
             if let Some(value) = value {
@@ -424,6 +499,12 @@ impl Repository {
             return Err(Error::Integrity("draft replay result root mismatch".into()));
         }
         store.verify_retained(root, new_values)?;
+        let retained = store.retained_charge;
+        drop(store);
+        if let Some((budget, _)) = bounds {
+            budget.release(retained)?;
+            budget.release(base_charge)?;
+        }
         Ok(())
     }
 }
@@ -800,11 +881,13 @@ mod tests {
             native: NativeObjects {
                 table: tx.open_table(OBJECTS).unwrap(),
                 remaining: 1,
+                bounds: None,
             },
             objects: BTreeMap::new(),
             remaining_reads: 1,
             remaining_puts: 1,
             remaining_bytes: 2048,
+            retained_charge: 0,
         };
         let bytes = [codec::header(codec::BLOB), vec![7; 1024]].concat();
         let id = overlay.put(&bytes).unwrap();

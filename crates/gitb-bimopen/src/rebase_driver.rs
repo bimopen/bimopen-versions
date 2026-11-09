@@ -25,6 +25,7 @@ use gitb_core::{
     rebase_data::{RebaseDecision, RebaseMode, RebasePhase, RebasePlan, RebaseStepContext},
 };
 use std::{marker::PhantomData, mem::size_of, sync::Arc};
+pub(crate) mod history;
 mod policy;
 use policy::Policy;
 pub(crate) use policy::{Edited, Legacy};
@@ -113,6 +114,24 @@ fn supported<P: Policy>(plan: &RebasePlan) -> Result<()> {
     }
     Ok(())
 }
+
+fn check_retained_context<P: Policy>(
+    genesis: ContentId,
+    mut expected: RebaseStepContext,
+    decision: &RebaseDecision,
+) -> Result<()> {
+    // The core audit proves the decision's original introduction. It can
+    // precede the checkpoint from which the retained choice is read.
+    expected.workspace_predecessor = decision.context.workspace_predecessor;
+    if expected != decision.context
+        || P::context_commitment(genesis, &decision.context, &decision.payload)?
+            != decision.context.adapter_context_commitment
+    {
+        return Err(Error::Invalid("native rebase retained context mismatch"));
+    }
+    Ok(())
+}
+
 fn checked_add(a: usize, b: usize) -> Result<usize> {
     a.checked_add(b)
         .ok_or(Error::Limit("native rebase decision staging"))
@@ -348,16 +367,11 @@ impl<'repo, P: Policy> Driver<'repo, P> {
             return Err(Error::Invalid("unsupported native rebase decision profile"));
         }
         self.check_decision_bytes(decision.payload.len())?;
-        let mut expected = core.step_context(decision.context.adapter_context_commitment)?;
-        // The core audit proves the retained decision's actual introduction.
-        // It is intentionally older than this post-decision checkpoint.
-        expected.workspace_predecessor = decision.context.workspace_predecessor;
-        if expected != decision.context
-            || P::context_commitment(self.genesis, &decision.context, &decision.payload)?
-                != decision.context.adapter_context_commitment
-        {
-            return Err(Error::Invalid("native rebase retained context mismatch"));
-        }
+        check_retained_context::<P>(
+            core.genesis(),
+            core.step_context(decision.context.adapter_context_commitment)?,
+            decision,
+        )?;
         let payload_bytes = decision.payload.len();
         let staging = checked_add(
             checked_add(payload_bytes, size_of::<Choices<P>>())?,

@@ -41,13 +41,25 @@ pub fn request_bytes(
     request: &MergeCommitRequest,
     limits: Limits,
 ) -> Result<Vec<u8>> {
+    request_bytes_parts(project, request.into(), &request.additional_parents, limits)
+}
+
+pub(crate) fn request_bytes_parts(
+    project: ProjectId,
+    request: ModelRequest<'_>,
+    additional: &[ContentId],
+    limits: Limits,
+) -> Result<Vec<u8>> {
+    let first = request
+        .expected_head
+        .ok_or_else(|| Error::Invalid("merge requires a first parent".into()))?;
     if limits.max_message_bytes > 4096 {
         return Err(Error::Invalid(
             "message limit exceeds profile maximum".into(),
         ));
     }
-    crate::draft::branch_name(&request.branch)?;
-    validate_parents(request.expected_head, &request.additional_parents)?;
+    crate::draft::branch_name(request.branch)?;
+    validate_parents(first, additional)?;
     if request.changes.len() > limits.max_changes {
         return Err(Error::Limit("changes per merge"));
     }
@@ -56,7 +68,7 @@ pub fn request_bytes(
     }
     let mut total = 0usize;
     let mut ids = BTreeSet::new();
-    for change in &request.changes {
+    for change in request.changes {
         if !ids.insert(change.element) {
             return Err(Error::Invalid(
                 "duplicate element in merge changeset".into(),
@@ -78,9 +90,9 @@ pub fn request_bytes(
     bytes.extend_from_slice(project.as_bytes());
     bytes.extend_from_slice(request.transaction.as_bytes());
     codec::put_bytes(&mut bytes, request.branch.as_bytes());
-    bytes.extend_from_slice(request.expected_head.as_bytes());
-    bytes.push(request.additional_parents.len() as u8);
-    for parent in &request.additional_parents {
+    bytes.extend_from_slice(first.as_bytes());
+    bytes.push(additional.len() as u8);
+    for parent in additional {
         bytes.extend_from_slice(parent.as_bytes());
     }
     codec::put_bytes(&mut bytes, request.message.as_bytes());
@@ -98,7 +110,6 @@ pub fn request_bytes(
     Ok(bytes)
 }
 
-#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 #[derive(Clone, Copy)]
 pub(crate) struct ModelRequest<'a> {
     pub branch: &'a str,
@@ -119,7 +130,6 @@ impl<'a> From<&'a CommitRequest> for ModelRequest<'a> {
         }
     }
 }
-#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 impl<'a> From<&'a MergeCommitRequest> for ModelRequest<'a> {
     fn from(value: &'a MergeCommitRequest) -> Self {
         Self {

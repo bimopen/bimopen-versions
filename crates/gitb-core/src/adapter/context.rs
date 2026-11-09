@@ -228,13 +228,25 @@ impl<'a> OperationContext<'a> {
     }
     pub fn charge_record(&mut self, namespace: usize, key: usize, value: usize) -> Result<()> {
         self.check_record_lengths(namespace, key, value)?;
+        self.charge_record_totals(1, namespace, key, value)
+    }
+
+    // Each record represented in these totals already passed the individual
+    // field limits. The native reader also uses this for verified subtrees.
+    pub(super) fn charge_record_totals(
+        &mut self,
+        count: usize,
+        namespace: usize,
+        key: usize,
+        value: usize,
+    ) -> Result<()> {
         let bytes = namespace
             .checked_add(key)
             .and_then(|n| n.checked_add(value))
             .ok_or(Error::Limit("adapter record bytes"))?;
         let records = charged(
             self.work.records,
-            1,
+            count,
             self.limits.max_records,
             "adapter records",
         )?;

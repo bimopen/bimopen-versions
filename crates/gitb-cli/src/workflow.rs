@@ -1,0 +1,659 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Explicit W-01 CLI for contract-managed models and exact local draft receipts.
+
+use clap::{Args, Subcommand, ValueEnum};
+use gitb_core::{
+    ContentId, Error, MaintenanceLimits, MergeParentLimits, Receipt, Repository, TransactionId,
+    adapter::{
+        Clock, NeverCancelled, OperationContext, OperationLimits, RecordAddressRef,
+        merge::{Choice, Conflict, Decision},
+        native::{
+            NativeRecordSnapshot, RecordEditSession, RecordMergeContext, RecordMergeLimits,
+            RecordMergePlan,
+        },
+        session::SessionPendingLimits,
+    },
+    revision_graph::GraphLimits,
+    workflow::{
+        self, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState, Selection, State,
+        Step, WorkflowCandidateLimits, WorkflowIntegrationLimits, WorkflowWorkspaceDescription,
+        WorkspaceAt,
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const CONTEXT_BYTES: usize = 1024;
+const INPUTS_BYTES: usize = 160 << 10;
+const EDITED_BYTES: usize = 1 << 20;
+const MAX_CONFLICT_SAMPLES: u16 = 100;
+
+#[derive(Args)]
+pub(crate) struct WorkflowLimits {
+    #[command(flatten)]
+    maintenance: crate::MaintenanceArgs,
+    /// Bound cumulative adapter records across this invocation.
+    #[arg(long)]
+    max_operation_records: Option<usize>,
+    /// Bound cumulative key and payload bytes across this invocation.
+    #[arg(long)]
+    max_operation_record_bytes: Option<usize>,
+    /// Bound cumulative input bytes, including repeated immutable reads.
+    #[arg(long)]
+    max_operation_input_bytes: Option<usize>,
+    /// Bound cumulative adapter work independently of native audit work.
+    #[arg(long)]
+    max_operation_work: Option<usize>,
+    /// Bound the cooperative adapter operation deadline in seconds.
+    #[arg(long)]
+    max_operation_seconds: Option<u64>,
+}
+
+impl WorkflowLimits {
+    fn operation(&self, maintenance: MaintenanceLimits) -> OperationLimits {
+        let default = OperationLimits::default();
+        OperationLimits {
+            max_records: self.max_operation_records.unwrap_or(default.max_records),
+            max_record_bytes: self
+                .max_operation_record_bytes
+                .unwrap_or(default.max_record_bytes),
+            max_input_bytes: self
+                .max_operation_input_bytes
+                .unwrap_or(default.max_input_bytes),
+            max_work: self.max_operation_work.unwrap_or(default.max_work),
+            max_duration: self
+                .max_operation_seconds
+                .map(Duration::from_secs)
+                .unwrap_or(default.max_duration)
+                .min(maintenance.max_duration),
+            ..default
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct WorkspaceArgs {
+    path: PathBuf,
+    /// Immutable workflow genesis revision.
+    #[arg(long)]
+    genesis: ContentId,
+    /// Immutable selected revision. Retain the original value for a retry.
+    #[arg(long)]
+    checkpoint: ContentId,
+    #[command(flatten)]
+    limits: WorkflowLimits,
+}
+impl WorkspaceArgs {
+    fn at(&self) -> WorkspaceAt {
+        WorkspaceAt {
+            genesis: self.genesis,
+            checkpoint: self.checkpoint,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Alternative {
+    Base,
+    Ours,
+    Theirs,
+    Delete,
+}
+
+impl From<Alternative> for Choice {
+    fn from(value: Alternative) -> Self {
+        match value {
+            Alternative::Base => Self::Base,
+            Alternative::Ours => Self::Ours,
+            Alternative::Theirs => Self::Theirs,
+            Alternative::Delete => Self::Delete,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct Resolution {
+    /// Exact record namespace as hexadecimal bytes from the conflicts output.
+    #[arg(long)]
+    namespace_hex: String,
+    /// Exact record key as hexadecimal bytes from the conflicts output.
+    #[arg(long)]
+    key_hex: String,
+    /// Select an existing alternative or delete the record.
+    #[arg(
+        long,
+        value_enum,
+        required_unless_present = "edited_file",
+        conflicts_with = "edited_file"
+    )]
+    take: Option<Alternative>,
+    /// Read the replacement's raw record bytes from a regular file, up to 1 MiB.
+    #[arg(long)]
+    edited_file: Option<PathBuf>,
+    #[arg(long)]
+    transaction: TransactionId,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkflowCommand {
+    /// Start Integration or LinearReplay from the host's canonical GBWF records.
+    Start {
+        path: PathBuf,
+        /// Canonical GBWF Context record, at most 1 KiB.
+        #[arg(long)]
+        context: PathBuf,
+        /// Canonical GBWF Inputs record, at most 160 KiB.
+        #[arg(long)]
+        inputs: PathBuf,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[command(flatten)]
+        limits: WorkflowLimits,
+    },
+    /// Inspect an exact retained checkpoint, including terminal states.
+    Status {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+    },
+    /// List a bounded sample of exact conflict addresses and retained choices.
+    Conflicts {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_CONFLICT_SAMPLES)))]
+        limit: u16,
+    },
+    /// Record one whole-record choice for the selected checkpoint.
+    Resolve {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[command(flatten)]
+        resolution: Resolution,
+    },
+    /// Finalize Integration or apply/skip one checked LinearReplay step.
+    Finish {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[arg(long)]
+        model_transaction: TransactionId,
+        #[arg(long)]
+        workspace_transaction: TransactionId,
+        #[arg(long)]
+        message: String,
+        /// Explicitly accept a local result without semantic validation.
+        #[arg(long, required = true)]
+        allow_unvalidated: bool,
+    },
+    /// Atomically publish an exact Ready replay and retain the original path.
+    Publish {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[arg(long)]
+        event_transaction: TransactionId,
+        #[arg(long)]
+        workspace_transaction: TransactionId,
+        #[arg(long, required = true)]
+        allow_unvalidated: bool,
+    },
+    /// Cancel a workspace while retaining model refs, choices and mappings.
+    Cancel {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[arg(long)]
+        transaction: TransactionId,
+    },
+}
+
+impl WorkflowCommand {
+    fn limits(&self) -> &WorkflowLimits {
+        match self {
+            Self::Start { limits, .. } => limits,
+            Self::Status { workspace }
+            | Self::Conflicts { workspace, .. }
+            | Self::Resolve { workspace, .. }
+            | Self::Finish { workspace, .. }
+            | Self::Publish { workspace, .. }
+            | Self::Cancel { workspace, .. } => &workspace.limits,
+        }
+    }
+}
+
+struct ProcessClock(Instant);
+impl Clock for ProcessClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn read(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+    crate::input::read_regular(path, maximum, "workflow", "workflow input bytes")
+}
+
+fn graph_limits(limits: MaintenanceLimits) -> GraphLimits {
+    GraphLimits {
+        max_duration: GraphLimits::default().max_duration.min(limits.max_duration),
+        ..GraphLimits::default()
+    }
+}
+
+fn start(
+    repo: &Repository,
+    context: &[u8],
+    inputs: &[u8],
+    transaction: TransactionId,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<Receipt> {
+    if let Some(receipt) = repo.retained_workflow_start(context, inputs, transaction, limits, cx)? {
+        return Ok(receipt);
+    }
+    match repo.prepare_workflow_start(context, inputs, graph_limits(limits), cx) {
+        Ok(prepared) => Ok(repo.start_workflow(&prepared, transaction, limits, cx)?),
+        // A competing start may have occupied the workspace after the miss.
+        Err(Error::HeadChanged) => repo
+            .retained_workflow_start(context, inputs, transaction, limits, cx)?
+            .ok_or_else(|| Error::HeadChanged.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+struct Model<'a> {
+    session: RecordEditSession<'a>,
+    base: NativeRecordSnapshot<'a>,
+    incoming: NativeRecordSnapshot<'a>,
+}
+
+impl<'a> Model<'a> {
+    fn open(
+        repo: &'a Repository,
+        description: &WorkflowWorkspaceDescription,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        let inspection = description.inspection;
+        match inspection.state {
+            State::Integration(state) if state.phase == IntegrationPhase::Active => {}
+            State::LinearReplay(state) if state.phase == ReplayPhase::Active => {}
+            _ => return Err(invalid("workflow checkpoint has no active record step").into()),
+        }
+        let [base, ours, incoming] = match inspection.step {
+            Step::Integration(e) => [e.base, e.ours, e.theirs],
+            Step::LinearReplay {
+                original_parent,
+                original_revision,
+                mapped_parent,
+                ..
+            } => [original_parent, mapped_parent, original_revision],
+        };
+        let (session, base, incoming) = RecordEditSession::open_merge(
+            repo,
+            description.model_branch.clone(),
+            RecordMergeContext {
+                project: repo.project(),
+                declaration: description.declaration,
+                base,
+                ours,
+                theirs: incoming,
+            },
+            SessionPendingLimits::default(),
+            cx,
+        )?;
+        Ok(Self {
+            session,
+            base,
+            incoming,
+        })
+    }
+
+    fn plan(&self, cx: &mut OperationContext<'_>) -> Result<RecordMergePlan<'_, 'a>> {
+        Ok(self
+            .session
+            .plan_merge(&self.base, &self.incoming, RecordMergeLimits::default(), cx)?)
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    text
+}
+
+fn from_hex(text: &str, limit: usize) -> Result<Vec<u8>> {
+    fn digit(byte: u8) -> gitb_core::Result<u8> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            b'A'..=b'F' => Ok(byte - b'A' + 10),
+            _ => Err(invalid("workflow address requires hexadecimal digits")),
+        }
+    }
+    if !text.len().is_multiple_of(2) {
+        return Err(invalid("workflow address requires pairs of hexadecimal digits").into());
+    }
+    if text.len() / 2 > limit {
+        return Err(Error::Limit("workflow address bytes").into());
+    }
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|[high, low]| Ok((digit(*high)? << 4) | digit(*low)?))
+        .collect()
+}
+
+fn replay_state(state: ReplayState) -> Value {
+    let (phase, completion) = match state.phase {
+        ReplayPhase::Active => ("active", Value::Null),
+        ReplayPhase::Ready => ("ready", Value::Null),
+        ReplayPhase::Published(publication) => (
+            "published",
+            json!({
+                "workspace_predecessor": publication.workspace_predecessor,
+                "transaction": publication.transaction,
+                "event": publication.event,
+            }),
+        ),
+        ReplayPhase::Cancelled {
+            workspace_predecessor,
+        } => (
+            "cancelled",
+            json!({"workspace_predecessor": workspace_predecessor}),
+        ),
+    };
+    json!({"phase": phase, "completion": completion, "next_index": state.next_index,
+           "mapped_tip": state.mapped_tip, "mapping_digest": state.mapping_digest})
+}
+
+fn status(description: WorkflowWorkspaceDescription) -> Value {
+    let report = description.inspection;
+    let (kind, state) = match report.state {
+        State::Integration(state) => {
+            let (phase, completion) = match state.phase {
+                IntegrationPhase::Active => ("active", Value::Null),
+                IntegrationPhase::Finalized(done) => (
+                    "finalized",
+                    json!({
+                        "workspace_predecessor": done.workspace_predecessor, "choices": done.choices,
+                        "model_transaction": done.model.transaction, "model_request": done.model.request,
+                        "model_revision": done.model.revision,
+                    }),
+                ),
+                IntegrationPhase::Cancelled {
+                    workspace_predecessor,
+                } => (
+                    "cancelled",
+                    json!({"workspace_predecessor": workspace_predecessor}),
+                ),
+            };
+            (
+                "integration",
+                json!({"phase": phase, "completion": completion}),
+            )
+        }
+        State::LinearReplay(state) => ("linear-replay", replay_state(state)),
+    };
+    let step = match report.step {
+        Step::Integration(e) => json!({"base": e.base, "ours": e.ours, "theirs": e.theirs}),
+        Step::LinearReplay {
+            source_index,
+            original_parent,
+            original_revision,
+            mapped_parent,
+        } => {
+            json!({"source_index": source_index, "original_parent": original_parent,
+                   "original_revision": original_revision, "mapped_parent": mapped_parent})
+        }
+    };
+    json!({"kind": kind, "state": state, "step": step, "context": report.context,
+           "genesis": report.at.genesis, "checkpoint": report.at.checkpoint,
+           "retained_choices": report.choices, "declaration": description.declaration,
+           "workspace_branch": description.workspace_branch, "model_branch": description.model_branch})
+}
+
+fn conflicts(
+    repo: &Repository,
+    at: WorkspaceAt,
+    limit: u16,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<Value> {
+    let description = repo.describe_workflow_workspace(at, limits, cx)?;
+    let model = Model::open(repo, &description, cx)?;
+    let plan = model.plan(cx)?;
+    let mut samples = Vec::new();
+    let mut unresolved = 0;
+    repo.visit_workflow_conflicts(at, &plan, limits, cx, |row, retained, cx| {
+        unresolved += usize::from(!retained);
+        if samples.len() == usize::from(limit) {
+            return Ok(());
+        }
+        let Decision::Conflict(conflict) = row.decision else {
+            unreachable!("filtered conflicts");
+        };
+        let kind = match conflict {
+            Conflict::ConcurrentAdd => "concurrent-add",
+            Conflict::EditDelete => "edit-delete",
+            Conflict::EditEdit => "edit-edit",
+        };
+        cx.charge_output(2 * (row.address.namespace.len() + row.address.key.len()) + 512)?;
+        samples.push(json!({
+            "namespace_hex": hex(row.address.namespace), "key_hex": hex(row.address.key),
+            "conflict": kind, "choice_recorded": retained,
+            "base": row.base, "ours": row.ours, "theirs": row.theirs,
+        }));
+        Ok(())
+    })?;
+    let total = plan.summary().conflicts;
+    Ok(
+        json!({"workflow": status(description), "total_conflicts": total, "unresolved_conflicts": unresolved,
+              "truncated": total > samples.len(), "conflicts": samples}),
+    )
+}
+
+fn resolve(
+    repo: &Repository,
+    at: WorkspaceAt,
+    resolution: Resolution,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<Receipt> {
+    let namespace = from_hex(&resolution.namespace_hex, cx.limits().max_namespace_bytes)?;
+    let key = from_hex(&resolution.key_hex, cx.limits().max_key_bytes)?;
+    let edited = resolution
+        .edited_file
+        .as_deref()
+        .map(|path| read(path, EDITED_BYTES))
+        .transpose()?;
+    let selection = match (resolution.take, edited.as_deref()) {
+        (Some(take), None) => Selection::Choose(take.into()),
+        (None, Some(value)) => Selection::Edited(value),
+        _ => return Err(invalid("select one workflow resolution").into()),
+    };
+    let description = repo.describe_workflow_workspace(at, limits, cx)?;
+    let choice = workflow::encode(
+        Record::Choice(RecordChoice {
+            context: description.inspection.context,
+            step: description.inspection.step,
+            introduction_predecessor: at.checkpoint,
+            address: RecordAddressRef {
+                namespace: &namespace,
+                key: &key,
+            },
+            selection,
+        }),
+        cx,
+    )?;
+    if let Some(receipt) =
+        repo.retained_workflow_choice(at, resolution.transaction, &choice, limits, cx)?
+    {
+        return Ok(receipt);
+    }
+    let model = Model::open(repo, &description, cx)?;
+    let plan = model.plan(cx)?;
+    Ok(repo.save_workflow_choice(at, resolution.transaction, &choice, &plan, limits, cx)?)
+}
+
+fn finish(
+    repo: &Repository,
+    at: WorkspaceAt,
+    transactions: (TransactionId, TransactionId),
+    message: &str,
+    allow_unvalidated: bool,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<Value> {
+    let description = repo.describe_workflow_workspace(at, limits, cx)?;
+    let mut model = Model::open(repo, &description, cx)?;
+    let plan = model.plan(cx)?;
+    let prepared = repo.prepare_workflow_candidate(
+        at,
+        &plan,
+        transactions.0,
+        message,
+        WorkflowCandidateLimits {
+            history: limits,
+            ..WorkflowCandidateLimits::default()
+        },
+        cx,
+    )?;
+    drop(plan);
+    let choices = prepared.choice_digest();
+    match description.inspection.state {
+        State::Integration(_) => {
+            let receipt = model.session.finalize_workflow_integration(
+                &prepared,
+                transactions.1,
+                allow_unvalidated,
+                WorkflowIntegrationLimits {
+                    history: limits,
+                    parents: MergeParentLimits {
+                        graph: graph_limits(limits),
+                        closure: limits,
+                    },
+                },
+                cx,
+            )?;
+            Ok(
+                json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
+                      "outcome": "finalized", "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
+            )
+        }
+        State::LinearReplay(_) => {
+            let receipt = model.session.advance_workflow_replay(
+                &prepared,
+                transactions.1,
+                allow_unvalidated,
+                limits,
+                cx,
+            )?;
+            let outcome = if receipt.model.is_some() {
+                "applied"
+            } else {
+                "skipped"
+            };
+            Ok(
+                json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
+                      "outcome": outcome, "state": replay_state(receipt.state),
+                      "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
+            )
+        }
+    }
+}
+
+pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
+    let limits = command.limits().maintenance.limits();
+    let clock = ProcessClock(Instant::now());
+    let mut cx =
+        OperationContext::new(command.limits().operation(limits), &clock, &NeverCancelled)?;
+    let mut result = match command {
+        WorkflowCommand::Start {
+            path,
+            context,
+            inputs,
+            transaction,
+            ..
+        } => {
+            let context = read(&context, CONTEXT_BYTES)?;
+            let inputs = read(&inputs, INPUTS_BYTES)?;
+            let repo = Repository::open(path)?;
+            let receipt = start(&repo, &context, &inputs, transaction, limits, &mut cx)?;
+            json!({"genesis": receipt.revision, "checkpoint": receipt.revision, "workspace_receipt": receipt})
+        }
+        WorkflowCommand::Status { workspace } => {
+            let repo = Repository::open(&workspace.path)?;
+            status(repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?)
+        }
+        WorkflowCommand::Conflicts { workspace, limit } => {
+            let repo = Repository::open(&workspace.path)?;
+            conflicts(&repo, workspace.at(), limit, limits, &mut cx)?
+        }
+        WorkflowCommand::Resolve {
+            workspace,
+            resolution,
+        } => {
+            let repo = Repository::open(&workspace.path)?;
+            let receipt = resolve(&repo, workspace.at(), resolution, limits, &mut cx)?;
+            json!({"genesis": workspace.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
+        }
+        WorkflowCommand::Finish {
+            workspace,
+            model_transaction,
+            workspace_transaction,
+            message,
+            allow_unvalidated,
+        } => {
+            let repo = Repository::open(&workspace.path)?;
+            finish(
+                &repo,
+                workspace.at(),
+                (model_transaction, workspace_transaction),
+                &message,
+                allow_unvalidated,
+                limits,
+                &mut cx,
+            )?
+        }
+        WorkflowCommand::Publish {
+            workspace,
+            event_transaction,
+            workspace_transaction,
+            allow_unvalidated,
+        } => {
+            let repo = Repository::open(&workspace.path)?;
+            let receipt = repo.publish_workflow_replay(
+                workspace.at(),
+                event_transaction,
+                workspace_transaction,
+                allow_unvalidated,
+                limits,
+                &mut cx,
+            )?;
+            json!({"genesis": workspace.genesis, "checkpoint": receipt.workspace.revision, "event": receipt.event,
+                   "state": replay_state(receipt.state), "workspace_receipt": receipt.workspace})
+        }
+        WorkflowCommand::Cancel {
+            workspace,
+            transaction,
+        } => {
+            let repo = Repository::open(&workspace.path)?;
+            let receipt = repo.cancel_workflow(workspace.at(), transaction, limits, &mut cx)?;
+            json!({"genesis": workspace.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
+        }
+    };
+    result["schema_version"] = json!(workflow::SCHEMA_VERSION);
+    result["semantically_validated"] = json!(false);
+    result["verified_user_identity"] = json!(false);
+    result["shared_admission"] = json!(false);
+    Ok(result)
+}

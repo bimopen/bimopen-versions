@@ -158,7 +158,7 @@ impl<'a> Reader<'a> {
 }
 /// Validate the entire variable stream, including edited raw lengths and EOF,
 /// before allocating any input-derived key, raw byte buffer or choice vector.
-fn validate_payload(
+pub(crate) fn validate_payload(
     bytes: &[u8],
     max_choices: usize,
     max_bytes: usize,

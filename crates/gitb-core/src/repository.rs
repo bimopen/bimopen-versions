@@ -630,6 +630,25 @@ impl Repository {
         )
     }
 
+    pub(crate) fn merge_in_transaction_budgeted(
+        &self,
+        tx: &NativeWrite,
+        request: crate::merge_commit::ModelRequest<'_>,
+        fingerprint: ContentId,
+        parents: &[ContentId],
+        shape: &mut tree::EditBudget,
+        budget: &crate::rebase_writer_limits::WriterBudget,
+    ) -> Result<Receipt> {
+        self.model_in_transaction_inner(
+            tx,
+            request,
+            fingerprint,
+            Some(parents),
+            shape,
+            Some(budget),
+        )
+    }
+
     pub(crate) fn model_in_transaction(
         &self,
         tx: &NativeWrite,

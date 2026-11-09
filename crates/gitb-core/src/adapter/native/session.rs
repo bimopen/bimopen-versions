@@ -17,6 +17,7 @@ use std::mem::size_of;
 mod pair;
 pub use pair::{PreparedRecordPair, RecordPairReceipt};
 mod merge;
+pub(crate) use merge::RecordMergeResolutionRef;
 pub use merge::{
     PreparedRecordMergeCandidate, PreparedRecordMergePair, RecordMergeCandidateLimits,
     RecordMergeContext, RecordMergeLimits, RecordMergePairReceipt, RecordMergePlan,
@@ -89,6 +90,28 @@ impl<'repo> RecordEditSession<'repo> {
         cx.check()?;
         Ok(Self { owner, current })
     }
+    /// Open the exact merge model and both comparison endpoints in one
+    /// pinned read. The return order is (ours session, base, theirs).
+    pub fn open_merge(
+        repository: &'repo Repository,
+        branch: String,
+        context: RecordMergeContext,
+        pending: SessionPendingLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<(
+        Self,
+        NativeRecordSnapshot<'repo>,
+        NativeRecordSnapshot<'repo>,
+    )> {
+        cx.check()?;
+        let owner = SessionOwner::capture(repository, branch, pending)?;
+        let [base, current, theirs] =
+            super::multi::open(repository, context, owner.capabilities(), cx)?;
+        owner.ready()?;
+        cx.check()?;
+        Ok((Self { owner, current }, base, theirs))
+    }
+
     pub fn revision(&self) -> ContentId {
         self.current.revision
     }

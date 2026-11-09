@@ -372,11 +372,15 @@ impl NativeDatabase {
             Ok(self.database.begin_read()?)
         }
     }
-    pub(crate) fn begin_write(&self) -> Result<NativeWrite> {
+    pub(crate) fn require_write_access(&self) -> Result<()> {
         self.check_atomic()?;
         if self.read_only {
             return Err(Error::LegacyStorageReadOnly);
         }
+        Ok(())
+    }
+    pub(crate) fn begin_write(&self) -> Result<NativeWrite> {
+        self.require_write_access()?;
         let raw = self.database.begin_write()?;
         let prior = if let Some(guard) = &self.guard {
             let floor = guard.floor.lock().map_err(|_| uncertain())?;

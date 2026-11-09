@@ -16,7 +16,7 @@ GitB targets all operating systems and, wherever practical, the platforms suppor
 | iOS ARM64 | Embedded library feasibility | Library cross-check passed in CI; device, credential, lifecycle, and distribution qualification pending. |
 | Other native Rust targets | Library and services where dependencies permit | FreeBSD cross-check passed in CI. Other architectures require declared evidence, not inferred support. |
 
-The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) passed all five jobs for implementation commit `5528f91`. Later changes require their own passing run. Mobile and browser nodes need not host an unrestricted long-running voter or worker service to use the library.
+The initial CI run (run 39923421066) passed all five jobs for implementation commit `5528f91`. Later changes require their own passing run. Mobile and browser nodes need not host an unrestricted long-running voter or worker service to use the library.
 
 ## Backend boundary
 

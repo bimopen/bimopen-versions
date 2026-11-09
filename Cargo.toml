@@ -9,7 +9,6 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/atsanna/gitb"
 
 [workspace.dependencies]
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }

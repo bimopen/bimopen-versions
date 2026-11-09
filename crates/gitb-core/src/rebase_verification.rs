@@ -16,7 +16,9 @@ use crate::{
     },
     rebase_guarded::{GuardedRebaseContext, RebasePurpose},
     rebase_request::{self, DecisionPreimage},
+    ref_event::RefUpdateEvent,
     repository::{META, OBJECTS, TRANSACTIONS},
+    schema::{Profile, REF_EVENTS},
     tree::{self, Objects},
 };
 use serde::Serialize;
@@ -651,6 +653,58 @@ impl<'tx> RebaseAudit<'tx> {
     pub(crate) fn charge_event(&mut self, bytes: u64) -> Result<()> {
         self.store.budget.borrow_mut().rows(1)?;
         self.store.budget.borrow_mut().immutable_bytes(bytes)
+    }
+    /// A publication row selects a candidate event. The caller must verify the
+    /// exact Published transition before returning either decoded value.
+    pub(crate) fn publication_at(
+        &mut self,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        profile: Profile,
+        limits: MaintenanceLimits,
+    ) -> Result<Option<(RebaseState, RefUpdateEvent)>> {
+        let (revision, charge) = self.store.revision(checkpoint)?;
+        let root = revision.root();
+        let parent = revision.first_parent();
+        let completion_transaction = revision.transaction();
+        drop(revision);
+        self.release_scratch(charge)?;
+        if tree::get(&mut self.store, root, rebase_data::publication_key())?.is_none() {
+            return Ok(None);
+        }
+        self.store.budget.borrow_mut().workspace_revision()?;
+        let state_id = tree::get(&mut self.store, root, rebase_data::state_key())?
+            .ok_or_else(|| invalid("rebase publication has no state"))?;
+        let state = self.store.state(state_id)?;
+        let RebasePhase::Published {
+            event_transaction, ..
+        } = state.phase
+        else {
+            return Err(invalid("rebase publication requires Published state"));
+        };
+        self.store.budget.borrow_mut().fetch()?;
+        let events = self.tx.open_table(REF_EVENTS)?;
+        let row = events
+            .get(event_transaction.as_bytes().as_slice())?
+            .ok_or_else(|| invalid("rebase publication has no retained reference event"))?;
+        if 16 + row.value().len() as u64 > limits.max_bytes {
+            return Err(Error::Limit("maintenance reference-event bytes"));
+        }
+        let (event, _) = crate::ref_verification::decode_retained_event(
+            self,
+            self.store.project,
+            profile,
+            event_transaction,
+            row.value(),
+            limits.max_object_bytes,
+        )?;
+        if event.request.plan_checkpoint != genesis
+            || Some(event.request.mapping_checkpoint) != parent
+            || event.request.completion_transaction != completion_transaction
+        {
+            return Err(invalid("rebase event does not match selected completion"));
+        }
+        Ok(Some((state, event)))
     }
     pub(crate) fn audit_workspace_at(
         &mut self,

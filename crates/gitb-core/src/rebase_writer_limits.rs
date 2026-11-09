@@ -59,6 +59,9 @@ impl WriterBudget {
     pub(crate) fn immutable_bytes(&self, bytes: u64) -> Result<()> {
         self.budget.borrow_mut().immutable_bytes(bytes)
     }
+    pub(crate) fn workspace_revision(&self) -> Result<()> {
+        self.budget.borrow_mut().workspace_revision()
+    }
     pub(crate) fn rows(&self, count: u64) -> Result<()> {
         self.budget.borrow_mut().rows(count)
     }

@@ -16,6 +16,7 @@ pub(crate) trait Policy {
         choices: usize,
         limit: usize,
     ) -> Result<(ContentId, Vec<Self::Resolution>)>;
+    fn inspect_payload(bytes: &[u8], max_choices: usize) -> Result<(ContentId, usize)>;
     fn context_commitment(
         genesis: ContentId,
         context: &RebaseStepContext,
@@ -55,6 +56,9 @@ impl Policy for Legacy {
     ) -> Result<(ContentId, Vec<MergeResolution>)> {
         let decoded = crate::rebase_decision::decode(bytes, choices, limit)?;
         Ok((decoded.plan, decoded.resolutions))
+    }
+    fn inspect_payload(bytes: &[u8], max_choices: usize) -> Result<(ContentId, usize)> {
+        crate::rebase_decision::validate_payload(bytes, max_choices, Self::MAX_PAYLOAD_BYTES)
     }
     fn context_commitment(
         genesis: ContentId,
@@ -132,6 +136,9 @@ impl Policy for Edited {
     ) -> Result<(ContentId, Vec<RecordResolution>)> {
         let decoded = crate::rebase_edited_decision::decode(bytes, choices, limit)?;
         Ok((decoded.plan, decoded.resolutions))
+    }
+    fn inspect_payload(bytes: &[u8], max_choices: usize) -> Result<(ContentId, usize)> {
+        crate::rebase_edited_decision::validate_payload(bytes, max_choices, Self::MAX_PAYLOAD_BYTES)
     }
     fn context_commitment(
         genesis: ContentId,

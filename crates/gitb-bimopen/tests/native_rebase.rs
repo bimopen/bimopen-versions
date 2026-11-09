@@ -14,6 +14,7 @@ use gitb_bimopen::{
         NativeRebaseSession,
     },
     repository::{ImportRequest, import_snapshot, load_snapshot},
+    workflow::history::inspect_rebase_at,
 };
 use gitb_core::{
     Change, CommitRequest, ContentId, ElementId, MaintenanceLimits, RebaseOperationId, Repository,
@@ -610,6 +611,18 @@ fn opaque_generic_decision_is_not_native_replay_evidence() {
             .revision
     };
     let before = f.unchanged();
+    assert!(matches!(
+        inspect_rebase_at(
+            &f.repository,
+            f.genesis,
+            chosen,
+            MaintenanceLimits::default(),
+            1
+        ),
+        Err(gitb_bimopen::Error::Invalid(
+            "truncated native rebase decision"
+        ))
+    ));
     match NativeRebaseSession::open(
         &f.repository,
         f.genesis,
@@ -892,6 +905,18 @@ fn generic_core_plan_with_unsupported_native_tuple_cannot_open_a_native_facade()
             )
             .is_err()
         );
+        assert!(matches!(
+            inspect_rebase_at(
+                &f.repository,
+                genesis,
+                genesis,
+                MaintenanceLimits::default(),
+                1
+            ),
+            Err(gitb_bimopen::Error::Invalid(
+                "unsupported native rebase profile"
+            ))
+        ));
         assert_eq!(f.unchanged(), before);
     }
 }
@@ -1112,6 +1137,33 @@ fn framed_generic_choices_with_forged_plan_hash_or_conflict_never_become_native_
             .unwrap();
         drop(core);
         let before = f.unchanged();
+        let observation = inspect_rebase_at(
+            &f.repository,
+            f.genesis,
+            chosen.revision,
+            MaintenanceLimits::default(),
+            1,
+        );
+        match variant {
+            1 => assert!(matches!(
+                observation,
+                Err(gitb_bimopen::Error::Invalid(
+                    "native rebase retained context mismatch"
+                ))
+            )),
+            2 => assert!(matches!(
+                observation,
+                Err(gitb_bimopen::Error::Invalid(
+                    "noncanonical native rebase decision length"
+                ))
+            )),
+            _ => {
+                let observation = observation.unwrap();
+                let retained = observation.retained_decision().unwrap();
+                assert_eq!(retained.native_plan, plan);
+                assert_eq!(retained.decision, &decision);
+            }
+        }
         let baseline = session.baseline();
         let prepared = session.prepare_step(chosen.revision).unwrap();
         assert!(session.retained_choices(&prepared).is_err());
@@ -1251,5 +1303,43 @@ fn historical_replay_vectors_remain_exact() {
             ),
             expected[index]
         );
+
+        let before = f.unchanged();
+        let limits = MaintenanceLimits::default();
+        let started = inspect_rebase_at(&f.repository, f.genesis, f.genesis, limits, 0).unwrap();
+        assert_eq!(started.genesis(), f.genesis);
+        assert_eq!(started.checkpoint(), f.genesis);
+        assert_eq!(started.plan(), &f.plan);
+        assert_eq!(started.state().phase, RebasePhase::Active);
+        assert!(started.retained_decision().is_none());
+
+        let historical =
+            inspect_rebase_at(&f.repository, f.genesis, d.revision, limits, 1).unwrap();
+        assert_eq!(historical.checkpoint(), d.revision);
+        assert_eq!(historical.state().phase, RebasePhase::Active);
+        let retained = historical.retained_decision().unwrap();
+        assert_eq!(retained.native_plan, p.plan().id);
+        assert_eq!(retained.choice_count, 1);
+        assert_eq!(retained.decision.decision_profile, 1);
+        assert_eq!(retained.decision.context.workspace_predecessor, f.genesis);
+        assert_eq!(&retained.decision.payload[16..48], p.plan().id.as_bytes());
+        assert_eq!(*retained.decision.payload.last().unwrap(), 1 + index as u8);
+        assert!(matches!(
+            inspect_rebase_at(&f.repository, f.genesis, d.revision, limits, 0),
+            Err(gitb_bimopen::Error::Limit("native rebase decision choices"))
+        ));
+        let mut short_history = limits;
+        short_history.rebase_audit.max_workspace_revisions = 1;
+        assert!(matches!(
+            inspect_rebase_at(&f.repository, f.genesis, d.revision, short_history, 1),
+            Err(gitb_bimopen::Error::Core(gitb_core::Error::Limit(_)))
+        ));
+
+        let ready =
+            inspect_rebase_at(&f.repository, f.genesis, outcome.checkpoint, limits, 0).unwrap();
+        assert_eq!(ready.state().phase, RebasePhase::Ready);
+        assert_eq!(ready.state().next_index, 1);
+        assert!(ready.retained_decision().is_none());
+        assert_eq!(f.unchanged(), before);
     }
 }

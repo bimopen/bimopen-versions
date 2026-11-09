@@ -39,7 +39,7 @@ Hosted platform checks run only through the **Rust checks** workflow's manual **
 - [Local workflow and remaining delivery work](docs/LOCAL-FIRST-DELIVERY.md), [BIMopen file support](docs/BIMOPEN-ADAPTER.md), and [record integration](docs/LOCAL-INTEGRATION.md).
 - [Offline exchange](docs/OFFLINE-EXCHANGE.md), [resumable archives](docs/RESUMABLE-TRANSFER.md), [cache lifecycle](docs/TRANSFER-CACHE-LIFECYCLE.md), and [read-only cache inspection](docs/TRANSFER-CACHE-DISCOVERY.md).
 - [Local replica comparison](docs/PAIRED-INVENTORY-CLI.md), [pinned inventory API](docs/REPLICA-INVENTORY.md), and [paired differences API](docs/PAIRED-REPLICA-INVENTORY.md).
-- [Architecture](docs/ARCHITECTURE.md), [adapter contract](docs/ADAPTER-CONTRACT.md), [full specification](docs/SPECIFICATION.md), and [unresolved decisions](docs/OPEN-QUESTIONS.md).
+- [Architecture](docs/ARCHITECTURE.md), [adapter contract](docs/ADAPTER-CONTRACT.md), [structured workflow commands](docs/STRUCTURED-WORKFLOW-CLI.md), [full specification](docs/SPECIFICATION.md), and [unresolved decisions](docs/OPEN-QUESTIONS.md).
 - [Implementation evidence](docs/IMPLEMENTATION.md), [benchmark results](docs/BENCHMARKS.md), [portability](docs/PORTABILITY.md), and [acceptance scenarios](docs/ACCEPTANCE.md).
 - [Local CPU execution](docs/PARALLEL-EXECUTION.md), [credential lifecycle](docs/CREDENTIAL-LIFECYCLE.md), and [independent host trust](docs/HOST-TRUST.md).
 

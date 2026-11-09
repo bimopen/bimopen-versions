@@ -13,11 +13,7 @@ use gitb_core::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{
-    fs::{self, File},
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_PLAN_JSON_BYTES: usize = 1 << 20;
@@ -101,37 +97,7 @@ pub(crate) enum RebaseCommand {
 }
 
 pub(crate) fn read_input(path: &Path, maximum: usize) -> Result<Vec<u8>> {
-    // Refuse known special files before opening: a FIFO must not block input
-    // preparation. A later filesystem replacement is not a freshness guarantee.
-    let before = fs::symlink_metadata(path)?;
-    if !before.file_type().is_file() {
-        return Err(
-            Error::Invalid("rebase input must be a regular non-symlink file".into()).into(),
-        );
-    }
-    if before.len() > maximum as u64 {
-        return Err(Error::Limit("rebase input bytes").into());
-    }
-    let mut file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() != before.len() {
-        return Err(Error::Invalid("rebase input changed while opening".into()).into());
-    }
-    let count =
-        usize::try_from(metadata.len()).map_err(|_| Error::Limit("rebase input address space"))?;
-    if count > maximum {
-        return Err(Error::Limit("rebase input bytes").into());
-    }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(count)
-        .map_err(|_| Error::Limit("rebase input allocation"))?;
-    bytes.resize(count, 0);
-    file.read_exact(&mut bytes)?;
-    if file.read(&mut [0u8; 1])? != 0 {
-        return Err(Error::Invalid("rebase input changed while reading".into()).into());
-    }
-    Ok(bytes)
+    crate::input::read_regular(path, maximum, "rebase", "rebase input bytes")
 }
 fn json_input<T: DeserializeOwned>(path: &Path, maximum: usize, label: &'static str) -> Result<T> {
     serde_json::from_slice(&read_input(path, maximum)?)

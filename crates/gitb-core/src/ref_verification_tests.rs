@@ -25,14 +25,8 @@ fn correspondence(
         MaintenanceLimits::default().max_object_bytes,
         start,
     )?;
-    verify_event_at(
-        &read,
-        fixture.repository.project(),
-        profile,
-        &mut audit,
-        key,
-        event,
-    )?;
+    check_event_namespace(&read, fixture.repository.project(), profile, key, event)?;
+    verify_legacy_event_at(&read, &mut audit, event)?;
     audit.finish()
 }
 fn original(fixture: &StoredEventFixture) -> Result<RebaseAuditReport> {
@@ -54,6 +48,16 @@ fn all_four_retained_roles_accept_exact_guarded_history_without_ref_execution() 
         let work = original(&fixture).unwrap();
         assert_eq!(work.workspace_revisions, 3);
         assert!(work.delta_work > 0);
+        let observed = fixture
+            .repository
+            .inspect_guarded_rebase_workspace(
+                fixture.genesis,
+                fixture.completion,
+                MaintenanceLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(observed.plan(), &fixture.plan);
+        assert_eq!(observed.publication(), Some(&fixture.event));
         assert_eq!(
             fs::read(fixture.path.join("repository.redb")).unwrap(),
             before
@@ -83,6 +87,14 @@ fn exact_inner_publication_with_wrong_purpose_is_refused() {
         RebasePurpose::SkippedCompletion,
     );
     assert!(matches!(original(&fixture), Err(Error::Integrity(_))));
+    assert!(matches!(
+        fixture.repository.inspect_guarded_rebase_workspace(
+            fixture.genesis,
+            fixture.completion,
+            MaintenanceLimits::default()
+        ),
+        Err(Error::Integrity(_))
+    ));
 }
 #[test]
 fn additional_present_guard_requires_an_actual_project_revision() {
@@ -97,6 +109,70 @@ fn additional_present_guard_requires_an_actual_project_revision() {
         RebasePurpose::PublishCompletion,
     );
     assert!(matches!(original(&fixture),Err(Error::Missing(id)) if id==missing));
+    assert!(matches!(
+        fixture.repository.inspect_guarded_rebase_workspace(
+            fixture.genesis, fixture.completion, MaintenanceLimits::default()
+        ),
+        Err(Error::Missing(id)) if id == missing
+    ));
+}
+
+#[test]
+fn point_inspection_rejects_missing_event_changed_event_and_missing_receipt() {
+    for variant in 0..3 {
+        let fixture = StoredEventFixture::new(Profile::Draft);
+        let write = fixture.repository.db.begin_write().unwrap();
+        let transaction = fixture.event.request.transaction;
+        match variant {
+            0 => {
+                write
+                    .open_table(REF_EVENTS)
+                    .unwrap()
+                    .remove(transaction.as_bytes().as_slice())
+                    .unwrap();
+            }
+            1 => {
+                let mut event = fixture.event.clone();
+                event.request.completion_message.push('!');
+                write
+                    .open_table(REF_EVENTS)
+                    .unwrap()
+                    .insert(
+                        transaction.as_bytes().as_slice(),
+                        event.canonical_bytes().unwrap().as_slice(),
+                    )
+                    .unwrap();
+            }
+            _ => {
+                write
+                    .open_table(TRANSACTIONS)
+                    .unwrap()
+                    .remove(
+                        fixture
+                            .event
+                            .request
+                            .completion_transaction
+                            .as_bytes()
+                            .as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let before = fs::read(fixture.path.join("repository.redb")).unwrap();
+        assert!(matches!(
+            fixture.repository.inspect_guarded_rebase_workspace(
+                fixture.genesis,
+                fixture.completion,
+                MaintenanceLimits::default()
+            ),
+            Err(Error::Integrity(_))
+        ));
+        assert_eq!(
+            fs::read(fixture.path.join("repository.redb")).unwrap(),
+            before
+        );
+    }
 }
 #[test]
 fn event_key_project_and_completion_transaction_are_exact() {
@@ -167,6 +243,15 @@ fn received_aliases_do_not_need_original_physical_names_or_heads() {
     }
     write.commit().unwrap();
     assert!(original(&fixture).is_ok());
+    let observed = fixture
+        .repository
+        .inspect_guarded_rebase_workspace(
+            fixture.genesis,
+            fixture.completion,
+            MaintenanceLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(observed.publication(), Some(&fixture.event));
     assert!(fixture.directory.path().exists());
 }
 #[test]

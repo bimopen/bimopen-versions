@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Explicit bounded routing of historical integration data, without migration.
+//! Explicit bounded routing of historical integration and replay data.
 //!
 //! Each reader keeps its original codec, plan meaning and native validation.
 //! Observations grant no preparation, authorship or publication evidence.
 use super::{IntegrationInspection, IntegrationLimits, dag, edited, incremental};
+pub use crate::rebase_driver::history::{
+    LegacyRebaseDecision, LegacyRebaseInspection, inspect_rebase_at,
+};
 use crate::{Error, Result};
 use gitb_core::{ContentId, Repository};
 

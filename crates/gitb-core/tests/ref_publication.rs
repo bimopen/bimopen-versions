@@ -315,6 +315,47 @@ fn exact_retry_after_later_source_and_workspace_heads_never_rewinds_or_commits()
         b"later workspace",
     );
     let before = f.snapshot();
+    let limits = MaintenanceLimits::default();
+    let observed = f
+        .repository
+        .inspect_guarded_rebase_workspace(f.genesis, first.completion.revision, limits)
+        .unwrap();
+    assert_eq!(observed.genesis(), f.genesis);
+    assert_eq!(observed.checkpoint(), first.completion.revision);
+    assert_eq!(observed.plan(), &f.plan);
+    assert_eq!(
+        observed.state().phase,
+        RebasePhase::Published {
+            event_transaction: first.event_transaction,
+            event_id: first.event_id,
+            source_old_tip: f.original,
+            source_new_tip: f.onto,
+        }
+    );
+    assert_eq!(observed.publication().unwrap().request, request);
+    assert!(observed.retained_decision().is_none());
+    let ready = f
+        .repository
+        .inspect_guarded_rebase_workspace(f.genesis, f.ready, limits)
+        .unwrap();
+    assert_eq!(ready.state().phase, RebasePhase::Ready);
+    assert!(ready.publication().is_none());
+    assert!(
+        f.repository
+            .prepare_rebase_workspace(f.genesis, first.completion.revision, limits)
+            .is_err()
+    );
+    let mut limited = limits;
+    limited.rebase_audit.max_workspace_revisions = 3;
+    assert!(matches!(
+        f.repository.inspect_guarded_rebase_workspace(
+            f.genesis,
+            first.completion.revision,
+            limited
+        ),
+        Err(Error::Limit(_))
+    ));
+    assert_eq!(f.snapshot(), before);
     let retry = f.repository.publish_rebase(&prepared, &request).unwrap();
     assert!(retry.replayed && retry.completion.replayed);
     assert_eq!(retry.event_id, first.event_id);

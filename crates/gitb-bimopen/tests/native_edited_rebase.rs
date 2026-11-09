@@ -11,11 +11,12 @@ use gitb_bimopen::{
     },
     repository::{ImportRequest, import_snapshot, load_snapshot},
     resolution::{RecordResolution, RecordResolutionChoice as Choice},
+    workflow::history::inspect_rebase_at,
 };
 use gitb_core::{
     ContentId, MaintenanceLimits, ProjectId, RebaseOperationId, Repository, TransactionId,
-    rebase_data::{self, RebaseMode, RebasePlan},
-    ref_event::RefOnto,
+    rebase_data::{self, RebaseMode, RebasePhase, RebasePlan},
+    ref_event::{RefGuard, RefOnto, RefState, RefUpdateRequest},
 };
 use std::{fs, path::PathBuf};
 fn tx(n: u128) -> TransactionId {
@@ -459,6 +460,17 @@ fn cancellation_preserves_edited_history_and_old_decision_retry_without_completi
         f.repo.cancel_rebase(&ready, tx(61)).unwrap()
     };
     let before = f.unchanged();
+    let observed = inspect_rebase_at(
+        &f.repo,
+        f.genesis,
+        cancelled.revision,
+        MaintenanceLimits::default(),
+        0,
+    )
+    .unwrap();
+    assert_eq!(observed.plan(), &f.plan);
+    assert_eq!(observed.state().phase, RebasePhase::Cancelled { reason: 0 });
+    assert!(observed.retained_decision().is_none());
     assert_eq!(
         s.record_decision(&p, std::slice::from_ref(&c), tx(60))
             .unwrap()
@@ -482,13 +494,18 @@ fn cancellation_preserves_edited_history_and_old_decision_retry_without_completi
 #[test]
 fn edited_decisions_and_mapping_survive_source_deleted_restore() {
     let f = Fixture::simple();
-    let (result, expected, decision_checkpoint) = {
+    let (result, expected, decision_checkpoint, decision_bytes) = {
         let mut s =
             NativeRebaseSession::open(&f.repo, f.genesis, f.genesis, NativeRebaseLimits::default())
                 .unwrap();
         let p = s.prepare_step(f.genesis).unwrap();
         let c = choice(p.plan(), element(7, 8), RecordKey::View(7));
         let d = s.record_decision(&p, &[c], tx(70)).unwrap();
+        let saved = f
+            .repo
+            .prepare_rebase_workspace(f.genesis, d.revision, MaintenanceLimits::default())
+            .unwrap();
+        let decision_bytes = saved.retained_decision().unwrap().payload.clone();
         drop(p);
         let r = s
             .complete_step(
@@ -500,7 +517,47 @@ fn edited_decisions_and_mapping_survive_source_deleted_restore() {
             )
             .unwrap();
         let expected = f.snapshot(r.model.as_ref().unwrap().revision);
-        (r, expected, d.revision)
+        (r, expected, d.revision, decision_bytes)
+    };
+    let (publication, request) = {
+        let ready = f
+            .repo
+            .prepare_rebase_workspace(f.genesis, result.checkpoint, MaintenanceLimits::default())
+            .unwrap();
+        let plan = ready.plan();
+        let request = RefUpdateRequest {
+            project: plan.project,
+            transaction: tx(73),
+            operation: plan.operation,
+            source: plan.source.clone(),
+            expected_source: RefState::Present(plan.original_tip),
+            replacement_source: RefState::Present(ready.state().mapped_tip),
+            plan_checkpoint: f.genesis,
+            mapping_checkpoint: ready.checkpoint(),
+            ownership_checkpoint: f.genesis,
+            selected_range_commitment: plan.selected_range_commitment,
+            archive: plan.archive.clone(),
+            archive_head: plan.original_tip,
+            onto: plan.onto.clone(),
+            candidate: plan.candidate.clone(),
+            workspace: plan.workspace.clone(),
+            completion_transaction: tx(74),
+            completion_message: "Publish durable edited replay".into(),
+            read_guards: [
+                (plan.archive.as_str(), plan.original_tip),
+                (plan.candidate.as_str(), ready.state().mapped_tip),
+                ("onto", plan.onto_revision()),
+                (plan.workspace.as_str(), ready.checkpoint()),
+            ]
+            .into_iter()
+            .map(|(branch, revision)| RefGuard {
+                branch: branch.into(),
+                state: RefState::Present(revision),
+            })
+            .collect(),
+        };
+        let publication = f.repo.publish_rebase(&ready, &request).unwrap();
+        (publication, request)
     };
     let backup = f.directory.path().join("edited.backup");
     f.repo
@@ -518,6 +575,46 @@ fn edited_decisions_and_mapping_survive_source_deleted_restore() {
     fs::remove_dir_all(&path).unwrap();
     let (repo, _) =
         Repository::restore_backup(&backup, &restored, None, MaintenanceLimits::default()).unwrap();
+    let before = fs::read(restored.join(".gitb-storage/witness.json")).unwrap();
+    let historical = inspect_rebase_at(
+        &repo,
+        genesis,
+        decision_checkpoint,
+        MaintenanceLimits::default(),
+        1,
+    )
+    .unwrap();
+    assert_eq!(historical.plan().adapter_profile, 2);
+    assert_eq!(historical.state().phase, RebasePhase::Active);
+    let observed = historical.retained_decision().unwrap();
+    assert_eq!(observed.choice_count, 1);
+    assert_eq!(observed.decision.decision_profile, 2);
+    assert_eq!(observed.decision.payload, decision_bytes);
+    assert!(observed.decision.payload.ends_with(&element(7, 8)));
+    assert_eq!(observed.decision.context.workspace_predecessor, genesis);
+    assert_eq!(
+        repo.head("workspace").unwrap(),
+        Some(publication.completion.revision)
+    );
+    let published = inspect_rebase_at(
+        &repo,
+        genesis,
+        publication.completion.revision,
+        MaintenanceLimits::default(),
+        0,
+    )
+    .unwrap();
+    assert_eq!(published.plan().adapter_profile, 2);
+    assert_eq!(published.publication().unwrap().request, request);
+    assert!(matches!(
+        published.state().phase,
+        RebasePhase::Published { event_id, .. } if event_id == publication.event_id
+    ));
+    assert!(published.retained_decision().is_none());
+    assert_eq!(
+        fs::read(restored.join(".gitb-storage/witness.json")).unwrap(),
+        before
+    );
     let mut s = NativeRebaseSession::open(
         &repo,
         genesis,

@@ -61,6 +61,10 @@ pub struct GraphResult<T> {
 pub trait RevisionStore {
     fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>>;
     fn elapsed(&self) -> Duration;
+    /// Optional operation-wide cancellation or deadline check.
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
 }
 struct Budget {
     limits: GraphLimits,
@@ -78,6 +82,7 @@ impl Budget {
         }
     }
     fn check(&mut self, store: &impl RevisionStore) -> Result<()> {
+        store.check()?;
         let elapsed = store.elapsed();
         if elapsed < self.last_elapsed {
             return Err(Error::Invalid(
@@ -362,6 +367,23 @@ pub fn is_ancestor(
         report: budget.report,
     })
 }
+/// Test one selected base against both tips in a shared bounded graph walk.
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) fn is_common_ancestor(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    base: ContentId,
+    tips: [ContentId; 2],
+    limits: GraphLimits,
+) -> Result<bool> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, &tips, false, &mut budget)?;
+    let order = topo(store, &graph, &mut budget)?;
+    let flags = flags(store, &graph, &order, tips[0], Some(tips[1]), &mut budget)?;
+    budget.check(store)?;
+    Ok(flags.get(&base).is_some_and(|bits| bits & 3 == 3))
+}
+
 /// Explicit first-parent narrative. Additional edges are decoded but not walked;
 /// use topological_log for complete history rather than treating this as a DAG log.
 pub fn first_parent_log(

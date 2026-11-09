@@ -16,7 +16,7 @@ use crate::{
     rebase_writer_limits::{
         WriterBudget, decision_encoded_len, plan_encoded_len, request_encoder_scratch,
     },
-    ref_event::{RefGuard, RefState},
+    ref_event::{MAX_REF_GUARDS, RefGuard, RefState, RefUpdateEvent},
     repository::{META, OBJECTS, REFS, TRANSACTIONS, read_head},
     schema::Profile,
     tree::{self, Objects},
@@ -42,6 +42,45 @@ pub struct PreparedRebaseWorkspace<'repo> {
     decision: Option<RebaseDecision>,
     old_delta: Option<ContentId>,
     limits: MaintenanceLimits,
+}
+
+/// Read-only data from one retained guarded checkpoint. The underlying
+/// checkpoint data cannot be used as a prepared write.
+pub struct RetainedRebaseInspection<'repo> {
+    workspace: PreparedRebaseWorkspace<'repo>,
+    publication: Option<RefUpdateEvent>,
+}
+
+impl RetainedRebaseInspection<'_> {
+    pub fn genesis(&self) -> ContentId {
+        self.workspace.genesis()
+    }
+
+    pub fn checkpoint(&self) -> ContentId {
+        self.workspace.checkpoint()
+    }
+
+    pub fn plan(&self) -> &RebasePlan {
+        self.workspace.plan()
+    }
+
+    pub fn state(&self) -> &RebaseState {
+        self.workspace.state()
+    }
+
+    pub fn retained_decision(&self) -> Option<&RebaseDecision> {
+        self.workspace.retained_decision()
+    }
+
+    /// Diagnostic Active-step context; never a prepared write.
+    pub fn step_context(&self, adapter_context_commitment: ContentId) -> Result<RebaseStepContext> {
+        self.workspace.step_context(adapter_context_commitment)
+    }
+
+    /// The verified original event for a Published checkpoint.
+    pub fn publication(&self) -> Option<&RefUpdateEvent> {
+        self.publication.as_ref()
+    }
 }
 fn add(a: u64, b: u64) -> Result<u64> {
     a.checked_add(b).ok_or(Error::Limit("rebase writer bytes"))
@@ -179,7 +218,12 @@ pub(crate) fn check_project(
     Ok(())
 }
 pub(crate) fn check_guards(tx: &NativeWrite, expected: &[RefGuard]) -> Result<()> {
-    let refs = tx.open_table(REFS)?;
+    check_ref_table(&tx.open_table(REFS)?, expected)
+}
+pub(crate) fn check_ref_table(
+    refs: &impl ReadableTable<&'static str, &'static [u8]>,
+    expected: &[RefGuard],
+) -> Result<()> {
     for guard in expected {
         let actual = match refs.get(guard.branch.as_str())? {
             None => RefState::Absent,
@@ -328,7 +372,19 @@ pub(crate) fn stage_workspace(
     budget: &WriterBudget,
     shape: &mut tree::EditBudget,
 ) -> Result<Receipt> {
-    if request.changes.len() > 2 {
+    stage_workspace_with_width(repository, tx, request, fp, budget, shape, 2)
+}
+
+pub(crate) fn stage_workspace_with_width(
+    repository: &Repository,
+    tx: &NativeWrite,
+    request: &CommitRequest,
+    fp: ContentId,
+    budget: &WriterBudget,
+    shape: &mut tree::EditBudget,
+    max_changes: usize,
+) -> Result<Receipt> {
+    if request.changes.len() > max_changes {
         return Err(Error::Invalid(
             "unexpected workspace transition width".into(),
         ));
@@ -383,37 +439,7 @@ pub(crate) fn stage_workspace(
             parent.root()
         }
     };
-    let mut changes: Vec<_> = request.changes.iter().collect();
-    changes.sort_unstable_by_key(|c| c.element);
-    for change in &changes {
-        budget.rows(1)?;
-        if tree::get(&mut overlay, root, change.element)? != change.expected {
-            return Err(Error::Precondition(change.element.to_string()));
-        }
-    }
-    let empty = root.is_none();
-    let mut initial = Vec::new();
-    let mut prediction_shape = tree::EditBudget::default();
-    for change in changes {
-        let value = change.value.as_ref().map(|v| Repository::blob_id(v));
-        if empty {
-            if let Some(value) = value {
-                initial.push((change.element, value));
-            }
-        } else {
-            root = tree::set_with_budget(
-                &mut overlay,
-                root,
-                change.element,
-                value,
-                &mut prediction_shape,
-            )?;
-        }
-    }
-    if empty {
-        root = tree::build(&mut overlay, &initial)?;
-    }
-    drop(initial);
+    root = predict_workspace_root(&mut overlay, root, request, budget)?;
     let expected = ContentId::hash(
         &Revision {
             project: repository.project(),
@@ -440,6 +466,56 @@ pub(crate) fn stage_workspace(
     if receipt.revision != expected {
         return Err(Error::Integrity("guarded workspace result mismatch".into()));
     }
+    verify_workspace_objects(&table, &nodes, root, request, budget)?;
+    drop(table);
+    drop(nodes);
+    budget.release(charge)?;
+    budget.release(transient)?;
+    Ok(receipt)
+}
+
+fn predict_workspace_root<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    overlay: &mut NodeOverlay<T>,
+    mut root: Option<ContentId>,
+    request: &CommitRequest,
+    budget: &WriterBudget,
+) -> Result<Option<ContentId>> {
+    let mut changes: Vec<_> = request.changes.iter().collect();
+    changes.sort_unstable_by_key(|c| c.element);
+    for change in &changes {
+        budget.rows(1)?;
+        if tree::get(overlay, root, change.element)? != change.expected {
+            return Err(Error::Precondition(change.element.to_string()));
+        }
+    }
+    let empty = root.is_none();
+    let mut initial = Vec::new();
+    let mut prediction_shape = tree::EditBudget::default();
+    for change in changes {
+        let value = change.value.as_ref().map(|v| Repository::blob_id(v));
+        if empty {
+            if let Some(value) = value {
+                initial.push((change.element, value));
+            }
+        } else {
+            root =
+                tree::set_with_budget(overlay, root, change.element, value, &mut prediction_shape)?;
+        }
+    }
+    if empty {
+        root = tree::build(overlay, &initial)?;
+    }
+    drop(initial);
+    Ok(root)
+}
+
+fn verify_workspace_objects<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    table: &T,
+    nodes: &BTreeMap<ContentId, Vec<u8>>,
+    root: Option<ContentId>,
+    request: &CommitRequest,
+    budget: &WriterBudget,
+) -> Result<()> {
     for change in &request.changes {
         if let Some(value) = &change.value {
             budget.fetch(0)?;
@@ -478,11 +554,41 @@ pub(crate) fn stage_workspace(
         }
     }
     drop(pending);
-    drop(table);
-    drop(nodes);
+    Ok(())
+}
+
+/// Replay one bounded workspace update against an already checked parent root.
+pub(crate) fn verify_workspace_update<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    table: T,
+    parent_root: Option<ContentId>,
+    result_root: Option<ContentId>,
+    request: &CommitRequest,
+    budget: &WriterBudget,
+    width: usize,
+) -> Result<()> {
+    if request.changes.len() != width {
+        return Err(Error::Invalid(
+            "unexpected workspace transition width".into(),
+        ));
+    }
+    let transient = 16 << 10;
+    budget.reserve(transient)?;
+    let mut overlay = NodeOverlay {
+        table,
+        nodes: BTreeMap::new(),
+        charge: 0,
+        budget: budget.clone(),
+    };
+    if predict_workspace_root(&mut overlay, parent_root, request, budget)? != result_root {
+        return Err(Error::Integrity(
+            "workspace transition result root mismatch".into(),
+        ));
+    }
+    verify_workspace_objects(&overlay.table, &overlay.nodes, result_root, request, budget)?;
+    let charge = overlay.charge;
+    drop(overlay);
     budget.release(charge)?;
-    budget.release(transient)?;
-    Ok(receipt)
+    budget.release(transient)
 }
 
 impl Repository {
@@ -602,16 +708,57 @@ impl Repository {
         checkpoint: ContentId,
         limits: MaintenanceLimits,
     ) -> Result<PreparedRebaseWorkspace<'_>> {
+        Ok(self
+            .read_guarded_rebase_workspace(genesis, checkpoint, limits, false)?
+            .workspace)
+    }
+
+    /// Inspect an exact guarded checkpoint, including an optional retained
+    /// reference event and its completion. This works without original live
+    /// refs and cannot authorize a write. The selected model and all Present
+    /// publication guard closures are checked in the same native read.
+    pub fn inspect_guarded_rebase_workspace(
+        &self,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<RetainedRebaseInspection<'_>> {
+        self.read_guarded_rebase_workspace(genesis, checkpoint, limits, true)
+    }
+
+    fn read_guarded_rebase_workspace(
+        &self,
+        genesis: ContentId,
+        checkpoint: ContentId,
+        limits: MaintenanceLimits,
+        inspect: bool,
+    ) -> Result<RetainedRebaseInspection<'_>> {
         let start = Instant::now();
         let read = self.db.begin_read()?;
         let profile = crate::schema::read_profile(&read)?;
-        writable(profile)?;
+        if inspect {
+            if !profile.has_ref_events() || !profile.has_dag() {
+                return Err(Error::Invalid(
+                    "guarded rebase inspection requires reference-event capability".into(),
+                ));
+            }
+        } else {
+            writable(profile)?;
+        }
         let mut typed = limits.rebase_audit;
         typed.max_duration = typed.max_duration.min(limits.max_duration);
         let mut audit =
             RebaseAudit::new(&read, self.project(), typed, limits.max_object_bytes, start)?;
+        let publication = if inspect {
+            audit.publication_at(genesis, checkpoint, profile, limits)?
+        } else {
+            None
+        };
+        let prefix = publication
+            .as_ref()
+            .map_or(checkpoint, |(_, event)| event.request.mapping_checkpoint);
         let checked =
-            audit.audit_workspace_at(genesis, checkpoint, WorkspaceRequestMode::GuardedPurpose)?;
+            audit.audit_workspace_at(genesis, prefix, WorkspaceRequestMode::GuardedPurpose)?;
         let (decision, old_delta) = if checked.state.phase == RebasePhase::Active {
             (
                 audit.current_decision_at(&checked)?,
@@ -620,26 +767,51 @@ impl Repository {
         } else {
             (None, None)
         };
+        let roots = checked.roots();
+        let mut selected = [checkpoint; 4 + MAX_REF_GUARDS];
+        selected[..4].copy_from_slice(&roots);
+        selected[0] = checkpoint;
+        let mut count = roots.len();
+        if let Some((_, event)) = &publication {
+            audit.verify_published_at(event, &checked, checkpoint)?;
+            for guard in &event.request.read_guards {
+                if let RefState::Present(revision) = guard.state
+                    && revision != prefix
+                    && !selected[..count].contains(&revision)
+                {
+                    audit.require_revision(revision)?;
+                    selected[count] = revision;
+                    count += 1;
+                }
+            }
+        }
         let mut closure = limits;
         closure.max_duration = typed.max_duration;
         crate::verification::verify_selected_revisions(
             &read,
             self.project(),
-            &checked.roots(),
+            &selected[..count],
             closure,
             start,
         )?;
         audit.finish()?;
-        Ok(PreparedRebaseWorkspace {
-            repository: self,
-            profile,
-            genesis,
-            checkpoint,
-            plan: checked.plan,
-            state: checked.state,
-            decision,
-            old_delta,
-            limits,
+        let (state, publication) = match publication {
+            Some((state, event)) => (state, Some(event)),
+            None => (checked.state, None),
+        };
+        Ok(RetainedRebaseInspection {
+            workspace: PreparedRebaseWorkspace {
+                repository: self,
+                profile,
+                genesis,
+                checkpoint,
+                plan: checked.plan,
+                state,
+                decision,
+                old_delta,
+                limits,
+            },
+            publication,
         })
     }
     pub fn record_rebase_decision(

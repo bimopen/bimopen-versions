@@ -6,9 +6,11 @@ mod bimopen_rebase;
 mod bimopen_references;
 mod credentials;
 mod exchange;
+mod input;
 mod rebase;
 mod storage;
 mod trust;
+mod workflow;
 use clap::{Parser, Subcommand};
 use gitb_core::{
     ActionId, DomainId,
@@ -51,6 +53,11 @@ enum Command {
     Rebase {
         #[command(subcommand)]
         command: rebase::RebaseCommand,
+    },
+    /// Use the explicit W-01 workflow for contract-managed structured models.
+    Workflow {
+        #[command(subcommand)]
+        command: workflow::WorkflowCommand,
     },
     /// Diagnose native storage without opening a mutable database.
     Storage {
@@ -379,6 +386,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         Command::Bimopen { command } => bimopen::run(command)?,
         Command::Exchange { command } => exchange::run(command)?,
         Command::Rebase { command } => rebase::run(command)?,
+        Command::Workflow { command } => workflow::run(command)?,
         Command::Storage { command } => storage::run(command)?,
         Command::Credentials { command } => credentials::run(command)?,
         Command::Trust { command } => trust::run(command)?,
@@ -428,6 +436,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"preserve_merges_rebase":false,"parallel_graph_traversal":false},
             "reference_events":{"explicit_dag_prerequisite":true,"explicit_upgrade":true,"all_base_roles_retain_history":true,"fresh_publication_local_draft_only":true,"exchange_profile":3,"received_events_executed":false},
             "local_controlled_rebase":{"generic_linear_source":true,"cli":true,"cancellation":true,"preserve_merges":false,"native_replay":true,"native_record_replay":true,"qualified_native_semantics":false,"signed_reapplication":false,"parallel_value_hashing":true,"parallel_audit":false},
+            "structured_workflow":{"schema_version":gitb_core::workflow::SCHEMA_VERSION,"cli":true,"local_draft_only":true,"legacy_projection":false,"semantic_validation":false},
             "local_cpu_execution":{"independent_blob_hashes":true,"opt_in":true,"default_serial":true,"maximum_participants":32,"automatic_cap":8,"maximum_batch_changes":4096,"minimum_batch_bytes":1048576,"parallel_native_writers":false,"parallel_full_verification":false,"network_jobs":false},
             "signed_model_application":true,"journal_content_closure":false,
             "verified_user_identity": false, "shared_admission": false, "production_qualified": false,

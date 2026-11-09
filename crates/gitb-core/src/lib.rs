@@ -59,7 +59,7 @@ mod rebase_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod rebase_writer_limits;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use rebase_store::{PreparedRebaseStart, PreparedRebaseWorkspace};
+pub use rebase_store::{PreparedRebaseStart, PreparedRebaseWorkspace, RetainedRebaseInspection};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod ref_store;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+use super::lifecycle::codec as lifecycle;
 use super::*;
 use crate::codec::{Reader, put_bytes};
 
@@ -10,6 +11,8 @@ const MAX_BRANCH_BYTES: usize = 128;
 const INPUTS: u8 = 0;
 const CONTEXT: u8 = 1;
 const CHOICE: u8 = 2;
+const STATE: u8 = 3;
+const MAPPING: u8 = 4;
 
 pub fn encode(record: Record<'_>, cx: &mut OperationContext<'_>) -> Result<Vec<u8>> {
     validate(record, cx)?;
@@ -41,6 +44,10 @@ pub fn decode<'a>(bytes: &'a [u8], cx: &mut OperationContext<'_>) -> Result<Reco
         INPUTS => Record::Inputs(read_inputs(kind, &mut reader, cx)?),
         CONTEXT => Record::Context(read_context(kind, &mut reader, cx)?),
         CHOICE => Record::Choice(read_choice(kind, &mut reader, cx)?),
+        STATE => Record::State(lifecycle::read_state(kind, &mut reader)?),
+        MAPPING if kind == Kind::LinearReplay => {
+            Record::ReplayMapping(lifecycle::read_mapping(&mut reader)?)
+        }
         _ => return Err(invalid("unknown workflow record type")),
     };
     reader.finish()?;
@@ -52,7 +59,9 @@ pub fn decode<'a>(bytes: &'a [u8], cx: &mut OperationContext<'_>) -> Result<Reco
 
 fn validate(record: Record<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
     match record {
-        Record::Inputs(Inputs::Integration(endpoints)) => check_integration(endpoints),
+        Record::Inputs(Inputs::Integration(endpoints)) => {
+            Step::Integration(endpoints).validate_shape()
+        }
         Record::Inputs(Inputs::LinearReplay(replay)) => {
             let count = replay.sources.len();
             if count > MAX_REPLAY_SOURCES {
@@ -90,38 +99,16 @@ fn validate(record: Record<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
             } => check_roles(&[source, candidate, archive, workspace], cx),
         },
         Record::Choice(choice) => {
-            match choice.step {
-                Step::Integration(endpoints) => check_integration(endpoints)?,
-                Step::LinearReplay {
-                    source_index,
-                    original_parent,
-                    original_revision,
-                    ..
-                } => {
-                    if source_index >= MAX_REPLAY_SOURCES as u32 {
-                        return Err(Error::Limit("workflow source index"));
-                    }
-                    if original_revision == original_parent {
-                        return Err(invalid(
-                            "workflow replay revision equals its original parent",
-                        ));
-                    }
-                }
-            }
+            choice.step.validate_shape()?;
             cx.charge_record(
                 choice.address.namespace.len(),
                 choice.address.key.len(),
                 edited_len(choice.selection),
             )
         }
+        Record::State(state) => state.validate_shape(),
+        Record::ReplayMapping(mapping) => mapping.validate_shape(),
     }
-}
-
-fn check_integration(endpoints: Endpoints) -> Result<()> {
-    if endpoints.ours == endpoints.theirs {
-        return Err(invalid("workflow integration parents must be distinct"));
-    }
-    Ok(())
 }
 
 fn branch_limit(cx: &OperationContext<'_>) -> usize {
@@ -176,6 +163,8 @@ fn encoded_len(record: Record<'_>) -> Result<usize> {
             };
             2 * 16 + 2 * 32 + roles
         }
+        Record::State(state) => lifecycle::state_len(state),
+        Record::ReplayMapping(mapping) => lifecycle::mapping_len(mapping),
         Record::Choice(choice) => {
             let index = match choice.step {
                 Step::Integration(_) => 0,
@@ -206,6 +195,8 @@ fn encode_reserved(record: Record<'_>, size: usize) -> Result<Vec<u8>> {
         Record::Inputs(inputs) => (INPUTS, inputs.kind()),
         Record::Context(context) => (CONTEXT, context.roles.kind()),
         Record::Choice(choice) => (CHOICE, choice.step.kind()),
+        Record::State(state) => (STATE, state.kind()),
+        Record::ReplayMapping(_) => (MAPPING, Kind::LinearReplay),
     };
     let mut out = Vec::new();
     out.try_reserve_exact(size)
@@ -213,15 +204,14 @@ fn encode_reserved(record: Record<'_>, size: usize) -> Result<Vec<u8>> {
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&SCHEMA_VERSION.to_be_bytes());
     out.push(record_tag);
-    out.push(match kind {
-        Kind::Integration => 0,
-        Kind::LinearReplay => 1,
-    });
+    out.push(kind.tag());
     match record {
         Record::Inputs(Inputs::Integration(endpoints)) => put_endpoints(&mut out, endpoints),
         Record::Inputs(Inputs::LinearReplay(replay)) => put_replay_inputs(&mut out, replay),
         Record::Context(context) => put_context(&mut out, context),
         Record::Choice(choice) => put_choice(&mut out, choice),
+        Record::State(state) => lifecycle::put_state(&mut out, state),
+        Record::ReplayMapping(mapping) => lifecycle::put_mapping(&mut out, mapping),
     }
     debug_assert_eq!(out.len(), size);
     Ok(out)
@@ -280,20 +270,7 @@ fn put_context(out: &mut Vec<u8>, context: Context<'_>) {
 
 fn put_choice(out: &mut Vec<u8>, choice: RecordChoice<'_>) {
     out.extend_from_slice(choice.context.as_bytes());
-    match choice.step {
-        Step::Integration(endpoints) => put_endpoints(out, endpoints),
-        Step::LinearReplay {
-            source_index,
-            original_parent,
-            original_revision,
-            mapped_parent,
-        } => {
-            out.extend_from_slice(&source_index.to_be_bytes());
-            for id in [original_parent, original_revision, mapped_parent] {
-                out.extend_from_slice(id.as_bytes());
-            }
-        }
-    }
+    choice.step.write(|bytes| out.extend_from_slice(bytes));
     out.extend_from_slice(choice.introduction_predecessor.as_bytes());
     put_bytes(out, choice.address.namespace);
     put_bytes(out, choice.address.key);
@@ -309,11 +286,11 @@ fn put_choice(out: &mut Vec<u8>, choice: RecordChoice<'_>) {
     }
 }
 
-fn byte(reader: &mut Reader<'_>) -> Result<u8> {
+pub(super) fn byte(reader: &mut Reader<'_>) -> Result<u8> {
     Ok(reader.array::<1>()?[0])
 }
 
-fn cid(reader: &mut Reader<'_>) -> Result<ContentId> {
+pub(super) fn cid(reader: &mut Reader<'_>) -> Result<ContentId> {
     Ok(ContentId::from_bytes(reader.array()?))
 }
 
@@ -395,13 +372,8 @@ fn read_context<'a>(
     })
 }
 
-fn read_choice<'a>(
-    kind: Kind,
-    reader: &mut Reader<'a>,
-    cx: &OperationContext<'_>,
-) -> Result<RecordChoice<'a>> {
-    let context = cid(reader)?;
-    let step = match kind {
+pub(super) fn read_step(kind: Kind, reader: &mut Reader<'_>) -> Result<Step> {
+    Ok(match kind {
         Kind::Integration => Step::Integration(read_endpoints(reader)?),
         Kind::LinearReplay => Step::LinearReplay {
             source_index: u32::from_be_bytes(reader.array()?),
@@ -409,7 +381,16 @@ fn read_choice<'a>(
             original_revision: cid(reader)?,
             mapped_parent: cid(reader)?,
         },
-    };
+    })
+}
+
+fn read_choice<'a>(
+    kind: Kind,
+    reader: &mut Reader<'a>,
+    cx: &OperationContext<'_>,
+) -> Result<RecordChoice<'a>> {
+    let context = cid(reader)?;
+    let step = read_step(kind, reader)?;
     let introduction_predecessor = cid(reader)?;
     let limits = cx.limits();
     let address = RecordAddressRef {

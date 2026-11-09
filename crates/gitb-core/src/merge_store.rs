@@ -44,6 +44,16 @@ pub(crate) fn revision_bytes<T: ReadableTable<&'static [u8], &'static [u8]>>(
     dag: bool,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
+    revision_bytes_preflight(table, id, dag, max_bytes, |_| Ok(()))
+}
+
+pub(crate) fn revision_bytes_preflight<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    table: &T,
+    id: ContentId,
+    dag: bool,
+    max_bytes: usize,
+    preflight: impl FnOnce(usize) -> Result<()>,
+) -> Result<Vec<u8>> {
     let row = table
         .get(id.as_bytes().as_slice())?
         .ok_or(Error::Missing(id))?;
@@ -65,6 +75,7 @@ pub(crate) fn revision_bytes<T: ReadableTable<&'static [u8], &'static [u8]>>(
     if bytes.len() > max_bytes {
         return Err(Error::Limit("revision graph encoded bytes"));
     }
+    preflight(bytes.len())?;
     if ContentId::hash(bytes) != id {
         return Err(Error::Integrity("revision content hash mismatch".into()));
     }
@@ -271,9 +282,24 @@ impl Repository {
         request: &MergeCommitRequest,
         proof: &VerifiedMergeParents<'_>,
     ) -> Result<()> {
+        self.check_merge_parents_at(
+            tx,
+            request.expected_head,
+            &request.additional_parents,
+            proof,
+        )
+    }
+
+    pub(crate) fn check_merge_parents_at(
+        &self,
+        tx: &crate::native_write::NativeWrite,
+        first: ContentId,
+        additional: &[ContentId],
+        proof: &VerifiedMergeParents<'_>,
+    ) -> Result<()> {
         if !std::ptr::eq(self, proof.repository)
-            || proof.parents.first() != Some(&request.expected_head)
-            || proof.parents[1..] != request.additional_parents
+            || proof.parents.first() != Some(&first)
+            || proof.parents[1..] != *additional
         {
             return Err(Error::Invalid(
                 "merge proof belongs to another handle or parent context".into(),

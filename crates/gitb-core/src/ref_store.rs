@@ -63,8 +63,10 @@ fn publication_scratch(prepared: &PreparedRebaseWorkspace<'_>) -> Result<u64> {
     Ok(bytes)
 }
 
-fn source_guard(tx: &NativeWrite, request: &RefUpdateRequest) -> Result<()> {
-    let refs = tx.open_table(REFS)?;
+pub(crate) fn source_guard(
+    refs: &impl ReadableTable<&'static str, &'static [u8]>,
+    request: &RefUpdateRequest,
+) -> Result<()> {
     let actual = match refs.get(request.source.as_str())? {
         None => RefState::Absent,
         Some(row) => match read_head(row.value())? {
@@ -77,16 +79,15 @@ fn source_guard(tx: &NativeWrite, request: &RefUpdateRequest) -> Result<()> {
     }
     Ok(())
 }
-fn event_retained(
-    tx: &NativeWrite,
-    request: &RefUpdateRequest,
+pub(crate) fn event_retained(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    transaction: TransactionId,
     expected: &[u8],
     budget: &WriterBudget,
 ) -> Result<bool> {
     budget.fetch(0)?;
     budget.rows(1)?;
-    let table = tx.open_table(REF_EVENTS)?;
-    let Some(row) = table.get(request.transaction.as_bytes().as_slice())? else {
+    let Some(row) = table.get(transaction.as_bytes().as_slice())? else {
         return Ok(false);
     };
     budget.immutable_bytes(charge_add(16, row.value().len())?)?;
@@ -95,6 +96,24 @@ fn event_retained(
     }
     Ok(true)
 }
+
+pub(crate) fn stage_reference_publication(
+    tx: &NativeWrite,
+    request: &RefUpdateRequest,
+    canonical: &[u8],
+) -> Result<()> {
+    let RefState::Present(replacement) = request.replacement_source else {
+        return Err(Error::Invalid(
+            "publication replacement must be present".into(),
+        ));
+    };
+    tx.open_table(REF_EVENTS)?
+        .insert(request.transaction.as_bytes().as_slice(), canonical)?;
+    tx.open_table(REFS)?
+        .insert(request.source.as_str(), replacement.as_bytes().as_slice())?;
+    Ok(())
+}
+
 fn completion_retained(
     tx: &NativeWrite,
     transaction: TransactionId,
@@ -185,7 +204,12 @@ impl Repository {
         rebase_store::check_project(&tx, self, profile)?;
         crate::ref_namespace::ensure_event_write(&tx, profile, request.transaction)?;
         crate::ref_namespace::ensure_model_write(&tx, profile, request.completion_transaction)?;
-        let replayed = event_retained(&tx, request, &canonical, &budget)?;
+        let replayed = event_retained(
+            &tx.open_table(REF_EVENTS)?,
+            request.transaction,
+            &canonical,
+            &budget,
+        )?;
         if replayed
             != completion_retained(&tx, request.completion_transaction, fingerprint, &budget)?
         {
@@ -197,7 +221,7 @@ impl Repository {
                     .checked_add(1)
                     .ok_or(Error::Limit("reference publication guard work"))?,
             )?;
-            source_guard(&tx, request)?;
+            source_guard(&tx.open_table(REFS)?, request)?;
             rebase_store::check_guards(&tx, &request.read_guards)?;
         }
         let retained_completion = rebase_store::stage_workspace(
@@ -214,17 +238,7 @@ impl Repository {
             ));
         }
         if !replayed {
-            tx.open_table(REF_EVENTS)?.insert(
-                request.transaction.as_bytes().as_slice(),
-                canonical.as_slice(),
-            )?;
-            let RefState::Present(replacement) = request.replacement_source else {
-                return Err(Error::Invalid(
-                    "publication replacement must be present".into(),
-                ));
-            };
-            tx.open_table(REFS)?
-                .insert(request.source.as_str(), replacement.as_bytes().as_slice())?;
+            stage_reference_publication(&tx, request, &canonical)?;
         }
         // All report construction/fallible accounting precedes native commit;
         // successful guarded completion is the only fresh acknowledgment.

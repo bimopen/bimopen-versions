@@ -81,7 +81,7 @@ pub(crate) fn encode(plan: ContentId, resolutions: &[MergeResolution]) -> Result
 }
 /// Borrowed preflight: all counts, strict order, tags, profile fields and exact
 /// EOF are validated before any input-derived vector or resolution allocation.
-fn validate_payload(
+pub(crate) fn validate_payload(
     bytes: &[u8],
     max_choices: usize,
     max_bytes: usize,

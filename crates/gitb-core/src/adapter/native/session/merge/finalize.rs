@@ -236,3 +236,93 @@ impl RecordEditSession<'_> {
         Ok(self.merge_report(prepared, model, completion))
     }
 }
+
+impl RecordEditSession<'_> {
+    /// Publish a checked W-01 integration and its workspace completion together.
+    /// This uses the same live owner as candidate preparation.
+    pub fn finalize_workflow_integration(
+        &mut self,
+        prepared: &crate::workflow::PreparedWorkflowCandidate,
+        transaction: crate::TransactionId,
+        allow_unvalidated: bool,
+        limits: crate::workflow::WorkflowIntegrationLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<crate::workflow::WorkflowIntegrationReceipt> {
+        let candidate = self.check_workflow_candidate(prepared, allow_unvalidated)?;
+        let result = self.owner.repository().complete_workflow_integration(
+            prepared,
+            transaction,
+            self.owner.capabilities(),
+            self.current.revision,
+            limits,
+            cx,
+        );
+        let receipt = self.workflow_result(result)?;
+        self.adopt_workflow_model(candidate, Some(&receipt.model));
+        Ok(receipt)
+    }
+
+    /// Apply or skip one checked W-01 linear-replay step and advance its
+    /// workspace. An empty candidate never creates a model revision.
+    pub fn advance_workflow_replay(
+        &mut self,
+        prepared: &crate::workflow::PreparedWorkflowCandidate,
+        transaction: crate::TransactionId,
+        allow_unvalidated: bool,
+        limits: crate::MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<crate::workflow::WorkflowReplayReceipt> {
+        let candidate = self.check_workflow_candidate(prepared, allow_unvalidated)?;
+        let result = self.owner.repository().complete_workflow_replay(
+            prepared,
+            transaction,
+            (self.owner.capabilities(), self.current.revision),
+            limits,
+            cx,
+        );
+        let receipt = self.workflow_result(result)?;
+        self.adopt_workflow_model(candidate, receipt.model.as_ref());
+        Ok(receipt)
+    }
+
+    fn check_workflow_candidate<'a>(
+        &self,
+        prepared: &'a crate::workflow::PreparedWorkflowCandidate,
+        allow_unvalidated: bool,
+    ) -> Result<&'a PreparedRecordMergeCandidate> {
+        if !allow_unvalidated {
+            return Err(Error::Invalid(
+                "explicit unvalidated local merge opt-in required".into(),
+            ));
+        }
+        let candidate = prepared.model_candidate();
+        self.check_merge_candidate(candidate)?;
+        Ok(candidate)
+    }
+
+    fn workflow_result<T>(&self, result: Result<T>) -> Result<T> {
+        if matches!(
+            &result,
+            Err(Error::Io(_)
+                | Error::Storage(_)
+                | Error::StorageQuarantined(_)
+                | Error::StorageUncertain(_)
+                | Error::Integrity(_)
+                | Error::Missing(_))
+        ) {
+            self.owner.retire();
+        }
+        result
+    }
+
+    fn adopt_workflow_model(
+        &mut self,
+        candidate: &PreparedRecordMergeCandidate,
+        receipt: Option<&Receipt>,
+    ) {
+        if let Some(model) = receipt.filter(|receipt| !receipt.replayed) {
+            self.current.revision = model.revision;
+            self.current.summary = candidate.resulting_summary();
+        }
+    }
+}

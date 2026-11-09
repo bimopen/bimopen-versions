@@ -8,7 +8,7 @@ Updated 2026-10-29. The implementation goal is a stable, reliable, performant co
 
 New unrelated features are stopped while the [format-independent adapter contract](ADAPTER-CONTRACT.md) is implemented and the existing adapter is consolidated onto it. The architecture decisions are accepted; the initial portable Rust boundary, canonical declaration/record codecs, reusable conformance checks and opaque adapter are implemented. The contract separates generic record/history/integration mechanics from all format knowledge. Structured adapters preserve exact addresses and bytes per record; only the opaque adapter reconstructs the original file byte-for-byte. No second BIMopen container copy is planned.
 
-The current work refactors the existing in-repository BIMopen implementation onto that boundary: raw contract views, shared native ownership/leases and an advancing generic record session are implemented. Single-model and atomic model/followup publication services are shared with the legacy BIMopen wrapper, including journal intent/outcome storage. Generic record-plan ownership now reuses those checked snapshots and the shared lifetime pool. Generic whole-record candidates and their ordinary atomic model/completion facade use the same lifetime pool. Typed workflow publication, legacy-reader routing and integration/rebase orchestration remain to be consolidated. One generic integration/rebase orchestration path follows a reviewed historical-reader/migration plan; existing formats, signatures and receipts are not silently rewritten or deleted. Actual external crate transfers and shared adapter repositories require the user's later go-ahead and host coordination. The broader remaining product requirements below remain in scope.
+The current work refactors the existing in-repository BIMopen implementation onto that boundary: raw contract views, shared native ownership/leases and an advancing generic record session are implemented. Single-model and atomic model/followup publication services are shared with the legacy BIMopen wrapper, including journal intent/outcome storage. Generic record-plan ownership now reuses those checked snapshots and the shared lifetime pool. Generic whole-record candidates and their ordinary atomic model/completion facade use the same lifetime pool. The W-01 native Integration writer now publishes a typed terminal workflow with its model revision. The native LinearReplay writer advances Apply/Skip through Ready. Native replay publication atomically advances the source and retains its event and Published workspace. Native cancellation closes the workspace independently of model ref movement. The explicit structured CLI uses W-01. Full legacy-reader routing remains to be consolidated. One generic integration/rebase orchestration path follows a reviewed historical-reader/migration plan; existing formats, signatures and receipts are not silently rewritten or deleted. Actual external crate transfers and shared adapter repositories require the user's later go-ahead and host coordination. The broader remaining product requirements below remain in scope.
 
 ## Implemented foundation
 
@@ -383,9 +383,9 @@ The preceding initial-adapter workspace passed 406 tests, followed by one indepe
 - Recomputed-checksum hostile archives, unsupported content, duplicate rows, missing dependencies, malformed branch names, and partial-output cleanup.
 - Cross-checks of the portable core for WebAssembly and of the workspace for Android ARM64 and Windows GNU. These are compilation checks, not device/runtime qualification.
 
-The [initial CI run](https://github.com/atsanna/gitb/actions/runs/39923421066) passed native Linux, Windows, and macOS formatting/lint/tests plus WebAssembly, Android ARM64, Windows GNU, FreeBSD, and iOS library checks for commit `5528f91`. The [maintenance CI run](https://github.com/atsanna/gitb/actions/runs/39926730096) also passed all five jobs for commit `a2ef66e`, including snapshot tests on all three native systems. The [portable identity CI run](https://github.com/atsanna/gitb/actions/runs/39929646822) passed all five jobs for `5ea3edc`. Later changes require their own verification. Platform-specific filesystem, credential, suspend/resume, and power-loss behavior still require qualification.
+The initial CI run (run 39923421066) passed native Linux, Windows, and macOS formatting/lint/tests plus WebAssembly, Android ARM64, Windows GNU, FreeBSD, and iOS library checks for commit `5528f91`. The maintenance CI run (run 39926730096) also passed all five jobs for commit `a2ef66e`, including snapshot tests on all three native systems. The portable identity CI run (run 39929646822) passed all five jobs for `5ea3edc`. Later changes require their own verification. Platform-specific filesystem, credential, suspend/resume, and power-loss behavior still require qualification.
 
-The [independent host-trust CI run](https://github.com/atsanna/gitb/actions/runs/39961401769) passed all six jobs for implementation commit `58ae0ad`: native Linux, Windows and macOS tests/lint, portable target checks, Apple library targets and Rust 1.90 minimum-version compilation. The Windows fixture inspects its abrupt-exit corruption image only after the child releases mandatory file locks. These filesystem/runtime checks do not execute additional native-vault entry operations or qualify physical power loss.
+The independent host-trust CI run (run 39961401769) passed all six jobs for implementation commit `58ae0ad`: native Linux, Windows and macOS tests/lint, portable target checks, Apple library targets and Rust 1.90 minimum-version compilation. The Windows fixture inspects its abrupt-exit corruption image only after the child releases mandatory file locks. These filesystem/runtime checks do not execute additional native-vault entry operations or qualify physical power loss.
 
 ## Scale evidence
 
@@ -605,6 +605,53 @@ Cold native inspectors now carry the initially selected revision through metadat
 
 Four added cases cover all four families against original typed observations and an independent complete-model result oracle, Active/resolved/finalized historical reads after head changes, malformed/ambiguous/unknown/oversized states, selected-reader native/history/workspace limits, wrong context and missing revisions, and independent source-deleted backup/restore. Database and storage-witness images remain unchanged across reads/refusals. Existing frozen compatibility vectors remain enabled. This is initial explicit legacy integration routing; complete historical normalization and the contract-managed workflow/replay binding remain unfinished. No new performance measurement is claimed.
 
+### Pinned historical native replay readers
+
+`workflow::history::inspect_rebase_at` reuses the core's guarded
+checkpoint preparation and selects native adapter 1 or 2 from the
+audited historical plan. It reports Active, Ready and Cancelled states
+without consulting live branch heads. A current Active choice frame
+passes the original codec's bounded borrowed preflight and the same
+context binding used by the replay driver. Its exact original bytes,
+including edited values, remain borrowed from the guarded read result.
+The caller supplies the history limits and a choice count ceiling.
+The report exposes read-only data. Native candidate validation still
+requires the existing replay preparation.
+
+The historical replay checkpoint passed all nine local checks on 328
+Rust/Cargo inputs and three frozen compatibility fixtures. Linux passed
+1,597 tests with zero failures. The 20 direct exclusions are 19
+parent-invoked subprocess workers and the separate native vault test.
+Extended tests cover exact old checkpoint reads after Apply and Skip,
+unchanged archival bytes and storage witnesses, malformed frames and
+context commitments, unsupported format tuples, choice and history
+limits, cancellation and edited bytes after source-deleted restore.
+Portable core and adapter passed 272 and 90 tests. Windows GNU lint and
+compilation, Android ARM64 compilation and portable WebAssembly
+compilation passed.
+
+The guarded point reader also supports Published checkpoints. A bounded
+lookup selects the retained event by the transaction in the committed
+state. The same pinned audit verifies the event namespace and canonical
+bytes, the Ready prefix, exact state/publication changes, and the
+completion transaction and guarded request fingerprint. The selected
+closure includes the published checkpoint, its recorded models and
+additional Present guard revisions. The reader accepts all four
+reference-event storage roles and does not consult current branch
+heads. The ordinary guarded writer preparation still rejects Published
+checkpoints. The adapter returns the original event and state without
+changing the format, default commands or publication rules.
+
+The recovered AGPL source checkpoint passed all nine local checks on
+328 Rust/Cargo inputs and three compatibility fixtures. Linux passed
+1,598 tests with zero failures. The 20 direct exclusions were 19
+parent-invoked subprocess workers and the separate native vault test.
+Portable core and adapter passed 272 and 90 tests. Windows GNU lint and
+compilation, Android ARM64 compilation, and portable WebAssembly
+compilation passed. The run verifies published checkpoints after branch
+movement and source-deleted restore, and rejects missing or altered
+events and missing receipts. It did not remeasure the archived binaries.
+
 ### Generic record-merge measurement runner
 
 The [generic scale example](../crates/gitb-core/examples/generic_record_merge_scale.rs) measures the contract-managed structured-record path separately from older native-adapter measurements. Its synthetic model has namespaced numeric keys, declared reusable lineage-scoped identity and 32-byte nonempty values. Two endpoints produce six affected addresses, one explicit edited conflict and five actual result changes, including deletion, addition and a present empty value. This supplies no real building geometry, host identity/schema, references, editor feed or semantic validator.
@@ -622,9 +669,12 @@ work costs. Plan binding checks the exact selected-input digest, original
 source range, operation kind and branch roles. Choices bind that plan,
 the original and mapped endpoints, and the decision's introduction
 predecessor. This is portable data admission with independent byte and
-digest vectors. Typed lifecycle transitions, protected native workspace
-history, complete conflict-set checks and atomic workflow publication
-remain to be bound to the existing guarded engine. Historical encodings
+digest vectors. Typed integration and replay states now check completion,
+cancellation, publication readiness and exact mapping advancement in the
+portable layer. The canonical choice-set digest preserves exact bytes and
+ordering, and the replay digest commits to the ordered mapping prefix.
+Protected native workspace history, complete conflict-set checks and atomic
+workflow publication remain to be bound to the existing guarded engine. Historical encodings
 and creation defaults continue through their existing routes.
 
 The W-01 data checkpoint passed all nine local checks on 302 Rust/Cargo
@@ -634,6 +684,236 @@ The 15 direct exclusions were 14 workers invoked by parent tests and the
 separately authorized vault test. The portable core and adapter suites passed
 267 and 90 tests, respectively. Windows, Android and WebAssembly checks
 covered compilation and, where applicable, lint. Runtime evidence is Linux.
+
+The lifecycle checkpoint passed the nine local checks on 305 Rust/Cargo
+inputs and three frozen compatibility fixtures. The Linux workspace suite
+passed **1,555 tests** with zero failures and the same 15 direct exclusions.
+The portable core and adapter suites passed 272 and 90 tests. Five new tests
+exercise lifecycle vectors, terminal and forged-state refusal, and exact
+choice-set and mapping order. Cross-target checks cover Windows GNU lint
+and compilation, Android ARM64 compilation and portable WebAssembly
+compilation. Runtime evidence remains Linux.
+
+The native W-01 start-preparation path now verifies exact create-time refs,
+project and local format in a single pinned read. It checks a common
+ancestor across both integration parents, or each selected direct linear
+replay edge. Each selected root must contain the same exact identity-bearing
+structured declaration. A bounded path lookup avoids enumerating model
+payloads at this stage. The result is tied to the repository handle and
+rechecks exact format and heads before use. Protected workspace history,
+complete model/conflict proofs and atomic writing remain separate steps.
+
+The native start checkpoint passed all nine local checks on 307 Rust/Cargo
+inputs and three frozen compatibility fixtures. Linux passed **1,560 tests**
+with zero failures and the same 15 direct exclusions. Five native tests
+cover exact declarations, all-parent ancestry, linear range edges, storage
+corruption, role guards and operation limits. Portable core and adapter
+results were 272 and 90 passing tests. Windows GNU lint and compilation,
+Android ARM64 compilation and portable WebAssembly compilation passed.
+
+W-01 guarded genesis now writes the exact context, inputs and derived
+initial state as one native workspace revision. Replay creates both
+candidate and archive in the same guarded transaction. Fresh preparation
+checks the selected model closure before acquiring the writer. An exact
+read-only receipt lookup works after reopen and independently reconstructs
+the canonical genesis tree and all retained bytes. A raced receipt uses
+the same reconstruction inside the pinned writer. This delivers creation
+and exact retry. Protected history updates, complete conflict verification
+and atomic model completion are subsequent checkpoints.
+
+The guarded genesis checkpoint passed all nine local checks on 309 Rust/Cargo
+inputs and three frozen compatibility fixtures. Linux passed **1,566 tests**
+with zero failures. The 16 direct exclusions include 15 subprocess workers
+invoked by parent tests and the separate native vault test. The six added
+tests cover atomic refs, retry after reopen and source-deleted restore,
+retained race and corruption, quota rollback and process exits at three
+commit boundaries. Portable core and adapter passed 272 and 90 tests.
+Windows GNU lint and compilation, Android ARM64 compilation and portable
+WebAssembly compilation passed.
+
+The native W-01 workspace reader checks the exact guarded genesis and
+every supported choice revision back to it in one pinned read. Protected
+choice saves bind the same-handle merge plan, exact raw conflict address,
+original introduction and live refs. Retained lookup reconstructs the
+single-row transition independently after reopen or a competing commit.
+Each save audits the selected prefix. The workspace path records individual
+choices and preserves their introductions for candidate preparation.
+
+The guarded choice checkpoint passed all nine local checks on 311 Rust/Cargo
+inputs and three frozen compatibility fixtures. Linux passed **1,570 tests**
+with zero failures and 16 direct exclusions. Four added tests cover saved
+and replaced choices, retained lookup after reopen and source-deleted
+restore, replay branch binding, workspace bounds and rejection of a forged
+extra tree change. Portable core and adapter passed 272 and 90 tests.
+Windows GNU lint and compilation, Android ARM64 compilation and portable
+WebAssembly compilation passed.
+
+The native W-01 candidate path now resolves the complete conflict set from
+retained workspace choices. It verifies each expected raw address and step,
+orders choices for the canonical digest and uses borrowed edited bytes with
+the existing generic candidate engine. The prepared result retains the
+model session lease and binds the selected checkpoint, including historical
+checkpoints and exact empty replay candidates. Atomic model completion and
+replay progression remain subsequent steps.
+
+The choice-bound candidate checkpoint passed all nine local checks on
+313 Rust/Cargo inputs and three frozen compatibility fixtures. Linux passed
+**1,572 tests** with zero failures and 16 direct exclusions. The two added
+tests cover incomplete choices, candidate limits and lease cleanup, the
+exact digest and record delta, historical replacement, and a checked empty
+replay candidate. Portable core and adapter passed 272 and 90 tests.
+Windows GNU lint and compilation, Android ARM64 compilation and portable
+WebAssembly compilation passed.
+
+The native W-01 Integration path now commits the exact choice-bound
+candidate and its terminal workspace state in one protected transaction.
+It keeps both ordered model parents for zero-delta outcomes. A fresh
+publication checks complete selected-parent evidence, the active workspace
+and all captured refs. Both receipts are required for an exact historical
+retry. The retry reconstructs the model and workspace transitions and never
+rewinds the model owner. An exact workspace inspection also checks the
+terminal state, receipt bindings and ordered model parents. The result
+remains explicitly semantically unvalidated. Native LinearReplay Apply/Skip,
+cursor advancement and final publication remain separate work.
+
+The Integration completion checkpoint passed all nine local checks on 315
+Rust/Cargo inputs and three frozen compatibility fixtures. Linux passed
+**1,577 tests** with zero failures. The 17 direct exclusions include 16
+subprocess workers invoked by parent tests and the separate native vault
+test. The five added tests cover exact model bytes, ordered parents with
+zero changes, a stale source ref, a raced pair, refusal of either partial
+receipt, and exact recovery across three process-exit boundaries. Portable
+core and adapter passed 272 and 90 tests. Windows GNU lint and compilation,
+Android ARM64 compilation and portable WebAssembly compilation passed.
+
+The native W-01 LinearReplay path now audits workflow events in forward
+order after a bounded walk to the selected genesis. It derives each step
+from the original endpoints and the last verified mapped tip. A fresh
+Apply commits the exact model, mapping and next state together. A Skip
+requires an exact empty candidate and commits the mapping and state
+without adding a model revision. Choices remain in the history and apply
+only to their own step. The owner advances only on a fresh durable model
+acknowledgement. Exact historical Apply/Skip retries and competing
+receipts use independent pinned verification. Final publication and
+cancellation remain separate operations.
+
+The LinearReplay checkpoint passed all nine local checks on 318 Rust/Cargo
+inputs and three frozen compatibility fixtures. Linux passed **1,581
+tests** with zero failures. The 18 direct exclusions include 17 subprocess
+workers invoked by parent tests and the separate native vault test. Four
+new tests cover three successive steps, repeated conflict addresses,
+exact model bytes, retained and raced Apply/Skip, stale guards, both
+partial receipt directions, source-deleted restore and recovery from
+three process-exit boundaries. Portable core and adapter passed 272 and
+90 tests. Windows GNU lint and compilation, Android ARM64 compilation
+and portable WebAssembly compilation passed. This checkpoint adds no
+large-model replay measurements.
+
+The guarded W-01 Ready publication writes the source ref, exact reference
+event and terminal workspace in one protected transaction. It retains the
+original tip in the archive. An exact retry verifies both rows and
+independently reconstructs the completion, even after the live refs
+advance. The complete verifier routes from the event's exact genesis to
+the historical or W-01 audit in the same pinned snapshot, sharing the
+aggregate typed bounds across both paths. W-01 verifies the original
+linear chain and model declaration bindings. Backup, restore, and offline
+intake validate retained events without applying them. A missing event
+after an out-of-band table modification is detected by the Published
+workspace inspection and the exact publication retry. The global event
+sweep starts from retained rows.
+
+The Ready publication checkpoint passed all nine local checks on 320
+Rust/Cargo inputs and three frozen compatibility fixtures. Linux passed
+**1,586 tests** with zero failures. The 19 direct exclusions include 18
+subprocess workers invoked by parent tests and the separate native vault
+test. Five added tests cover every live ref guard, both partial receipt
+directions, a coherently encoded event with the wrong input binding, exact
+raced and historical receipts, independent backup and restore, offline
+intake, and recovery from three process-exit boundaries. Portable core
+and adapter passed 272 and 90 tests. Windows GNU lint and compilation,
+Android ARM64 compilation and portable WebAssembly compilation passed.
+This checkpoint adds no scale measurements.
+
+Native W-01 cancellation now writes a single guarded terminal workspace
+revision from Active Integration or Active/Ready LinearReplay. It shares
+the exact request and tree verification with choice and completion
+handling. Fresh cancellation checks the original workspace head inside
+the writer. Model refs and prior choices and mappings remain available
+through the retained history. Historical and raced receipts are verified
+against the original workspace predecessor, and a terminal checkpoint
+refuses further workflow transitions.
+
+The cancellation checkpoint passed all nine local checks on 322 Rust/Cargo
+inputs and three frozen compatibility fixtures. Linux passed **1,591
+tests** with zero failures. The 20 direct exclusions include 19 subprocess
+workers invoked by parent tests and the separate native vault test. Five
+added tests cover both workflow kinds, Active and Ready replay, moved
+model refs and stale workspace guards, exact raced and historical
+receipts, rejection of an additional forged row, independent restore
+and recovery from three process-exit boundaries. Portable core and
+adapter passed 272 and 90 tests. Windows GNU lint and compilation,
+Android ARM64 compilation and portable WebAssembly compilation passed.
+
+The [structured workflow CLI](STRUCTURED-WORKFLOW-CLI.md) now connects
+the W-01 lifecycle to an explicit `gitb workflow` route. Start accepts
+bounded canonical Context and Inputs files. Status and conflicts use the
+audited branch roles and exact model endpoints. Conflict output uses
+bounded hexadecimal address samples and distinguishes retained decisions.
+Resolve, finish, publish and cancel call the guarded native APIs with
+explicit immutable checkpoints and transaction IDs. Each invocation
+reopens its exact inputs and retains local draft attribution. The
+existing native projection and historical commands keep their routing.
+
+The structured CLI checkpoint passed all nine local checks on 325
+Rust/Cargo inputs and three frozen compatibility fixtures. Linux passed
+**1,594 tests** with zero failures. The 20 direct exclusions include 19
+subprocess workers invoked by parent tests and the separate native vault
+test. Three added CLI tests cover bounded input, exact cancellation,
+binary conflict addresses, retained-choice counts, empty edited values,
+DAG merge parents, source-deleted backup/restore, replay Apply/Skip,
+publication and exact retries across separate invocations. Portable core
+and adapter passed 272 and 90 tests. Windows GNU lint and compilation,
+Android ARM64 compilation and portable WebAssembly compilation passed.
+This checkpoint adds no large-model CLI timings.
+
+The later [W-01 CLI Integration benchmark](BENCHMARKS.md#structured-workflow-cli-integration-2026-11-09)
+exercises that exact signed executable on copied, independently verified
+synthetic models from 100k to 10M records. All four explicit-limit cases
+passed full byte/address and repository checks and exact retry. Default
+conflict listing refused at the adapter work ceiling in each case. At
+10M, conflict listing took 399.321 seconds and fresh finish took 655.965
+seconds. Terminal status took 12.575 milliseconds under its narrower
+workspace verification scope. The fixture reused the already stored
+result tree. Replay scale, real models and controlled performance
+qualification remain open.
+
+The structured CLI now opens the three exact endpoints in one pinned
+read before planning. An in-call cache retains summaries of subtrees
+with at least 128 records, using at most 32,768 slots and the caller's
+available staging allowance. A reused subtree checks its full identity,
+key bounds, heap placement and depth. All model occurrences contribute
+their original logical record, input and metadata charges. A cache miss
+hashes and decodes the complete stored subtree. Tight staging can disable
+the cache while preserving the complete checks. The existing writer,
+parent-closure proof and exact receipt verification use the same inputs.
+
+The shared opening checkpoint passed all nine local checks on 327
+Rust/Cargo inputs and three frozen compatibility fixtures. Linux passed
+**1,597 tests** with zero failures and 20 documented direct exclusions.
+Three added tests compare exact snapshot summaries and logical charges,
+verify less than two-thirds of the separate-opening work on a sparse
+fixture with more than 4,000 records, exercise uncached fallback and
+one-below limits, and reject corrupted unchanged bytes and an invalid
+reused-subtree placement. Portable core and adapter passed 272 and 90
+tests. Windows GNU lint and compilation, Android ARM64 compilation and
+portable WebAssembly compilation passed. The later
+[paired CLI benchmark](BENCHMARKS.md#shared-structured-workflow-opening-2026-11-09)
+compares exact historical conflicts and retained finish retries against
+the previous release on identical synthetic repositories. At 10M,
+conflict listing went from 427.288 to 96.437 seconds,
+and the retained retry went from 345.005 to 99.456 seconds.
+The comparison uses explicit limits and a single observation per
+binary, size and phase on a host with uncontrolled load.
 
 ## Remaining implementation sequence
 

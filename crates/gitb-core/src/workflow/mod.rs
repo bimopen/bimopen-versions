@@ -6,7 +6,23 @@
 //! ownership, record conflicts, model validity or publication authority.
 
 mod codec;
+mod lifecycle;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native;
 pub use codec::{SCHEMA_VERSION, decode, encode};
+pub use lifecycle::{
+    IntegrationCompletion, IntegrationPhase, IntegrationState, ModelCommit, ReplayMapping,
+    ReplayOutcome, ReplayPhase, ReplayPublication, ReplayState, State,
+};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use native::{
+    PreparedWorkflowCandidate, PreparedWorkflowStart, WorkflowCandidateLimits,
+    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowReplayPublicationReceipt,
+    WorkflowReplayReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkspaceAt,
+};
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) use native::verify_workflow_reference_event;
 
 use crate::{
     ContentId, Error, ProjectId, Result, WorkflowOperationId,
@@ -20,6 +36,15 @@ pub const MAX_REPLAY_SOURCES: usize = MAX_SOURCE_REVISIONS;
 pub enum Kind {
     Integration,
     LinearReplay,
+}
+
+impl Kind {
+    fn tag(self) -> u8 {
+        match self {
+            Self::Integration => 0,
+            Self::LinearReplay => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +194,44 @@ impl Step {
             Self::LinearReplay { .. } => Kind::LinearReplay,
         }
     }
+    fn validate_shape(self) -> Result<()> {
+        match self {
+            Self::Integration(endpoints) if endpoints.ours == endpoints.theirs => {
+                Err(invalid("workflow integration parents must be distinct"))
+            }
+            Self::LinearReplay { source_index, .. }
+                if source_index >= MAX_REPLAY_SOURCES as u32 =>
+            {
+                Err(Error::Limit("workflow source index"))
+            }
+            Self::LinearReplay {
+                original_parent,
+                original_revision,
+                ..
+            } if original_parent == original_revision => Err(invalid(
+                "workflow replay revision equals its original parent",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn write(self, mut put: impl FnMut(&[u8])) {
+        let ids = match self {
+            Self::Integration(endpoints) => [endpoints.base, endpoints.ours, endpoints.theirs],
+            Self::LinearReplay {
+                source_index,
+                original_parent,
+                original_revision,
+                mapped_parent,
+            } => {
+                put(&source_index.to_be_bytes());
+                [original_parent, original_revision, mapped_parent]
+            }
+        };
+        for id in ids {
+            put(id.as_bytes());
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +258,8 @@ pub enum Record<'a> {
     Inputs(Inputs<'a>),
     Context(Context<'a>),
     Choice(RecordChoice<'a>),
+    State(State),
+    ReplayMapping(ReplayMapping),
 }
 
 /// A byte-bound view of a plan. This does not check whether the model
@@ -306,7 +371,11 @@ impl<'a> Plan<'a> {
         {
             return Err(invalid("workflow choice context mismatch"));
         }
-        let plan_step = match (self.inputs, expected_step) {
+        self.check_step(expected_step)
+    }
+
+    fn check_step(self, step: Step) -> Result<()> {
+        let plan_step = match (self.inputs, step) {
             (Inputs::Integration(endpoints), Step::Integration(_)) => Step::Integration(endpoints),
             (
                 Inputs::LinearReplay(_),
@@ -317,13 +386,11 @@ impl<'a> Plan<'a> {
                 },
             ) => self.replay_step(source_index, mapped_parent)?,
             _ => {
-                return Err(invalid(
-                    "workflow choice has a different kind than the plan",
-                ));
+                return Err(invalid("workflow step has a different kind than the plan"));
             }
         };
-        if expected_step != plan_step {
-            return Err(invalid("workflow choice does not match selected inputs"));
+        if step != plan_step {
+            return Err(invalid("workflow step does not match selected inputs"));
         }
         Ok(())
     }

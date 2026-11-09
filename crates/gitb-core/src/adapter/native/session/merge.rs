@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Checked endpoint-delta ownership for the generic whole-record merge driver.
+use super::super::{check_captured_lengths, invalid};
 use super::*;
 use crate::adapter::{
     IdentityKind, ReconstructionKind, RecordAddress, RecordAddressRef, codec, merge,
@@ -9,6 +10,7 @@ use crate::{ElementId, tree};
 use std::collections::BTreeMap;
 mod candidate;
 mod finalize;
+pub(crate) use candidate::RecordMergeResolutionRef;
 pub use candidate::{
     PreparedRecordMergeCandidate, RecordMergeCandidateLimits, RecordMergeContext,
     RecordMergeRequest, RecordMergeResolution, RecordMergeResolutionChoice,
@@ -105,12 +107,70 @@ impl RecordMergePlan<'_, '_> {
     pub fn semantically_validated(&self) -> bool {
         false
     }
+    pub(crate) fn check_workflow_model(
+        &self,
+        repository: &Repository,
+        branch: &str,
+        context: RecordMergeContext,
+        cx: &OperationContext<'_>,
+    ) -> Result<()> {
+        self.session
+            .check_merge_endpoints(self.base, self.theirs, cx)?;
+        if !std::ptr::eq(self.base.repository, repository)
+            || self.session.owner.branch() != branch
+            || self.context() != context
+        {
+            return Err(invalid(
+                "workflow merge plan belongs to another branch, handle or endpoint context",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_workflow_choice(
+        &self,
+        choice: crate::workflow::RecordChoice<'_>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<()> {
+        let value = match choice.selection {
+            crate::workflow::Selection::Choose(_) => 0,
+            crate::workflow::Selection::Edited(value) => value.len(),
+        };
+        check_captured_lengths(self.session.current.limits, choice.address, value)?;
+        let id = codec::record_id(choice.address, cx)?;
+        cx.charge_work(64 * (usize::BITS - self.rows.len().leading_zeros() + 1) as usize)?;
+        let row = self
+            .rows
+            .get(&id)
+            .ok_or_else(|| invalid("workflow choice is outside the merge plan"))?;
+        cx.charge_work(add(row.address.namespace.len(), row.address.key.len())?)?;
+        if row.address.as_ref() != choice.address
+            || !matches!(row.as_ref().decision, merge::Decision::Conflict(_))
+        {
+            return Err(invalid(
+                "workflow choice requires an exact conflict address",
+            ));
+        }
+        if let crate::workflow::Selection::Edited(_) = choice.selection {
+            let length = envelope_len(
+                choice.address.namespace.len(),
+                choice.address.key.len(),
+                value,
+            )?;
+            let limits = self.session.current.core_limits;
+            if length > limits.max_value_bytes || length > limits.max_commit_bytes {
+                return Err(Error::Limit("workflow edited record bytes"));
+            }
+        }
+        cx.check()
+    }
+
     /// No retained payload copies or model writes occur. Earlier observations
     /// are provisional until success; fresh contexts do not reset the lease.
-    pub fn visit(
-        &self,
+    pub fn visit<'a>(
+        &'a self,
         cx: &mut OperationContext<'_>,
-        mut visitor: impl FnMut(RecordMergeRowRef<'_>, &mut OperationContext<'_>) -> Result<()>,
+        mut visitor: impl FnMut(RecordMergeRowRef<'a>, &mut OperationContext<'_>) -> Result<()>,
     ) -> Result<()> {
         self.session
             .check_merge_endpoints(self.base, self.theirs, cx)?;

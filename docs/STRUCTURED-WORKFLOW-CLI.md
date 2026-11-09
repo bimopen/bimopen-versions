@@ -1,0 +1,102 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Structured workflow commands
+
+`gitb workflow` runs W-01 on a local repository containing
+contract-managed structured model revisions. The adapter or host supplies
+the exact declaration, record identities and initial model revisions
+through the [adapter contract](ADAPTER-CONTRACT.md). The existing
+`bimopen import` command continues to create its legacy projection, with
+the corresponding `bimopen integrate` and `bimopen rebase` commands.
+
+## Start a workspace
+
+The host encodes the plan's Inputs and Context using
+`gitb_core::workflow::encode`. Context includes the exact project,
+operation, declaration, branch roles and SHA-256 of the complete encoded
+Inputs. Inputs identifies either the Integration endpoints or the
+oldest-first LinearReplay range and destination.
+
+```sh
+gitb workflow start project --context context.gbwf --inputs inputs.gbwf \
+  --transaction "$START_TX"
+```
+
+The host files are canonical GBWF records. The input reader accepts
+regular non-symlink files with limits of 1 KiB for Context and 160 KiB
+for Inputs. Integration needs explicit local DAG capability. LinearReplay
+also needs explicit reference-event capability. Keep the returned
+`genesis` and `checkpoint`. They are equal after a fresh start.
+
+## Inspect and resolve
+
+```sh
+gitb workflow status project --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
+gitb workflow conflicts project --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
+```
+
+Status identifies the exact branches, declaration, state and step.
+Conflicts reports exact counts and bounded samples in projected record
+order, with `choice_recorded` for each sample. `--limit` accepts 0–100
+and defaults to 20. A limit of zero returns counts only. Copy the
+namespace and key as hexadecimal from the result. The alternatives
+name stored record commitments when present.
+
+```sh
+gitb workflow resolve project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+  --namespace-hex "$NAMESPACE" --key-hex "$KEY" --take theirs \
+  --transaction "$CHOICE_TX"
+```
+
+The `--take` alternatives are `base`, `ours`, `theirs` and `delete`.
+Use `--edited-file` for an explicit replacement with raw record bytes.
+The input ceiling is 1 MiB and the core admits the encoded envelope
+against its writer bounds. An empty file selects a present empty
+record. A new choice or replacement uses a new transaction ID and
+the current checkpoint. Keep its returned checkpoint for the next
+operation.
+
+## Finish, publish or cancel
+
+```sh
+gitb workflow finish project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+  --model-transaction "$MODEL_TX" --workspace-transaction "$FINISH_TX" \
+  --message "Resolve structured records" --allow-unvalidated
+```
+
+Integration writes the model with both parents and finalizes the
+workspace. LinearReplay advances one step and reports `applied` or
+`skipped`. An empty Skip leaves the mapped revision and has a null
+model receipt. When replay reaches Ready, publish explicitly.
+
+```sh
+gitb workflow publish project --genesis "$GENESIS" --checkpoint "$READY" \
+  --event-transaction "$EVENT_TX" --workspace-transaction "$PUBLISH_TX" \
+  --allow-unvalidated
+gitb workflow cancel project --genesis "$GENESIS" --checkpoint "$ACTIVE_OR_READY" \
+  --transaction "$CANCEL_TX"
+```
+
+Publication moves the replay source to the mapped tip and preserves
+the original archive. Cancellation closes Active Integration or
+Active/Ready LinearReplay and preserves model refs. Each mutating
+command returns its workspace receipt and resulting checkpoint.
+Use the exact original command inputs, predecessor and transaction
+IDs for a retry after a lost response. Retained success preserves
+later heads. The JSON results describe local draft outcomes and report
+`semantically_validated: false`, `verified_user_identity: false` and
+`shared_admission: false`.
+
+Each command has an independent bounded native audit and cumulative
+adapter context. Conflicts, new choices and finish verify the three
+selected immutable models in one pinned read. A bounded cache reuses
+verified shared subtrees within that read and charges each model's
+logical records and bytes. Fresh model completion still verifies its
+complete model closure. Use `--help` for limits. Separate invocations
+re-audit the selected workspace prefix. The [pre-optimization synthetic Integration benchmark](BENCHMARKS.md#structured-workflow-cli-integration-2026-11-09)
+records single observations from 100k to 10M records with explicit limits.
+The baseline default conflict listing reached its work ceiling at
+each measured size. In the later
+[paired comparison](BENCHMARKS.md#shared-structured-workflow-opening-2026-11-09),
+the optimized default accepted the 100k fixture. At 500k and above
+both builds reached the adapter work ceiling with default limits.

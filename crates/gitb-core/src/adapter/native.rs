@@ -16,7 +16,9 @@ use crate::{
 use std::{collections::BTreeMap, mem::size_of};
 
 mod changes;
+mod multi;
 mod session;
+pub(crate) use session::RecordMergeResolutionRef;
 pub use session::{
     PreparedRecordBatch, PreparedRecordMergeCandidate, PreparedRecordMergePair, PreparedRecordPair,
     RecordBatchReceipt, RecordEditSession, RecordMergeCandidateLimits, RecordMergeContext,

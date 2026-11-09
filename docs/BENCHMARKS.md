@@ -3,6 +3,103 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
+The reports retain the original source commits and executable hashes for
+the binaries that were measured. Some source commits predate the repository
+history rewrite. The restored AGPL source tree has its own test checkpoint.
+
+## Shared structured workflow opening (2026-11-09)
+
+The [raw comparison report](benchmarks/structured-workflow-cli-shared-opening-2026-11-09.json)
+records release builds from signed source `f000dec`
+and `7c8459d`. Both binaries ran against the
+same repositories and immutable checkpoints from the earlier
+[W-01 Integration series](#structured-workflow-cli-integration-2026-11-09).
+The comparison covers listing conflicts and retrying a finish that had
+already committed. The input is a synthetic structured projection with
+32-byte values and six affected addresses.
+
+Each table entry is one elapsed observation from a separate CLI process,
+using the same explicit limits for both builds. The binary order
+alternated by size and was reversed for finish retries. Processes ran
+serially with shared filesystem caches and uncontrolled host load. The
+ratios compare this paired run. The raw report also records process CPU
+time, page faults, host load and peak RSS.
+
+| Records | Conflicts before s | Conflicts after s | Ratio | Finish retry before s | Finish retry after s | Ratio |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.714 | 0.567 | 3.02× | 1.639 | 0.617 | 2.66× |
+| 500,000 | 9.281 | 3.328 | 2.79× | 10.347 | 5.227 | 1.98× |
+| 1,000,000 | 21.548 | 6.411 | 3.36× | 20.174 | 6.726 | 3.00× |
+| 10,000,000 | 427.288 | 96.437 | 4.43× | 345.005 | 99.456 | 3.47× |
+
+Across all four sizes, complete parsed conflict outputs and both retained
+receipts matched the earlier results. The storage witness stayed
+unchanged after each command. At 10M, peak CLI RSS went from
+1080.1 to 1083.8 MiB for conflicts and from
+1080.3 to 1084.6 MiB for the retry.
+
+In the separate default-limit probe, the optimized conflict listing
+accepted 100k records. The baseline reached the adapter work ceiling at
+100k, and both builds reached it at 500k, 1M and 10M. The comparison
+covers previously committed local Integration on synthetic records.
+Fresh finalization still includes a complete model closure check.
+Large-model LinearReplay, semantic validation, real heterogeneous
+models and repeatable idle-host timings require separate qualification.
+
+## Structured workflow CLI integration (2026-11-09)
+
+The [raw W-01 CLI report](benchmarks/structured-workflow-cli-2026-11-09.json)
+records signed source `f000dec32d026d10613c2fef51e3a9eeee57b5ec`, 328
+unchanged Rust/Cargo/fixture inputs and release CLI SHA-256
+`ad144959f67ca298f4119641215f386f2dbf4048cf3b31f3c9de30c43cb59ef3`.
+Each of four Linux runs used a separate copy of the corresponding
+[previously verified synthetic repository](benchmarks/generic-record-merge-contended-2026-10-29.json).
+Physical copying and fixture preparation were timed separately. Initial
+import belongs to that earlier series. A new target alias selected the
+original two parent revisions. The workflow affected six addresses,
+resolved one edited conflict and produced five record changes. The
+32-byte synthetic values exercise a namespaced structured projection.
+
+One release process ran per phase, serially, on the same host with shared
+filesystem caches. The raw report records host load at each phase,
+process CPU time, page faults and peak RSS. These are single observations
+under uncontrolled host load. The prior verified merge already supplied
+the identical result tree, so the final writer reused its content-addressed
+records and nodes. Each case produced a distinct model revision and
+workspace transition. This fixture measures the CLI openings, guards and
+closure checks with a deduplicated result.
+
+| Records | Start s | Conflicts s | Resolve s | Finish s | Exact retry s | Terminal status ms | Peak CLI RSS MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.301 | 1.545 | 1.603 | 2.798 | 1.603 | 6.342 | 54.0 |
+| 500,000 | 8.609 | 8.410 | 8.555 | 17.461 | 8.600 | 7.484 | 199.0 |
+| 1,000,000 | 33.463 | 19.979 | 23.658 | 67.292 | 26.150 | 6.287 | 380.8 |
+| 10,000,000 | 529.452 | 399.321 | 315.142 | 655.965 | 319.119 | 12.575 | 1129.1 |
+
+The CLI defaults refused the conflict listing at the adapter work ceiling
+in all four cases, before a write. The successful series used the explicit
+per-size allowances in the raw report. A separate 100k pilot with a
+300,016-record cumulative allowance refused at finalization and preserved
+the exact model and workspace heads.
+
+Each completed case preserved both ordered model parents and all expected
+raw addresses and bytes. The literal check confirmed the deletion, the
+addition and the present empty value. The exact retry retained both original
+receipts without changing the storage witness. The independent literal
+10M record check took 136.313 seconds and complete repository verification
+took 324.149 seconds, both outside the CLI table. Peak CLI RSS excludes
+the separate fixture preparation and oracle processes.
+
+Conflict listing, saving a choice and exact finish retry each reopen and
+check the three selected models. Start verifies their selected history
+and fresh finish adds the complete parent proof. At 10M, these phases
+take minutes even though the selected delta has five changed records.
+Terminal status verifies the retained workspace and receipt bindings
+within a different proof scope. The CLI observations cover short-history
+local Integration on synthetic data. Large-model LinearReplay,
+heterogeneous models, geometry, semantic validation and repeatable
+idle-host performance remain separate qualification work.
+
 ## Generic structured-record merge under concurrent host builds (2026-10-29)
 
 The [raw generic record report](benchmarks/generic-record-merge-contended-2026-10-29.json) records signed producer `4622fa6e4f1345f09d9abf48427bd4832a722808`, 302 fixed Rust/Cargo/compatibility inputs and executable `1a7d52cda23d0d33ee3496f72e7adf3f1e08560b49705d3619d6420cbfc3a24f`. Four release processes ran serially in fresh repositories at 100k, 500k, 1M and 10M synthetic namespaced records. One immutable source snapshot and copied executable were verified throughout. All four cases passed complete independent raw-address/byte oracles, actual ordered model-parent and literal completion checks, exact retry without a storage-generation change, lease release and complete repository verification.

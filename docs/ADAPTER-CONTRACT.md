@@ -109,6 +109,17 @@ Native `SessionOwner` supplies repository/full-format capture, opaque in-process
 
 Generic `NativeRecordSnapshot::visit_record_changes` now compares two completely checked snapshots in the same repository handle, with the exact same declaration and captured capabilities. It emits borrowed raw before/after records and their projected BLOB commitments, checks complete decoded addresses, and skips unchanged interiors. One caller operation context cumulatively admits structural hashes, task work and bounded payload reads/decoding across calls; refusal, cancellation or deadline invalidates provisional diagnostics and releases only the comparison's own payload staging. Structural pending tasks remain separately bounded by `ChangeLimits`; provider caches and process RSS are outside that staging account. Existing ID-only visitors delegate through the same walk with unchanged counters and read ordering.
 
+`RecordEditSession::open_merge` validates the base, ours and incoming
+snapshots together from one pinned native read. It binds them to the same
+project, exact declaration and current repository format. Verified
+subtrees can reuse a bounded in-call summary, with the full content ID,
+key bounds, root key and height checked at each placement. Each model
+occurrence pays its logical record, input and metadata charges. Work
+charges reflect verification performed in the pinned read. On a cache
+miss, the reader checks the complete subtree and its projected records.
+This path issues the same private snapshot types used by the ordinary
+record planner. The cache is dropped before return.
+
 `RecordEditSession::plan_merge` now retains a private complete union of both checked endpoint deltas for contract-managed structured records. It borrows the session's single current snapshot and the explicit base/alternate snapshots, binds their exact declaration and capabilities, and keeps only addresses plus three projected BLOB commitments. Classification uses the common whole-record kernel; concurrent additions remain explicit conflicts even for equal content. One shared lifetime lease grows before retaining each address, so fresh contexts cannot reset pending limits. The caller context cumulatively bounds both passes and owned staging; separate affected-record/plan-byte and per-pass structural limits remain explicit. Borrowed row visits are provisional and cannot create a candidate or publication evidence.
 
 `RecordMergePlan::prepare_candidate` now requires a Rust request bound to the exact project, declaration and base/ours/theirs revisions. Every conflict needs exactly one explicit whole-record choice or complete edited payload; duplicates, foreign addresses, missing choices and choices on automatic rows refuse. Selected source envelopes are reread under bounded pre-hash/decode admission and checked against the plan's exact address/BLOB commitments. Unchanged selections are omitted; present-empty values remain distinct from deletion. Resulting whole-model totals are checked against the session's captured bounds.
@@ -191,6 +202,26 @@ The adapter's `workflow::history::inspect` selects a live workspace head once; `
 
 Discovery adds four bounded point probes, at most 64 KiB of returned state bytes outside existing typed-history counters; the selected reader retains its original quota scopes. The broad existing edited-workflow limits also cover the narrower historical readers. Complete captured repository capabilities are checked again before returning. Native cold sessions still need the target branch name. These are read-only observations, not schema, identity, semantic-validation or publication evidence. No CLI mode/default, writer, codec, stored declaration or history is changed. Complete historical normalization and the contract-managed workflow/replay binding remain unfinished.
 
+`workflow::history::inspect_rebase_at` reads an explicit guarded native
+replay genesis and checkpoint. The audited plan selects adapter 1 or 2
+with native codec 2 and projection 1. The original core reader verifies
+the retained transition chain and selected model closure under its own
+bounds. At an Active checkpoint, a retained current decision is
+preflighted against the corresponding native codec and context commitment.
+The report borrows its original payload bytes and exposes the original
+introduction predecessor, native plan commitment and choice count.
+Ready and Cancelled checkpoints expose their state without a current
+decision. Earlier choices remain accessible at their own Active
+checkpoints. Published checkpoints include the exact original reference
+event. The reader audits the Ready prefix, the canonical event and
+namespace, the completion receipt and guarded request, and the closures
+named by the event's Present predicates in one pinned read. This works
+after live refs advance or are replaced by received aliases. These
+observations establish recorded inputs and lifecycle state.
+Applying choices still requires reconstruction and validation of the
+native candidate. CLI selection, stored formats and writers keep their
+existing behavior.
+
 Consolidation proposal, before removing anything:
 
 1. Freeze the contract and its declaration rules; add core conformance and the opaque adapter.
@@ -216,7 +247,7 @@ The two historical native rebase facades now delegate to one private replay driv
 
 ### W-01: proposed common workflow persistence
 
-Status: **Option A accepted by the user on 2026-10-29. The portable input, context and choice codec is implemented. Typed lifecycle records and the guarded writer remain open.** A-01 through A-04 remain accepted. This proposal addresses the previously open workflow encoding, without changing the portable adapter contract or reopening historical coexistence.
+Status: **Option A accepted by the user on 2026-10-29. The portable codec, typed lifecycle, guarded native genesis, checked choice updates, candidate preparation, atomic native Integration completion, native LinearReplay Apply/Skip, final replay publication and native cancellation are implemented.** A-01 through A-04 remain accepted. This proposal addresses the previously open workflow encoding, without changing the portable adapter contract or reopening historical coexistence.
 
 Future delivery criteria apply to both alternatives:
 
@@ -313,8 +344,8 @@ The current internal CLI mode/preflight cleanup is preparatory consolidation onl
 
 #### Implemented workflow data
 
-The portable `gitb_core::workflow` module defines the first three record types
-of the staged workflow schema. All begin with ASCII `GBWF`, a big-endian u16
+The portable `gitb_core::workflow` module defines five record types
+under the common workflow schema. All begin with ASCII `GBWF`, a big-endian u16
 version (1), a u8 record tag and a u8 kind tag. Kind 0 is Integration and kind 1
 is LinearReplay. Integers are unsigned and big-endian. A field marked
 `bytes` is a u64 length followed by exactly that many bytes. Project and
@@ -329,6 +360,9 @@ bytes each. The codec rejects trailing bytes and unknown tags or versions.
 | 1 Context | LinearReplay | Project, operation, adapter declaration digest, Inputs digest, then source, candidate, archive and workspace branch names (bytes). |
 | 2 Choice | Integration | Context digest, the three Integration input CIDs, then the common choice tail. |
 | 2 Choice | LinearReplay | Context digest, zero-based u32 source index, original parent, original revision, mapped parent, then the common choice tail. |
+| 3 State | Integration | Context digest, phase tag and phase payload. |
+| 3 State | LinearReplay | Context digest, u32 next source index, mapped tip, mapping digest, phase tag and phase payload. |
+| 4 Mapping | LinearReplay | Context digest, u32 source index, original parent, original revision, mapped parent, workspace predecessor, choice-set digest, outcome tag and outcome payload. |
 
 The common choice tail contains the workspace predecessor of the decision's
 introduction, the namespace (bytes), the key (bytes) and a u8 selection tag.
@@ -351,12 +385,294 @@ The initial replay step must use the selected onto revision as mapped parent.
 The caller still has to prove the actual mapped cursor, retained history,
 conflict address and complete choice set.
 
+Integration phase tags are 0 Active with no payload, 1 Finalized with the
+workspace predecessor, choice-set digest and model effect, and 2 Cancelled
+with the workspace predecessor. Finalized binds the target and incoming
+parents in that order through the context. Its model revision must differ
+from both parents, including when the resolved tree equals the target tree.
+
+Replay phase tags are 0 Active and 1 Ready with no payload, 2 Published with
+the workspace predecessor, publication transaction and retained reference
+event identifier, and 3 Cancelled with the workspace predecessor. Ready and
+Published require the full selected range. Replay mappings have outcome 0
+Applied with a model effect, or 1 Skipped with no payload. A model effect is
+the transaction (16 bytes), request digest and resulting model revision, in
+that order. The request digest is raw SHA-256 of the canonical core merge
+request for Integration and the canonical core draft request for replay.
+Applied advances the source index and mapped tip. Skipped advances only the
+source index and derives its result from the unchanged mapped parent. The
+repository must independently prove an empty resolved delta for Skipped.
+The mapping's workspace predecessor refers to the checkpoint before the
+step finishes. Each choice retains the predecessor before its introduction.
+
+The choice-set digest is SHA-256 over the domain
+`gitb/workflow-choice-set/v1\0`, context digest, kind byte, the same fixed
+endpoint fields as Choice, and each complete Choice record's raw SHA-256
+digest in strictly ascending namespace/key order. The domain strings use a
+literal NUL terminator. Empty sets still bind the exact operation and step.
+The initial replay mapping digest is SHA-256 over
+`gitb/workflow-mapping-start/v1\0` and the context digest. Each step computes
+SHA-256 over `gitb/workflow-mapping-link/v1\0`, the previous mapping digest
+and raw SHA-256 of the complete tagged Mapping record. The initial mapped
+tip comes from onto. Each mapping transition checks context, phase, selected
+source endpoints, mapped cursor and the supplied workspace predecessor. The writer
+must verify the retained prefix, complete conflict set, original choice
+introductions, request/receipt closure and branch guards independently.
+
 Decoding borrows variable fields under cumulative operation input, metadata,
 record and work limits. Encoding admits output and staging before allocation.
 Staging covers construction, and callers retaining the encoded bytes must
-account for their lifetime. Lifecycle records, native authorization, protected
-publication, adapter validation and the compatibility cutover are subsequent
-qualification steps.
+account for their lifetime. Native authorization, protected publication,
+adapter validation and the compatibility cutover are subsequent steps.
+
+#### Native start preparation
+
+`Repository::prepare_workflow_start` binds the exact portable inputs and
+context to a healthy native repository handle. It checks the project, exact
+local format and creation-time references in one pinned read. Integration
+requires explicit DAG capability and uses one bounded all-parent graph walk
+to prove the selected base is reachable from both ordered parents. Linear
+replay requires explicit reference-event capability. Each selected source
+must have its expected single parent, and the selected boundary and onto
+revisions must exist. An observed onto branch must match its declared head.
+Workspace, archive and candidate creation slots require absence as specified
+by their roles. A present empty ref is distinct from absence.
+
+Each selected model root is searched for its reserved declaration through a
+bounded, hash-checked tree path. The exact structured declaration must match
+the context digest and the repository project. A shared declaration BLOB is
+verified once per pinned read. This leaves model payloads outside the path
+unread. Integration graph limits and cumulative operation limits govern
+the graph, selected replay edges, manifest paths and staging. The proof
+borrows the immutable plan bytes and is tied to the original repository
+handle. The read-side freshness check repeats format and ref predicates.
+A separate guarded genesis call verifies selected model closure before the
+writer repeats the live predicates.
+
+#### Guarded native genesis
+
+`Repository::start_workflow` uses the same-handle preparation as a
+creation argument. Its fresh path verifies the selected immutable revision
+and model closure under a bounded pinned read, then opens a protected native
+writer. The writer checks the captured project and complete local format,
+direct selected revision objects, and live reference predicates. Integration
+creates a workspace. Linear replay also creates candidate at onto and
+archive at the original tip in the same transaction. The source and target
+model heads stay at their existing revisions.
+
+The workspace begins with one linear revision with an empty parent and
+three rows. Their keys are the first 16 bytes of SHA-256 over
+`gitb/workflow-workspace-key/v1\0` followed by the ASCII label `context`,
+`inputs` or `state`. The values are the exact canonical GBWF records, with
+the state derived from the selected context. The request message is
+`Start generic workflow`. The revision and receipt use SHA-256 over
+`gitb/workflow-guarded-request/v1\0`, the start-purpose byte 0, the kind
+byte, the context digest, a big-endian u64 length and the exact canonical
+local draft request bytes. The purpose domain distinguishes guarded genesis
+from a regular commit containing the same rows.
+
+`Repository::retained_workflow_start` checks the exact receipt and
+independently rebuilds the genesis tree and revision identity in a pinned
+read. It verifies the bytes of every generated node, value and revision.
+It can return the original result after reopening or after later progress.
+An unknown transaction returns a miss. Reused transactions and inconsistent
+retained bytes fail. A competing completion found after writer acquisition
+undergoes the same byte verification. These paths observe historical
+results without moving any ref.
+
+#### Guarded native choices
+
+`Repository::save_workflow_choice` verifies the workspace genesis and every
+supported choice revision up to the supplied predecessor. A fresh save also
+requires an exact same-handle generic merge plan for the active model branch.
+The plan checks the complete raw address and refuses automatic or missing
+rows. Core and captured adapter limits bound edited bytes. The whole-record
+selection remains semantically unvalidated. The writer repeats the exact
+workspace, model, source and other applicable branch guards in the same
+native transaction that stores the choice.
+
+A choice occupies one row keyed by the first 16 bytes of SHA-256 over
+`gitb/workflow-choice-key/v1\0`, context digest, kind byte, the same fixed
+step fields as Choice, and the length-framed namespace and key. The bytes
+are the canonical GBWF Choice record. The exact address is checked when a
+row is replaced, and the three genesis keys are reserved. The revision
+message is `Select workflow record ` followed by the lowercase hexadecimal
+row key. The guarded request digest uses the genesis domain with
+purpose byte 1 and includes the genesis CID after the context digest.
+The inner request binds the actual workspace predecessor, exact old value
+commitment, new choice bytes and message.
+
+Inspection rebuilds each single-row transition and verifies its result
+root, generated objects, receipt and introduction predecessor. Ordinary
+draft revisions and revisions that carry extra tree changes fail this
+audit. Replacing a choice creates a new revision, and unrelated choices
+retain their original introductions. `Repository::retained_workflow_choice`
+uses the original predecessor and verifies the exact historical outcome
+after reopen or later workspace changes. The raced retained path repeats
+the same checks in the writer snapshot. Neither lookup advances a ref.
+
+Genesis and guarded choice updates use the same checked record decisions
+for Integration and LinearReplay. Each call audits the requested workspace
+prefix under cumulative limits. Replay binds choices to the current
+original and mapped endpoints. Reusing verified history across calls
+remains subsequent work.
+
+#### Candidates from retained choices
+
+`Repository::prepare_workflow_candidate` binds a selected workspace
+checkpoint to its exact same-handle model plan. It checks the retained
+choice count against the model's conflict count, then derives the expected
+storage key for each conflict. Each lookup verifies the complete raw
+address, context and step. Original introductions come from the verified
+workspace history. Model records that resolve automatically require no
+retained choice. Missing, extra or mismatched choices fail preparation.
+
+The method orders borrowed choice views by raw namespace and key and
+computes the existing canonical choice-set digest from the stored bytes.
+The model planner consumes the same views under cumulative input, work,
+staging and retained-candidate limits. Edited values borrow the pinned
+snapshot through selection. The candidate retains the model session's
+lease and exposes its exact workspace checkpoint and choice digest for
+inspection. A historical checkpoint can still be prepared after the
+workspace advances. Preparation keeps model and workspace refs untouched.
+
+An exact empty candidate is representable for linear replay. The guarded
+writers below consume the checked candidate. Its result remains
+semantically unvalidated. The [explicit CLI route](STRUCTURED-WORKFLOW-CLI.md)
+uses these same writers.
+
+#### Atomic native Integration completion
+
+`RecordEditSession::finalize_workflow_integration` accepts the private
+candidate from the same owner and requires explicit opt-in to an unvalidated
+local result. It audits the exact active checkpoint and the selected
+declaration, endpoints and choices. Fresh publication requires complete
+verification of the selected merge parents and checks the source, target
+and workspace refs again inside the writer. The model revision retains the
+ordered target and source parents even when the selected records equal the
+target. The model and terminal workspace revisions commit together with
+distinct transaction IDs and receipts.
+
+The workspace completion changes only the state row under the message
+`Finalize workflow integration`. The writer stamps the actual model CID
+into the checked final 32-byte slot of the encoded terminal state. The
+workspace request fingerprint uses `gitb/workflow-guarded-request/v1\0`,
+purpose byte 2, the Integration kind tag, the context and genesis CIDs, and
+the big-endian 64-bit length and bytes of the canonical draft request. The
+model keeps the ordinary merge request encoding.
+
+An exact retry checks both receipts before fresh ref and cursor guards. It
+replays the prepared model request to verify the exact retained result and
+reconstructs the workspace transition. A raced pair receives the same
+checks. A lone receipt is refused without repair. Retained results never
+rewind the model owner. The workspace inspection path verifies the
+predecessor, choice digest, terminal transition, both receipt bindings,
+ordered model parents and directly referenced model root. Exact model
+reconstruction requires the prepared candidate and its request. These
+checks do not establish semantic validity, authorship or shared admission.
+
+#### Native LinearReplay Apply/Skip
+
+`RecordEditSession::advance_workflow_replay` advances one checked step from
+the same owner and requires explicit opt-in to an unvalidated local result.
+It checks the selected original parent, original revision and mapped
+candidate parent. A fresh step verifies their model closures and guards
+the workspace, candidate, source, archive and any observed onto ref.
+The candidate guard follows the proved mapped tip after each step.
+
+A nonempty resolved delta writes a linear model revision with the mapped
+parent as its sole parent. That revision, its receipt and the two-row
+workspace transition commit together. An empty resolved delta writes the
+workspace transition only and preserves the mapped tip. Its model request
+metadata has no durable effect. The original source and archive refs stay
+at their captured tips during a fresh step. The last step leaves the
+workspace Ready and the candidate on its private branch.
+
+The workspace transition uses `Advance workflow replay` and changes the
+`state` row and one previously absent mapping row. The mapping key uses
+the existing workspace key derivation with `mapping/` followed by the
+four-byte big-endian source index. Its canonical guarded fingerprint uses
+the Integration completion domain and purpose byte 2, with the LinearReplay
+kind tag. The Applied model retains the ordinary draft request encoding.
+Choices remain stored by step, including when consecutive steps have
+conflicts at the same raw address.
+
+Inspection walks back to genesis and verifies the transitions in order.
+It checks each step's exact predecessor, choices and derived state,
+workspace receipt, and the receipt and directly referenced root of any
+Applied model. It exposes the next step and its choice count when Active,
+and the last step with zero pending choices when Ready. Inspection proves
+retained transition consistency. Independently reproducing the selected
+model bytes or proving an empty delta requires the checked candidate.
+Exact Apply retries replay the retained model request and reconstruct the
+workspace transition. Exact Skip retries use an independently prepared
+empty candidate and the workspace receipt. Raced receipts are verified
+again in a pinned read, incomplete Apply pairs refuse, and retries never
+rewind the model owner.
+
+This native path re-audits the selected workspace prefix per call and
+verifies full selected model closures for a fresh step. The bounds apply
+to that work. Sparse candidate preparation alone does not imply sparse
+completion. Final publication is the separate guarded operation below.
+The native cancellation operation is documented below. The [structured workflow commands](STRUCTURED-WORKFLOW-CLI.md) use the same guarded library path.
+
+#### Guarded native replay publication
+
+`Repository::publish_workflow_replay` takes an exact Ready checkpoint,
+distinct reference-event and workspace transaction IDs, and explicit
+acceptance of an unvalidated local result. Fresh publication verifies the
+selected original parent chain, declaration and model closures. The
+source must still name the original tip, the archive must retain that
+tip, the candidate must name the mapped tip, and the workspace must be
+at Ready. An observed onto ref must still name the original onto
+revision. The writer checks the same refs again. It changes the source
+to the mapped tip and retains the reference event and Published
+workspace revision in the same transaction.
+
+The reference event uses the existing canonical `GBRE` encoding. Its
+operation uses the exact workflow operation bytes. The plan and
+ownership checkpoints name the guarded workflow genesis. The mapping
+checkpoint names the Ready workspace, and the selected-range
+commitment is the complete tagged Inputs digest. The read guards are
+ordered by branch name. The source's own expected head is in its
+dedicated field. The completion uses the message `Publish workflow
+replay`, replaces only the `state` row and binds the Ready predecessor,
+event transaction and event CID. Its guarded fingerprint uses purpose
+byte 3 and the LinearReplay kind tag. Existing event and workflow
+encodings keep their historical meanings.
+
+Exact retry checks both retained rows and reconstructs the Published
+transition. A racing pair is verified independently in a pinned read.
+Either partial outcome refuses and retained success never changes a
+later source head. The Published workspace reader verifies the bound
+event. Complete verification starts from retained reference events and
+uses the exact genesis revision to select the historical or W-01 audit
+on the same pinned snapshot and aggregate limits. The W-01 path verifies
+the complete guarded workflow history and selected model bindings. Backup,
+restore and offline intake use that verification without executing the
+event or requiring the original live refs. This path supplies local
+versioning evidence without semantic validation, user attribution or
+shared admission.
+
+#### Guarded native workflow cancellation
+
+`Repository::cancel_workflow` accepts an Active Integration or an Active
+or Ready LinearReplay. The exact selected workspace head is its only live
+ref guard. The writer appends a cancellation to that workspace and
+preserves all model refs, prior choices and mappings. An exact historical
+retry independently verifies the retained receipt and transition before
+requiring a live workspace match. A matching receipt found in the writer
+receives the same verification. Both checks preserve any later workspace
+head. The original predecessor remains inspectable.
+
+The completion uses the message `Cancel workflow` and replaces only the
+`state` row with the exact typed Cancelled state derived from the
+predecessor. Its guarded fingerprint uses purpose byte 4 and the original
+workflow kind. The transition preserves the replay source index, mapped
+tip and mapping digest. The workspace reader reconstructs the exact
+request, receipt and result tree. Terminal states are closed to subsequent
+workflow transitions. Cancellation retains its local draft attribution and
+writes one workspace receipt.
 
 ## Licensing boundary
 
