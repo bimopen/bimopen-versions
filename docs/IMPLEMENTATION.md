@@ -915,6 +915,31 @@ and the retained retry went from 345.005 to 99.456 seconds.
 The comparison uses explicit limits and a single observation per
 binary, size and phase on a host with uncontrolled load.
 
+### Compact integrity verification scratch
+
+Selected-parent preparation and complete repository verification now
+keep active structural objects in memory. Each active object owns a
+pending finish item under the existing work limit. A repeated active
+object still signals a dependency cycle. The temporary database
+retains completed summaries only. Verified blobs and revisions use
+one-byte kind markers. Node summaries keep their key bounds and
+height in a fixed-width encoding.
+
+The walk checks each referenced blob's exact kind before finishing its
+node. It preserves object counts and bytes, content hashes, project
+and transaction checks, and child ordering, priority and height
+checks. These summaries are private to the pinned verification pass.
+The model objects, workspace records and publication protocol keep
+their existing formats.
+
+All nine local qualification checks passed on 328 Rust/Cargo inputs
+and three compatibility fixtures. Linux passed 1,599 tests with zero
+failures. The 20 direct exclusions were 19 parent-invoked subprocess
+workers and the separate native vault test. The portable core and
+adapter suites passed 272 and 90 tests. Windows GNU lint and
+compilation, Android ARM64 compilation, and portable WebAssembly
+compilation passed.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

@@ -12,7 +12,10 @@ use redb::{
     Database, Durability, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
 };
 use serde::Serialize;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 /// Explicit work budgets for full inspection and snapshot transfer. These are
 /// cooperative deadlines; they cannot interrupt an operating-system I/O call.
@@ -109,7 +112,7 @@ impl MaintenanceLimits {
 }
 
 const SUMMARIES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("verified");
-const VISITING: u8 = 255;
+const NODE_SUMMARY_BYTES: usize = 51;
 #[derive(Clone, Copy)]
 struct Summary {
     kind: u8,
@@ -128,16 +131,20 @@ impl Summary {
             height: 0,
         }
     }
-    fn encode(self) -> Vec<u8> {
-        let mut b = vec![self.kind];
-        b.extend_from_slice(self.key.as_bytes());
-        b.extend_from_slice(self.min.as_bytes());
-        b.extend_from_slice(self.max.as_bytes());
-        b.extend_from_slice(&self.height.to_be_bytes());
+    fn encode_node(self) -> [u8; NODE_SUMMARY_BYTES] {
+        let mut b = [0; NODE_SUMMARY_BYTES];
+        b[0] = self.kind;
+        b[1..17].copy_from_slice(self.key.as_bytes());
+        b[17..33].copy_from_slice(self.min.as_bytes());
+        b[33..49].copy_from_slice(self.max.as_bytes());
+        b[49..51].copy_from_slice(&self.height.to_be_bytes());
         b
     }
     fn decode(b: &[u8]) -> Result<Self> {
-        if b.len() != 51 {
+        if let [kind @ (codec::BLOB | codec::REVISION | codec::MERGE_REVISION)] = b {
+            return Ok(Self::simple(*kind));
+        }
+        if b.len() != NODE_SUMMARY_BYTES || b[0] != codec::NODE {
             return Err(Error::Integrity("invalid inspection summary".into()));
         }
         Ok(Self {
@@ -177,6 +184,9 @@ struct Inspector<'a> {
     // the same namespace exclusion as complete-snapshot transaction scans.
     ref_events: Option<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
     summaries: redb::Table<'a, &'static [u8], &'static [u8]>,
+    // Each active structural object owns a pending Finish item. The existing
+    // pending-work limit bounds this set, including for long histories.
+    active: HashSet<ContentId>,
     limits: MaintenanceLimits,
     start: Instant,
     report: VerificationReport,
@@ -187,13 +197,7 @@ impl Inspector<'_> {
     fn cached(&self, id: ContentId) -> Result<Option<Summary>> {
         self.summaries
             .get(id.as_bytes().as_slice())?
-            .map(|v| {
-                if v.value() == [VISITING] {
-                    Err(Error::Integrity("cyclic object dependency".into()))
-                } else {
-                    Summary::decode(v.value())
-                }
-            })
+            .map(|v| Summary::decode(v.value()))
             .transpose()
     }
     fn summary(&self, id: ContentId, kind: u8) -> Result<Summary> {
@@ -208,8 +212,25 @@ impl Inspector<'_> {
         Ok(value)
     }
     fn save(&mut self, id: ContentId, summary: Summary) -> Result<()> {
-        self.summaries
-            .insert(id.as_bytes().as_slice(), summary.encode().as_slice())?;
+        let key = id.as_bytes().as_slice();
+        if summary.kind == codec::NODE {
+            self.summaries
+                .insert(key, summary.encode_node().as_slice())?;
+        } else {
+            self.summaries.insert(key, [summary.kind].as_slice())?;
+        }
+        Ok(())
+    }
+    fn begin_structural(&mut self, id: ContentId) -> Result<()> {
+        self.active
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("inspection active objects"))?;
+        self.active.insert(id);
+        Ok(())
+    }
+    fn finish_structural(&mut self, id: ContentId, summary: Summary) -> Result<()> {
+        self.save(id, summary)?;
+        self.active.remove(&id);
         Ok(())
     }
     fn summary_revision(&self, id: ContentId) -> Result<Summary> {
@@ -251,6 +272,9 @@ impl Inspector<'_> {
                             ));
                         }
                         continue;
+                    }
+                    if self.active.contains(&id) {
+                        return Err(Error::Integrity("cyclic object dependency".into()));
                     }
                     let bytes = self
                         .objects
@@ -312,13 +336,12 @@ impl Inspector<'_> {
                         codec::NODE => {
                             let node = Node::decode(bytes)?;
                             self.report.nodes += 1;
-                            self.summaries
-                                .insert(id.as_bytes().as_slice(), [VISITING].as_slice())?;
                             let (value, left, right) = (node.value, node.left, node.right);
                             self.reserve_work(
                                 work.len(),
                                 2 + usize::from(left.is_some()) + usize::from(right.is_some()),
                             )?;
+                            self.begin_structural(id)?;
                             work.push(Work::Finish(id, Finish::Node(node)));
                             if let Some(right) = right {
                                 work.push(Work::Enter(
@@ -387,8 +410,7 @@ impl Inspector<'_> {
                                 1 + usize::from(revision.root().is_some())
                                     + revision.parents().len(),
                             )?;
-                            self.summaries
-                                .insert(id.as_bytes().as_slice(), [VISITING].as_slice())?;
+                            self.begin_structural(id)?;
                             work.push(Work::Finish(id, Finish::Revision(kind)));
                             if let Some(root) = revision.root() {
                                 work.push(Work::Enter(
@@ -403,7 +425,9 @@ impl Inspector<'_> {
                         _ => return Err(Error::Integrity("unsupported object kind".into())),
                     }
                 }
-                Work::Finish(id, Finish::Revision(kind)) => self.save(id, Summary::simple(kind))?,
+                Work::Finish(id, Finish::Revision(kind)) => {
+                    self.finish_structural(id, Summary::simple(kind))?;
+                }
                 Work::Finish(id, Finish::Node(node)) => {
                     let mut summary = Summary {
                         kind: codec::NODE,
@@ -412,7 +436,7 @@ impl Inspector<'_> {
                         max: node.key,
                         height: 1,
                     };
-                    self.summary(node.value, codec::BLOB)?;
+                    // The preceding Enter already checked the exact blob kind.
                     if let Some(left) = node.left {
                         let child = self.summary(left, codec::NODE)?;
                         if child.max >= node.key || !tree::above(node.key, child.key) {
@@ -436,7 +460,7 @@ impl Inspector<'_> {
                     if summary.height as usize > tree::MAX_DEPTH + 1 {
                         return Err(Error::Limit("verified tree height"));
                     }
-                    self.save(id, summary)?;
+                    self.finish_structural(id, summary)?;
                 }
             }
         }
@@ -515,6 +539,7 @@ pub(crate) fn verify_selected_revisions(
             None
         },
         summaries: scratch_tx.open_table(SUMMARIES)?,
+        active: HashSet::new(),
         limits,
         start,
         report: empty_report(project, 0, 0),
@@ -577,6 +602,7 @@ pub(crate) fn verify_snapshot(
             None
         },
         summaries: scratch_tx.open_table(SUMMARIES)?,
+        active: HashSet::new(),
         limits,
         start,
         report: empty_report(project, refs.len()?, tx.open_table(TRANSACTIONS)?.len()?),
@@ -885,6 +911,35 @@ mod tests {
             tx.open_table(OBJECTS).unwrap().len().unwrap()
         );
         assert_eq!(report.blobs, 1);
+    }
+
+    #[test]
+    fn compact_inspection_summaries_preserve_kinds_and_node_bounds() {
+        for kind in [codec::BLOB, codec::REVISION, codec::MERGE_REVISION] {
+            assert_eq!(Summary::decode(&[kind]).unwrap().kind, kind);
+            let mut wrong_shape = [0; NODE_SUMMARY_BYTES];
+            wrong_shape[0] = kind;
+            assert!(Summary::decode(&wrong_shape).is_err());
+        }
+        let node = Summary {
+            kind: codec::NODE,
+            key: ElementId::from_bytes([2; 16]),
+            min: ElementId::from_bytes([1; 16]),
+            max: ElementId::from_bytes([3; 16]),
+            height: 256,
+        };
+        assert!(Summary::decode(&[codec::NODE]).is_err());
+        let decoded = Summary::decode(&node.encode_node()).unwrap();
+        assert_eq!(
+            (
+                decoded.kind,
+                decoded.key,
+                decoded.min,
+                decoded.max,
+                decoded.height
+            ),
+            (node.kind, node.key, node.min, node.max, node.height)
+        );
     }
 
     #[test]
