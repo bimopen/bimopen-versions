@@ -459,7 +459,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
                                 "incremental_local_pull":{"selected_native_closure":true,"reference_event_sources":false},
                                 "portable_delta":{"explicit_base":true,"reference_event_sources":false}},
             "revert":{"local_draft_only":true,"merge_mainline":true,"semantically_validated":false},
-            "review":{"local_draft_proposals":true,"immutable_comments":true,"close_and_supersede":true,"local_signed_approval_evidence":true,"signed_publication_evidence":true,"approved_publication":false},
+            "review":{"local_draft_proposals":true,"immutable_comments":true,"signed_comments":true,"close_and_supersede":true,"local_signed_approval_evidence":true,"signed_publication_evidence":true,"approved_publication":false},
             "opaque_files":{"exact_file_bytes":true,"binary_diff":true,"semantic_merge":false,"max_save_file_bytes":opaque::MAX_SAVE_BYTES},
             "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"preserve_merges_rebase":false,"parallel_graph_traversal":false},
             "reference_events":{"explicit_dag_prerequisite":true,"explicit_upgrade":true,"all_base_roles_retain_history":true,"fresh_publication_local_draft_only":true,"exchange_profile":3,"received_events_executed":false},

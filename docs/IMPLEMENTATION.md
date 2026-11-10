@@ -1090,6 +1090,18 @@ permission and exact intent verification. The caller selects the
 evidence. No threshold or branch-protection decision is inferred.
 See [signed publication evidence](LOCAL-FIRST-DELIVERY.md#prepare-and-inspect-signed-publication-evidence).
 
+Signed comments reuse the existing `Comment` action and authority
+journal. The text root commits `gitb/review-comment-text/v1`, NUL and
+the UTF-8 text. The anchor root commits
+`gitb/review-comment-anchor/v1`, NUL, fixed-width project, domain,
+bound branch and review IDs, opening and parent revisions, transaction
+ID and canonical anchor JSON. A v3 local review event references the
+retained envelope. Native publication commits both together. Inspection
+checks the exact transaction receipt and replays the author's original
+policy while reporting current eligibility separately. v1 and v2 events
+retain their existing formats. See
+[sign a comment](LOCAL-FIRST-DELIVERY.md#sign-a-comment-and-verify-its-author).
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

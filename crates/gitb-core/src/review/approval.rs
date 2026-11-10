@@ -63,7 +63,7 @@ fn require_head(
     Ok(())
 }
 
-fn branch_identity(
+pub(super) fn branch_identity(
     bindings: &impl ReadableTable<&'static str, &'static [u8]>,
     name: &str,
     domain: DomainId,

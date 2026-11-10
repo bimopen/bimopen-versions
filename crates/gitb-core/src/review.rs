@@ -18,14 +18,20 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 mod approval;
+mod comment;
 mod lifecycle;
 mod publication;
 pub use approval::{ApprovalPreparation, ApprovalReceipt, ApprovalRequest, ApprovalSelection};
 pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
 
+pub use comment::{
+    CommentEvidence, CommentPreparation, SignedCommentInput, SignedCommentReceipt,
+    SignedCommentRequest,
+};
 pub use publication::{PublicationEvidence, PublicationRequest, VerifiedReviewApproval};
 
 const PREFIX_V1: &[u8] = b"gitb/local-review-event/v1\0";
+const PREFIX_V3: &[u8] = b"gitb/local-review-event/v3\0";
 const PREFIX_V2: &[u8] = b"gitb/local-review-event/v2\0";
 const EVENT: ElementId = ElementId::from_bytes(*b"GitBReviewEvent1");
 const MAX_EVENT: usize = 96 << 10;
@@ -180,6 +186,15 @@ pub enum Event {
         anchor: Anchor,
         text: String,
     },
+    SignedComment {
+        opening: ContentId,
+        anchor: Anchor,
+        text: String,
+        domain: crate::DomainId,
+        action: crate::ActionId,
+        signed_content: ContentId,
+        applied_policy: ContentId,
+    },
     Close {
         opening: ContentId,
         reason: String,
@@ -193,9 +208,18 @@ pub enum Event {
 impl Event {
     fn status(&self) -> Status {
         match self {
-            Self::Open(_) | Self::OpenReplacement { .. } | Self::Comment { .. } => Status::Open,
+            Self::Open(_)
+            | Self::OpenReplacement { .. }
+            | Self::Comment { .. }
+            | Self::SignedComment { .. } => Status::Open,
             Self::Close { .. } => Status::Closed,
             Self::Supersede { .. } => Status::Superseded,
+        }
+    }
+    fn comment_anchor(&self) -> Option<&Anchor> {
+        match self {
+            Self::Comment { anchor, .. } | Self::SignedComment { anchor, .. } => Some(anchor),
+            _ => None,
         }
     }
 }
@@ -216,6 +240,10 @@ impl Stored {
             Event::Comment { text: body, .. } => {
                 text(body, 8192)?;
                 PREFIX_V1
+            }
+            Event::SignedComment { text: body, .. } => {
+                text(body, 8192)?;
+                PREFIX_V3
             }
             Event::OpenReplacement { proposal, .. } => {
                 proposal.validate()?;
@@ -238,6 +266,7 @@ impl Stored {
         let body = bytes
             .strip_prefix(PREFIX_V1)
             .or_else(|| bytes.strip_prefix(PREFIX_V2))
+            .or_else(|| bytes.strip_prefix(PREFIX_V3))
             .ok_or_else(|| invalid("unknown review event version"))?;
         let event: Self =
             serde_json::from_slice(body).map_err(|_| invalid("invalid review event"))?;
@@ -259,6 +288,7 @@ impl HistoryItem {
         match self.event {
             Event::Open(_) | Event::OpenReplacement { .. } => self.revision,
             Event::Comment { opening, .. }
+            | Event::SignedComment { opening, .. }
             | Event::Close { opening, .. }
             | Event::Supersede { opening, .. } => opening,
         }
@@ -297,6 +327,7 @@ fn request(
         Event::Close { .. } => "Close local review",
         Event::Supersede { .. } => "Supersede local review",
         Event::Comment { .. } => "Add local review comment",
+        Event::SignedComment { .. } => "Add signed review comment",
     };
     Ok(CommitRequest {
         branch: branch(review),
@@ -459,7 +490,10 @@ impl Repository {
         match &event {
             Event::Open(_) | Event::OpenReplacement { .. }
                 if parent.is_none() && envelope.transaction() == review => {}
-            Event::Comment { .. } | Event::Close { .. } | Event::Supersede { .. }
+            Event::Comment { .. }
+            | Event::SignedComment { .. }
+            | Event::Close { .. }
+            | Event::Supersede { .. }
                 if parent.is_some() => {}
             _ => return Err(invalid("invalid review event position")),
         }
@@ -502,7 +536,7 @@ impl Repository {
         let opening = tip.opening();
         let (proposal, replaces) = self.review_proposal(review, opening)?;
         self.check_review_links(review, opening, &tip, replaces)?;
-        if let Event::Comment { anchor, .. } = &tip.event {
+        if let Some(anchor) = tip.event.comment_anchor() {
             anchor.validate(&proposal)?;
         }
         Ok((opening, blob, proposal))
@@ -519,19 +553,7 @@ impl Repository {
         body: String,
     ) -> Result<Receipt> {
         let (opening, before, proposal) = self.review_append_base(review, expected_head)?;
-        if let Some((revision, element)) = anchor.validate(&proposal)? {
-            let root = self.bounded_revision_envelope(revision)?.root();
-            let read = self.db.begin_read()?;
-            let mut store = BoundedReadObjects {
-                table: read.open_table(OBJECTS)?,
-                max_value_bytes: 0,
-            };
-            if tree::get(&mut store, root, element)?.is_none() {
-                return Err(invalid(
-                    "comment element is absent from its anchored revision",
-                ));
-            }
-        }
+        self.check_comment_anchor(&proposal, &anchor)?;
         self.commit_in_local_draft_profile(&request(
             self.project(),
             review,
@@ -544,6 +566,23 @@ impl Repository {
                 text: body,
             },
         )?)
+    }
+
+    fn check_comment_anchor(&self, proposal: &Proposal, anchor: &Anchor) -> Result<()> {
+        if let Some((revision, element)) = anchor.validate(proposal)? {
+            let root = self.bounded_revision_envelope(revision)?.root();
+            let read = self.db.begin_read()?;
+            let mut store = BoundedReadObjects {
+                table: read.open_table(OBJECTS)?,
+                max_value_bytes: 0,
+            };
+            if tree::get(&mut store, root, element)?.is_none() {
+                return Err(invalid(
+                    "comment element is absent from its anchored revision",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Read newest-first immutable proposal and comment history. The cursor is
@@ -573,7 +612,7 @@ impl Repository {
             if item.opening() != opening {
                 return Err(invalid("review history opening changed"));
             }
-            if let Event::Comment { anchor, .. } = &item.event {
+            if let Some(anchor) = item.event.comment_anchor() {
                 anchor.validate(&proposal)?;
             }
             next = item.parent;

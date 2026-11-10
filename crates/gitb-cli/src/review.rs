@@ -10,7 +10,7 @@ use gitb_core::{
     },
     review::{
         Anchor, ApprovalRequest, ApprovalSelection, Proposal, PublicationEvidence,
-        PublicationRequest, ReplacementRequest,
+        PublicationRequest, ReplacementRequest, SignedCommentInput, SignedCommentRequest,
     },
     revision_graph::GraphLimits,
 };
@@ -70,6 +70,42 @@ pub(crate) enum ReviewCommand {
         #[arg(long)]
         text: String,
     },
+    /// Prepare an unsigned action for an exact comment and anchor.
+    PrepareComment {
+        path: PathBuf,
+        #[command(flatten)]
+        comment: CommentArgs,
+        #[arg(long)]
+        domain: DomainId,
+        #[arg(long)]
+        policy: ContentId,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Append a signed comment and retain its envelope atomically.
+    AddSignedComment {
+        path: PathBuf,
+        #[command(flatten)]
+        comment: CommentArgs,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        expected_policy: ContentId,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        action: PathBuf,
+    },
+    /// Verify historical authorship of an exact signed comment.
+    InspectComment {
+        path: PathBuf,
+        review: TransactionId,
+        revision: ContentId,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+    },
     /// Prepare an unsigned action and confirmation digest for the exact review candidate.
     PrepareApproval {
         path: PathBuf,
@@ -128,6 +164,35 @@ pub(crate) enum ReviewCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct CommentArgs {
+    review: TransactionId,
+    #[arg(long)]
+    expected_head: ContentId,
+    #[arg(long)]
+    transaction: TransactionId,
+    #[arg(long)]
+    anchor: Option<PathBuf>,
+    #[arg(long)]
+    text: String,
+}
+impl CommentArgs {
+    fn input(self) -> Result<SignedCommentInput> {
+        let anchor = self
+            .anchor
+            .map(|path| crate::public_json(path, 32 << 10))
+            .transpose()?
+            .unwrap_or(Anchor::Project);
+        Ok(SignedCommentInput {
+            review: self.review,
+            expected_head: self.expected_head,
+            transaction: self.transaction,
+            anchor,
+            text: self.text,
+        })
+    }
 }
 
 #[derive(Args)]
@@ -326,6 +391,71 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             let receipt =
                 repo.comment_local_review(review, expected_head, transaction, anchor, text)?;
             json!({"review": review, "receipt": receipt})
+        }
+        ReviewCommand::PrepareComment {
+            path,
+            comment,
+            domain,
+            policy,
+            actor,
+        } => {
+            let repo = Repository::open(path)?;
+            let preparation = repo.prepare_signed_review_comment(domain, &comment.input()?)?;
+            let body = actor.body(
+                repo.project(),
+                domain,
+                policy,
+                preparation.operation.clone(),
+            );
+            json!({"preparation":preparation,"confirmation":body.digest()?,"body":body})
+        }
+        ReviewCommand::AddSignedComment {
+            path,
+            comment,
+            authority,
+            expected_policy,
+            remembered_policy,
+            action,
+        } => {
+            let input = comment.input()?;
+            let action = crate::public_json(action, 64 << 10)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let receipt = gitb_trust::repository::add_signed_review_comment(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                &SignedCommentRequest {
+                    input,
+                    expected_policy,
+                    action,
+                },
+            )?;
+            return Ok(
+                json!({"local_review":receipt,"verified_user_identity":true,"shared_admission":false}),
+            );
+        }
+        ReviewCommand::InspectComment {
+            path,
+            review,
+            revision,
+            authority,
+            remembered_policy,
+        } => {
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let evidence = gitb_trust::repository::inspect_signed_review_comment(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                review,
+                revision,
+            )?;
+            return Ok(
+                json!({"local_review":evidence,"verified_user_identity":true,"shared_admission":false}),
+            );
         }
         ReviewCommand::PrepareApproval {
             path,

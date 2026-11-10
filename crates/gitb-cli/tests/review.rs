@@ -865,3 +865,247 @@ fn signed_review_approval_binds_one_opening_and_obeys_revocation() {
         signed
     );
 }
+
+#[test]
+fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
+    use gitb_core::{
+        ActionId, BranchBinding, BranchId, DomainId, NodeId, SessionId, UserId,
+        identity::{
+            action::{ActionBody, SigningIntent, sign_action},
+            crypto::{MemorySigner, Signer},
+            policy::{ControlChange, Permission, PolicyState, Subject, TrustAnchor},
+        },
+        review::Proposal,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("model");
+    let trust = temp.path().join("trust");
+    let project = ProjectId::from_bytes([41; 16]);
+    let domain = DomainId::from_bytes([42; 16]);
+    let user = UserId::from_bytes([43; 16]);
+    let mut signer = MemorySigner::from_seed([44; 32]);
+    let mut root = MemorySigner::from_seed([45; 32]);
+    let credential = signer.public_key().credential_id();
+    let anchor = TrustAnchor::new(project, domain, root.public_key());
+    common::pin(&trust, std::slice::from_ref(&anchor));
+    let repo = Repository::create(&path, project).unwrap();
+    let base = commit(&repo, "main", None, 1, 1, None, Some(b"base"));
+    repo.create_branch("feature", Some(base)).unwrap();
+    let source = commit(
+        &repo,
+        "feature",
+        Some(base),
+        2,
+        1,
+        Some(b"base"),
+        Some(b"new"),
+    );
+    let review = tx(3);
+    let opening = repo
+        .open_local_review(
+            review,
+            Proposal {
+                source_branch: "feature".into(),
+                source,
+                destination_branch: "main".into(),
+                destination: base,
+                base,
+                candidate: None,
+                title: "Signed discussion".into(),
+            },
+            Default::default(),
+        )
+        .unwrap()
+        .revision;
+    repo.enable_authority_journal().unwrap();
+    repo.register_authority(anchor.clone()).unwrap();
+    let mut policy = PolicyState::new(anchor.clone());
+    let mut apply = |repo: &Repository, policy: &mut PolicyState, change: ControlChange| {
+        let digest = policy
+            .prepare_control(change.clone(), root.public_key().credential_id())
+            .digest()
+            .unwrap();
+        let record = policy.create_control(change, &mut root, digest).unwrap();
+        repo.append_control(&anchor, policy.head(), record.clone())
+            .unwrap();
+        policy.apply(record).unwrap();
+    };
+    apply(
+        &repo,
+        &mut policy,
+        ControlChange::Enroll {
+            subject: Subject::User(user),
+            public_key: signer.public_key(),
+            permissions: vec![Permission::Comment],
+        },
+    );
+    repo.enable_signed_realization(
+        &[
+            ("main".into(), 46),
+            ("feature".into(), 47),
+            (format!("review/{review}"), 48),
+        ]
+        .map(|(name, mark)| BranchBinding {
+            name,
+            domain,
+            branch: BranchId::from_bytes([mark; 16]),
+        }),
+    )
+    .unwrap();
+    drop(repo);
+
+    let review = review.to_string();
+    let opening = opening.to_string();
+    let project_text = project.to_string();
+    let domain_text = domain.to_string();
+    let root_text = anchor.root().to_string();
+    let policy_text = policy.head().to_string();
+    let user_text = user.to_string();
+    let credential_text = credential.to_string();
+    let node = NodeId::from_bytes([49; 16]).to_string();
+    let session = SessionId::from_bytes([50; 16]).to_string();
+    let comment_tx = tx(4).to_string();
+    let action = ActionId::from_bytes([51; 16]);
+    let action_text = action.to_string();
+    let anchor_file = temp.path().join("comment-anchor.json");
+    let original_anchor =
+        json!({"kind":"property","revision":source,"element":element(1),"path":"width"});
+    fs::write(&anchor_file, original_anchor.to_string()).unwrap();
+    let prepare = [
+        "review",
+        "prepare-comment",
+        p(&path),
+        &review,
+        "--expected-head",
+        &opening,
+        "--transaction",
+        &comment_tx,
+        "--text",
+        "Check the opening width.",
+        "--anchor",
+        p(&anchor_file),
+        "--domain",
+        &domain_text,
+        "--policy",
+        &policy_text,
+        "--action",
+        &action_text,
+        "--user",
+        &user_text,
+        "--credential",
+        &credential_text,
+        "--node",
+        &node,
+        "--session",
+        &session,
+    ];
+    let sign = |args: &[&str], signer: &mut MemorySigner| {
+        let preparation = success(args);
+        let body: ActionBody =
+            serde_json::from_value(preparation["local_review"]["body"].clone()).unwrap();
+        let body_digest = body.digest().unwrap();
+        assert_eq!(
+            preparation["local_review"]["confirmation"],
+            body_digest.to_string()
+        );
+        sign_action(
+            body,
+            signer,
+            SigningIntent::ExplicitConfirmation { body_digest },
+        )
+        .unwrap()
+    };
+    let signed = sign(&prepare, &mut signer);
+    let action_file = temp.path().join("signed-comment.json");
+    fs::write(&action_file, serde_json::to_vec(&signed).unwrap()).unwrap();
+    let trust_args = [
+        "--project",
+        &project_text,
+        "--domain",
+        &domain_text,
+        "--trusted-root",
+        &root_text,
+        "--trust-store",
+        p(&trust),
+    ];
+    let add = [
+        ["review", "add-signed-comment"].as_slice(),
+        &prepare[2..12],
+        trust_args.as_slice(),
+        &[
+            "--expected-policy",
+            &policy_text,
+            "--action",
+            p(&action_file),
+        ],
+    ]
+    .concat();
+    let witness = path.join(".gitb-storage/witness.json");
+    let before = fs::read(&witness).unwrap();
+    let mut changed = add.clone();
+    changed[9] = "Changed text";
+    refuse(&changed, "does not match its exact text");
+    assert_eq!(fs::read(&witness).unwrap(), before);
+
+    let saved = success(&add);
+    assert_eq!(saved["verified_user_identity"], true);
+    assert_eq!(saved["local_review"]["replayed"], false);
+    let evidence = &saved["local_review"]["evidence"];
+    let revision = evidence["revision"].as_str().unwrap();
+    assert_eq!(evidence["author"], json!({"kind":"user","id":user}));
+    let history = success(&["review", "history", p(&path), &review]);
+    assert_eq!(
+        history["local_review"]["events"][0]["event"]["kind"],
+        "signed_comment"
+    );
+    assert_eq!(
+        history["local_review"]["events"][0]["event"]["data"]["anchor"],
+        original_anchor
+    );
+    let inspect = [
+        ["review", "inspect-comment", p(&path), &review, revision].as_slice(),
+        trust_args.as_slice(),
+    ]
+    .concat();
+    assert_eq!(success(&inspect)["local_review"], *evidence);
+
+    let next_tx = tx(5).to_string();
+    let next_action = ActionId::from_bytes([52; 16]).to_string();
+    let mut next_prepare = prepare;
+    next_prepare[5] = revision;
+    next_prepare[7] = &next_tx;
+    next_prepare[17] = &next_action;
+    let next = sign(&next_prepare, &mut signer);
+    let next_file = temp.path().join("next-comment.json");
+    fs::write(&next_file, serde_json::to_vec(&next).unwrap()).unwrap();
+    let mut next_add = add.clone();
+    next_add[5] = revision;
+    next_add[7] = &next_tx;
+    *next_add.last_mut().unwrap() = p(&next_file);
+    let repo = Repository::open(&path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(base));
+    assert_eq!(repo.head("feature").unwrap(), Some(source));
+    assert_eq!(repo.retained_action(domain, action).unwrap().action, signed);
+    apply(&repo, &mut policy, ControlChange::Revoke { credential });
+    drop(repo);
+    let after_revoke = fs::read(&witness).unwrap();
+    refuse(&next_add, "comment policy head changed");
+    let replay = success(&add);
+    assert_eq!(replay["local_review"]["replayed"], true);
+    assert_eq!(replay["local_review"]["evidence"]["revision"], revision);
+    let historical = success(&inspect);
+    assert_eq!(historical["verified_user_identity"], true);
+    assert_eq!(
+        historical["local_review"]["presented_policy_decision"]["status"],
+        "denied"
+    );
+    assert_eq!(fs::read(&witness).unwrap(), after_revoke);
+
+    let backup = temp.path().join("backup");
+    let restored = temp.path().join("restored");
+    success(&["backup", p(&path), p(&backup)]);
+    success(&["restore", p(&backup), p(&restored)]);
+    let mut restored_inspection = inspect;
+    restored_inspection[2] = p(&restored);
+    assert_eq!(success(&restored_inspection), historical);
+}

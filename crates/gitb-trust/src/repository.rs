@@ -8,13 +8,16 @@
 use crate::{CompletionReceipt, PendingPolicyOperation, StoreGuard, TrustStore};
 use gitb_core::{
     ContentId, MaintenanceLimits, PreparedPolicyWrite, RealizationContext, RealizationReceipt,
-    Repository, RetainedActionReceipt, SignedEditRequest,
+    Repository, RetainedActionReceipt, SignedEditRequest, TransactionId,
     identity::{
         action::SignedAction,
         policy::{PolicyState, SignedControlRecord, TrustAnchor},
         trust::{PolicyCheckpoint, TrustPin, TrustPinRecord, VerifiedCheckpointAdvance},
     },
-    review::{ApprovalReceipt, ApprovalRequest, PublicationEvidence, PublicationRequest},
+    review::{
+        ApprovalReceipt, ApprovalRequest, CommentEvidence, PublicationEvidence, PublicationRequest,
+        SignedCommentReceipt, SignedCommentRequest,
+    },
 };
 use serde::Serialize;
 use std::fmt;
@@ -493,6 +496,43 @@ pub fn retain_review_approval(
         error
     })?;
     Ok(receipt)
+}
+
+pub fn add_signed_review_comment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    request: &SignedCommentRequest,
+) -> Result<SignedCommentReceipt> {
+    let guard = store.guard()?;
+    let pin = observe(&guard, repo, anchor, remembered)?;
+    let receipt = repo
+        .add_signed_review_comment(anchor, Some(pin.checkpoint().head), request)
+        .map_err(|error| {
+            let mut error = CoordinatedError::from(error);
+            error.repository_write = RepositoryWriteStatus::Uncertain;
+            error
+        })?;
+    observe(&guard, repo, anchor, None).map_err(|mut error| {
+        error.repository_write = RepositoryWriteStatus::ReturnedSuccess;
+        error.retained_result = serde_json::to_value(&receipt).ok();
+        error
+    })?;
+    Ok(receipt)
+}
+
+pub fn inspect_signed_review_comment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    review: TransactionId,
+    revision: ContentId,
+) -> Result<CommentEvidence> {
+    let guard = store.guard()?;
+    let pin = observe(&guard, repo, anchor, remembered)?;
+    Ok(repo.inspect_signed_review_comment(anchor, Some(pin.checkpoint().head), review, revision)?)
 }
 
 pub fn evaluate_review_publication(

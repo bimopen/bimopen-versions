@@ -68,8 +68,9 @@ The experimental [offline exchange](OFFLINE-EXCHANGE.md) implements full local-d
 The [local review draft](LOCAL-FIRST-DELIVERY.md#start-a-local-review)
 retains exact proposal context and immutable comment anchors. It
 implements a local subset of D-08. Shared review lifecycle and transport,
-host anchor interpretation, authenticated discussions and exact
-approved publication remain open. Signed local review evidence can be
+host anchor interpretation, cross-replica discussion and exact
+approved publication remain open. Local signed comments retain their
+envelopes and original authorship through revocation and restore. Signed local review evidence can be
 retained at the presented policy after native closure verification.
 External validation, profile transition ergonomics and protected
 publication remain separate.

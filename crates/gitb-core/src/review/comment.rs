@@ -1,0 +1,395 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Atomic signed discussion events and historical author verification.
+
+use super::{approval::branch_identity, *};
+use crate::{
+    ActionId, BranchId, CredentialId, DomainId,
+    authority_store::AuthorityWrite,
+    identity::{
+        action::{Operation, SignedAction},
+        dossier::PresentedPolicyDecision,
+        policy::{Subject, TrustAnchor},
+    },
+    realization_store::{BRANCH_IDENTITIES, REALIZATION_TX},
+};
+
+#[derive(Clone, Debug)]
+pub struct SignedCommentInput {
+    pub review: TransactionId,
+    pub expected_head: ContentId,
+    pub transaction: TransactionId,
+    pub anchor: Anchor,
+    pub text: String,
+}
+
+#[derive(Debug)]
+pub struct SignedCommentRequest {
+    pub input: SignedCommentInput,
+    pub expected_policy: ContentId,
+    pub action: SignedAction,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommentPreparation {
+    pub opening: ContentId,
+    pub review_branch: BranchId,
+    pub operation: Operation,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommentEvidence {
+    pub revision: ContentId,
+    pub action: ActionId,
+    pub signed_content: ContentId,
+    pub author: Subject,
+    pub credential: CredentialId,
+    pub applied_policy: ContentId,
+    pub presented_policy: ContentId,
+    pub presented_policy_decision: PresentedPolicyDecision,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SignedCommentReceipt {
+    pub evidence: CommentEvidence,
+    pub replayed: bool,
+}
+
+fn operation(
+    project: ProjectId,
+    domain: DomainId,
+    branch: BranchId,
+    opening: ContentId,
+    input: &SignedCommentInput,
+) -> Result<Operation> {
+    text(&input.text, 8192)?;
+    let mut content = b"gitb/review-comment-text/v1\0".to_vec();
+    content.extend_from_slice(input.text.as_bytes());
+    let mut anchor = b"gitb/review-comment-anchor/v1\0".to_vec();
+    anchor.extend_from_slice(project.as_bytes());
+    anchor.extend_from_slice(domain.as_bytes());
+    anchor.extend_from_slice(branch.as_bytes());
+    anchor.extend_from_slice(input.review.as_bytes());
+    anchor.extend_from_slice(opening.as_bytes());
+    anchor.extend_from_slice(input.expected_head.as_bytes());
+    anchor.extend_from_slice(input.transaction.as_bytes());
+    serde_json::to_writer(&mut anchor, &input.anchor)
+        .map_err(|_| invalid("review comment anchor encoding"))?;
+    Ok(Operation::Comment {
+        content_root: ContentId::hash(&content),
+        anchor_root: ContentId::hash(&anchor),
+    })
+}
+
+fn match_action(
+    action: &SignedAction,
+    anchor: &TrustAnchor,
+    policy: ContentId,
+    expected: &Operation,
+) -> Result<ContentId> {
+    if action.body.project != anchor.project()
+        || action.body.domain != anchor.domain()
+        || action.body.policy != policy
+        || &action.body.operation != expected
+    {
+        return Err(invalid(
+            "signed comment does not match its exact text, anchor and policy",
+        ));
+    }
+    action
+        .content_id()
+        .map_err(|error| invalid(&error.to_string()))
+}
+
+fn comment_draft(
+    project: ProjectId,
+    input: &SignedCommentInput,
+    before: ContentId,
+    opening: ContentId,
+    action: &SignedAction,
+    signed_content: ContentId,
+) -> Result<CommitRequest> {
+    request(
+        project,
+        input.review,
+        input.transaction,
+        Some(input.expected_head),
+        Some(before),
+        Event::SignedComment {
+            opening,
+            anchor: input.anchor.clone(),
+            text: input.text.clone(),
+            domain: action.body.domain,
+            action: action.body.id,
+            signed_content,
+            applied_policy: action.body.policy,
+        },
+    )
+}
+
+fn recorded(
+    authority: &mut AuthorityWrite<'_>,
+    tx: &NativeWrite,
+    action: &SignedAction,
+    applied: ContentId,
+) -> Result<()> {
+    authority.verify_realized(tx, action, applied)?;
+    let retained = authority
+        .retained(tx, action)?
+        .ok_or_else(|| Error::Integrity("signed review comment has no retained action".into()))?;
+    if authority.sequence(retained.retained_policy)? > authority.sequence(applied)? {
+        return Err(Error::Integrity(
+            "signed comment precedes retained evidence".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn evidence(
+    revision: ContentId,
+    action: &SignedAction,
+    signed_content: ContentId,
+    applied_policy: ContentId,
+    authority: &AuthorityWrite<'_>,
+    decision: PresentedPolicyDecision,
+) -> CommentEvidence {
+    CommentEvidence {
+        revision,
+        action: action.body.id,
+        signed_content,
+        author: action.body.actor,
+        credential: action.body.credential,
+        applied_policy,
+        presented_policy: authority.head(),
+        presented_policy_decision: decision,
+    }
+}
+
+impl Repository {
+    fn prepare_comment(
+        &self,
+        domain: DomainId,
+        input: &SignedCommentInput,
+    ) -> Result<(CommentPreparation, ContentId)> {
+        let (opening, before, proposal) =
+            self.review_append_base(input.review, input.expected_head)?;
+        self.check_comment_anchor(&proposal, &input.anchor)?;
+        let read = self.db.begin_read()?;
+        if !schema::read_profile(&read)?.has_realizations() {
+            return Err(invalid(
+                "signed comments require a registered review branch identity",
+            ));
+        }
+        let review_branch = branch_identity(
+            &read.open_table(BRANCH_IDENTITIES)?,
+            &branch(input.review),
+            domain,
+        )?;
+        let operation = operation(self.project(), domain, review_branch, opening, input)?;
+        Ok((
+            CommentPreparation {
+                opening,
+                review_branch,
+                operation,
+            },
+            before,
+        ))
+    }
+
+    /// Prepare exact comment commitments for an open review and a bound branch.
+    pub fn prepare_signed_review_comment(
+        &self,
+        domain: DomainId,
+        input: &SignedCommentInput,
+    ) -> Result<CommentPreparation> {
+        let (prepared, _) = self.prepare_comment(domain, input)?;
+        if self.head(&branch(input.review))? != Some(input.expected_head) {
+            return Err(Error::HeadChanged);
+        }
+        Ok(prepared)
+    }
+
+    /// Append the signed comment and retain the envelope in one native write.
+    pub fn add_signed_review_comment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        submitted: &SignedCommentRequest,
+    ) -> Result<SignedCommentReceipt> {
+        let input = &submitted.input;
+        let action = &submitted.action;
+        let applied = submitted.expected_policy;
+        let (prepared, before) = self.prepare_comment(anchor.domain(), input)?;
+        let signed_content = match_action(action, anchor, applied, &prepared.operation)?;
+        let change = comment_draft(
+            self.project(),
+            input,
+            before,
+            prepared.opening,
+            action,
+            signed_content,
+        )?;
+        let fingerprint = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &change,
+            self.draft_limits(),
+        )?);
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        check_comment_binding(&tx, input.review, anchor.domain(), prepared.review_branch)?;
+        if tx
+            .open_table(REALIZATION_TX)?
+            .get(input.transaction.as_bytes().as_slice())?
+            .is_some()
+        {
+            return Err(Error::TransactionReused);
+        }
+        let receipt =
+            self.draft_in_transaction(&tx, &change, fingerprint, &mut tree::EditBudget::default())?;
+        let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
+        if receipt.replayed {
+            recorded(&mut authority, &tx, action, applied)?;
+        } else if authority.head() != applied {
+            return Err(invalid("comment policy head changed"));
+        }
+        let decision = authority.decision(&tx, action)?;
+        if !receipt.replayed {
+            if let PresentedPolicyDecision::Denied { reason } = decision {
+                return Err(invalid(&format!(
+                    "comment is ineligible under the observed policy: {reason}"
+                )));
+            }
+            authority.require_action_device(&tx, action)?;
+            authority.retain(&tx, action)?;
+        }
+        let evidence = evidence(
+            receipt.revision,
+            action,
+            signed_content,
+            applied,
+            &authority,
+            decision,
+        );
+        if !receipt.replayed {
+            tx.commit()?;
+        }
+        authority.finish();
+        Ok(SignedCommentReceipt {
+            evidence,
+            replayed: receipt.replayed,
+        })
+    }
+
+    /// Verify historical authorship and present eligibility for an exact event.
+    pub fn inspect_signed_review_comment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        review: TransactionId,
+        revision: ContentId,
+    ) -> Result<CommentEvidence> {
+        let (item, _) = self.review_event(review, revision)?;
+        let Event::SignedComment {
+            opening,
+            anchor: comment_anchor,
+            text: body,
+            domain,
+            action,
+            signed_content,
+            applied_policy,
+        } = item.event
+        else {
+            return Err(invalid("review revision is not a signed comment"));
+        };
+        if domain != anchor.domain() {
+            return Err(invalid(
+                "signed comment belongs to a different authority domain",
+            ));
+        }
+        let envelope = self.bounded_revision_envelope(revision)?;
+        let input = SignedCommentInput {
+            review,
+            expected_head: item.parent.expect("checked signed comment parent"),
+            transaction: envelope.transaction(),
+            anchor: comment_anchor,
+            text: body,
+        };
+        let (prepared, before) = self.prepare_comment(domain, &input)?;
+        if prepared.opening != opening {
+            return Err(Error::Integrity(
+                "signed comment opening does not match its parent".into(),
+            ));
+        }
+        let tx = self.db.begin_write()?;
+        check_comment_binding(&tx, review, domain, prepared.review_branch)?;
+        let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
+        let retained = authority
+            .retained_by_id(&tx, domain, action)?
+            .ok_or_else(|| {
+                Error::Integrity("signed review comment has no retained action".into())
+            })?;
+        let action = &retained.action;
+        if match_action(action, anchor, applied_policy, &prepared.operation)? != signed_content {
+            return Err(Error::Integrity(
+                "signed comment envelope does not match retained evidence".into(),
+            ));
+        }
+        let draft = comment_draft(
+            self.project(),
+            &input,
+            before,
+            opening,
+            action,
+            signed_content,
+        )?;
+        let digest = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &draft,
+            self.draft_limits(),
+        )?);
+        let receipts = tx.open_table(TRANSACTIONS)?;
+        let row = receipts
+            .get(input.transaction.as_bytes().as_slice())?
+            .ok_or_else(|| Error::Integrity("signed comment has no transaction receipt".into()))?;
+        let bytes = row.value();
+        if envelope.request() != digest
+            || envelope.message() != draft.message
+            || bytes.len() != 64
+            || &bytes[..32] != digest.as_bytes()
+            || &bytes[32..] != revision.as_bytes()
+        {
+            return Err(Error::Integrity(
+                "signed comment does not match its transaction receipt".into(),
+            ));
+        }
+        recorded(&mut authority, &tx, action, applied_policy)?;
+        let decision = authority.decision(&tx, action)?;
+        let evidence = evidence(
+            revision,
+            action,
+            signed_content,
+            applied_policy,
+            &authority,
+            decision,
+        );
+        authority.finish();
+        Ok(evidence)
+    }
+}
+
+fn check_comment_binding(
+    tx: &NativeWrite,
+    review: TransactionId,
+    domain: DomainId,
+    expected: BranchId,
+) -> Result<()> {
+    if !schema::write_profile(tx)?.has_realizations() {
+        return Err(invalid(
+            "signed comments require a registered review branch identity",
+        ));
+    }
+    if branch_identity(&tx.open_table(BRANCH_IDENTITIES)?, &branch(review), domain)? != expected {
+        return Err(invalid("signed comment review binding changed"));
+    }
+    Ok(())
+}

@@ -42,7 +42,7 @@ The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conf
 | Rebase | Experimental guarded LinearSource engine/CLI plus clean native-record replay, retained choices including adapter-2 edited values, genuine empty-result skips, cancellation and atomic reference publication | Qualified native semantics/identity, preserve-merges, signed reapplication and editor workflow |
 | Compensating undo | [Preview and revert a local model revision](#undo-a-revision) with a new commit and exact record preconditions | Adapter validation, persistent conflict resolution and signed compensation |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
-| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Signed approval evidence is available; authenticated discussion and protected publication remain open |
+| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Signed comments and approval evidence are available; shared review and protected publication remain open |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
 Identity/dependency semantics and incremental editor operation are the next product priorities alongside the remaining recovery administration and durability qualification. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
@@ -213,8 +213,46 @@ Comments add immutable revisions on that ref. Model branches remain
 at their prior heads. Full backup and restore retains the review,
 history and referenced models. A selected native closure transfer
 does not traverse model revision IDs encoded in review payloads.
-Shared review discovery, authenticated discussions, comment
-reattachment and protected publication remain separate work.
+Shared review discovery, comment reattachment and protected
+publication remain separate work.
+
+### Sign a comment and verify its author
+
+Use an open review whose ref has a registered identity under the
+authority journal and signed realization profile. The author needs
+the `Comment` permission in that review branch's domain. The exact
+anchor JSON described above also works for signed comments.
+
+```sh
+gitb review prepare-comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --transaction "$COMMENT_TRANSACTION" --text "Check the opening width." --anchor anchor.json \
+  --domain "$DOMAIN" --policy "$POLICY" --action "$ACTION_ID" --user "$USER" \
+  --credential "$CREDENTIAL" --node "$NODE" --session "$SESSION"
+```
+
+Save the returned `local_review.body` and sign it with
+`credentials sign-action` using the author's enrolled handle and the
+returned confirmation digest. Submit the same text, anchor, review
+head and transaction with the signed envelope.
+
+```sh
+gitb review add-signed-comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --transaction "$COMMENT_TRANSACTION" --text "Check the opening width." --anchor anchor.json \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
+  --trust-store account-trust --expected-policy "$POLICY" --action signed-comment.json
+gitb review inspect-comment repository "$REVIEW_ID" "$COMMENT_REVISION" \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" --trust-store account-trust
+```
+
+The signed intent binds the exact text, anchor, opening proposal,
+review branch identity, parent event and transaction. GitB records
+the comment revision and signed envelope atomically. The command
+checks the expected policy, enrolled author and device before accepting
+a fresh event. Ordinary review history displays the comment and its
+evidence identifiers. Use `inspect-comment` to verify historical
+authorship against the independently trusted policy. Later revocation
+blocks fresh comments and preserves prior authorship. Exact retries
+return the existing revision and report current eligibility separately.
 
 ### Retain a signed approval
 
