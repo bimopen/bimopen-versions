@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use clap::{Args, Subcommand};
 use gitb_core::{
-    ContentId, Repository, TransactionId,
-    review::{Anchor, Proposal, ReplacementRequest},
+    ActionId, ContentId, CredentialId, DomainId, NodeId, Repository, SessionId, TransactionId,
+    UserId,
+    identity::{
+        action::{ACTION_VERSION, ActionBody, CANONICAL_PROFILE, Operation},
+        policy::Subject,
+    },
+    review::{Anchor, ApprovalRequest, ApprovalSelection, Proposal, ReplacementRequest},
     revision_graph::GraphLimits,
 };
 use serde_json::{Value, json};
@@ -62,6 +67,45 @@ pub(crate) enum ReviewCommand {
         #[arg(long)]
         text: String,
     },
+    /// Prepare an unsigned action and confirmation digest for the exact review candidate.
+    PrepareApproval {
+        path: PathBuf,
+        #[command(flatten)]
+        selection: ApprovalArgs,
+        #[arg(long)]
+        domain: DomainId,
+        #[arg(long)]
+        policy: ContentId,
+        #[arg(long)]
+        action: ActionId,
+        #[arg(long)]
+        user: UserId,
+        #[arg(long)]
+        credential: CredentialId,
+        #[arg(long)]
+        node: NodeId,
+        #[arg(long)]
+        session: SessionId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+    /// Verify and retain signed approval evidence without publishing a model ref.
+    RetainApproval {
+        path: PathBuf,
+        #[command(flatten)]
+        selection: ApprovalArgs,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        expected_policy: ContentId,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        /// Signed action artifact produced by credentials sign-action.
+        #[arg(long)]
+        action: PathBuf,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
     /// Read retained proposals and comments newest first.
     History {
         path: PathBuf,
@@ -72,6 +116,29 @@ pub(crate) enum ReviewCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct ApprovalArgs {
+    review: TransactionId,
+    #[arg(long)]
+    expected_head: ContentId,
+    #[arg(long)]
+    validation_profile: ContentId,
+    /// SHA-256 digest of the external validation report.
+    #[arg(long)]
+    validation_report: ContentId,
+}
+impl ApprovalArgs {
+    fn selection(self, domain: DomainId) -> ApprovalSelection {
+        ApprovalSelection {
+            review: self.review,
+            expected_head: self.expected_head,
+            domain,
+            validation_profile: self.validation_profile,
+            validation_report: self.validation_report,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -168,6 +235,71 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             let receipt =
                 repo.comment_local_review(review, expected_head, transaction, anchor, text)?;
             json!({"review": review, "receipt": receipt})
+        }
+        ReviewCommand::PrepareApproval {
+            path,
+            selection,
+            domain,
+            policy,
+            action,
+            user,
+            credential,
+            node,
+            session,
+            limits,
+        } => {
+            let repo = Repository::open(path)?;
+            let preparation =
+                repo.prepare_review_approval(selection.selection(domain), limits.limits())?;
+            let body = ActionBody {
+                version: ACTION_VERSION,
+                profile: CANONICAL_PROFILE,
+                project: repo.project(),
+                domain,
+                id: action,
+                actor: Subject::User(user),
+                credential,
+                node,
+                session,
+                policy,
+                claimed_timestamp: None,
+                sources: Vec::new(),
+                operation: Operation::Approve(preparation.context.clone()),
+            };
+            json!({"preparation": preparation, "confirmation": body.digest()?, "body": body})
+        }
+        ReviewCommand::RetainApproval {
+            path,
+            selection,
+            authority,
+            expected_policy,
+            remembered_policy,
+            action,
+            limits,
+        } => {
+            let action = crate::public_json(action, 64 << 10)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let receipt = gitb_trust::repository::retain_review_approval(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                &ApprovalRequest {
+                    selection: selection.selection(authority.domain),
+                    expected_policy,
+                    action,
+                },
+                limits.limits(),
+            )?;
+            return Ok(json!({
+                "local_review": receipt,
+                "verified_user_identity": true,
+                "approval_evidence_verified": true,
+                "semantically_validated": false,
+                "model_ref_published": false,
+                "shared_admission": false
+            }));
         }
         ReviewCommand::History {
             path,

@@ -1063,6 +1063,20 @@ Local close and atomic supersession retain both receipts, branch
 guards and reciprocal links. Signed approval, authorization and
 shared intake remain separate contracts.
 
+Signed review evidence reuses the canonical `Approve` action and
+authority journal. Its validation root is SHA-256 over
+`gitb/review-validation/v1` and NUL, followed by the fixed project ID,
+review ID, opening revision ID and external report digest. Existing
+action bytes and policy permission tags keep their interpretation.
+Preparation verifies selected native closure. Retention repeats the
+immutable context checks and compares review/model heads, branch
+identities and the expected observed policy in one guarded writer.
+The host trust wrapper retains the independently verified policy floor.
+The outcome authenticates the reviewer and the declared context.
+Validator execution, durable external report bytes, protected
+publication and consensus ordering remain open.
+See [retain a signed approval](LOCAL-FIRST-DELIVERY.md#retain-a-signed-approval).
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

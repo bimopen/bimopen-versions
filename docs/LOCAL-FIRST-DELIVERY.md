@@ -42,7 +42,7 @@ The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conf
 | Rebase | Experimental guarded LinearSource engine/CLI plus clean native-record replay, retained choices including adapter-2 edited values, genuine empty-result skips, cancellation and atomic reference publication | Qualified native semantics/identity, preserve-merges, signed reapplication and editor workflow |
 | Compensating undo | [Preview and revert a local model revision](#undo-a-revision) with a new commit and exact record preconditions | Adapter validation, persistent conflict resolution and signed compensation |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
-| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Verified authorship, approval and shared admission |
+| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Signed approval evidence is available; authenticated discussion and protected publication remain open |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
 Identity/dependency semantics and incremental editor operation are the next product priorities alongside the remaining recovery administration and durability qualification. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
@@ -213,8 +213,53 @@ Comments add immutable revisions on that ref. Model branches remain
 at their prior heads. Full backup and restore retains the review,
 history and referenced models. A selected native closure transfer
 does not traverse model revision IDs encoded in review payloads.
-Shared review discovery, verified authorship, approval, comment
+Shared review discovery, authenticated discussions, comment
 reattachment and protected publication remain separate work.
+
+### Retain a signed approval
+
+This path uses an open review with an exact candidate, the repository
+authority journal and registered branch identities. In the current
+local workflow, prepare the proposal while the repository uses LocalDraft
+and then explicitly activate signed realization with bindings for all
+existing refs. The source and destination must belong to the same
+registered authority domain. The reviewer needs the independent
+`Approve` permission and an enrolled user credential.
+
+Prepare the unsigned action and inspect the returned confirmation
+digest. Save the `local_review.body` object to use with the existing
+signing command. The validation inputs identify a caller-supplied
+validation profile and the SHA-256 of its external report.
+
+```sh
+gitb review prepare-approval repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --domain "$DOMAIN" --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
+  --policy "$POLICY" --action "$ACTION_ID" --user "$USER" --credential "$CREDENTIAL" \
+  --node "$NODE" --session "$SESSION"
+gitb credentials sign-action repository --project "$PROJECT" --domain "$DOMAIN" \
+  --trusted-root "$ROOT" --trust-store account-trust --expected-policy "$POLICY" \
+  --handle reviewer.json --node "$NODE" --body action-body.json \
+  --confirm "$CONFIRMATION" --output signed-approval.json
+gitb review retain-approval repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
+  --trust-store account-trust --expected-policy "$POLICY" --action signed-approval.json
+```
+
+The signature binds the registered branches, exact source, destination,
+base and candidate, and validation profile. Its validation commitment
+also binds the project, review ID, immutable opening and declared report
+digest. A comment changes the expected review head without changing
+that opening. A distinct review or validation report requires a fresh
+signature. GitB verifies the native revision closure, independently
+retained policy floor, confirmation, signature and reviewer permission.
+It checks the review, model heads, branch identities and policy again
+before retaining the evidence. Semantic validation of the external
+report and protected publication are separate.
+
+The signed action remains available as historical evidence after a
+revocation or model change. An exact retention retry checks the current
+observed context and eligibility again before returning success.
 
 ## Full acceptance targets
 

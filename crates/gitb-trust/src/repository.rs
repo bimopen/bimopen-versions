@@ -7,13 +7,14 @@
 //! that intent. Neither guard may cross a provider prompt or network operation.
 use crate::{CompletionReceipt, PendingPolicyOperation, StoreGuard, TrustStore};
 use gitb_core::{
-    ContentId, PreparedPolicyWrite, RealizationContext, RealizationReceipt, Repository,
-    RetainedActionReceipt, SignedEditRequest,
+    ContentId, MaintenanceLimits, PreparedPolicyWrite, RealizationContext, RealizationReceipt,
+    Repository, RetainedActionReceipt, SignedEditRequest,
     identity::{
         action::SignedAction,
         policy::{PolicyState, SignedControlRecord, TrustAnchor},
         trust::{PolicyCheckpoint, TrustPin, TrustPinRecord, VerifiedCheckpointAdvance},
     },
+    review::{ApprovalReceipt, ApprovalRequest},
 };
 use serde::Serialize;
 use std::fmt;
@@ -469,6 +470,31 @@ pub fn retain_action(
     })?;
     Ok(receipt)
 }
+pub fn retain_review_approval(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    request: &ApprovalRequest,
+    limits: MaintenanceLimits,
+) -> Result<ApprovalReceipt> {
+    let guard = store.guard()?;
+    let pin = observe(&guard, repo, anchor, remembered)?;
+    let receipt = repo
+        .retain_review_approval(anchor, Some(pin.checkpoint().head), request, limits)
+        .map_err(|error| {
+            let mut error = CoordinatedError::from(error);
+            error.repository_write = RepositoryWriteStatus::Uncertain;
+            error
+        })?;
+    observe(&guard, repo, anchor, None).map_err(|mut error| {
+        error.repository_write = RepositoryWriteStatus::ReturnedSuccess;
+        error.retained_result = serde_json::to_value(&receipt).ok();
+        error
+    })?;
+    Ok(receipt)
+}
+
 pub fn retain_actions(
     store: &TrustStore,
     repo: &Repository,

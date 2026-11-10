@@ -17,7 +17,9 @@ use redb::{Durability, ReadableTable};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+mod approval;
 mod lifecycle;
+pub use approval::{ApprovalPreparation, ApprovalReceipt, ApprovalRequest, ApprovalSelection};
 pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
 
 const PREFIX_V1: &[u8] = b"gitb/local-review-event/v1\0";

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod common;
 use gitb_core::{
     Change, CommitRequest, ContentId, ElementId, ProjectId, Repository, TransactionId,
 };
@@ -438,4 +439,246 @@ fn replacement_is_atomic_and_both_terminal_states_keep_their_history() {
         assert_eq!(recovered["local_review"], original);
         assert_eq!(original["status"], status);
     }
+}
+
+#[test]
+fn signed_review_approval_binds_one_opening_and_obeys_revocation() {
+    use gitb_core::{
+        ActionId, BranchBinding, BranchId, DomainId, NodeId, SessionId, UserId,
+        identity::{
+            action::{ActionBody, SigningIntent, sign_action},
+            crypto::{MemorySigner, Signer},
+            policy::{ControlChange, Permission, PolicyState, Subject, TrustAnchor},
+        },
+        review::Proposal,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("model");
+    let project = ProjectId::from_bytes([21; 16]);
+    let domain = DomainId::from_bytes([22; 16]);
+    let user_id = UserId::from_bytes([23; 16]);
+    let mut reviewer = MemorySigner::from_seed([24; 32]);
+    let mut root = MemorySigner::from_seed([25; 32]);
+    let anchor = TrustAnchor::new(project, domain, root.public_key());
+    let trust = temp.path().join("trust");
+    common::pin(&trust, std::slice::from_ref(&anchor));
+    let repo = Repository::create(&path, project).unwrap();
+    let base = commit(&repo, "main", None, 1, 1, None, Some(b"base"));
+    repo.create_branch("feature", Some(base)).unwrap();
+    let candidate = commit(
+        &repo,
+        "feature",
+        Some(base),
+        2,
+        1,
+        Some(b"base"),
+        Some(b"candidate"),
+    );
+    let review = tx(3);
+    let other = tx(4);
+    let proposal = Proposal {
+        source_branch: "feature".into(),
+        source: candidate,
+        destination_branch: "main".into(),
+        destination: base,
+        base,
+        candidate: Some(candidate),
+        title: "Exact approval fixture".into(),
+    };
+    let first = repo
+        .open_local_review(review, proposal.clone(), Default::default())
+        .unwrap()
+        .revision;
+    let second = repo
+        .open_local_review(other, proposal, Default::default())
+        .unwrap()
+        .revision;
+    repo.enable_authority_journal().unwrap();
+    repo.register_authority(anchor.clone()).unwrap();
+    let mut policy = PolicyState::new(anchor.clone());
+    let credential = reviewer.public_key().credential_id();
+    let mut apply_control = |repo: &Repository, policy: &mut PolicyState, change: ControlChange| {
+        let confirmation = policy
+            .prepare_control(change.clone(), root.public_key().credential_id())
+            .digest()
+            .unwrap();
+        let control = policy
+            .create_control(change, &mut root, confirmation)
+            .unwrap();
+        repo.append_control(&anchor, policy.head(), control.clone())
+            .unwrap();
+        policy.apply(control).unwrap();
+    };
+    apply_control(
+        &repo,
+        &mut policy,
+        ControlChange::Enroll {
+            subject: Subject::User(user_id),
+            public_key: reviewer.public_key(),
+            permissions: vec![Permission::Approve],
+        },
+    );
+    repo.enable_signed_realization(
+        &[
+            ("main".into(), 31),
+            ("feature".into(), 32),
+            (format!("review/{review}"), 33),
+            (format!("review/{other}"), 34),
+        ]
+        .map(|(name, mark)| BranchBinding {
+            name,
+            branch: BranchId::from_bytes([mark; 16]),
+            domain,
+        }),
+    )
+    .unwrap();
+    drop(repo);
+
+    let first_review = review.to_string();
+    let first_head = first.to_string();
+    let validation_profile = ContentId::hash(b"Declared validation profile").to_string();
+    let validation_report = ContentId::hash(b"Declared validation result").to_string();
+    let policy_head = policy.head().to_string();
+    let domain_text = domain.to_string();
+    let action_id = ActionId::from_bytes([26; 16]);
+    let prepared = success(&[
+        "review",
+        "prepare-approval",
+        p(&path),
+        &first_review,
+        "--expected-head",
+        &first_head,
+        "--domain",
+        &domain_text,
+        "--validation-profile",
+        &validation_profile,
+        "--validation-report",
+        &validation_report,
+        "--policy",
+        &policy_head,
+        "--action",
+        &action_id.to_string(),
+        "--user",
+        &user_id.to_string(),
+        "--credential",
+        &credential.to_string(),
+        "--node",
+        &NodeId::from_bytes([27; 16]).to_string(),
+        "--session",
+        &SessionId::from_bytes([28; 16]).to_string(),
+    ]);
+    assert_eq!(prepared["verified_user_identity"], false);
+    let preparation = &prepared["local_review"]["preparation"];
+    assert_eq!(
+        preparation["context"]["candidate_revision"],
+        candidate.to_string()
+    );
+    assert_eq!(
+        preparation["context"]["source_branch"],
+        BranchId::from_bytes([32; 16]).to_string()
+    );
+    assert_eq!(
+        preparation["context"]["destination_branch"],
+        BranchId::from_bytes([31; 16]).to_string()
+    );
+    let body: ActionBody =
+        serde_json::from_value(prepared["local_review"]["body"].clone()).unwrap();
+    let body_digest = body.digest().unwrap();
+    assert_eq!(
+        prepared["local_review"]["confirmation"],
+        body_digest.to_string()
+    );
+    let signed = sign_action(
+        body,
+        &mut reviewer,
+        SigningIntent::ExplicitConfirmation { body_digest },
+    )
+    .unwrap();
+    let action_file = temp.path().join("approval.json");
+    fs::write(&action_file, serde_json::to_vec(&signed).unwrap()).unwrap();
+    let project_text = project.to_string();
+    let trusted_root = anchor.root().to_string();
+    let retain = [
+        "review",
+        "retain-approval",
+        p(&path),
+        &first_review,
+        "--expected-head",
+        &first_head,
+        "--validation-profile",
+        &validation_profile,
+        "--validation-report",
+        &validation_report,
+        "--project",
+        &project_text,
+        "--domain",
+        &domain_text,
+        "--trusted-root",
+        &trusted_root,
+        "--trust-store",
+        p(&trust),
+        "--expected-policy",
+        &policy_head,
+        "--action",
+        p(&action_file),
+    ];
+    let witness = path.join(".gitb-storage/witness.json");
+    let before = fs::read(&witness).unwrap();
+    let second_review = other.to_string();
+    let second_head = second.to_string();
+    let mut cross_review = retain;
+    cross_review[3] = &second_review;
+    cross_review[5] = &second_head;
+    refuse(
+        &cross_review,
+        "approval candidate or validation context changed",
+    );
+    let wrong_report = ContentId::hash(b"Different validation result").to_string();
+    let mut wrong_validation = retain;
+    wrong_validation[9] = &wrong_report;
+    refuse(
+        &wrong_validation,
+        "approval candidate or validation context changed",
+    );
+    assert_eq!(fs::read(&witness).unwrap(), before);
+
+    let retained = success(&retain);
+    assert_eq!(retained["verified_user_identity"], true);
+    assert_eq!(retained["approval_evidence_verified"], true);
+    assert_eq!(retained["model_ref_published"], false);
+    assert_eq!(retained["shared_admission"], false);
+    assert_eq!(
+        retained["local_review"]["reviewer"]["credential"],
+        credential.to_string()
+    );
+    assert_eq!(retained["local_review"]["presented_policy"], policy_head);
+    let floor = fs::read(&witness).unwrap();
+    assert_eq!(success(&retain)["local_review"]["replayed"], true);
+    assert_eq!(fs::read(&witness).unwrap(), floor);
+
+    let repo = Repository::open(&path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(base));
+    assert_eq!(repo.head("feature").unwrap(), Some(candidate));
+    assert_eq!(
+        repo.retained_action(domain, action_id).unwrap().action,
+        signed
+    );
+    apply_control(&repo, &mut policy, ControlChange::Revoke { credential });
+    drop(repo);
+    let after_revoke = fs::read(&witness).unwrap();
+    refuse(&retain, "approval policy head changed");
+    let revoked_head = policy.head().to_string();
+    let mut revoked = retain;
+    revoked[19] = &revoked_head;
+    refuse(&revoked, "approval is ineligible under the observed policy");
+    assert_eq!(fs::read(&witness).unwrap(), after_revoke);
+    assert_eq!(
+        Repository::open(&path)
+            .unwrap()
+            .retained_action(domain, action_id)
+            .unwrap()
+            .action,
+        signed
+    );
 }

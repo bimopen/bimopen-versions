@@ -69,7 +69,10 @@ The [local review draft](LOCAL-FIRST-DELIVERY.md#start-a-local-review)
 retains exact proposal context and immutable comment anchors. It
 implements a local subset of D-08. Shared review lifecycle and transport,
 host anchor interpretation, authenticated discussions and exact
-approved publication remain open.
+approved publication remain open. Signed local review evidence can be
+retained at the presented policy after native closure verification.
+External validation, profile transition ergonomics and protected
+publication remain separate.
 
 The [incremental local pull](OFFLINE-EXCHANGE.md#incremental-local-pull)
 adds selected native closure transfer between accessible repositories.
