@@ -53,6 +53,61 @@ pub struct DeltaImport {
     pub verification: VerificationReport,
 }
 
+/// A verified wire frame. Observations are provisional until inspection
+/// completes; they do not prove the selected revision closure.
+#[derive(Clone, Copy, Debug)]
+pub struct DeltaFrame {
+    pub offset: u64,
+    pub length: u64,
+    pub hash: ContentId,
+    pub object: Option<ContentId>,
+}
+
+/// Inspect the canonical wire artifact without a repository or writer.
+pub fn inspect_local_delta(
+    input: &mut impl Read,
+    limits: MaintenanceLimits,
+    mut visit: impl FnMut(DeltaFrame) -> Result<()>,
+) -> Result<DeltaExport> {
+    let mut wire = Wire::new(limits);
+    let selection = wire.read_selection(input)?;
+    visit(DeltaFrame {
+        offset: 0,
+        length: wire.bytes,
+        hash: ContentId::from_bytes(wire.hash.clone().finalize().into()),
+        object: None,
+    })?;
+    let (objects, checksum) = scan_rows(&mut wire, input, None, |offset, id, bytes, _| {
+        let mut hash = Sha256::new();
+        hash.update([OBJECT]);
+        hash.update(id.as_bytes());
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+        visit(DeltaFrame {
+            offset,
+            length: 41 + bytes.len() as u64,
+            hash: ContentId::from_bytes(hash.finalize().into()),
+            object: Some(id),
+        })
+    })?;
+    let mut hash = Sha256::new();
+    hash.update([END]);
+    hash.update(checksum.as_bytes());
+    visit(DeltaFrame {
+        offset: wire.bytes - 33,
+        length: 33,
+        hash: ContentId::from_bytes(hash.finalize().into()),
+        object: None,
+    })?;
+    wire.limits.deadline(wire.start)?;
+    Ok(DeltaExport {
+        selection,
+        checksum,
+        bundle_bytes: wire.bytes,
+        objects,
+    })
+}
+
 struct Wire {
     limits: MaintenanceLimits,
     start: Instant,
@@ -293,7 +348,25 @@ impl Repository {
         expected_checksum: Option<ContentId>,
         limits: MaintenanceLimits,
     ) -> Result<DeltaImport> {
-        let mut wire = Wire::new(limits);
+        self.import_local_delta_with_wire_limits(input, expected_checksum, limits, limits)
+    }
+
+    /// Receive a delta with separate caps for the transmitted rows and native
+    /// closure verification. The closure can contain many more bytes than
+    /// the wire artifact. No wire budget can widen a native budget.
+    pub fn import_local_delta_with_wire_limits(
+        &self,
+        input: &mut impl Read,
+        expected_checksum: Option<ContentId>,
+        limits: MaintenanceLimits,
+        mut wire_limits: MaintenanceLimits,
+    ) -> Result<DeltaImport> {
+        wire_limits.max_bytes = wire_limits.max_bytes.min(limits.max_bytes);
+        wire_limits.max_objects = wire_limits.max_objects.min(limits.max_objects);
+        wire_limits.max_object_bytes = wire_limits.max_object_bytes.min(limits.max_object_bytes);
+        wire_limits.max_transactions = wire_limits.max_transactions.min(limits.max_transactions);
+        wire_limits.max_duration = wire_limits.max_duration.min(limits.max_duration);
+        let mut wire = Wire::new(wire_limits);
         let selection = wire.read_selection(input)?;
         if selection.project != self.project() {
             return Err(Error::Invalid("delta project mismatch".into()));
@@ -422,14 +495,62 @@ fn stage(
 ) -> Result<Staged> {
     let mut objects = tx.open_table(OBJECTS)?;
     let mut receipts = tx.open_table(TRANSACTIONS)?;
-    let mut previous = None;
     let mut ids = Sha256::new();
-    let mut count = 0;
-    let mut revisions = 0;
     let mut objects_inserted = 0;
     let mut receipts_inserted = 0;
+    let (count, checksum) = scan_rows(wire, input, expected_checksum, |_, id, bytes, revision| {
+        let object_key = id.as_bytes().as_slice();
+        ids.update(object_key);
+        if let Some(revision) = revision {
+            let transaction = revision.transaction();
+            crate::ref_namespace::ensure_model_write(tx, profile, transaction)?;
+            // A canonical model receipt is derived losslessly from its revision.
+            let mut receipt = [0; 64];
+            receipt[..32].copy_from_slice(revision.request().as_bytes());
+            receipt[32..].copy_from_slice(object_key);
+            let key = transaction.as_bytes().as_slice();
+            if let Some(existing) = receipts.get(key)? {
+                if existing.value() != receipt {
+                    return Err(Error::TransactionReused);
+                }
+            } else {
+                receipts.insert(key, receipt.as_slice())?;
+                receipts_inserted += 1;
+            }
+        }
+        if let Some(existing) = objects.get(object_key)? {
+            if existing.value() != bytes {
+                return Err(Error::Integrity(
+                    "delta object differs from stored bytes".into(),
+                ));
+            }
+        } else {
+            objects.insert(object_key, bytes)?;
+            objects_inserted += 1;
+        }
+        Ok(())
+    })?;
+    Ok(Staged {
+        checksum,
+        ids: ids.finalize().into(),
+        objects: count,
+        objects_inserted,
+        receipts_inserted,
+    })
+}
+
+fn scan_rows(
+    wire: &mut Wire,
+    input: &mut impl Read,
+    expected_checksum: Option<ContentId>,
+    mut visit: impl FnMut(u64, ContentId, &[u8], Option<RevisionEnvelope>) -> Result<()>,
+) -> Result<(u64, ContentId)> {
+    let mut previous = None;
+    let mut count = 0;
+    let mut revisions = 0;
     let mut bytes = Vec::new();
     loop {
+        let offset = wire.bytes;
         match wire.read(input)? {
             [END] => break,
             [OBJECT] => {}
@@ -437,57 +558,27 @@ fn stage(
         }
         count += 1;
         wire.limits.counts(count, 0, revisions)?;
-        let key = wire.read::<32>(input)?;
-        if previous.is_some_and(|previous| previous >= key) {
+        let id = ContentId::from_bytes(wire.read(input)?);
+        if previous.is_some_and(|previous| previous >= id) {
             return Err(Error::Invalid(
                 "delta object IDs are not strictly ordered".into(),
             ));
         }
-        previous = Some(key);
-        ids.update(key);
+        previous = Some(id);
         wire.read_object(input, &mut bytes)?;
-        if ContentId::hash(&bytes).as_bytes() != &key {
+        if ContentId::hash(&bytes) != id {
             return Err(Error::Integrity("delta object hash mismatch".into()));
         }
-        match bytes.get(3).copied() {
-            Some(codec::BLOB | codec::NODE) => {}
+        let revision = match bytes.get(3).copied() {
+            Some(codec::BLOB | codec::NODE) => None,
             Some(codec::REVISION | codec::MERGE_REVISION) => {
                 revisions += 1;
                 wire.limits.counts(count, 0, revisions)?;
-                let revision = RevisionEnvelope::decode(&bytes)?;
-                let transaction = revision.transaction();
-                crate::ref_namespace::ensure_model_write(tx, profile, transaction)?;
-                // A canonical model receipt is derived losslessly from its revision.
-                let mut receipt = [0; 64];
-                receipt[..32].copy_from_slice(revision.request().as_bytes());
-                receipt[32..].copy_from_slice(&key);
-                let key = transaction.as_bytes().as_slice();
-                if receipts
-                    .get(key)?
-                    .is_some_and(|existing| existing.value() != receipt)
-                {
-                    return Err(Error::TransactionReused);
-                }
-                if receipts.get(key)?.is_none() {
-                    receipts.insert(key, receipt.as_slice())?;
-                    receipts_inserted += 1;
-                }
+                Some(RevisionEnvelope::decode(&bytes)?)
             }
             _ => return Err(Error::Invalid("unknown delta object kind".into())),
-        }
-        let key = key.as_slice();
-        if objects
-            .get(key)?
-            .is_some_and(|existing| existing.value() != bytes.as_slice())
-        {
-            return Err(Error::Integrity(
-                "delta object differs from stored bytes".into(),
-            ));
-        }
-        if objects.get(key)?.is_none() {
-            objects.insert(key, bytes.as_slice())?;
-            objects_inserted += 1;
-        }
+        };
+        visit(offset, id, &bytes, revision)?;
     }
     let checksum = wire.finish()?;
     let mut trailer = [0; 32];
@@ -500,11 +591,5 @@ fn stage(
     if input.read(&mut [0])? != 0 {
         return Err(Error::Invalid("trailing delta bundle bytes".into()));
     }
-    Ok(Staged {
-        checksum,
-        ids: ids.finalize().into(),
-        objects: count,
-        objects_inserted,
-        receipts_inserted,
-    })
+    Ok((count, checksum))
 }

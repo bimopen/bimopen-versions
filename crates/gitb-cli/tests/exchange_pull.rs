@@ -300,3 +300,142 @@ fn portable_delta_verifies_the_exact_difference_and_keeps_the_local_branch() {
         Some(41_u16.to_be_bytes().to_vec())
     );
 }
+
+#[test]
+fn sparse_transfer_resumes_from_cache_and_verifies_a_base_larger_than_the_wire_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let source_path = directory.path().join("source");
+    let target_path = directory.path().join("target");
+    let cache = directory.path().join("cache");
+    let delta = directory.path().join("changes.gbdelta");
+    let manifest = directory.path().join("manifest");
+    let corrupt = directory.path().join("corrupt.gbdelta");
+    let witness = target_path.join(".gitb-storage/witness.json");
+    let project = ProjectId::from_bytes([92; 16]);
+    let source = Repository::create(&source_path, project).unwrap();
+    drop(Repository::create(&target_path, project).unwrap());
+    let initial = vec![Change {
+        value: Some(vec![0x38; 128 << 10]),
+        ..row(1, 1)
+    }];
+    let base = commit(&source, "main", 1, None, initial.clone());
+    let head = commit(&source, "main", 2, Some(base), vec![row(2, 42)]);
+    drop(source);
+    let path = |value: &Path| value.to_str().unwrap().to_owned();
+    let source_path = path(&source_path);
+    let target_path = path(&target_path);
+    let cache = path(&cache);
+    let delta = path(&delta);
+    let manifest = path(&manifest);
+    let corrupt = path(&corrupt);
+    let command = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .arg("exchange")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let transfer = |args: &[&str]| {
+        let mut command_line = vec!["transfer"];
+        command_line.extend_from_slice(args);
+        command_line.extend_from_slice(&["--max-transfer-bytes", "4096"]);
+        command(&command_line)
+    };
+    let sent = result(command(&[
+        "export-delta",
+        &source_path,
+        &delta,
+        "--base",
+        &base.to_string(),
+        "--expected-head",
+        &head.to_string(),
+    ]));
+    let mut malformed = fs::read(&delta).unwrap();
+    *malformed.last_mut().unwrap() ^= 1;
+    fs::write(&corrupt, malformed).unwrap();
+    refusal(
+        transfer(&["prepare-delta", &corrupt, &manifest]),
+        "checksum mismatch",
+    );
+    assert!(!Path::new(&manifest).exists());
+    let prepared = result(transfer(&["prepare-delta", &delta, &manifest]));
+    let id = prepared["transfer_id"].as_str().unwrap();
+    let checksum = prepared["bundle_checksum"].as_str().unwrap();
+    assert_eq!(prepared["bundle_checksum"], sent["bundle"]["checksum"]);
+    assert_eq!(prepared["base"], base.to_string());
+    assert_eq!(prepared["head"], head.to_string());
+    let receive = [
+        "receive",
+        &cache,
+        &delta,
+        &manifest,
+        "--expected-manifest",
+        id,
+    ];
+    let partial = result(transfer(
+        &[receive.as_slice(), &["--max-chunks-per-run", "1"]].concat(),
+    ));
+    assert_eq!(partial["received_chunks"], 1);
+    assert_eq!(partial["transport_complete"], false);
+    let status = result(transfer(&["status", &cache, id]));
+    assert_eq!(status["missing_chunks"], partial["missing_chunks"]);
+    let import = |checksum: &str| {
+        transfer(&[
+            "import-delta",
+            &target_path,
+            &cache,
+            id,
+            "--expected-manifest",
+            id,
+            "--expected-bundle",
+            checksum,
+        ])
+    };
+    let empty_witness = fs::read(&witness).unwrap();
+    refusal(import(checksum), "incomplete");
+    assert_eq!(fs::read(&witness).unwrap(), empty_witness);
+    let complete = result(transfer(&receive));
+    assert_eq!(complete["received_chunks"], status["missing_chunks"]);
+    assert_eq!(complete["transport_complete"], true);
+    fs::remove_file(&delta).unwrap();
+    fs::remove_file(&manifest).unwrap();
+    refusal(import(checksum), "missing object");
+    assert_eq!(fs::read(&witness).unwrap(), empty_witness);
+
+    let target = Repository::open(&target_path).unwrap();
+    assert_eq!(commit(&target, "main", 1, None, initial), base);
+    let local = commit(&target, "main", 3, Some(base), vec![row(3, 3)]);
+    drop(target);
+    let before = fs::read(&witness).unwrap();
+    refusal(
+        import(&"01".repeat(32)),
+        "unexpected transfer bundle identity",
+    );
+    assert_eq!(fs::read(&witness).unwrap(), before);
+    let received = result(import(checksum));
+    let alias = format!("received/closure/{head}");
+    assert_eq!(received["delta"]["received_ref"], alias);
+    assert_eq!(received["delta"]["ref_created"], true);
+    assert_eq!(
+        received["delta"]["objects_inserted"],
+        sent["bundle"]["objects"]
+    );
+    assert_eq!(received["model_branches_updated"], false);
+    let after = fs::read(&witness).unwrap();
+    let retry = result(import(checksum));
+    assert_eq!(retry["delta"]["ref_created"], false);
+    assert_eq!(retry["delta"]["objects_inserted"], 0);
+    assert_eq!(fs::read(&witness).unwrap(), after);
+    let target = Repository::open(&target_path).unwrap();
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(target.head(&alias).unwrap(), Some(head));
+    assert_eq!(
+        target.value(head, row(2, 42).element).unwrap(),
+        Some(42_u16.to_be_bytes().to_vec())
+    );
+}

@@ -3,15 +3,18 @@
 //! Explicit-profile archive inventory. Content commitments do not authenticate peers.
 use super::{Chunk, ChunkKind, Deadline, Limits, Manifest, Sender, bounded_exchange};
 use crate::{BundleReport, ExchangeLimits, stage_bundle};
-use gitb_core::{ContentId, Error, ProjectId, Result};
+use gitb_core::{
+    ContentId, DeltaExport, Error, MaintenanceLimits, ProjectId, Result, inspect_local_delta,
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
 const MAGIC: &[u8; 8] = b"GBTMAN01";
+const DELTA_MAGIC: &[u8; 8] = b"GBDTMAN1";
 const HEADER: usize = 106;
 const ROW: usize = 82;
 fn invalid(message: &str) -> Error {
@@ -41,19 +44,117 @@ fn kind(tag: u8) -> Result<ChunkKind> {
         _ => return Err(invalid("unsupported chunk kind")),
     })
 }
+#[derive(Clone, Copy)]
+enum Payload {
+    Archive { backup_profile: u8 },
+    Delta,
+}
+impl Payload {
+    fn from_profiles(exchange_profile: u8, backup_profile: u8) -> Result<Self> {
+        match (exchange_profile, backup_profile) {
+            (1, 1) | (2, 5) | (3, 6) => Ok(Self::Archive { backup_profile }),
+            (0, 1 | 2) => Ok(Self::Delta),
+            _ => Err(invalid("unsupported transfer payload profile")),
+        }
+    }
+
+    fn magic(self) -> &'static [u8; 8] {
+        match self {
+            Self::Archive { .. } => MAGIC,
+            Self::Delta => DELTA_MAGIC,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Coverage {
+    end: u64,
+    last: u8,
+    counts: [u64; 3],
+    previous_object: Option<ContentId>,
+}
+impl Coverage {
+    fn observe(
+        &mut self,
+        payload: Payload,
+        index: usize,
+        count: usize,
+        chunk: &Chunk,
+        total_bytes: u64,
+        limits: Limits,
+    ) -> Result<()> {
+        let tag = kind_tag(chunk.kind);
+        if tag < self.last
+            || (index == 0) != (chunk.kind == ChunkKind::Prefix)
+            || (index + 1 == count) != (chunk.kind == ChunkKind::Trailer)
+            || chunk.offset != self.end
+            || chunk.length == 0
+            || chunk.length > limits.max_chunk_bytes as u64
+            || (chunk.kind == ChunkKind::Object) != chunk.object.is_some()
+        {
+            return Err(invalid("noncanonical transfer chunk coverage"));
+        }
+        match (payload, chunk.kind) {
+            (Payload::Delta, ChunkKind::Prefix) if chunk.length == 89 => {}
+            (Payload::Delta, ChunkKind::Trailer) if chunk.length == 33 => {}
+            (Payload::Delta, ChunkKind::Object)
+                if chunk.length >= 45 && self.previous_object < chunk.object =>
+            {
+                self.counts[0] += 1;
+                self.previous_object = chunk.object;
+            }
+            (Payload::Delta, _) => return Err(invalid("invalid delta transfer frame")),
+            (Payload::Archive { .. }, ChunkKind::Object) if chunk.length >= 40 => {
+                self.counts[0] += 1;
+            }
+            (Payload::Archive { .. }, ChunkKind::Reference) if chunk.length >= 10 => {
+                self.counts[1] += 1;
+            }
+            (Payload::Archive { .. }, ChunkKind::Transaction) if chunk.length == 80 => {
+                self.counts[2] += 1;
+            }
+            (Payload::Archive { backup_profile: 6 }, ChunkKind::RefEvent) if chunk.length >= 24 => {
+                self.counts[2] += 1;
+            }
+            (Payload::Archive { .. }, ChunkKind::Prefix) => {}
+            (Payload::Archive { .. }, ChunkKind::Trailer) if chunk.length == 64 => {}
+            (Payload::Archive { .. }, _) => return Err(invalid("invalid archive transfer frame")),
+        }
+        self.end = plus(self.end, chunk.length)?;
+        if self.end > total_bytes {
+            return Err(invalid("transfer coverage exceeds file"));
+        }
+        self.last = tag;
+        Ok(())
+    }
+
+    fn finish(self, count: usize, total_bytes: u64, limits: Limits) -> Result<()> {
+        if count < 2 || self.end != total_bytes {
+            return Err(invalid("incomplete transfer coverage"));
+        }
+        if self.counts[0] > limits.max_objects
+            || self.counts[1] > limits.max_branches
+            || self.counts[2] > limits.max_transactions
+        {
+            return Err(Error::Limit("transfer row count"));
+        }
+        Ok(())
+    }
+}
+
 impl Manifest {
+    /// Whether the payload is a selected native closure difference.
+    pub fn is_delta(&self) -> bool {
+        matches!((self.exchange_profile, self.backup_profile), (0, 1 | 2))
+    }
+
     pub fn validate(&self, limits: Limits) -> Result<()> {
         self.validated_id(limits, Deadline::new(limits.max_duration))
             .map(|_| ())
     }
     pub(super) fn validated_id(&self, limits: Limits, start: Deadline) -> Result<ContentId> {
         start.check()?;
-        if !matches!(
-            (self.exchange_profile, self.backup_profile),
-            (1, 1) | (2, 5) | (3, 6)
-        ) {
-            return Err(invalid("unsupported transfer archive profile"));
-        }
+        let payload = Payload::from_profiles(self.exchange_profile, self.backup_profile)?;
         if self.total_bytes > limits.max_bundle_bytes
             || self.chunks.len() < 2
             || self.chunks.len() > limits.max_chunks
@@ -70,7 +171,7 @@ impl Manifest {
             return Err(Error::Limit("transfer manifest bytes"));
         }
         let mut hash = Sha256::new();
-        hash.update(MAGIC);
+        hash.update(payload.magic());
         hash.update(self.project.as_bytes());
         hash.update([self.exchange_profile, self.backup_profile]);
         hash.update(self.checksum.as_bytes());
@@ -81,9 +182,7 @@ impl Manifest {
                 .map_err(|_| Error::Limit("transfer chunk count"))?
                 .to_be_bytes(),
         );
-        let mut end = 0;
-        let mut last = 0;
-        let mut counts = [0u64; 3];
+        let mut coverage = Coverage::default();
         for (index, chunk) in self.chunks.iter().enumerate() {
             start.check()?;
             #[cfg(test)]
@@ -101,61 +200,16 @@ impl Manifest {
                     .map(|id| id.as_bytes())
                     .unwrap_or(&[0; 32]),
             );
-            if tag < last
-                || (index == 0) != (chunk.kind == ChunkKind::Prefix)
-                || (index == self.chunks.len() - 1) != (chunk.kind == ChunkKind::Trailer)
-                || chunk.offset != end
-                || chunk.length == 0
-                || chunk.length > limits.max_chunk_bytes as u64
-                || (chunk.kind == ChunkKind::Object) != chunk.object.is_some()
-            {
-                return Err(invalid("noncanonical transfer chunk coverage"));
-            }
-            match chunk.kind {
-                ChunkKind::Object => {
-                    counts[0] += 1;
-                    if chunk.length < 40 {
-                        return Err(invalid("short object chunk"));
-                    }
-                }
-                ChunkKind::Reference => {
-                    counts[1] += 1;
-                    if chunk.length < 10 {
-                        return Err(invalid("short reference chunk"));
-                    }
-                }
-                ChunkKind::Transaction => {
-                    counts[2] += 1;
-                    if chunk.length != 80 {
-                        return Err(invalid("transaction chunk length"));
-                    }
-                }
-                ChunkKind::RefEvent => {
-                    counts[2] += 1;
-                    if self.backup_profile != 6 || chunk.length < 24 {
-                        return Err(invalid("reference event chunk profile"));
-                    }
-                }
-                ChunkKind::Trailer if chunk.length != 64 => {
-                    return Err(invalid("transfer trailer length"));
-                }
-                _ => {}
-            }
-            end = plus(end, chunk.length)?;
-            if end > self.total_bytes {
-                return Err(invalid("transfer coverage exceeds file"));
-            }
-            last = tag;
+            coverage.observe(
+                payload,
+                index,
+                self.chunks.len(),
+                chunk,
+                self.total_bytes,
+                limits,
+            )?;
         }
-        if end != self.total_bytes {
-            return Err(invalid("incomplete transfer coverage"));
-        }
-        if counts[0] > limits.max_objects
-            || counts[1] > limits.max_branches
-            || counts[2] > limits.max_transactions
-        {
-            return Err(Error::Limit("transfer row count"));
-        }
+        coverage.finish(self.chunks.len(), self.total_bytes, limits)?;
         start.check()?;
         Ok(ContentId::from_bytes(hash.finalize().into()))
     }
@@ -167,7 +221,9 @@ impl Manifest {
         bytes
             .try_reserve_exact(size)
             .map_err(|_| Error::Limit("transfer manifest allocation"))?;
-        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(
+            Payload::from_profiles(self.exchange_profile, self.backup_profile)?.magic(),
+        );
         bytes.extend_from_slice(self.project.as_bytes());
         bytes.push(self.exchange_profile);
         bytes.push(self.backup_profile);
@@ -195,7 +251,7 @@ impl Manifest {
     }
     pub fn decode(bytes: &[u8], limits: Limits) -> Result<Self> {
         let start = Deadline::new(limits.max_duration);
-        if bytes.len() < HEADER || bytes.len() > limits.max_manifest_bytes || &bytes[..8] != MAGIC {
+        if bytes.len() < HEADER || bytes.len() > limits.max_manifest_bytes {
             return Err(invalid("unsupported or oversized transfer manifest"));
         }
         let mut cursor = Slice { bytes, offset: 8 };
@@ -215,74 +271,18 @@ impl Manifest {
             return Err(invalid("transfer manifest count or trailing bytes"));
         }
         // Full framing preflight precedes the sole variable allocation.
-        if !matches!((exchange_profile, backup_profile), (1, 1) | (2, 5) | (3, 6))
-            || total_bytes > limits.max_bundle_bytes
-        {
+        let payload = Payload::from_profiles(exchange_profile, backup_profile)?;
+        if &bytes[..8] != payload.magic() || total_bytes > limits.max_bundle_bytes {
             return Err(invalid("transfer manifest profile or bytes"));
         }
         let rows_start = cursor.offset;
-        let mut end = 0;
-        let mut previous = 0;
-        let mut counts = [0u64; 3];
+        let mut coverage = Coverage::default();
         for index in 0..count {
             start.check()?;
             let chunk = decode_row(&mut cursor)?;
-            let tag = kind_tag(chunk.kind);
-            if tag < previous
-                || (index == 0) != (chunk.kind == ChunkKind::Prefix)
-                || (index + 1 == count) != (chunk.kind == ChunkKind::Trailer)
-                || chunk.offset != end
-                || chunk.length == 0
-                || chunk.length > limits.max_chunk_bytes as u64
-                || (chunk.kind == ChunkKind::Object) != chunk.object.is_some()
-            {
-                return Err(invalid("noncanonical transfer chunk coverage"));
-            }
-            match chunk.kind {
-                ChunkKind::Object => {
-                    counts[0] += 1;
-                    if chunk.length < 40 {
-                        return Err(invalid("short object chunk"));
-                    }
-                }
-                ChunkKind::Reference => {
-                    counts[1] += 1;
-                    if chunk.length < 10 {
-                        return Err(invalid("short reference chunk"));
-                    }
-                }
-                ChunkKind::Transaction => {
-                    counts[2] += 1;
-                    if chunk.length != 80 {
-                        return Err(invalid("transaction chunk length"));
-                    }
-                }
-                ChunkKind::RefEvent => {
-                    counts[2] += 1;
-                    if backup_profile != 6 || chunk.length < 24 {
-                        return Err(invalid("reference event chunk profile"));
-                    }
-                }
-                ChunkKind::Trailer if chunk.length != 64 => {
-                    return Err(invalid("transfer trailer length"));
-                }
-                _ => {}
-            }
-            end = plus(end, chunk.length)?;
-            if end > total_bytes {
-                return Err(invalid("transfer coverage exceeds file"));
-            }
-            previous = tag;
+            coverage.observe(payload, index, count, &chunk, total_bytes, limits)?;
         }
-        if count < 2 || end != total_bytes {
-            return Err(invalid("incomplete transfer coverage"));
-        }
-        if counts[0] > limits.max_objects
-            || counts[1] > limits.max_branches
-            || counts[2] > limits.max_transactions
-        {
-            return Err(Error::Limit("transfer row count"));
-        }
+        coverage.finish(count, total_bytes, limits)?;
         cursor.offset = rows_start;
         let mut chunks = Vec::new();
         chunks
@@ -308,6 +308,88 @@ impl Manifest {
         self.validated_id(limits, Deadline::new(limits.max_duration))
     }
 }
+pub(super) fn delta_wire_limits(
+    exchange: ExchangeLimits,
+    limits: Limits,
+) -> Result<MaintenanceLimits> {
+    let mut wire = exchange.maintenance;
+    let rows = limits
+        .max_chunks
+        .min(limits.max_manifest_bytes.saturating_sub(HEADER) / ROW);
+    if rows < 2 || limits.max_chunk_bytes < 89 {
+        return Err(Error::Limit("delta transfer framing"));
+    }
+    wire.max_objects = wire
+        .max_objects
+        .min(limits.max_objects)
+        .min((rows - 2) as u64);
+    wire.max_object_bytes = wire
+        .max_object_bytes
+        .min((limits.max_chunk_bytes - 41) as u64);
+    wire.max_transactions = wire.max_transactions.min(limits.max_transactions);
+    wire.max_bytes = wire
+        .max_bytes
+        .min(exchange.max_bundle_bytes)
+        .min(limits.max_bundle_bytes);
+    wire.max_duration = wire.max_duration.min(limits.max_duration);
+    Ok(wire)
+}
+
+/// Build an exact transport inventory for a canonical portable delta. This
+/// verifies the artifact framing and checksum; the receiver still verifies
+/// the selected base and head closure against its own repository.
+pub fn build_delta_manifest(
+    delta: &Path,
+    limits: Limits,
+    exchange: ExchangeLimits,
+) -> Result<(Manifest, DeltaExport)> {
+    let deadline = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
+    let file = super::sender::open_regular(delta)?;
+    let total_bytes = file.metadata()?.len();
+    let mut wire = delta_wire_limits(exchange, limits)?;
+    if total_bytes > wire.max_bytes {
+        return Err(Error::Limit("delta bundle bytes"));
+    }
+    wire.max_duration = deadline.remaining()?;
+    let mut input = BufReader::new(file);
+    let mut chunks = Vec::new();
+    let report = inspect_local_delta(&mut input, wire, |frame| {
+        deadline.check()?;
+        let kind = if frame.object.is_some() {
+            ChunkKind::Object
+        } else if frame.offset == 0 {
+            ChunkKind::Prefix
+        } else {
+            ChunkKind::Trailer
+        };
+        chunks
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("delta transfer inventory allocation"))?;
+        chunks.push(Chunk {
+            kind,
+            offset: frame.offset,
+            length: frame.length,
+            hash: frame.hash,
+            object: frame.object,
+        });
+        Ok(())
+    })?;
+    if report.bundle_bytes != total_bytes || input.get_ref().metadata()?.len() != total_bytes {
+        return Err(invalid("delta transfer source length changed"));
+    }
+    let manifest = Manifest {
+        project: report.selection.project,
+        exchange_profile: 0,
+        backup_profile: if report.selection.dag { 2 } else { 1 },
+        checksum: report.checksum,
+        backup_snapshot: report.selection.head,
+        total_bytes,
+        chunks,
+    };
+    manifest.validated_id(limits, deadline)?;
+    Ok((manifest, report))
+}
+
 struct Slice<'a> {
     bytes: &'a [u8],
     offset: usize,

@@ -32,6 +32,15 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+    /// Verify a portable delta and publish its no-clobber transfer manifest.
+    PrepareDelta {
+        delta: PathBuf,
+        manifest: PathBuf,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
     /// Receive missing complete chunks from an exact exported bundle.
     Receive {
         cache: PathBuf,
@@ -131,6 +140,20 @@ pub(crate) enum TransferCommand {
         expected_empty: bool,
         #[command(flatten)]
         maintenance: CacheMaintenanceBudget,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Verify a completed delta transfer and retain its received reference.
+    ImportDelta {
+        target: PathBuf,
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long)]
+        expected_manifest: ContentId,
+        #[arg(long)]
+        expected_bundle: ContentId,
         #[command(flatten)]
         native: ExchangeBudget,
         #[command(flatten)]
@@ -480,6 +503,27 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
                 "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
         }
+        TransferCommand::PrepareDelta {
+            delta,
+            manifest,
+            native,
+            transfer,
+        } => {
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let (prepared, report) = gitb_exchange::transfer::build_delta_manifest(
+                &delta,
+                remaining(limits, started)?,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            let id = prepared.id(remaining(limits, started)?)?;
+            let bytes = prepared.encode(remaining(limits, started)?)?;
+            remaining(limits, started)?;
+            write_new(&manifest, &bytes)?;
+            json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
+                "base":report.selection.base,"head":report.selection.head,"dag":report.selection.dag,
+                "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
+        }
         TransferCommand::Receive {
             cache,
             bundle,
@@ -630,6 +674,33 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 budget.limits(),
             )?;
             json!({"maintenance": report})
+        }
+        TransferCommand::ImportDelta {
+            target,
+            cache,
+            transfer_id,
+            expected_manifest,
+            expected_bundle,
+            native,
+            transfer,
+        } => {
+            if expected_manifest != transfer_id {
+                return Err("unexpected transfer manifest identity".into());
+            }
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let mut receiver =
+                Receiver::resume_existing(&cache, transfer_id, remaining(limits, started)?)?;
+            if receiver.manifest().checksum != expected_bundle {
+                return Err("unexpected transfer bundle identity".into());
+            }
+            let target = Repository::open(target)?;
+            let delta = receiver.publish_delta(
+                &target,
+                expected_bundle,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            json!({"transfer_id":transfer_id,"delta":delta})
         }
         TransferCommand::Import {
             target,

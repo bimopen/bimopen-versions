@@ -176,8 +176,9 @@ contains tag `01`, a 32-byte object ID, an eight-byte unsigned
 big-endian length and the canonical bytes. A `00` terminator
 is followed by the 32-byte SHA-256 of all bytes through the
 terminator. Extra bytes are invalid. This is a local artifact
-format. Network negotiation and resumable delta transfer remain
-separate work.
+format. [Resumable delta transfer](RESUMABLE-TRANSFER.md#resume-a-portable-delta)
+retains the verified frames across separate processes. Network
+negotiation remains separate work.
 
 Both ends scan the complete base and selected head closures.
 The difference walk streams two sorted on-disk verification

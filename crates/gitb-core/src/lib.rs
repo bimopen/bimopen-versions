@@ -165,7 +165,9 @@ pub use backup::BackupReport;
 pub use verification::{MaintenanceLimits, VerificationReport};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use replica_delta::{DeltaExport, DeltaImport, DeltaSelection};
+pub use replica_delta::{
+    DeltaExport, DeltaFrame, DeltaImport, DeltaSelection, inspect_local_delta,
+};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_intake::{IncomingRef, IntakeReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

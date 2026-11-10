@@ -431,6 +431,20 @@ The earlier corruption probe demonstrated why ordinary content/hash verification
 
 The native [resumable transfer API and CLI](RESUMABLE-TRANSFER.md) retain complete canonical archive-row chunks in an exclusively locked private cache. A reusable Sender validates one manifest and pins one source descriptor; per-chunk reads do not rescan the complete manifest. A Receiver validates its initial cache inventory once, then accounts for new retained chunks incrementally under exclusive ownership. Explicit resume can clean only recognized bounded unpublished temporaries, including the exact Unix two-link publication window; strict status/missing inspection never initializes or repairs state. Caller-pinned manifest, bundle checksum, catalog context and transaction identity guard publication. Preliminary verification and actual import share all six cumulative typed-event audit counters and inherited deadlines. Import return data is prepared before native acknowledgment; captured catalog observations may be historical under concurrency. Complete source export, final verification and native history union remain complete-history operations. This adds no socket service, authentication, sparse intake or automatic model integration.
 
+Portable deltas use a separate versioned manifest over the same cache,
+sender and receiver. The core wire inspector and atomic importer share
+object framing and checksum validation. The target verifies the exact
+base and head closure and creates a received reference only after
+transport is complete. Wire limits can be smaller than the native
+closure being verified. The local CLI exercises partial receive, a
+second process resuming the remaining frames, source removal, missing
+base refusal, exact import and idempotent retry. The focused exchange
+library and CLI suites pass 91 tests on Linux, and strict all-target
+lint passes for the three affected crates. CLI compile checks pass
+for Windows GNU and Android ARM64. See [resumable delta
+commands](RESUMABLE-TRANSFER.md#resume-a-portable-delta) and the
+[256 MiB base measurement](BENCHMARKS.md#resumable-delta-over-a-256-mib-base-2026-11-10).
+
 The core [pinned replica inventory](REPLICA-INVENTORY.md) holds one completely verified LocalDraft read transaction, including every historical immutable object, physical reference, transaction receipt and retained reference event. A complete logical commitment precedes ordered bounded pages and range reads. Page storage is reserved once under row/descriptor caps. Private cursors belong to their pin; bounded durable navigation checkpoints require a fresh fully verified matching inventory after reopening. Point reads hash the complete selected value, and page lookahead consumes cumulative work. Native verification, reference-name preflight and commitment scans remain explicit initialization costs; this is no persistent verification shortcut or sparse-replication protocol. Replica labels are cloneable storage context rather than machine or user identity.
 
 The adapter [selected-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) read-only reconstructs one exact pending/completed local-save journal selection using the original baseline, actual private prepared batch, canonical template and genuine verified-intent token. Explicit continuation uses the existing guarded atomic pair writer for unresolved pending work; historical completed work is verified without moving editor state, and model-only retention never triggers implicit repair. Only fixed observation assignments follow a fresh durable acknowledgment. Lane discovery, cancellation authority, external editor consumption, materialization and semantic validation remain separate work.
@@ -1128,11 +1142,17 @@ known policy. See [offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.
 
-Bounded offline local-draft exchange, resumable local archive transfer and a concrete two-replica native-model flow are implemented. Sparse negotiated exchange, authenticated shared synchronization and network deployment remain unfinished. The broader user-facing milestone remains the [local BIMopen workflow](LOCAL-FIRST-DELIVERY.md). Advanced collaboration requirements remain in the specification; their implementation must follow a working local path rather than postpone it.
+Local-draft exchange supports bounded offline history union, resumable
+archives and deltas, and a concrete two-replica native-model flow.
+Sparse negotiated exchange, authenticated shared synchronization and
+network deployment remain open. The broader user-facing milestone
+remains the [local BIMopen workflow](LOCAL-FIRST-DELIVERY.md).
+The specification retains the advanced collaboration requirements
+that follow the working local path.
 
 1. Extend the initial version-2 native-record adapter with qualified stable lineage/identity mapping, host-supplied recovery placement, incremental editor changes and large-resource handling. Preserve existing exact archive/import/export and unsupported-version rejection.
 2. Extend delivered local history, bounded native comparison/adoption and persistent record-conflict workflows with qualified semantic/dependency rules and permanent identity mapping, and extend guarded LinearSource/native-record rebase with qualified model semantics, preserve-merges and signed reapplication. Broader graph qualification remains required. Keep document-wide settings, identity collisions and coupled references explicit. Connect the delivered comparison data to a qualified editor overlay before claiming completed editor integration.
-3. Extend the delivered resumable local archive transfer and pinned replica inventory with incremental catalog-history inspection, sparse negotiated exchange and authenticated synchronization. Preserve complete replicas and separate synchronization from model integration.
+3. Extend the delivered resumable local archive and delta transfer and pinned replica inventory with incremental catalog-history inspection, sparse negotiated exchange and authenticated synchronization. Preserve complete replicas and separate synchronization from model integration.
 4. Extend the delivered completed/proposed-history recovery with incompatible-policy administrative resolution, verified checkpoint coverage and long-history/platform qualification. Complete further power-loss, capacity, filesystem, portable persistence and materialization qualification before a stable-storage claim. Existing integrity checks and independent backups are a foundation, not closure of this gap.
 5. Extend model-aware dependency validation, field-level merging, rebase provenance, staging, adapter-validated and signed revert, general-purpose workspaces and property history based on the first adapter's evidence.
 6. Extend protected authentication/root lifecycle, organization identity, authenticated/signed-profile intake, quarantine/importer evidence and shared audit/admission. Retain implemented signing/host-trust interfaces and optional unsigned local drafts; further authentication work must not block the local demonstration.

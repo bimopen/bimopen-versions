@@ -7,11 +7,11 @@ pub(super) mod cache;
 use super::{Deadline, Limits, Manifest, TransferImportReport};
 use crate::{BundleReport, ExchangeLimits, ImportRequest};
 use cache::{CacheOwner, directory, open_file, regular, sync_directory};
-use gitb_core::{ContentId, Error, Repository, Result};
+use gitb_core::{ContentId, DeltaImport, Error, Repository, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -364,6 +364,9 @@ impl Receiver {
         exchange: ExchangeLimits,
         started: Instant,
     ) -> Result<BundleReport> {
+        if self.manifest.is_delta() {
+            return Err(invalid("delta transfer requires delta import"));
+        }
         self.owner.deadline.check()?;
         // Native staging requires a real directory, under the caller's trusted
         // private staging policy. It is independent of the cache namespace.
@@ -422,5 +425,59 @@ impl Receiver {
             verification,
             import,
         })
+    }
+
+    /// Publish an exact reconstructed delta through the native selected-closure
+    /// verifier. Model branches are left in place; the retained result is a
+    /// received reference. The transfer budget covers the artifact separately
+    /// from the native budget needed to verify the target's existing base.
+    pub fn publish_delta(
+        &mut self,
+        target: &Repository,
+        expected_checksum: ContentId,
+        exchange: ExchangeLimits,
+    ) -> Result<DeltaImport> {
+        let started = Instant::now();
+        self.owner.deadline.check()?;
+        if !self.manifest.is_delta() || self.manifest.checksum != expected_checksum {
+            return Err(invalid(
+                "delta publication requires an exact delta manifest checksum",
+            ));
+        }
+        if self.manifest.project != target.project() {
+            return Err(invalid("delta transfer project mismatch"));
+        }
+        let path = self.reconstruct()?;
+        let native_remaining = |elapsed| -> Result<ExchangeLimits> {
+            Ok(ExchangeLimits {
+                maintenance: crate::bundle::remaining_after(exchange, elapsed)?,
+                ..exchange
+            })
+        };
+        let (actual, _) = super::build_delta_manifest(
+            &path,
+            self.owner.remaining_limits()?,
+            native_remaining(started.elapsed())?,
+        )?;
+        if actual != self.manifest {
+            return Err(Error::Integrity(
+                "verified delta inventory differs from manifest".into(),
+            ));
+        }
+        let file = open_file(&path, false)?;
+        let transfer = self.owner.remaining_limits()?;
+        let native = native_remaining(started.elapsed())?;
+        let wire = super::manifest::delta_wire_limits(native, transfer)?;
+        let mut maintenance = native.maintenance;
+        maintenance.max_duration = maintenance.max_duration.min(transfer.max_duration);
+        maintenance.max_scratch_bytes = maintenance
+            .max_scratch_bytes
+            .min(transfer.max_scratch_bytes as u64);
+        target.import_local_delta_with_wire_limits(
+            &mut BufReader::new(file),
+            Some(expected_checksum),
+            maintenance,
+            wire,
+        )
     }
 }

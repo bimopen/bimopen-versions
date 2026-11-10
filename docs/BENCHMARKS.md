@@ -7,6 +7,43 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Resumable delta over a 256 MiB base (2026-11-10)
+
+A Linux x86-64 release build with Rust 1.99.0 ran against two
+independently created replicas on an Intel Core i9-9880H. Both
+replicas retained the 256 MiB base from the [opaque file
+fixture](#disk-staged-opaque-file-save-2026-11-10). Only the source
+received the one-block edit. The delta contained 21 native objects
+in 265,548 bytes. Its manifest occupied 1,992 bytes. Together they
+used 267,540 bytes, about 0.10% of the original artifact size. The
+receiver retained two frames in one process and the remaining 21
+in a second. The transfer commands used a 1 MiB wire limit and a
+120-second deadline.
+
+| Operation | Elapsed s | Peak RSS KiB | User CPU s | System CPU s |
+|---|---:|---:|---:|---:|
+| Export delta | 2.95 | 541,892 | 2.54 | 0.28 |
+| Prepare manifest | <0.01 | 9,720 | 0.00 | 0.00 |
+| Receive first two frames | 0.01 | 9,544 | 0.00 | 0.00 |
+| Resume remaining frames | 0.05 | 9,480 | 0.00 | 0.00 |
+| Verify and import | 2.78 | 543,620 | 2.47 | 0.25 |
+| Retry import | 2.75 | 543,484 | 2.47 | 0.25 |
+
+The target imported after removal of the source artifact and manifest.
+Its active branch remained at the base, and a restore from the
+received revision matched the edited input byte for byte. The retry
+inserted no new objects and created no reference. The timings are
+single serial GNU time samples on local storage with uncontrolled
+filesystem caches and host load. Export and import still verify
+selected closures, including the base. The sample measures one
+synthetic artifact edit, not network throughput, initial replication
+or a native building model.
+
+The executable SHA-256 was
+`64cfbb7fc85b05079c2efc835cbdc39186db3945e985af8aa0b8b7f57ec12dc7`.
+The portable delta checksum was
+`c81ec701d9eb2a6fb0b86522722842ed61adaa0ded8fac0f9cda1fcf3c883051`.
+
 ## Disk-staged opaque file save (2026-11-10)
 
 A Linux x86-64 release build with Rust 1.99.0 ran five commands

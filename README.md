@@ -12,7 +12,7 @@ GitB began as a collaboration and version-control system for BIMopen. It is writ
 - Combine local branches while retaining their history.
 - Resolve record conflicts by choosing an existing version or supplying an edited one.
 
-The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. Interrupted archive transfers can resume from verified chunks. [Undo a local revision](docs/LOCAL-FIRST-DELIVERY.md#undo-a-revision) with a new commit that preserves later work.
+The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. Interrupted transfers can resume from verified chunks. [Undo a local revision](docs/LOCAL-FIRST-DELIVERY.md#undo-a-revision) with a new commit that preserves later work.
 
 When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE.md#incremental-local-pull) copies the missing data for one revision. To carry the changes to another computer, create a [portable bundle](docs/OFFLINE-EXCHANGE.md#portable-incremental-bundles) against a revision both participants already have.
 
@@ -41,7 +41,7 @@ Hosted platform checks run only through the **Rust checks** workflow's manual **
 ## Documentation
 
 - [Local workflow and remaining delivery work](docs/LOCAL-FIRST-DELIVERY.md), [BIMopen file support](docs/BIMOPEN-ADAPTER.md), and [record integration](docs/LOCAL-INTEGRATION.md).
-- [Offline exchange](docs/OFFLINE-EXCHANGE.md), [resumable archives](docs/RESUMABLE-TRANSFER.md), [cache lifecycle](docs/TRANSFER-CACHE-LIFECYCLE.md), and [read-only cache inspection](docs/TRANSFER-CACHE-DISCOVERY.md).
+- [Offline exchange](docs/OFFLINE-EXCHANGE.md), [resumable transfers](docs/RESUMABLE-TRANSFER.md), [cache lifecycle](docs/TRANSFER-CACHE-LIFECYCLE.md), and [read-only cache inspection](docs/TRANSFER-CACHE-DISCOVERY.md).
 - [Local replica comparison](docs/PAIRED-INVENTORY-CLI.md), [pinned inventory API](docs/REPLICA-INVENTORY.md), and [paired differences API](docs/PAIRED-REPLICA-INVENTORY.md).
 - [Architecture](docs/ARCHITECTURE.md), [adapter contract](docs/ADAPTER-CONTRACT.md), [structured workflow commands](docs/STRUCTURED-WORKFLOW-CLI.md), [full specification](docs/SPECIFICATION.md), and [unresolved decisions](docs/OPEN-QUESTIONS.md).
 - [Implementation evidence](docs/IMPLEMENTATION.md), [benchmark results](docs/BENCHMARKS.md), [portability](docs/PORTABILITY.md), and [acceptance scenarios](docs/ACCEPTANCE.md).

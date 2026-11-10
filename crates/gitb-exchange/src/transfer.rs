@@ -14,7 +14,7 @@ pub use maintenance::{
 mod receiver;
 mod sender;
 use gitb_core::{ContentId, ProjectId};
-pub use manifest::{build_manifest, read_chunk};
+pub use manifest::{build_delta_manifest, build_manifest, read_chunk};
 pub use receiver::Receiver;
 pub use sender::Sender;
 use std::time::Duration;

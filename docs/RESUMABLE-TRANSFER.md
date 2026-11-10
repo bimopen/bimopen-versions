@@ -1,8 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Resumable local archive transfer
+# Resumable local transfer
 
-The native `gitb-exchange::transfer` API retains complete chunks of an existing canonical exchange bundle in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
+The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle or portable model delta in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
 
 This is a local transfer mechanism. It supplies no socket transport, peer discovery, remote authentication, shared admission or automatic model integration. An origin label and a content hash do not establish user identity or ownership. The [offline exchange contract](OFFLINE-EXCHANGE.md) continues to govern the eventual history union and catalog publication.
 
@@ -25,6 +25,29 @@ Existing exchange and backup bytes are unchanged. Signed-authority roles remain 
 Chunks cover the entire bundle exactly once, without gaps or overlap: one prefix, complete object rows, reference rows, transaction rows, reference-event rows when present, and one trailer. These are archive-row boundaries, not fixed-size network packets. An object row includes its object ID and framing. Large rows must fit the configured chunk limit; there is no partial-row checkpoint or automatic subdivision.
 
 `build_manifest(bundle, staging, limits, exchange_limits)` performs complete native bundle staging and verification, then independently binds the row inventory to the verified bytes. A manifest obtained elsewhere is not a substitute for the final native verification.
+
+### Portable delta manifests
+
+A delta has a separate manifest magic, `GBDTMAN1`. The 106-byte
+header and 82-byte row layouts have the same widths as the archive
+manifest. The profile pair is `(0, 1)` for linear history or
+`(0, 2)` for DAG history. The archive snapshot slot instead contains
+the selected head for a delta. The SHA-256 of the 89-byte prefix
+commits to the base as well as the head, project and graph flag.
+The only remaining descriptors are complete strictly ordered object
+frames followed by the 33-byte terminator and checksum frame. The
+existing archive manifest encoding and portable delta bytes retain
+their original identities.
+
+`build_delta_manifest` verifies the delta wire checksum and object
+framing. The target still needs the complete declared base.
+`Receiver::publish_delta` reconstructs the exact artifact, checks
+its inventory against the retained manifest, and verifies the base
+and head closures and exact difference in the native atomic
+importer. It retains a `received/closure/HEAD` reference. A retry
+against the same received reference does not write another
+checkpoint. Use ordinary archive import for catalog observations
+and full-history intake.
 
 ## Sender and receiver owners
 
@@ -82,6 +105,26 @@ gitb exchange transfer import TARGET CACHE TRANSFER_ID --expected-manifest TRANS
 
 Import adds retained immutable history, catalog observations and received references. Existing local model branches remain unchanged. The returned catalog is a validated captured observation; another participant can make it historical immediately afterward. The implementation returns that captured result without a fallible post-ACK freshness read. Exact retained import retries follow the existing catalog-history rules; a no-change observation still requires current catalog context. See [offline exchange guards and retries](OFFLINE-EXCHANGE.md#guards-retries-and-manual-initialization).
 
+### Resume a portable delta
+
+For a replica that already has the declared base, exchange the
+delta and its manifest instead of exporting the complete archive:
+
+```sh
+gitb exchange export-delta SOURCE DELTA --base BASE --expected-head HEAD
+gitb exchange transfer prepare-delta DELTA MANIFEST
+gitb exchange transfer receive CACHE DELTA MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
+gitb exchange transfer import-delta TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM
+```
+
+The output of `prepare-delta` includes the manifest ID, checksum,
+base and head. The same `receive`, `status` and `missing` commands
+operate on both manifest types. After all chunks are retained,
+the sender artifact is unnecessary for import. The delta transfer
+byte and row caps bound the artifact, while the native maintenance
+caps govern verification of the potentially larger closures. The
+source and target profile rules follow [portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles).
+
 ## Independent resource limits
 
 Transfer `Limits` intersect the caller's `ExchangeLimits`; they never widen native budgets. All transfer subcommands accept the existing exchange/catalog/maintenance flags and these transfer-specific caps:
@@ -108,7 +151,7 @@ Publication shares the six cumulative typed reference-event audit axes across th
 
 ## Explicit boundaries
 
-Complete source export, native manifest preparation, final verification and history union can each traverse complete retained history. This API does not provide sparse object negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization or semantic model validation. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
+Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Automatic base negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
 
 The network protocol, credential handling, authenticated peer identity, remote service, automatic conflict policy and cache lifecycle policy remain separate work. The current commands offer a bounded local artifact interface on which an external transport can operate without changing existing bundle bytes.
 
