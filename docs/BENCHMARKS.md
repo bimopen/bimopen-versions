@@ -7,6 +7,33 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reference-event delta with two shared branches (2026-11-10)
+
+A Linux x86-64 release probe with Rust 1.99.0 ran the legacy
+published-rebase fixture on an Intel Core i9-9880H. Both model
+branches shared a 16 MiB predecessor. The onto branch added a
+distinct 16 MiB. The target held both branch revisions before
+receiving the event. Each timing is one wall-clock observation
+on local storage after setup.
+
+| Operation | Elapsed s | Artifact bytes | Transmitted objects |
+|---|---:|---:|---:|
+| Export with the original revision as one base | 1.676 | 16,794,597 | 157 |
+| Export with the original and onto revisions as bases | 1.562 | 5,643 | 24 |
+| Reconstruct and import with two bases | 1.594 | 5,643 | 24 |
+
+Both artifacts committed to the same complete capsule. Import
+verified the event and its workspace completion, and the target
+kept its branch head. A retry through the single-base artifact
+inserted no objects or receipts. The size change reflects omitting
+the onto branch's already available objects. Timings include
+complete verification and use uncontrolled caches and host load.
+
+The probe executable SHA-256 was
+`102978e4dbbb7818ed35c3de2be7076be9af0ac67dc6f2186ac34c8b6e6d7192`.
+The multiple-base artifact checksum was
+`e5595654b759f2da088e7fc40b755d4ebc1cb9807bf07027a6f81b9c4b39cf13`.
+
 ## Reference-event base selection from a recipient offer (2026-11-10)
 
 A Linux x86-64 release probe with Rust 1.99.0 reused the

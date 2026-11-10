@@ -87,9 +87,9 @@ pub(crate) enum ExchangeCommand {
         output: PathBuf,
         #[arg(long)]
         transaction: TransactionId,
-        /// Omit the immutable closure of this revision already present at the recipient.
+        /// Omit the closure of a revision already held by the recipient. Repeat for multiple bases.
         #[arg(long, conflicts_with = "offer")]
-        base: Option<ContentId>,
+        base: Vec<ContentId>,
         /// Omit the first eligible base from a recipient's revision offer.
         #[arg(long)]
         offer: Option<PathBuf>,
@@ -381,15 +381,8 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             let repository = Repository::open(path)?;
             let staging = staging(staging_directory)?;
             let limits = limits.limits();
-            let capsule = match (base, offer.as_ref()) {
-                (Some(base), None) => serde_json::to_value(repository.export_ref_event_delta(
-                    &output,
-                    staging.path(),
-                    transaction,
-                    base,
-                    limits,
-                )?)?,
-                (None, Some(offer)) => {
+            let capsule = match (base.as_slice(), offer.as_ref()) {
+                ([], Some(offer)) => {
                     serde_json::to_value(repository.export_ref_event_delta_for_offer(
                         &output,
                         staging.path(),
@@ -398,13 +391,22 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
                         limits,
                     )?)?
                 }
-                (None, None) => serde_json::to_value(repository.export_ref_event_capsule(
+                ([], None) => serde_json::to_value(repository.export_ref_event_capsule(
                     &output,
                     staging.path(),
                     transaction,
                     limits,
                 )?)?,
-                (Some(_), Some(_)) => {
+                (bases, None) => {
+                    serde_json::to_value(repository.export_ref_event_delta_for_bases(
+                        &output,
+                        staging.path(),
+                        transaction,
+                        bases,
+                        limits,
+                    )?)?
+                }
+                (_, Some(_)) => {
                     return Err("choose either an exact base or a recipient offer".into());
                 }
             };

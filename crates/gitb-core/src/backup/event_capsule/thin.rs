@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! An event capsule with the exact closure of one shared revision omitted.
+//! An event capsule with the union of shared revision closures omitted.
 use super::*;
-use crate::{DeltaBase, DeltaBaseOffer};
+use crate::{DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES};
 use std::io::{Seek, SeekFrom};
 
-const MAGIC: &[u8; 8] = b"GBEVTD01";
+const SINGLE_MAGIC: &[u8; 8] = b"GBEVTD01";
+const MULTIPLE_MAGIC: &[u8; 8] = b"GBEVTD02";
 type Index<'a> = redb::Table<'a, &'static [u8], &'static [u8]>;
 
 #[derive(Clone, Debug, Serialize)]
@@ -14,7 +15,11 @@ pub struct RefEventDeltaReport {
     pub snapshot: ContentId,
     pub complete_snapshot: ContentId,
     pub event: ContentId,
+    /// The single base, or the first canonical base when several are required.
     pub base: ContentId,
+    /// Complete required base list for a multiple-base artifact.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<ContentId>,
     pub bytes: u64,
     pub objects: u64,
     pub receipts: u64,
@@ -22,7 +27,7 @@ pub struct RefEventDeltaReport {
 
 struct Header {
     project: ProjectId,
-    base: ContentId,
+    bases: Vec<ContentId>,
     complete_snapshot: ContentId,
     event: ContentId,
     objects: u64,
@@ -30,12 +35,34 @@ struct Header {
 }
 impl Header {
     fn read(input: &mut Decoder<impl Read>) -> Result<Self> {
-        if &input.array::<8>()? != MAGIC {
+        let magic = input.array::<8>()?;
+        if &magic != SINGLE_MAGIC && &magic != MULTIPLE_MAGIC {
             return Err(invalid("unsupported thin reference event format"));
         }
+        let project = ProjectId::from_bytes(input.array()?);
+        let bases = if &magic == SINGLE_MAGIC {
+            vec![ContentId::from_bytes(input.array()?)]
+        } else {
+            let count = usize::from(u16::from_be_bytes(input.array()?));
+            if !(2..=MAX_DELTA_BASE_CANDIDATES).contains(&count) {
+                return Err(Error::Limit("thin reference event bases"));
+            }
+            let mut bases = Vec::new();
+            bases
+                .try_reserve_exact(count)
+                .map_err(|_| Error::Limit("thin reference event base allocation"))?;
+            for _ in 0..count {
+                let next = ContentId::from_bytes(input.array()?);
+                if bases.last().is_some_and(|previous| *previous >= next) {
+                    return Err(invalid("thin event bases are not strictly ordered"));
+                }
+                bases.push(next);
+            }
+            bases
+        };
         Ok(Self {
-            project: ProjectId::from_bytes(input.array()?),
-            base: ContentId::from_bytes(input.array()?),
+            project,
+            bases,
             complete_snapshot: ContentId::from_bytes(input.array()?),
             event: ContentId::from_bytes(input.array()?),
             objects: input.integer()?,
@@ -44,9 +71,21 @@ impl Header {
     }
 
     fn write(&self, output: &mut Encoder<'_, impl Write>) -> Result<()> {
-        output.write(MAGIC)?;
+        let multiple = self.bases.len() > 1;
+        output.write(if multiple {
+            MULTIPLE_MAGIC
+        } else {
+            SINGLE_MAGIC
+        })?;
         output.write(self.project.as_bytes())?;
-        output.write(self.base.as_bytes())?;
+        if multiple {
+            let count = u16::try_from(self.bases.len())
+                .map_err(|_| Error::Limit("thin reference event bases"))?;
+            output.write(&count.to_be_bytes())?;
+        }
+        for base in &self.bases {
+            output.write(base.as_bytes())?;
+        }
         output.write(self.complete_snapshot.as_bytes())?;
         output.write(self.event.as_bytes())?;
         output.write(&self.objects.to_be_bytes())?;
@@ -59,7 +98,12 @@ impl Header {
             snapshot,
             complete_snapshot: self.complete_snapshot,
             event: self.event,
-            base: self.base,
+            base: self.bases[0],
+            bases: if self.bases.len() > 1 {
+                self.bases.clone()
+            } else {
+                Vec::new()
+            },
             bytes,
             objects: self.objects,
             receipts: self.receipts,
@@ -67,10 +111,10 @@ impl Header {
     }
 }
 
-fn with_base<T>(
+fn with_bases<T>(
     tx: &ReadTransaction,
     project: ProjectId,
-    base: ContentId,
+    bases: &[ContentId],
     limits: MaintenanceLimits,
     start: Instant,
     done: impl FnOnce(&Index<'_>, &Index<'_>, VerificationReport) -> Result<T>,
@@ -94,7 +138,7 @@ fn with_base<T>(
         },
         project,
         true,
-        &[base],
+        bases,
         limits,
         start,
         |selected, report| {
@@ -279,43 +323,61 @@ fn open_verified(
     Ok(reader)
 }
 
-fn choose_base(
+enum BaseSelection<'a> {
+    Explicit(&'a [ContentId]),
+    Offered(&'a DeltaBaseOffer),
+}
+
+fn is_selected_revision(
+    objects: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    selected: &Index<'_>,
+    id: ContentId,
+) -> Result<bool> {
+    let key = id.as_bytes().as_slice();
+    if selected.get(key)?.is_none() {
+        return Ok(false);
+    }
+    let row = objects
+        .get(key)?
+        .ok_or_else(|| invalid("selected event base object is missing"))?;
+    Ok(matches!(
+        row.value().get(3).copied(),
+        Some(codec::REVISION | codec::MERGE_REVISION)
+    ))
+}
+
+fn choose_bases(
     tx: &ReadTransaction,
     selected: &Index<'_>,
-    requested: DeltaBase<'_>,
+    requested: BaseSelection<'_>,
     limits: MaintenanceLimits,
     start: Instant,
-) -> Result<ContentId> {
-    let candidates = match &requested {
-        DeltaBase::Explicit(id) => std::slice::from_ref(id),
-        DeltaBase::Offered(offer) => offer.candidates.as_slice(),
-    };
+) -> Result<Vec<ContentId>> {
     let objects = tx.open_table(OBJECTS)?;
-    for &id in candidates {
-        limits.deadline(start)?;
-        let key = id.as_bytes().as_slice();
-        if selected.get(key)?.is_none() {
-            continue;
+    match requested {
+        BaseSelection::Explicit(bases) => {
+            for &base in bases {
+                limits.deadline(start)?;
+                if !is_selected_revision(&objects, selected, base)? {
+                    return Err(Error::Invalid(
+                        "thin event base is outside the selected revision closure".into(),
+                    ));
+                }
+            }
+            Ok(bases.to_vec())
         }
-        let row = objects
-            .get(key)?
-            .ok_or_else(|| invalid("selected event base object is missing"))?;
-        if matches!(
-            row.value().get(3).copied(),
-            Some(codec::REVISION | codec::MERGE_REVISION)
-        ) {
-            return Ok(id);
+        BaseSelection::Offered(offer) => {
+            for &id in &offer.candidates {
+                limits.deadline(start)?;
+                if is_selected_revision(&objects, selected, id)? {
+                    return Ok(vec![id]);
+                }
+            }
+            Err(Error::Invalid(
+                "no offered delta base is in the selected reference event closure".into(),
+            ))
         }
     }
-    Err(Error::Invalid(
-        match requested {
-            DeltaBase::Explicit(_) => "thin event base is outside the selected revision closure",
-            DeltaBase::Offered(_) => {
-                "no offered delta base is in the selected reference event closure"
-            }
-        }
-        .into(),
-    ))
 }
 
 impl Repository {
@@ -329,11 +391,38 @@ impl Repository {
         base: ContentId,
         limits: MaintenanceLimits,
     ) -> Result<RefEventDeltaReport> {
+        self.export_ref_event_delta_for_bases(
+            destination,
+            staging,
+            transaction,
+            std::slice::from_ref(&base),
+            limits,
+        )
+    }
+
+    /// Omit the union of explicitly selected revision closures. Each revision
+    /// must belong to the event capsule and be available at the recipient.
+    pub fn export_ref_event_delta_for_bases(
+        &self,
+        destination: &Path,
+        staging: &Path,
+        transaction: TransactionId,
+        bases: &[ContentId],
+        limits: MaintenanceLimits,
+    ) -> Result<RefEventDeltaReport> {
+        if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&bases.len()) {
+            return Err(Error::Limit("thin reference event bases"));
+        }
+        let mut ordered = bases.to_vec();
+        ordered.sort_unstable();
+        if ordered.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Error::Invalid("duplicate thin reference event base".into()));
+        }
         self.export_ref_event_delta_selected(
             destination,
             staging,
             transaction,
-            DeltaBase::Explicit(base),
+            BaseSelection::Explicit(&ordered),
             limits,
         )
     }
@@ -352,7 +441,7 @@ impl Repository {
             destination,
             staging,
             transaction,
-            DeltaBase::Offered(offer),
+            BaseSelection::Offered(offer),
             limits,
         )
     }
@@ -362,7 +451,7 @@ impl Repository {
         destination: &Path,
         staging: &Path,
         transaction: TransactionId,
-        requested: DeltaBase<'_>,
+        requested: BaseSelection<'_>,
         limits: MaintenanceLimits,
     ) -> Result<RefEventDeltaReport> {
         let start = Instant::now();
@@ -372,33 +461,33 @@ impl Repository {
                 "thin event requires real output and staging directories".into(),
             ));
         }
-        if let DeltaBase::Offered(offer) = requested {
+        if let BaseSelection::Offered(offer) = &requested {
             offer.candidate_set(self.project(), true)?;
         }
-        let (full, capsule, base) = prepare_capsule(
+        let (full, capsule, bases) = prepare_capsule(
             self,
             staging,
             staging,
             transaction,
             limits,
             start,
-            |tx, selected| choose_base(tx, selected, requested, limits, start),
+            |tx, selected| choose_bases(tx, selected, requested, limits, start),
         )?;
         drop(full);
         let mut temporary = NamedTempFile::new_in(parent)?;
         let report = {
             let tx = capsule.repo.db.begin_read()?;
             let mut writer = BufWriter::new(temporary.as_file_mut());
-            let report = with_base(
+            let report = with_bases(
                 &tx,
                 self.project(),
-                base,
+                &bases,
                 limits,
                 start,
                 |objects, receipts, base_report| {
                     let header = Header {
                         project: self.project(),
-                        base,
+                        bases: bases.clone(),
                         complete_snapshot: capsule.report.snapshot,
                         event: capsule.report.event,
                         objects: capsule
@@ -455,7 +544,7 @@ impl Repository {
         Ok(report)
     }
 
-    /// Reconstruct the complete canonical capsule from one verified local base
+    /// Reconstruct the complete canonical capsule from verified local bases
     /// before using the ordinary typed staging and atomic event writer.
     pub fn import_ref_event_delta(
         &self,
@@ -488,10 +577,10 @@ impl Repository {
             let tx = self.db.begin_read()?;
             let profile = schema::read_profile(&tx)?;
             let mut writer = BufWriter::new(temporary.as_file_mut());
-            with_base(
+            with_bases(
                 &tx,
                 self.project(),
-                header.base,
+                &header.bases,
                 limits,
                 start,
                 |objects, receipts, base_report| {

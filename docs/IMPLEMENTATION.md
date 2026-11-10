@@ -1104,6 +1104,17 @@ suites pass 23 tests on Linux. Strict lint and Windows GNU and
 Android ARM64 CLI compile checks pass. The [offer measurement](BENCHMARKS.md#reference-event-base-selection-from-a-recipient-offer-2026-11-10)
 uses a diverged recipient with a 32 MiB shared base.
 
+Multiple explicit bases share the selected-closure verifier and the
+ordered base receipt index. Version 2 commits the complete sorted
+base list, and version 1 remains the canonical encoding for one
+base. The receiver verifies every base in a pinned snapshot and
+reconstructs the same complete capsule. Tests cover two different
+branches, order-independent export bytes, a missing second base,
+a rehashed duplicate base list and exact replay across both forms.
+The focused suites pass 23 tests on Linux. Strict lint and Windows
+GNU and Android ARM64 CLI compile checks pass. The [two-branch measurement](BENCHMARKS.md#reference-event-delta-with-two-shared-branches-2026-11-10)
+records artifact size and local verification time.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

@@ -99,9 +99,10 @@ Event-enabled sources can select model-only exchange explicitly.
 A [reference-event capsule](OFFLINE-EXCHANGE.md#transfer-a-retained-reference-event)
 moves one retained event with its exact immutable dependencies and no
 branch observations. An explicit base or a recipient's revision offer
-can omit one complete shared revision closure from the event artifact.
-Multiple-base omission, resumable native transactions and incremental
-network negotiation remain open.
+can omit one complete shared revision closure. Explicit multiple bases
+omit the union of their closures. Automatic selection of multiple
+bases, resumable native transactions and incremental network
+negotiation remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
 

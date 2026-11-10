@@ -626,10 +626,59 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
     assert_eq!(fs::read(&offered).unwrap(), fs::read(&thin_path).unwrap());
     let mut import_from_offer = import_thin;
     import_from_offer[3] = p(&offered);
-    let imported = success(&import_from_offer);
+    let multiple = fixture.dir.path().join("publication-two-bases.delta");
+    let reversed = fixture.dir.path().join("publication-reversed-bases.delta");
+    let export_multiple = |path: &Path, first: ContentId, second: ContentId| {
+        success(&[
+            "exchange",
+            "export-event",
+            p(&fixture.path),
+            p(path),
+            "--transaction",
+            &event_tx,
+            "--base",
+            &first.to_string(),
+            "--base",
+            &second.to_string(),
+        ])
+    };
+    let multi = export_multiple(&multiple, onto, original_tip);
+    assert_eq!(multi, export_multiple(&reversed, original_tip, onto));
+    assert_eq!(fs::read(&multiple).unwrap(), fs::read(&reversed).unwrap());
+    let multi = &multi["capsule"];
+    let mut bases = [onto, original_tip];
+    bases.sort_unstable();
+    assert_eq!(multi["bases"], serde_json::json!(bases));
+    assert_eq!(multi["complete_snapshot"], capsule["snapshot"]);
+    assert!(multi["objects"].as_u64().unwrap() < thin["objects"].as_u64().unwrap());
+    let import_multiple = [
+        "exchange",
+        "import-event",
+        p(&received_path),
+        p(&multiple),
+        "--thin",
+        "--expected-snapshot",
+        multi["snapshot"].as_str().unwrap(),
+        "--expected-event",
+        capsule["event"].as_str().unwrap(),
+    ];
+    refusal(&import_multiple, "missing object");
+    success(&[
+        "exchange",
+        "pull",
+        p(&fixture.path),
+        p(&received_path),
+        "--model-only",
+        "--branch",
+        "archive",
+        "--expected-head",
+        &original_tip.to_string(),
+    ]);
+    let imported = success(&import_multiple);
     assert_eq!(imported["model_branches_updated"], false);
     assert_eq!(imported["received"]["replayed"], false);
-    assert_eq!(imported["delta"]["base"], onto.to_string());
+    assert_eq!(imported["delta"]["bases"], serde_json::json!(bases));
+    assert_eq!(success(&import_from_offer)["received"]["replayed"], true);
     let retry = success(&args);
     assert_eq!(retry["received"]["replayed"], true);
     assert_eq!(retry["received"]["objects_inserted"], 0);

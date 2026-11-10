@@ -1187,6 +1187,43 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
     assert_eq!((retry.objects_inserted, retry.receipts_inserted), (0, 0));
     assert_eq!(fs::read(&witness).unwrap(), after);
 
+    let multiple = staging.join("event-multiple.delta");
+    let bases = [fixture.original, fixture.completion];
+    let multi = source
+        .export_ref_event_delta_for_bases(&multiple, staging, transaction, &bases, limits)
+        .unwrap();
+    assert_eq!(multi.complete_snapshot, capsule.snapshot);
+    assert!(multi.objects < thin.objects);
+    let duplicated = staging.join("duplicate-base.delta");
+    assert!(
+        source
+            .export_ref_event_delta_for_bases(
+                &duplicated,
+                staging,
+                transaction,
+                &[fixture.original, fixture.original],
+                limits
+            )
+            .is_err()
+    );
+    assert!(!duplicated.exists());
+    let mut malformed = fs::read(&multiple).unwrap();
+    assert_eq!(&malformed[..8], b"GBEVTD02");
+    malformed.copy_within(26..58, 58);
+    malformed.truncate(malformed.len() - 32);
+    let checksum = ContentId::hash(&malformed);
+    malformed.extend_from_slice(checksum.as_bytes());
+    fs::write(&duplicated, malformed).unwrap();
+    assert!(matches!(
+        target.import_ref_event_delta(&duplicated, staging, checksum, multi.event, limits),
+        Err(Error::Integrity(message)) if message.contains("bases are not strictly ordered")
+    ));
+    let (_, multi_retry) = target
+        .import_ref_event_delta(&multiple, staging, multi.snapshot, multi.event, limits)
+        .unwrap();
+    assert!(multi_retry.replayed);
+    assert_eq!(fs::read(&witness).unwrap(), after);
+
     let other = Repository::create(staging.join("collision"), source.project()).unwrap();
     let collided = other
         .commit(&CommitRequest {

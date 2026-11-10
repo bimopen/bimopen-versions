@@ -295,6 +295,20 @@ same artifact in either mode. If the offer has no matching revision,
 export leaves no output. Use a complete capsule when the recipient
 has no shared base.
 
+For multiple shared revisions, repeat `--base`:
+
+```sh
+gitb exchange export-event source-repository publication.delta \
+  --transaction "$EVENT_TRANSACTION" --base "$BASE_A" --base "$BASE_B"
+```
+
+The exporter sorts the base IDs and omits their combined closure.
+An object or receipt shared by several bases is counted once. Each
+base must be a revision in the event's verified closure. The
+recipient needs all of them. A multiple-base report lists every
+required revision in `bases`, while `base` contains its first
+canonical entry. The import command stays the same.
+
 For this form, use the exported `snapshot` as the wire checksum.
 `complete_snapshot` identifies the canonical capsule after
 reconstruction. The exporter refuses a base outside the event's
@@ -307,10 +321,13 @@ event.
 
 The format starts with `GBEVTD01`, a 16-byte project ID, the 32-byte
 base, complete capsule checksum and event ID, and two big-endian
-64-bit counts for missing objects and receipts. It then has ordered
-object rows, ordered receipt rows and one event row in v6 backup
-framing. The last 32 bytes are the SHA-256 of all preceding bytes.
-Branches are outside this artifact. The receiver reads the local base
+64-bit counts for missing objects and receipts. The multiple-base
+form uses `GBEVTD02` and replaces the single base field with a
+big-endian 16-bit count of 2 through 256 and that many strictly
+ordered, distinct 32-byte revision IDs. Both forms then have
+ordered object rows, ordered receipt rows and one event row in
+v6 backup framing. The last 32 bytes are the SHA-256 of all preceding bytes.
+Branches are outside this artifact. The receiver reads the local bases
 and writes a complete private archive for verification, so native
 limits and temporary disk requirements still cover the full selected
 closure.
