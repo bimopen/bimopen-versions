@@ -132,6 +132,9 @@ fn deliver(
 }
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) use native::ReadObjects as BoundedReadObjects;
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native {
     use super::*;
     use crate::{
@@ -146,9 +149,9 @@ mod native {
     use crate::tree::MAX_NODE_BYTES;
     const MAX_REVISION_BYTES: usize = crate::revision::MAX_LINEAR_REVISION_BYTES;
 
-    struct ReadObjects<T> {
-        table: T,
-        max_value_bytes: usize,
+    pub(crate) struct ReadObjects<T> {
+        pub(crate) table: T,
+        pub(crate) max_value_bytes: usize,
     }
     impl<T: ReadableTable<&'static [u8], &'static [u8]>> ReadObjects<T> {
         fn get_checked(&mut self, id: ContentId, expected_kind: Option<u8>) -> Result<Vec<u8>> {

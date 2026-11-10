@@ -999,6 +999,20 @@ present, and unchanged local heads and retry. See
 [portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles)
 for the format and supported scope.
 
+### Local compensating undo
+
+`gitb revert preview` and `gitb revert apply` compensate one local
+revision against an exact expected head. The planner verifies bounded
+ancestry, compares the selected revision with its chosen parent and
+checks the corresponding records at the expected head. Shared subtrees
+skip by identity. The native draft writer enforces the branch head,
+record preconditions and retry semantics. A conflict stops the entire
+write. The original history and later independent edits are retained.
+This path covers local whole-record compensation, with explicit merge
+mainline selection and unvalidated results. Adapter-specific validation,
+signed compensation and a persistent conflict workflow remain open.
+See [undo a revision](LOCAL-FIRST-DELIVERY.md#undo-a-revision).
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.
@@ -1009,7 +1023,7 @@ Bounded offline local-draft exchange, resumable local archive transfer and a con
 2. Extend delivered local history, bounded native comparison/adoption and persistent record-conflict workflows with qualified semantic/dependency rules and permanent identity mapping, and extend guarded LinearSource/native-record rebase with qualified model semantics, preserve-merges and signed reapplication. Broader graph qualification remains required. Keep document-wide settings, identity collisions and coupled references explicit. Connect the delivered comparison data to a qualified editor overlay before claiming completed editor integration.
 3. Extend the delivered resumable local archive transfer and pinned replica inventory with incremental catalog-history inspection, sparse negotiated exchange and authenticated synchronization. Preserve complete replicas and separate synchronization from model integration.
 4. Extend the delivered completed/proposed-history recovery with incompatible-policy administrative resolution, verified checkpoint coverage and long-history/platform qualification. Complete further power-loss, capacity, filesystem, portable persistence and materialization qualification before a stable-storage claim. Existing integrity checks and independent backups are a foundation, not closure of this gap.
-5. Extend model-aware dependency validation, field-level merging, rebase provenance, staging, revert, general-purpose workspaces and property history based on the first adapter's evidence.
+5. Extend model-aware dependency validation, field-level merging, rebase provenance, staging, adapter-validated and signed revert, general-purpose workspaces and property history based on the first adapter's evidence.
 6. Extend protected authentication/root lifecycle, organization identity, authenticated/signed-profile intake, quarantine/importer evidence and shared audit/admission. Retain implemented signing/host-trust interfaces and optional unsigned local drafts; further authentication work must not block the local demonstration.
 7. Add resumable encrypted network synchronization, local service/IPC, live following, and qualified 3/5-voter consensus with reserve promotion and permanent-majority-loss recovery after their open contracts are resolved.
 8. Complete review/comments, immutable deliveries, publication/consumption, distributed jobs, native editor integration and the heterogeneous-model/platform/long-history/security/performance qualification matrix. Execute acceptance scenarios rather than inferring product readiness from synthetic storage results.

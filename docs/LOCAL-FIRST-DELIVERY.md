@@ -40,6 +40,7 @@ The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conf
 | Incremental editor workflow and visible comparison | Planned next integration work | Change feed, overlays, latency, undo grouping and cancellation in the editor |
 | Multiple-parent local history | Experimental explicit DAG capability and integration profiles 3/4 | Broader graph/history/platform qualification; no signed merge intent |
 | Rebase | Experimental guarded LinearSource engine/CLI plus clean native-record replay, retained choices including adapter-2 edited values, genuine empty-result skips, cancellation and atomic reference publication | Qualified native semantics/identity, preserve-merges, signed reapplication and editor workflow |
+| Compensating undo | [Preview and revert a local model revision](#undo-a-revision) with a new commit and exact record preconditions | Adapter validation, persistent conflict resolution and signed compensation |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
@@ -103,6 +104,45 @@ Expose comparison data suitable for an editor overlay: added, changed and remove
 The implemented offline subset uses bounded verified bundles suitable for transfer through a shared folder or removable drive. It joins full local-draft object/transaction history, forwards immutable advertisements unchanged and adds stable received references. Catalog initialization and head guards are explicit. [Resumable local transfer](RESUMABLE-TRANSFER.md) retains verified complete row chunks across process restarts; explicit [cache lifecycle operations](TRANSFER-CACHE-LIFECYCLE.md) retire only guarded transport artifacts. [Read-only cache discovery](TRANSFER-CACHE-DISCOVERY.md) reports existing transfers and pending/completed maintenance claims without repairing them; completed status is not a synchronized acknowledgment. [Local paired inventory comparison](PAIRED-INVENTORY-CLI.md) exposes bounded redacted differences after complete verification of both replicas, without moving heads or printing durable cursors. Final native verification and union still process complete retained history. No source label is authenticated, no model branch moves automatically, and incompatible signed repository profiles are refused instead of silently converted. See [offline exchange](OFFLINE-EXCHANGE.md) for exact commands and limits.
 
 Importing bytes, selecting a local branch and integrating work remain separate actions. Imported workflow metadata retains its original names; creating a new local integration from retained model revision IDs is distinct from renaming a received workspace. The exchange engine treats model bytes opaquely, so it does not migrate an evolving `.bimopen` format or extend an adapter codec's supported versions. A network service, public endpoint and voter cluster remain unnecessary for this experimental local sequence.
+
+## Undo a revision
+
+Use `gitb head` to obtain the current head of the working model branch.
+Give `revert preview` that head and the revision to undo. The preview
+reads immutable history and changes no branch.
+
+```sh
+gitb head repository --branch structures
+gitb revert preview repository "$REVISION" --expected-head "$HEAD"
+gitb revert apply repository "$REVISION" --branch structures \
+  --expected-head "$HEAD" --transaction "$TRANSACTION" --allow-unvalidated
+```
+
+The revision must be reachable from the expected head. For a merge, pass
+`--mainline` with the one-based parent number to both commands. GitB
+compensates the changes relative to that parent. For a root revision,
+the baseline is the empty model. A merge and all its parents stay in the
+history, so a later merge still sees those ancestors as integrated.
+
+For each record changed by the selected revision, the preview shows its
+before, after and current identities. GitB restores the before value if
+the record still has the after value. A record already at its before
+value needs no change. Any other value conflicts and stops the whole
+operation. Records outside the original change keep their current values.
+When every record is already restored, the command reports that no
+changes remain and creates no revision.
+
+Apply uses the normal local draft writer, with the expected branch head
+and record identities checked atomically. If the branch advances before
+the first application, obtain the new head and review a new preview. To
+recover the receipt after a lost response, retry with the original head,
+transaction ID, mainline and message. The new revision records the
+reverted revision ID and the chosen parent in its message. This is a
+whole-record operation for LocalDraft model branches. It reports
+`semantically_validated: false`, requires explicit acceptance of that
+result and leaves dependency-aware validation and conflict resolution to
+separate workflows. Preview is bounded by the local graph and tree
+comparison limits and the repository's changes-per-commit limit.
 
 ## Full acceptance targets
 

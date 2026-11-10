@@ -12,7 +12,7 @@ GitB began as a collaboration and version-control system for BIMopen. It is writ
 - Combine local branches while retaining their history.
 - Resolve record conflicts by choosing an existing version or supplying an edited one.
 
-The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. Interrupted archive transfers can resume from verified chunks.
+The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. Interrupted archive transfers can resume from verified chunks. [Undo a local revision](docs/LOCAL-FIRST-DELIVERY.md#undo-a-revision) with a new commit that preserves later work.
 
 When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE.md#incremental-local-pull) copies the missing data for one revision. To carry the changes to another computer, create a [portable bundle](docs/OFFLINE-EXCHANGE.md#portable-incremental-bundles) against a revision both participants already have.
 

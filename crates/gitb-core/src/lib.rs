@@ -96,6 +96,8 @@ mod replica_intake;
 mod replica_pull;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod revert;
 pub mod revision;
 pub mod revision_graph;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -149,6 +151,10 @@ pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRe
 pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use repository::{Receipt, Repository, RepositoryProfile, WriteStats};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use revert::{
+    RevertLimits, RevertPlan, RevertRecord, RevertRequest, RevertSelection, RevertStatus,
+};
 pub use revision::{MergeRevision, Revision, RevisionEnvelope};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

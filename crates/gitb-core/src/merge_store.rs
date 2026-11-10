@@ -94,7 +94,7 @@ pub(crate) fn envelope<T: ReadableTable<&'static [u8], &'static [u8]>>(
         revision::MAX_REVISION_BYTES,
     )?)
 }
-fn project<T: ReadableTable<&'static str, &'static [u8]>>(
+pub(crate) fn project<T: ReadableTable<&'static str, &'static [u8]>>(
     metadata: &T,
     repository: &Repository,
 ) -> Result<()> {
@@ -108,10 +108,10 @@ fn project<T: ReadableTable<&'static str, &'static [u8]>>(
     }
     Ok(())
 }
-struct NativeGraph<T> {
-    table: T,
-    dag: bool,
-    started: Instant,
+pub(crate) struct NativeGraph<T> {
+    pub(crate) table: T,
+    pub(crate) dag: bool,
+    pub(crate) started: Instant,
 }
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> revision_graph::RevisionStore
     for NativeGraph<T>
