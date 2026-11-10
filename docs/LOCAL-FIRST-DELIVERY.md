@@ -106,6 +106,19 @@ The implemented offline subset uses bounded verified bundles suitable for transf
 
 Importing bytes, selecting a local branch and integrating work remain separate actions. Imported workflow metadata retains its original names; creating a new local integration from retained model revision IDs is distinct from renaming a received workspace. The exchange engine treats model bytes opaquely, so it does not migrate an evolving `.bimopen` format or extend an adapter codec's supported versions. A network service, public endpoint and voter cluster remain unnecessary for this experimental local sequence.
 
+## Inspect and fork a branch
+
+```sh
+gitb branches repository --limit 50
+gitb branch repository design/option-b --from "$REVISION"
+```
+
+The list returns branch names and heads in name order. Pass its
+`next_after` value with `--after` to continue. Creating the branch
+points a new name at the selected revision and shares its existing
+model content. The [editor protocol](EDITOR-STDIO.md#list-and-create-branches)
+also exposes these operations while it owns the repository.
+
 ## Undo a revision
 
 Use `gitb head` to obtain the current head of the working model branch.

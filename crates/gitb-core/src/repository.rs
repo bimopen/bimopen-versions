@@ -14,6 +14,7 @@ use redb::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
+    ops::Bound::{Excluded, Unbounded},
     path::Path,
 };
 
@@ -29,6 +30,20 @@ pub(crate) const FORMAT: &[u8] = b"gitb-local-draft-v1";
 pub(crate) const FORMAT_V2: &[u8] = b"gitb-authority-journal-v2";
 pub(crate) const FORMAT_V3: &[u8] = b"gitb-signed-realization-v3";
 pub(crate) const FORMAT_V4: &[u8] = b"gitb-credential-lifecycle-v4";
+
+pub const MAX_BRANCH_PAGE_ROWS: u16 = 128;
+
+#[derive(Debug, Serialize)]
+pub struct BranchHead {
+    pub name: String,
+    pub head: Option<ContentId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BranchPage {
+    pub branches: Vec<BranchHead>,
+    pub next_after: Option<String>,
+}
 
 /// Declared native format family. This is storage metadata, not trust or shared
 /// admission. Reading a supported profile never authenticates its roots.
@@ -425,6 +440,43 @@ impl Repository {
             .get(branch)?
             .ok_or_else(|| Error::BranchMissing(branch.into()))?;
         read_head(value.value())
+    }
+    /// Observe a bounded page of live branch references in name order. The
+    /// exclusive cursor is a name boundary and may outlive the named ref.
+    /// The page checks reference framing without walking revision closure.
+    pub fn branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&limit) {
+            return Err(Error::Limit("branch page size"));
+        }
+        if let Some(name) = after {
+            branch_name(name)?;
+        }
+        let tx = self.db.begin_read()?;
+        crate::merge_store::project(&tx.open_table(META)?, self)?;
+        let refs = tx.open_table(REFS)?;
+        let mut rows = match after {
+            Some(name) => refs.range::<&str>((Excluded(name), Unbounded))?,
+            None => refs.iter()?,
+        };
+        let mut branches = Vec::with_capacity(usize::from(limit));
+        for row in rows.by_ref().take(usize::from(limit)) {
+            let (key, value) = row?;
+            let name = key.value();
+            branch_name(name).map_err(|_| Error::Integrity("invalid stored branch name".into()))?;
+            branches.push(BranchHead {
+                name: name.to_owned(),
+                head: read_head(value.value())?,
+            });
+        }
+        let next_after = if rows.next().transpose()?.is_some() {
+            branches.last().map(|row| row.name.clone())
+        } else {
+            None
+        };
+        Ok(BranchPage {
+            branches,
+            next_after,
+        })
     }
     pub fn create_branch(&self, branch: &str, from: Option<ContentId>) -> Result<()> {
         self.create_branch_for_capabilities(branch, from, None)

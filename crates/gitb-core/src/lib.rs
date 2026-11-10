@@ -152,7 +152,10 @@ pub use realization_data::BranchBinding;
 pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
 pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use repository::{Receipt, Repository, RepositoryProfile, WriteStats};
+pub use repository::{
+    BranchHead, BranchPage, MAX_BRANCH_PAGE_ROWS, Receipt, Repository, RepositoryProfile,
+    WriteStats,
+};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use revert::{
     RevertLimits, RevertPlan, RevertRecord, RevertRequest, RevertSelection, RevertStatus,

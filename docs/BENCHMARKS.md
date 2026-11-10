@@ -7,6 +7,23 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Editor branch discovery and creation (2026-11-10)
+
+A Linux x86-64 debug build used one supervised editor process to
+create 512 branches at the same retained revision. It then paged the
+513 live references five times. Each timed page held 128 rows and
+the final one-row continuation was checked separately.
+
+| Request | Samples | Median ms | p95 ms |
+|---|---:|---:|---:|
+| Create one durable local branch | 512 | 16.14 | 19.35 |
+| List one page of branch references | 20 | 2.35 | 2.67 |
+
+Native verification before and after reported the same three model
+objects, object bytes, revision count and transaction count. All new
+branches pointed to the selected revision. These observations measure
+local reference metadata and durability through the editor pipe.
+
 ## Editor revision history pages (2026-11-10)
 
 Two Linux x86-64 debug builds read a local fixture with 512 linear

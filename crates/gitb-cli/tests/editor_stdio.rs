@@ -226,6 +226,120 @@ fn batch(base: Value, declaration: &Value, key: &[u8], transaction: u8) -> Value
     })
 }
 
+#[test]
+fn branch_pages_and_guarded_creation_preserve_prepared_and_advanced_work() {
+    let fixture = Fixture::new(true);
+    let received = format!("received/closure/{}", fixture.base);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.create_branch("empty", None).unwrap();
+    repo.create_branch(&received, Some(fixture.base)).unwrap();
+    repo.create_branch("workflow/internal", Some(fixture.base))
+        .unwrap();
+    drop(repo);
+
+    let create = json!({"op":"create_branch","name":"draft/option","from":fixture.base});
+    let mut editor = Editor::start(
+        &fixture,
+        &["--edit-branch", "main", "--allow-branch-create"],
+    );
+    let state = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let pending = batch(
+        json!(fixture.base),
+        &state["session"]["declaration"],
+        b"main",
+        2,
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":pending}))["token"].clone();
+    assert_eq!(
+        editor.ok(create.clone())["branch"],
+        json!({"name":"draft/option","head":fixture.base,"created":true})
+    );
+    assert_eq!(editor.ok(create.clone())["branch"]["created"], false);
+    editor.refuse(
+        json!({"op":"create_branch","name":"received/forged","from":fixture.base}),
+        "invalid",
+    );
+    editor.refuse(
+        json!({"op":"create_branch","name":"missing","from":ContentId::hash(b"absent")}),
+        "missing_object",
+    );
+    let first = editor.ok(json!({"op":"branches","after":null,"limit":2}));
+    assert_eq!(
+        first,
+        json!({
+            "branches":[{"name":"draft/option","head":fixture.base,"kind":"working"},
+                        {"name":"empty","head":null,"kind":"working"}],
+            "next_after":"empty"
+        })
+    );
+    let second = editor.ok(json!({"op":"branches","after":first["next_after"],"limit":2}));
+    assert_eq!(
+        second,
+        json!({
+            "branches":[{"name":"main","head":fixture.base,"kind":"working"},
+                        {"name":received,"head":fixture.base,"kind":"received"}],
+            "next_after":received
+        })
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"branches","after":second["next_after"],"limit":2})),
+        json!({
+            "branches":[{"name":"workflow/internal","head":fixture.base,"kind":"internal"}],
+            "next_after":null
+        })
+    );
+    editor.refuse(json!({"op":"branches","after":null,"limit":129}), "limit");
+    let main = editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"draft/option"}))["head"],
+        json!(fixture.base)
+    );
+    editor.shutdown();
+
+    let mut draft = Editor::start(&fixture, &["--edit-branch", "draft/option"]);
+    draft.refuse(create.clone(), "invalid");
+    let state = draft.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let pending = batch(
+        json!(fixture.base),
+        &state["session"]["declaration"],
+        b"draft",
+        3,
+    );
+    let token = draft.ok(json!({"op":"prepare_edit","batch":pending}))["token"].clone();
+    let advanced =
+        draft.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+    draft.shutdown();
+
+    let mut restarted = Editor::start(&fixture, &["--allow-branch-create"]);
+    restarted.refuse(create, "branch_exists");
+    assert_eq!(
+        restarted.ok(json!({"op":"head","branch":"draft/option"}))["head"],
+        advanced
+    );
+    assert_eq!(
+        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
+        main
+    );
+    restarted.shutdown();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gitb"))
+        .arg("branches")
+        .arg(&fixture.path)
+        .args(["--after", "empty", "--limit", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        reply["result"],
+        json!({"branches":[{"name":"main","head":main}],"next_after":"main"})
+    );
+}
+
 fn transfer(args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_gitb"))
         .args(["exchange", "transfer"])

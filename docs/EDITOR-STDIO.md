@@ -15,7 +15,8 @@ gitb serve-stdio PROJECT_DIRECTORY --project PROJECT_ID --edit-branch main
 The parent starts the executable with piped standard input and output and
 supplies the expected project ID from its own configuration. The command
 allows read requests by default. `--edit-branch` enables editor batches on
-one existing branch and `--receive-cache` independently enables delta intake.
+one existing branch, `--allow-branch-create` enables creating ordinary
+local branches, and `--receive-cache` independently enables delta intake.
 The `received`, `exchange`, `review`, `workflow`, and `rebase` branch
 namespaces are reserved. The command uses inherited streams and the local
 account's repository permissions. Keep both pipes private to the supervising
@@ -32,7 +33,7 @@ request and read a response before sending the next. A parent that captures
 standard error should drain it independently.
 
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
-(the physical replica ID), `edit_branch`, `delta_intake`,
+(the physical replica ID), `edit_branch`, `branch_create`, `delta_intake`,
 `structured_integration`, `limits`, and
 `shared_admission: false`. Compare both project and replica to the expected
 identity when reconnecting after an interrupted edit. Clients can ignore
@@ -64,6 +65,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | Operation | Request fields besides `op` | Result |
 | --- | --- | --- |
 | `head` | `branch` | `head`, null if the existing branch is empty. |
+| `branches` | `after`, `limit` | A live page of branch names, heads and kinds. |
 | `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
 | `read_value` | `revision`, `element` | `value`, the exact stored record bytes as an array, or null if absent. |
 | `compare` | `before`, `after` | `report` and an ordered `changes` array with `element`, `before` and `after` blob IDs. |
@@ -76,6 +78,32 @@ payloads. The value limit is 1 MiB. A comparison can report up to 4,096 changes
 within a budget of 100,000 node reads, 16 MiB of encoded node reads, 2,048
 pending tasks and 400,000 work units. A limit failure returns an error with no
 partial result. Use the native library for larger comparisons.
+
+### List and create branches
+
+Send `branches` with `after: null` and a `limit` from 1 through 128.
+Each row contains `name`, `head` and `kind`. Kinds are `working` for
+ordinary local names, `received` for the received namespace and
+`internal` for the other reserved namespaces. The kind describes the
+name. A null head marks an empty branch. Use the returned `next_after`
+as the exclusive name boundary
+for the next page. A null continuation marks the last page. Branch
+listings observe live heads independently per page. Start again at
+null to refresh names or heads already passed.
+
+With the `branch_create` capability enabled, send `create_branch` with
+`name` and the exact retained revision `from`. Success returns
+`branch` with `name`, `head` and `created`. A new branch starts at the
+supplied revision and shares existing model content. The current
+edit branch, baseline and prepared batch stay in place. To begin
+editing the new branch, finish the current session and launch the
+owner with `--edit-branch NAME` for the new branch.
+
+Reissuing the request after a lost response returns `created: false`
+if that branch already points to the requested revision. This is a
+current reference observation. If the name is occupied at another
+head, the request returns `branch_exists` and preserves the existing
+head. The protected native branch write supplies durability.
 
 ### Browse one immutable history
 

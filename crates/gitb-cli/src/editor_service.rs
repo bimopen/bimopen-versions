@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One supervised editor connection with one native repository owner.
+#[path = "editor_branches.rs"]
+mod branches;
 #[path = "editor_history.rs"]
 mod history;
 #[path = "editor_integration.rs"]
@@ -8,8 +10,8 @@ mod integration;
 use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
 use clap::Args;
 use gitb_core::{
-    ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MaintenanceLimits, ProjectId,
-    Receipt, Repository, RepositoryProfile, Result, TransactionId,
+    ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MAX_BRANCH_PAGE_ROWS,
+    MaintenanceLimits, ProjectId, Receipt, Repository, RepositoryProfile, Result, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
@@ -53,6 +55,9 @@ pub(crate) struct ServiceArgs {
     /// Authorize record batches on this one existing working branch.
     #[arg(long)]
     edit_branch: Option<String>,
+    /// Allow explicit creation of ordinary local branches from retained revisions.
+    #[arg(long)]
+    allow_branch_create: bool,
     /// Enable verified delta intake from this one private transfer cache.
     #[arg(long)]
     receive_cache: Option<PathBuf>,
@@ -90,6 +95,14 @@ struct Envelope {
 enum Request {
     Head {
         branch: String,
+    },
+    Branches {
+        after: Option<String>,
+        limit: u16,
+    },
+    CreateBranch {
+        name: String,
+        from: ContentId,
     },
     History {
         tip: ContentId,
@@ -193,6 +206,13 @@ enum Reply {
     Head {
         head: Option<ContentId>,
     },
+    Branches {
+        #[serde(flatten)]
+        page: branches::Page,
+    },
+    CreatedBranch {
+        branch: branches::Created,
+    },
     History {
         history: history::Page,
     },
@@ -234,6 +254,7 @@ enum Reply {
 struct Service<'repo> {
     repo: &'repo Repository,
     edit_branch: Option<&'repo str>,
+    allow_branch_create: bool,
     intake: Option<Intake>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
@@ -331,6 +352,19 @@ impl<'repo> Service<'repo> {
             Request::Head { branch } => Ok(Reply::Head {
                 head: self.repo.head(&branch)?,
             }),
+            Request::Branches { after, limit } => Ok(Reply::Branches {
+                page: branches::list(self.repo, after.as_deref(), limit)?,
+            }),
+            Request::CreateBranch { name, from } => {
+                if !self.allow_branch_create {
+                    return Err(invalid(
+                        "editor was launched without branch creation permission",
+                    ));
+                }
+                Ok(Reply::CreatedBranch {
+                    branch: branches::create(self.repo, name, from)?,
+                })
+            }
             Request::History { tip, offset, limit } => Ok(Reply::History {
                 history: self.history.page(self.repo, tip, offset, limit)?,
             }),
@@ -570,12 +604,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         return Err(protocol_error("serve-stdio requires non-terminal input and output").into());
     }
     let branch = args.edit_branch.as_deref();
-    if branch.is_some_and(|name| {
-        matches!(
-            name.split('/').next(),
-            Some("received" | "review" | "workflow" | "rebase" | "exchange")
-        )
-    }) {
+    if branch.is_some_and(|name| branches::kind(name) != branches::Kind::Working) {
         return Err(invalid("editor edit branch uses a reserved namespace").into());
     }
     let repo = Repository::open(&args.path)?;
@@ -611,6 +640,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     let mut service = Service {
         repo: &repo,
         edit_branch: branch,
+        allow_branch_create: args.allow_branch_create,
         intake,
         maintenance: native.maintenance,
         baseline_limits,
@@ -624,11 +654,12 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         &mut output,
         &json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
-            "edit_branch":branch, "shared_admission":false,
+            "edit_branch":branch, "branch_create":args.allow_branch_create,"shared_admission":false,
             "delta_intake":delta_intake,
             "structured_integration":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
-                      "compare_changes":COMPARISON.max_changes,"history_page_rows":history::PAGE_ROWS,"pending_bytes":PENDING_BYTES,
+                      "compare_changes":COMPARISON.max_changes,"history_page_rows":history::PAGE_ROWS,
+                      "branch_page_rows":MAX_BRANCH_PAGE_ROWS,"pending_bytes":PENDING_BYTES,
                       "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}

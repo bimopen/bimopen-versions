@@ -27,7 +27,10 @@ use gitb_core::{
         policy::{SignedControlRecord, TrustAnchor},
     },
 };
-use gitb_core::{CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository};
+use gitb_core::{
+    CommitRequest, ContentId, ElementId, MAX_BRANCH_PAGE_ROWS, MaintenanceLimits, ProjectId,
+    Repository,
+};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};
 
@@ -222,6 +225,14 @@ enum Command {
         request: PathBuf,
         #[command(flatten)]
         cpu: CpuArgs,
+    },
+    /// List a bounded page of local branch names and heads.
+    Branches {
+        path: PathBuf,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_BRANCH_PAGE_ROWS)))]
+        limit: u16,
     },
     /// Create a local branch without copying model contents.
     Branch {
@@ -459,7 +470,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "editor_stdio":{"protocol_version":1,"local_draft_only":true,"record_batches":true,"delta_offers":true,"cached_delta_intake":true,"structured_integration":true,"revision_history":true,"shared_admission":false},
+            "editor_stdio":{"protocol_version":1,"local_draft_only":true,"record_batches":true,"delta_offers":true,"cached_delta_intake":true,"structured_integration":true,"revision_history":true,"branch_pages":true,"branch_creation":true,"shared_admission":false},
             "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements", "guarded-generic-linear-source-rebase", "local-rebase-cancellation", "bounded-parallel-blob-hashing", "bimopen-clean-native-record-rebase", "bimopen-recognized-reference-inspection", "bimopen-edited-record-solutions", "bimopen-candidate-reference-impact"],
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5","gitb-local-draft-dag-ref-events-v6","gitb-authority-journal-dag-ref-events-v6","gitb-signed-realization-dag-ref-events-v6","gitb-credential-lifecycle-dag-ref-events-v6"],
             "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"native_2027_record_archive":true,"native_2027_record_diff":true,"selected_state_export":true,"recovered_upsert_placement_required":true,"persistent_integration_workspaces":true,"integration_profile":1,"incremental_integration_profile":2,"dag_integration_profile":3,"edited_integration_profile":4,"edited_rebase_adapter_profile":2,"edited_record_choices":true,"recognized_reference_impact":true,"bounded_delta_integration":true,"structural_integration":true,"recognized_reference_inspection":true,"complete_reference_coverage":false,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
@@ -684,6 +695,9 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             let mut repository = Repository::open(path)?;
             cpu.configure(&mut repository);
             serde_json::to_value(repository.commit(&request)?)?
+        }
+        Command::Branches { path, after, limit } => {
+            serde_json::to_value(Repository::open(path)?.branch_page(after.as_deref(), limit)?)?
         }
         Command::Branch { path, name, from } => {
             Repository::open(path)?.create_branch(&name, from)?;
