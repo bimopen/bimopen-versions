@@ -98,6 +98,8 @@ mod replica_pull;
 mod repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod revert;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub mod review;
 pub mod revision;
 pub mod revision_graph;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

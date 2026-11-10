@@ -1,0 +1,496 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unattributed local proposals and immutable discussion events.
+
+use crate::{
+    Change, CommitRequest, ContentId, ElementId, Error, ProjectId, Receipt, RecordReadLimits,
+    Repository, Result, TransactionId, draft,
+    merge_store::{self, NativeGraph},
+    record_read::BoundedReadObjects,
+    repository::{META, OBJECTS, REFS, TRANSACTIONS, read_head},
+    revision_graph::{self, GraphLimits},
+    schema::{self, Profile},
+    tree,
+};
+use redb::{Durability, ReadableTable};
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+const PREFIX: &[u8] = b"gitb/local-review-event/v1\0";
+const EVENT: ElementId = ElementId::from_bytes(*b"GitBReviewEvent1");
+const MAX_EVENT: usize = 96 << 10;
+const MAX_PAGE: usize = 100;
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+fn text(value: &str, limit: usize) -> Result<()> {
+    if value.is_empty() || value.len() > limit || value.contains('\0') {
+        return Err(invalid(
+            "review text is empty, contains NUL or exceeds its limit",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    pub source_branch: String,
+    pub source: ContentId,
+    pub destination_branch: String,
+    pub destination: ContentId,
+    pub base: ContentId,
+    pub candidate: Option<ContentId>,
+    pub title: String,
+}
+impl Proposal {
+    fn validate(&self) -> Result<()> {
+        for branch in [&self.source_branch, &self.destination_branch] {
+            draft::branch_name(branch)?;
+            if branch.starts_with("review/") {
+                return Err(invalid("review context requires model branches"));
+            }
+        }
+        if self.source_branch == self.destination_branch {
+            return Err(invalid(
+                "review source and destination must be distinct branches",
+            ));
+        }
+        text(&self.title, 512)
+    }
+
+    fn revisions(&self) -> impl Iterator<Item = ContentId> {
+        [self.source, self.destination, self.base]
+            .into_iter()
+            .chain(self.candidate)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Anchor {
+    Project,
+    Branch {
+        branch: String,
+    },
+    Revision {
+        revision: ContentId,
+    },
+    Element {
+        revision: ContentId,
+        element: ElementId,
+    },
+    Property {
+        revision: ContentId,
+        element: ElementId,
+        path: String,
+    },
+    Viewpoint {
+        revision: ContentId,
+        format: String,
+        data: String,
+    },
+}
+impl Anchor {
+    fn validate(&self, proposal: &Proposal) -> Result<Option<(ContentId, ElementId)>> {
+        let (revision, element) = match self {
+            Self::Project => return Ok(None),
+            Self::Branch { branch } => {
+                if branch != &proposal.source_branch && branch != &proposal.destination_branch {
+                    return Err(invalid("comment branch is outside the review proposal"));
+                }
+                return Ok(None);
+            }
+            Self::Revision { revision } => (*revision, None),
+            Self::Element { revision, element } => (*revision, Some(*element)),
+            Self::Property {
+                revision,
+                element,
+                path,
+            } => {
+                text(path, 1024)?;
+                (*revision, Some(*element))
+            }
+            Self::Viewpoint {
+                revision,
+                format,
+                data,
+            } => {
+                text(format, 128)?;
+                text(data, 4096)?;
+                (*revision, None)
+            }
+        };
+        if !proposal.revisions().any(|member| member == revision) {
+            return Err(invalid("comment revision is outside the review proposal"));
+        }
+        Ok(element.map(|element| (revision, element)))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Event {
+    Open(Proposal),
+    Comment {
+        opening: ContentId,
+        anchor: Anchor,
+        text: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    project: ProjectId,
+    review: TransactionId,
+    event: Event,
+}
+impl Stored {
+    fn encode(&self) -> Result<Vec<u8>> {
+        match &self.event {
+            Event::Open(proposal) => proposal.validate()?,
+            Event::Comment { text: body, .. } => text(body, 8192)?,
+        }
+        let mut bytes = PREFIX.to_vec();
+        serde_json::to_writer(&mut bytes, self).map_err(|_| invalid("review event encoding"))?;
+        if bytes.len() > MAX_EVENT {
+            return Err(Error::Limit("review event bytes"));
+        }
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let body = bytes
+            .strip_prefix(PREFIX)
+            .ok_or_else(|| invalid("unknown review event version"))?;
+        let event: Self =
+            serde_json::from_slice(body).map_err(|_| invalid("invalid review event"))?;
+        if event.encode()?.as_slice() != bytes {
+            return Err(Error::Integrity("noncanonical review event".into()));
+        }
+        Ok(event)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct HistoryItem {
+    pub revision: ContentId,
+    pub parent: Option<ContentId>,
+    pub event: Event,
+}
+impl HistoryItem {
+    fn opening(&self) -> ContentId {
+        match self.event {
+            Event::Open(_) => self.revision,
+            Event::Comment { opening, .. } => opening,
+        }
+    }
+}
+#[derive(Debug, Serialize)]
+pub struct HistoryPage {
+    pub review: TransactionId,
+    pub head: ContentId,
+    pub opening: ContentId,
+    pub proposal: Proposal,
+    pub observed_source: Option<ContentId>,
+    pub observed_destination: Option<ContentId>,
+    pub heads_match_proposal: bool,
+    pub events: Vec<HistoryItem>,
+    pub next: Option<ContentId>,
+}
+
+fn branch(review: TransactionId) -> String {
+    format!("review/{review}")
+}
+fn request(
+    project: ProjectId,
+    review: TransactionId,
+    transaction: TransactionId,
+    parent: Option<ContentId>,
+    expected: Option<ContentId>,
+    event: Event,
+) -> Result<CommitRequest> {
+    let message = match &event {
+        Event::Open(_) => "Open local review",
+        Event::Comment { .. } => "Add local review comment",
+    };
+    Ok(CommitRequest {
+        branch: branch(review),
+        transaction,
+        expected_head: parent,
+        changes: vec![Change {
+            element: EVENT,
+            expected,
+            value: Some(
+                Stored {
+                    project,
+                    review,
+                    event,
+                }
+                .encode()?,
+            ),
+        }],
+        message: message.into(),
+    })
+}
+
+impl Repository {
+    /// Atomically create an immutable proposal on a dedicated review branch.
+    /// This only records observed model revisions and has no approval authority.
+    pub fn open_local_review(
+        &self,
+        review: TransactionId,
+        proposal: Proposal,
+        limits: GraphLimits,
+    ) -> Result<Receipt> {
+        let request = request(
+            self.project(),
+            review,
+            review,
+            None,
+            None,
+            Event::Open(proposal.clone()),
+        )?;
+        if let Some(receipt) = self.retained_draft_receipt(&request)? {
+            for revision in proposal.revisions() {
+                self.bounded_revision_envelope(revision)?;
+            }
+            return Ok(receipt);
+        }
+        {
+            let start = Instant::now();
+            let read = self.db.begin_read()?;
+            let profile = schema::read_profile(&read)?;
+            merge_store::project(&read.open_table(META)?, self)?;
+            let mut graph = NativeGraph {
+                table: read.open_table(OBJECTS)?,
+                dag: profile.has_dag(),
+                started: start,
+            };
+            if !revision_graph::is_common_ancestor(
+                &mut graph,
+                self.project(),
+                proposal.base,
+                [proposal.source, proposal.destination],
+                limits,
+            )? {
+                return Err(invalid(
+                    "review base is not an ancestor of both model revisions",
+                ));
+            }
+            if let Some(candidate) = proposal.candidate
+                && !revision_graph::is_ancestor(
+                    &mut graph,
+                    self.project(),
+                    proposal.destination,
+                    candidate,
+                    limits,
+                )?
+                .value
+            {
+                return Err(invalid(
+                    "review candidate does not descend from the destination",
+                ));
+            }
+        }
+        let digest = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &request,
+            self.draft_limits(),
+        )?);
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        if schema::write_profile(&tx)?.base() != Profile::Draft {
+            return Err(invalid("review requires the LocalDraft profile"));
+        }
+        let retained = tx
+            .open_table(TRANSACTIONS)?
+            .get(review.as_bytes().as_slice())?
+            .is_some();
+        if !retained {
+            let mut refs = tx.open_table(REFS)?;
+            if refs.get(request.branch.as_str())?.is_some() {
+                return Err(Error::BranchExists(request.branch));
+            }
+            for (name, expected) in [
+                (proposal.source_branch.as_str(), proposal.source),
+                (proposal.destination_branch.as_str(), proposal.destination),
+            ] {
+                let current = refs
+                    .get(name)?
+                    .ok_or_else(|| Error::BranchMissing(name.into()))?;
+                if read_head(current.value())? != Some(expected) {
+                    return Err(Error::HeadChanged);
+                }
+            }
+            refs.insert(request.branch.as_str(), &[][..])?;
+        }
+        let receipt =
+            self.draft_in_transaction(&tx, &request, digest, &mut tree::EditBudget::default())?;
+        if !receipt.replayed {
+            tx.commit()?;
+        }
+        Ok(receipt)
+    }
+
+    fn review_event(
+        &self,
+        review: TransactionId,
+        revision: ContentId,
+    ) -> Result<(HistoryItem, ContentId)> {
+        let envelope = self.bounded_revision_envelope(revision)?;
+        if envelope.is_merge() {
+            return Err(invalid("review history requires linear events"));
+        }
+        let mut event = None;
+        self.visit_records(
+            revision,
+            RecordReadLimits {
+                max_records: 1,
+                max_value_bytes: MAX_EVENT,
+                max_total_bytes: MAX_EVENT,
+            },
+            |element, bytes| {
+                if element != EVENT {
+                    return Err(Error::Integrity("unexpected review record address".into()));
+                }
+                let stored = Stored::decode(bytes)?;
+                if stored.project != self.project() || stored.review != review {
+                    return Err(invalid("review event belongs to a different review"));
+                }
+                event = Some((stored.event, Self::blob_id(bytes)));
+                Ok(())
+            },
+        )?;
+        let (event, blob) = event.ok_or_else(|| invalid("missing review event"))?;
+        let parent = envelope.first_parent();
+        match &event {
+            Event::Open(_) if parent.is_none() && envelope.transaction() == review => {}
+            Event::Comment { .. } if parent.is_some() => {}
+            _ => return Err(invalid("invalid review event position")),
+        }
+        Ok((
+            HistoryItem {
+                revision,
+                parent,
+                event,
+            },
+            blob,
+        ))
+    }
+
+    fn review_proposal(&self, review: TransactionId, opening: ContentId) -> Result<Proposal> {
+        let (item, _) = self.review_event(review, opening)?;
+        let Event::Open(proposal) = item.event else {
+            return Err(invalid("missing review opening proposal"));
+        };
+        for revision in proposal.revisions() {
+            self.bounded_revision_envelope(revision)?;
+        }
+        Ok(proposal)
+    }
+
+    /// Append an immutable comment to an exact review head. Anchors stay bound
+    /// to the original proposal even after model branches advance.
+    pub fn comment_local_review(
+        &self,
+        review: TransactionId,
+        expected_head: ContentId,
+        transaction: TransactionId,
+        anchor: Anchor,
+        body: String,
+    ) -> Result<Receipt> {
+        let (previous, before) = self.review_event(review, expected_head)?;
+        let opening = previous.opening();
+        let proposal = self.review_proposal(review, opening)?;
+        if let Event::Comment { anchor, .. } = &previous.event {
+            anchor.validate(&proposal)?;
+        }
+        if let Some((revision, element)) = anchor.validate(&proposal)? {
+            let root = self.bounded_revision_envelope(revision)?.root();
+            let read = self.db.begin_read()?;
+            let mut store = BoundedReadObjects {
+                table: read.open_table(OBJECTS)?,
+                max_value_bytes: 0,
+            };
+            if tree::get(&mut store, root, element)?.is_none() {
+                return Err(invalid(
+                    "comment element is absent from its anchored revision",
+                ));
+            }
+        }
+        self.commit_in_local_draft_profile(&request(
+            self.project(),
+            review,
+            transaction,
+            Some(expected_head),
+            Some(before),
+            Event::Comment {
+                opening,
+                anchor,
+                text: body,
+            },
+        )?)
+    }
+
+    /// Read newest-first immutable proposal and comment history. The cursor is
+    /// an inclusive retained revision of this same proposal.
+    pub fn local_review_history(
+        &self,
+        review: TransactionId,
+        start: Option<ContentId>,
+        limit: usize,
+    ) -> Result<HistoryPage> {
+        if limit == 0 || limit > MAX_PAGE {
+            return Err(invalid("review page limit must be between 1 and 100"));
+        }
+        let head = self
+            .head(&branch(review))?
+            .ok_or_else(|| invalid("empty review branch"))?;
+        let opening = self.review_event(review, head)?.0.opening();
+        let proposal = self.review_proposal(review, opening)?;
+        let mut next = start.or(Some(head));
+        let mut events = Vec::new();
+        for _ in 0..limit {
+            let Some(id) = next else { break };
+            let (item, _) = self.review_event(review, id)?;
+            if item.opening() != opening {
+                return Err(invalid("review history opening changed"));
+            }
+            if let Event::Comment { anchor, .. } = &item.event {
+                anchor.validate(&proposal)?;
+            }
+            next = item.parent;
+            events.push(item);
+        }
+        let read = self.db.begin_read()?;
+        let refs = read.open_table(REFS)?;
+        let observed = |name: &str| -> Result<Option<ContentId>> {
+            refs.get(name)?
+                .map(|row| read_head(row.value()))
+                .transpose()
+                .map(Option::flatten)
+        };
+        let observed_source = observed(&proposal.source_branch)?;
+        let observed_destination = observed(&proposal.destination_branch)?;
+        let heads_match_proposal = observed_source == Some(proposal.source)
+            && observed_destination == Some(proposal.destination);
+        Ok(HistoryPage {
+            review,
+            head,
+            opening,
+            proposal,
+            observed_source,
+            observed_destination,
+            heads_match_proposal,
+            events,
+            next,
+        })
+    }
+}

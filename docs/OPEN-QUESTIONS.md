@@ -65,6 +65,12 @@ A potential relay is not a deployed relay. The experimental [local integration w
 
 The experimental [offline exchange](OFFLINE-EXCHANGE.md) implements full local-draft object/transaction union, stable forwarded observations and explicit received references without advancing local model branches. The later [local archive transfer](RESUMABLE-TRANSFER.md) adds whole-chunk resume and explicit [cache lifecycle operations](TRANSFER-CACHE-LIFECYCLE.md). The [pinned inventory](REPLICA-INVENTORY.md) and [paired inventory differences](PAIRED-REPLICA-INVENTORY.md) provide read-only native observations after complete verification. These subsets do not close D-03/D-09: source identity, signed-profile synchronization, sparse negotiated exchange, authenticated remote transport and LAN/WAN deployment remain open. Its append-only catalog audit scans historical catalog snapshots within a separate history-work quota; incremental typed history inspection is required before large publication histories are qualified. Protected replicas now detect an older database against their retained independent completed floor, including catalog-only intake. Rollback of the database together with all independent evidence remains undetectable without another anchor; general pending/fork administration and platform qualification remain open.
 
+The [local review draft](LOCAL-FIRST-DELIVERY.md#start-a-local-review)
+retains exact proposal context and immutable comment anchors. It
+implements a local subset of D-08. Review lifecycle and transport,
+host anchor interpretation, authenticated discussions and exact
+approved publication remain open.
+
 The [incremental local pull](OFFLINE-EXCHANGE.md#incremental-local-pull)
 adds selected native closure transfer between accessible repositories.
 It verifies the selected destination closure before publishing a received

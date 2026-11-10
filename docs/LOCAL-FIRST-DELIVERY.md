@@ -42,6 +42,7 @@ The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conf
 | Rebase | Experimental guarded LinearSource engine/CLI plus clean native-record replay, retained choices including adapter-2 edited values, genuine empty-result skips, cancellation and atomic reference publication | Qualified native semantics/identity, preserve-merges, signed reapplication and editor workflow |
 | Compensating undo | [Preview and revert a local model revision](#undo-a-revision) with a new commit and exact record preconditions | Adapter validation, persistent conflict resolution and signed compensation |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
+| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Verified authorship, approval, supersession and shared admission |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
 Identity/dependency semantics and incremental editor operation are the next product priorities alongside the remaining recovery administration and durability qualification. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
@@ -143,6 +144,55 @@ whole-record operation for LocalDraft model branches. It reports
 result and leaves dependency-aware validation and conflict resolution to
 separate workflows. Preview is bounded by the local graph and tree
 comparison limits and the repository's changes-per-commit limit.
+
+## Start a local review
+
+Open a proposal against the current source and destination heads. Use an
+explicit common ancestor as the base. The optional `--candidate` names
+an existing result that descends from the destination revision.
+
+```sh
+gitb review open repository --source-branch structures --source "$SOURCE" \
+  --destination-branch main --destination "$DESTINATION" --base "$BASE" \
+  --transaction "$REVIEW_ID" --title "Review structural changes"
+gitb review comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --transaction "$COMMENT_ID" --text "Check the opening width."
+gitb review history repository "$REVIEW_ID" --limit 20
+```
+
+Use the opening transaction ID as the review ID. Each mutation returns
+its review revision in `local_review.receipt.revision`. Use it as the
+next expected review head. Repeat an exact operation with its original
+transaction ID and inputs to recover a lost receipt. For older events,
+pass the returned `next` revision as the inclusive `--start` cursor.
+
+A comment without an anchor file is project-level. To attach a comment
+to a specific revision, pass `--anchor anchor.json`. The anchor's
+`kind` is one of the following:
+
+| Kind | Fields |
+| --- | --- |
+| `project` | None |
+| `branch` | `branch`, one of the two branch names recorded by the proposal |
+| `revision` | `revision`, one of the proposal's exact revision IDs |
+| `element` | `revision` and `element`, the GitB record ID in that revision |
+| `property` | `revision`, `element` and a host-defined `path` |
+| `viewpoint` | `revision`, a host-defined `format` and opaque UTF-8 `data` |
+
+The element address is checked in the anchored revision. The property
+and camera formats are host declarations. The original anchor stays
+available after subsequent edits or deletion. History shows the
+observed branch heads and whether they still match the proposal. An
+advanced branch leaves the proposal and discussion intact.
+
+The review is an unattributed LocalDraft on a dedicated
+`review/<id>` ref. Opening checks the model heads in the writer.
+Comments add immutable revisions on that ref. Model branches remain
+at their prior heads. Full backup and restore retains the review,
+history and referenced models. A selected native closure transfer
+does not traverse model revision IDs encoded in review payloads.
+Shared review discovery, verified authorship, approval, comment
+reattachment and protected publication remain separate work.
 
 ## Full acceptance targets
 

@@ -1045,6 +1045,21 @@ and lower opening work than separate endpoint scans. This is an
 operation-counter comparison. The large-model elapsed time for the
 archive command remains unmeasured.
 
+### Local review proposals and discussion
+
+The `review` CLI binds an unattributed proposal to an exact source,
+destination and common base, with an optional existing candidate.
+The atomic opening creates a dedicated review ref only if the
+model heads match. Comments use ordinary guarded linear writes
+and bind their original anchor to the opening proposal. The
+versioned typed payload is encoded as canonical UTF-8 JSON after
+the `gitb/local-review-event/v1` domain prefix and NUL. The native
+revision graph retains the complete event sequence, so later model
+edits and backup/restore preserve the original discussion.
+See [start a local review](LOCAL-FIRST-DELIVERY.md#start-a-local-review).
+Signed approval, authorization, supersession and shared intake
+remain separate contracts.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.
