@@ -1,0 +1,537 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! One supervised editor connection with one native repository owner.
+use clap::Args;
+use gitb_core::{
+    ContentId, ElementId, Error, ProjectId, Receipt, Repository, RepositoryProfile, Result,
+    TransactionId,
+    adapter::{
+        AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
+        ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
+        native::{
+            NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession, SnapshotSummary,
+            prepare_record_batch,
+        },
+        session::SessionPendingLimits,
+    },
+    tree::{ChangeLimits, ChangeReport},
+};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
+use std::{
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const VERSION: u8 = 1;
+const FRAME_BYTES: usize = 8 << 20;
+const VALUE_BYTES: usize = 1 << 20;
+const PENDING_BYTES: usize = 16 << 20;
+const BASELINE_WORK: usize = 2_000_000_000;
+const COMPARISON: ChangeLimits = ChangeLimits {
+    max_node_reads: 100_000,
+    max_read_bytes: 16 << 20,
+    max_changes: 4096,
+    max_pending_work: 2048,
+    max_work: 400_000,
+};
+
+#[derive(Args)]
+pub(crate) struct ServiceArgs {
+    path: PathBuf,
+    /// Independently expected project identity.
+    #[arg(long)]
+    project: ProjectId,
+    /// Authorize record batches on this one existing working branch.
+    #[arg(long)]
+    edit_branch: Option<String>,
+    /// Maximum records verified while opening an edit or recovering a receipt.
+    #[arg(long, default_value_t = OperationLimits::default().max_records)]
+    baseline_records: usize,
+    /// Maximum cumulative record bytes for baseline verification.
+    #[arg(long, default_value_t = OperationLimits::default().max_record_bytes)]
+    baseline_bytes: usize,
+    /// Maximum encoded input bytes for baseline verification.
+    #[arg(long, default_value_t = OperationLimits::default().max_input_bytes)]
+    baseline_input_bytes: usize,
+    /// Maximum work units for baseline verification, including hashing.
+    #[arg(long, default_value_t = BASELINE_WORK)]
+    baseline_work: usize,
+    /// Cooperative time limit for baseline verification.
+    #[arg(long, default_value_t = OperationLimits::default().max_duration.as_secs())]
+    baseline_seconds: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    version: u8,
+    id: u64,
+    request: Request,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Head {
+        branch: String,
+    },
+    ReadValue {
+        revision: ContentId,
+        element: ElementId,
+    },
+    Compare {
+        before: ContentId,
+        after: ContentId,
+    },
+    OpenEdit {
+        revision: ContentId,
+    },
+    PrepareEdit {
+        batch: WireBatch,
+    },
+    CommitEdit {
+        token: u64,
+    },
+    DiscardEdit {
+        token: u64,
+    },
+    CloseEdit,
+    RecoverEdit {
+        batch: WireBatch,
+    },
+    Shutdown,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireBatch {
+    base: ContentId,
+    declaration: ContentId,
+    transaction: TransactionId,
+    changes: Vec<WireChange>,
+    message: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireChange {
+    namespace: Vec<u8>,
+    key: Vec<u8>,
+    #[serde(deserialize_with = "explicit_option")]
+    expected_blob: Option<ContentId>,
+    #[serde(deserialize_with = "explicit_option")]
+    value: Option<Vec<u8>>,
+}
+fn explicit_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(input)
+}
+
+#[derive(Serialize)]
+struct Change {
+    element: ElementId,
+    before: Option<ContentId>,
+    after: Option<ContentId>,
+}
+#[derive(Serialize)]
+struct EditState {
+    revision: ContentId,
+    declaration: ContentId,
+    records: usize,
+    record_bytes: usize,
+}
+impl EditState {
+    fn new(session: &RecordEditSession<'_>) -> Self {
+        let SnapshotSummary {
+            records,
+            record_bytes,
+        } = session.summary();
+        Self {
+            revision: session.revision(),
+            declaration: session.declaration_id(),
+            records,
+            record_bytes,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply {
+    Head {
+        head: Option<ContentId>,
+    },
+    Value {
+        value: Option<Vec<u8>>,
+    },
+    Comparison {
+        report: ChangeReport,
+        changes: Vec<Change>,
+    },
+    Opened {
+        session: EditState,
+    },
+    Prepared {
+        token: u64,
+    },
+    Committed {
+        receipt: Receipt,
+        session: EditState,
+        semantically_validated: bool,
+    },
+    Recovered {
+        receipt: Option<Receipt>,
+        semantically_validated: bool,
+    },
+    Done {},
+}
+
+struct Service<'repo> {
+    repo: &'repo Repository,
+    edit_branch: Option<&'repo str>,
+    baseline_limits: OperationLimits,
+    session: Option<RecordEditSession<'repo>>,
+    pending: Option<(u64, PreparedRecordBatch)>,
+}
+
+struct ProcessClock(Instant);
+impl Clock for ProcessClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn require_incremental(declaration: &AdapterDeclaration) -> Result<()> {
+    let adapter = &declaration.descriptor;
+    if !adapter.incremental || adapter.reconstruction != ReconstructionKind::ExactRecords {
+        return Err(invalid(
+            "editor edits require an incremental structured adapter",
+        ));
+    }
+    Ok(())
+}
+
+impl<'repo> Service<'repo> {
+    fn branch(&self) -> Result<&'repo str> {
+        self.edit_branch
+            .ok_or_else(|| invalid("editor was launched without an edit branch"))
+    }
+
+    fn batch(&self, wire: WireBatch) -> Result<RecordBatch> {
+        Ok(RecordBatch {
+            project: self.repo.project(),
+            branch: self.branch()?.into(),
+            base: wire.base,
+            declaration: wire.declaration,
+            transaction: wire.transaction,
+            changes: wire
+                .changes
+                .into_iter()
+                .map(|change| RecordChange {
+                    address: RecordAddress {
+                        namespace: change.namespace,
+                        key: change.key,
+                    },
+                    expected_blob: change.expected_blob,
+                    value: change.value,
+                })
+                .collect(),
+            message: wire.message,
+        })
+    }
+
+    fn request(&mut self, id: u64, request: Request) -> Result<Reply> {
+        self.repo.check_storage_health()?;
+        let clock = ProcessClock(Instant::now());
+        match request {
+            Request::Head { branch } => Ok(Reply::Head {
+                head: self.repo.head(&branch)?,
+            }),
+            Request::ReadValue { revision, element } => Ok(Reply::Value {
+                value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
+            }),
+            Request::Compare { before, after } => {
+                let mut changes = Vec::new();
+                let report = self.repo.visit_changes(
+                    before,
+                    after,
+                    COMPARISON,
+                    |element, before, after| {
+                        changes.push(Change {
+                            element,
+                            before,
+                            after,
+                        });
+                        Ok(())
+                    },
+                )?;
+                Ok(Reply::Comparison { report, changes })
+            }
+            Request::OpenEdit { revision } => {
+                if self.session.is_some() {
+                    return Err(invalid("an edit session is already open"));
+                }
+                let branch = self.branch()?;
+                if self.repo.head(branch)? != Some(revision) {
+                    return Err(Error::HeadChanged);
+                }
+                let mut cx = OperationContext::new(self.baseline_limits, &clock, &NeverCancelled)?;
+                let session = RecordEditSession::open(
+                    self.repo,
+                    branch.into(),
+                    revision,
+                    SessionPendingLimits {
+                        max_leases: 1,
+                        max_bytes: PENDING_BYTES,
+                    },
+                    &mut cx,
+                )?;
+                require_incremental(session.declaration())?;
+                let state = EditState::new(&session);
+                self.session = Some(session);
+                Ok(Reply::Opened { session: state })
+            }
+            Request::PrepareEdit { batch } => {
+                if self.pending.is_some() {
+                    return Err(invalid(
+                        "discard the retained token before preparing another batch",
+                    ));
+                }
+                let session = self
+                    .session
+                    .as_ref()
+                    .ok_or_else(|| invalid("no edit session is open"))?;
+                let mut cx =
+                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                let prepared = session.prepare(&self.batch(batch)?, &mut cx)?;
+                self.pending = Some((id, prepared));
+                Ok(Reply::Prepared { token: id })
+            }
+            Request::CommitEdit { token } => {
+                let (_, prepared) = self
+                    .pending
+                    .as_ref()
+                    .filter(|(current, _)| *current == token)
+                    .ok_or_else(|| invalid("unknown prepared token"))?;
+                let session = self
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| invalid("no edit session is open"))?;
+                let result = session.commit(prepared)?;
+                Ok(Reply::Committed {
+                    receipt: result.receipt,
+                    session: EditState::new(session),
+                    semantically_validated: result.semantically_validated,
+                })
+            }
+            Request::DiscardEdit { token } => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_none_or(|(current, _)| *current != token)
+                {
+                    return Err(invalid("unknown prepared token"));
+                }
+                self.pending = None;
+                Ok(Reply::Done {})
+            }
+            Request::CloseEdit => {
+                if self.pending.is_some() {
+                    return Err(invalid(
+                        "discard the retained token before closing the session",
+                    ));
+                }
+                self.session = None;
+                Ok(Reply::Done {})
+            }
+            Request::RecoverEdit { batch } => {
+                let batch = self.batch(batch)?;
+                let caps = self.repo.local_draft_capabilities()?;
+                let mut cx = OperationContext::new(self.baseline_limits, &clock, &NeverCancelled)?;
+                let snapshot = NativeRecordSnapshot::open(self.repo, batch.base, &mut cx)?;
+                require_incremental(snapshot.declaration())?;
+                let mut batch_cx =
+                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                let request = prepare_record_batch(&snapshot, &batch, &mut batch_cx)?;
+                let receipt = self
+                    .repo
+                    .retained_draft_receipt_capabilities(&request, caps)?;
+                if let Some(receipt) = &receipt {
+                    self.repo.verify_draft_revision(
+                        receipt.revision,
+                        &request,
+                        self.repo.draft_limits(),
+                    )?;
+                }
+                Ok(Reply::Recovered {
+                    receipt,
+                    semantically_validated: false,
+                })
+            }
+            Request::Shutdown => Ok(Reply::Done {}),
+        }
+    }
+}
+
+fn protocol_error(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn read_frame(input: &mut impl Read) -> io::Result<Option<Envelope>> {
+    let mut header = [0_u8; 4];
+    if input.read(&mut header[..1])? == 0 {
+        return Ok(None);
+    }
+    input.read_exact(&mut header[1..])?;
+    let bytes = u32::from_be_bytes(header) as usize;
+    if bytes == 0 || bytes > FRAME_BYTES {
+        return Err(protocol_error("invalid editor frame size"));
+    }
+    let mut body = vec![0; bytes];
+    input.read_exact(&mut body)?;
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|_| protocol_error("invalid editor request JSON"))
+}
+
+fn write_frame(output: &mut impl Write, frame: &impl Serialize) -> io::Result<()> {
+    let bytes = serde_json::to_vec(frame)?;
+    if bytes.len() > FRAME_BYTES {
+        return Err(protocol_error("editor response exceeds frame size"));
+    }
+    output.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    output.write_all(&bytes)?;
+    output.flush()
+}
+
+#[derive(Serialize)]
+struct Success {
+    version: u8,
+    id: u64,
+    ok: bool,
+    result: Reply,
+}
+
+fn error_code(error: &Error) -> &'static str {
+    match error {
+        Error::Io(_) => "io",
+        Error::Storage(_) => "storage",
+        Error::StorageBusy(_) => "storage_busy",
+        Error::StorageQuarantined(_) => "storage_quarantined",
+        Error::StorageUncertain(_) => "storage_uncertain",
+        Error::LegacyStorageReadOnly => "legacy_storage_read_only",
+        Error::Invalid(_) => "invalid",
+        Error::Integrity(_) => "integrity",
+        Error::Missing(_) => "missing_object",
+        Error::BranchMissing(_) => "missing_branch",
+        Error::BranchExists(_) => "branch_exists",
+        Error::HeadChanged => "head_changed",
+        Error::Precondition(_) => "precondition",
+        Error::TransactionReused => "transaction_reused",
+        Error::Limit(_) => "limit",
+    }
+}
+
+pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let (input, output) = (io::stdin(), io::stdout());
+    if input.is_terminal() || output.is_terminal() {
+        return Err(protocol_error("serve-stdio requires non-terminal input and output").into());
+    }
+    let branch = args.edit_branch.as_deref();
+    if branch.is_some_and(|name| {
+        matches!(
+            name.split('/').next(),
+            Some("received" | "review" | "workflow" | "rebase" | "exchange")
+        )
+    }) {
+        return Err(invalid("editor edit branch uses a reserved namespace").into());
+    }
+    let repo = Repository::open(args.path)?;
+    if repo.project() != args.project || repo.profile()? != RepositoryProfile::LocalDraft {
+        return Err(invalid("expected project with the LocalDraft profile").into());
+    }
+    repo.check_storage_health()?;
+    let replica = repo.physical_replica_id()?;
+    if let Some(branch) = branch {
+        repo.head(branch)?;
+    }
+    let baseline_limits = OperationLimits {
+        max_records: args.baseline_records,
+        max_record_bytes: args.baseline_bytes,
+        max_input_bytes: args.baseline_input_bytes,
+        max_work: args.baseline_work,
+        max_duration: Duration::from_secs(args.baseline_seconds),
+        ..OperationLimits::default()
+    };
+    let mut service = Service {
+        repo: &repo,
+        edit_branch: branch,
+        baseline_limits,
+        session: None,
+        pending: None,
+    };
+    let (mut input, mut output) = (input.lock(), output.lock());
+    write_frame(
+        &mut output,
+        &json!({
+            "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
+            "edit_branch":branch, "shared_admission":false,
+            "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
+                      "compare_changes":COMPARISON.max_changes,"pending_bytes":PENDING_BYTES,
+                      "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,
+                      "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
+                      "baseline_seconds":args.baseline_seconds}
+        }),
+    )?;
+    let mut last_id = 0;
+    while let Some(Envelope {
+        version,
+        id,
+        request,
+    }) = read_frame(&mut input)?
+    {
+        if version != VERSION || id <= last_id {
+            return Err(
+                protocol_error("unsupported editor version or non-increasing request ID").into(),
+            );
+        }
+        last_id = id;
+        let shutdown = matches!(request, Request::Shutdown);
+        match service.request(id, request) {
+            Ok(result) => write_frame(
+                &mut output,
+                &Success {
+                    version: VERSION,
+                    id,
+                    ok: true,
+                    result,
+                },
+            )?,
+            Err(error) => {
+                let fatal = matches!(
+                    error,
+                    Error::StorageQuarantined(_) | Error::StorageUncertain(_) | Error::Integrity(_)
+                );
+                let message: String = error.to_string().chars().take(1024).collect();
+                write_frame(
+                    &mut output,
+                    &json!({"version":VERSION,"id":id,"ok":false,
+                            "code":error_code(&error),"error":message,"terminal":fatal}),
+                )?;
+                if fatal {
+                    return Err(error.into());
+                }
+            }
+        }
+        if shutdown {
+            break;
+        }
+    }
+    Ok(())
+}

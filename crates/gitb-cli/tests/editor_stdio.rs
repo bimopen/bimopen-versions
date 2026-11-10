@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use gitb_core::{
+    ContentId, ElementId, Error, ProjectId, Repository, Result, TransactionId,
+    adapter::{
+        AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
+        OperationContext, OperationLimits, ReconstructionKind, RecordAddressRef, RecordRef,
+        RecordSink, RecordSource, ReferenceCoverage, codec,
+        native::{ImportModel, import_new_model},
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    process::{Child, ChildStdout, Command, Stdio},
+    time::Duration,
+};
+
+struct TestClock;
+impl Clock for TestClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+fn context() -> OperationContext<'static> {
+    OperationContext::new(OperationLimits::default(), &TestClock, &NeverCancelled).unwrap()
+}
+
+fn address(key: &[u8]) -> RecordAddressRef<'_> {
+    RecordAddressRef {
+        namespace: b"elements",
+        key,
+    }
+}
+
+struct Initial;
+impl RecordSource for Initial {
+    fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> Result<()> {
+        out.record(
+            RecordRef {
+                address: address(b"base"),
+                value: b"original",
+            },
+            cx,
+        )
+    }
+
+    fn read(
+        &self,
+        requested: RecordAddressRef<'_>,
+        out: &mut dyn RecordSink,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<bool> {
+        if requested != address(b"base") {
+            return Ok(false);
+        }
+        self.visit(out, cx)?;
+        Ok(true)
+    }
+}
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+    path: PathBuf,
+    project: ProjectId,
+    base: ContentId,
+}
+impl Fixture {
+    fn new(incremental: bool) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model");
+        let project = ProjectId::from_bytes([41; 16]);
+        let repository = Repository::create(&path, project).unwrap();
+        let declaration = AdapterDeclaration {
+            project,
+            lineage: b"editor-fixture".to_vec(),
+            descriptor: AdapterDescriptor {
+                adapter_id: "org.gitb.test.editor".into(),
+                implementation_version: "1".into(),
+                contract_version: 1,
+                projection_version: 1,
+                payload_read_version: 1,
+                payload_write_version: 1,
+                identity: IdentityKind::PermanentBirth,
+                identity_scheme: "fixture-permanent-id".into(),
+                identity_version: 1,
+                reconstruction: ReconstructionKind::ExactRecords,
+                reference_schema: None,
+                references: ReferenceCoverage::NotInspected,
+                descriptions: false,
+                incremental,
+                candidate_validation: false,
+                incremental_validation: false,
+                field_merge_proposals: false,
+            },
+        };
+        let base = import_new_model(
+            &repository,
+            &ImportModel {
+                branch: "main",
+                transaction: TransactionId::from_bytes([1; 16]),
+                declaration: &declaration,
+                message: "Create baseline",
+            },
+            &Initial,
+            &mut context(),
+        )
+        .unwrap()
+        .revision;
+        Self {
+            _directory: directory,
+            path,
+            project,
+            base,
+        }
+    }
+
+    fn command(&self, project: ProjectId) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gitb"));
+        command
+            .arg("serve-stdio")
+            .arg(&self.path)
+            .args(["--project", &project.to_string()]);
+        command
+    }
+}
+
+struct Editor {
+    child: Child,
+    output: ChildStdout,
+    id: u64,
+    replica: Value,
+}
+impl Editor {
+    fn start(fixture: &Fixture, extra: &[&str]) -> Self {
+        let mut child = fixture
+            .command(fixture.project)
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let ready = receive(&mut output);
+        assert_eq!(ready["version"], 1);
+        assert_eq!(ready["event"], "ready");
+        assert_eq!(ready["project"], json!(fixture.project));
+        assert_eq!(ready["shared_admission"], false);
+        assert!(ready["replica"].is_string());
+        Self {
+            child,
+            output,
+            id: 0,
+            replica: ready["replica"].clone(),
+        }
+    }
+
+    fn send(&mut self, request: Value) {
+        self.id += 1;
+        let bytes = serde_json::to_vec(&json!({
+            "version":1, "id":self.id, "request":request
+        }))
+        .unwrap();
+        let input = self.child.stdin.as_mut().unwrap();
+        input
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        input.write_all(&bytes).unwrap();
+        input.flush().unwrap();
+    }
+
+    fn call(&mut self, request: Value) -> Value {
+        self.send(request);
+        let response = receive(&mut self.output);
+        assert_eq!(response["version"], 1);
+        assert_eq!(response["id"], self.id);
+        response
+    }
+
+    fn ok(&mut self, request: Value) -> Value {
+        let response = self.call(request);
+        assert_eq!(response["ok"], true, "{response}");
+        response["result"].clone()
+    }
+
+    fn refuse(&mut self, request: Value, code: &str) {
+        let response = self.call(request);
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(response["terminal"], false, "{response}");
+        assert_eq!(response["code"], code, "{response}");
+    }
+
+    fn shutdown(mut self) {
+        self.ok(json!({"op":"shutdown"}));
+        assert!(self.child.wait().unwrap().success());
+        assert_eq!(self.output.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+fn receive(input: &mut impl Read) -> Value {
+    let mut header = [0; 4];
+    input.read_exact(&mut header).unwrap();
+    let len = u32::from_be_bytes(header) as usize;
+    assert!((1..=8 << 20).contains(&len));
+    let mut body = vec![0; len];
+    input.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn batch(base: Value, declaration: &Value, key: &[u8], transaction: u8) -> Value {
+    json!({
+        "base":base, "declaration":declaration,
+        "transaction":TransactionId::from_bytes([transaction;16]), "message":"Save editor batch",
+        "changes":[{"namespace":b"elements","key":key,"expected_blob":null,"value":[7, 8]}]
+    })
+}
+
+#[test]
+fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
+    let fixture = Fixture::new(true);
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    assert!(matches!(
+        Repository::open(&fixture.path),
+        Err(Error::StorageBusy(_))
+    ));
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    editor.refuse(
+        json!({"op":"open_edit","revision":ContentId::hash(b"other")}),
+        "head_changed",
+    );
+    let state = editor.ok(json!({"op":"open_edit","revision":fixture.base}))["session"].clone();
+    assert_eq!(state["records"], 1);
+    let declaration = &state["declaration"];
+    let first = batch(json!(fixture.base), declaration, b"first", 2);
+    let mut incorrect = first.clone();
+    incorrect["changes"][0]["expected_blob"] = json!(ContentId::hash(b"absent"));
+    editor.refuse(
+        json!({"op":"prepare_edit","batch":incorrect}),
+        "precondition",
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":first}))["token"].clone();
+    editor.refuse(json!({"op":"close_edit"}), "invalid");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    let committed = editor.ok(json!({"op":"commit_edit","token":token}));
+    let revision = &committed["receipt"]["revision"];
+    assert_eq!(committed["receipt"]["replayed"], false);
+    assert_eq!(committed["semantically_validated"], false);
+    assert_eq!(committed["session"]["records"], 2);
+    let replayed = editor.ok(json!({"op":"commit_edit","token":token}));
+    assert_eq!(replayed["receipt"]["replayed"], true);
+    assert_eq!(&replayed["receipt"]["revision"], revision);
+    editor.ok(json!({"op":"discard_edit","token":token}));
+    editor.refuse(json!({"op":"commit_edit","token":token}), "invalid");
+
+    let added = codec::record_id(address(b"first"), &mut context()).unwrap();
+    let compare = editor.ok(json!({"op":"compare","before":fixture.base,"after":revision}));
+    assert_eq!(compare["report"]["added"], 1);
+    assert_eq!(compare["changes"][0]["element"], json!(added));
+    assert!(compare["changes"][0]["before"].is_null());
+    let expected = codec::encode_record(
+        RecordRef {
+            address: address(b"first"),
+            value: &[7, 8],
+        },
+        &mut context(),
+    )
+    .unwrap();
+    assert_eq!(
+        editor.ok(json!({"op":"read_value","revision":revision,"element":added}))["value"],
+        json!(expected)
+    );
+    assert!(
+        editor.ok(json!({"op":"read_value","revision":fixture.base,"element":added}))["value"]
+            .is_null()
+    );
+
+    let second = batch(revision.clone(), declaration, b"second", 3);
+    assert!(editor.ok(json!({"op":"recover_edit","batch":second}))["receipt"].is_null());
+    let token = editor.ok(json!({"op":"prepare_edit","batch":second}))["token"].clone();
+    // Close the response pipe first to guarantee that the child cannot
+    // acknowledge this request, then deliver the complete commit frame.
+    drop(editor.output);
+    let mut child = editor.child;
+    let message = serde_json::to_vec(&json!({
+        "version":1, "id":editor.id+1, "request":{"op":"commit_edit","token":token}
+    }))
+    .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(&(message.len() as u32).to_be_bytes())
+        .unwrap();
+    input.write_all(&message).unwrap();
+    drop(input);
+    assert!(!child.wait().unwrap().success());
+
+    let mut restarted = Editor::start(&fixture, &["--edit-branch", "main"]);
+    assert_eq!(restarted.replica, editor.replica);
+    let recovered = restarted.ok(json!({"op":"recover_edit","batch":second}));
+    assert_eq!(recovered["receipt"]["replayed"], true);
+    assert_ne!(&recovered["receipt"]["revision"], revision);
+    assert_eq!(
+        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
+        recovered["receipt"]["revision"]
+    );
+    let older = restarted.ok(json!({"op":"recover_edit","batch":first}));
+    assert_eq!(&older["receipt"]["revision"], revision);
+    assert_eq!(
+        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
+        recovered["receipt"]["revision"]
+    );
+    restarted.shutdown();
+}
+
+#[test]
+fn project_and_incremental_branch_permissions_are_explicit() {
+    let fixture = Fixture::new(false);
+    for (project, args) in [
+        (ProjectId::from_bytes([42; 16]), vec![]),
+        (fixture.project, vec!["--edit-branch", "received/copy"]),
+    ] {
+        let output = fixture.command(project).args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
+    let mut editor = Editor::start(&fixture, &[]);
+    editor.refuse(json!({"op":"open_edit","revision":fixture.base}), "invalid");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    editor.shutdown();
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let reply = editor.call(json!({"op":"open_edit","revision":fixture.base}));
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("incremental structured adapter")
+    );
+    editor.shutdown();
+}
+
+#[test]
+fn malformed_frames_close_the_connection_without_changes() {
+    let fixture = Fixture::new(true);
+    let incomplete_batch = json!({
+        "op":"prepare_edit",
+        "batch":{
+            "base":fixture.base,"declaration":ContentId::hash(b"declaration"),
+            "transaction":TransactionId::from_bytes([2;16]),"message":"Malformed edit",
+            "changes":[{"namespace":[1],"key":[2],"value":[3]}]
+        }
+    });
+    let request = serde_json::to_vec(&json!({
+        "version":1,"id":1,"request":incomplete_batch
+    }))
+    .unwrap();
+    let mut frame = (request.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&request);
+    for bytes in [vec![0, 0], (8_u32 << 20 | 1).to_be_bytes().to_vec(), frame] {
+        let editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+        let mut child = editor.child;
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(&bytes).unwrap();
+        drop(input);
+        assert!(!child.wait().unwrap().success());
+        let mut output = editor.output;
+        assert_eq!(output.read(&mut [0]).unwrap(), 0);
+    }
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(fixture.base));
+    assert!(
+        repo.value_bounded(fixture.base, ElementId::from_bytes([0; 16]), 1)
+            .unwrap()
+            .is_none()
+    );
+}

@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Implementation status
 
-Updated 2026-10-29. The implementation goal is a stable, reliable, performant collaboration and version-control engine. This document records delivered behavior and remaining work; the initial storage foundation is not completion of the product.
+Updated 2026-11-10. The implementation goal is a stable, reliable, performant collaboration and version-control engine. This document records delivered behavior and remaining work; the initial storage foundation is not completion of the product.
 
 ## Current architecture consolidation
 
@@ -18,6 +18,7 @@ The current work refactors the existing in-repository BIMopen implementation ont
 - Native packed transactional storage with immutable local revisions, parent history, local branches, and historical point reads.
 - Conditional branch updates, whole-changeset atomicity, exact element preconditions, and project-scoped idempotent transaction retries.
 - Immediate local database durability; exclusive native repository ownership; directory relocation without absolute-path dependencies.
+- [Supervised editor owner](EDITOR-STDIO.md) over inherited pipes with bounded historical reads and comparisons, incremental structured record batches, and exact receipt lookup across restarts. The Linux CLI suite passed 163 tests, including a deliberately lost commit reply. Windows GNU and Android ARM64 compile checks passed. Native editor integration still needs the host-supplied incremental projection and change feed.
 - Configurable changeset limits, CLI input byte bound, content hash checks, explicit unattributed-draft receipts, and capability reporting.
 - Full structural inspection with disk-backed reusable summaries, dependency-closure and receipt validation, and explicit work budgets.
 - Pinned canonical full-history backups, known-checkpoint matching, staged restore into a new repository, and protection against replacing existing destinations.

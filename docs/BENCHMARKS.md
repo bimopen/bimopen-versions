@@ -7,6 +7,23 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Persistent editor branch reads (2026-11-10)
+
+One Linux x86-64 debug build read the head of the same empty protected
+repository through the CLI and through the [editor process](EDITOR-STDIO.md).
+Each mode contributed 100 timed reads in two groups of 50, after five warmup
+reads per group. The standalone measurement includes child startup and
+repository opening. The persistent measurement starts after the ready frame
+and includes the pipe round trip and JSON decoding.
+
+| Mode | Median ms | p95 ms |
+|---|---:|---:|
+| One CLI process per read | 15.22 | 16.29 |
+| Reused editor process | 1.10 | 1.30 |
+
+This measures fixed branch-read overhead. Baseline verification, model
+comparison and commits on large projects require separate measurements.
+
 ## Reused SSH watcher session (2026-11-10)
 
 A Linux x86-64 debug build watched a 2 MiB opaque model over
