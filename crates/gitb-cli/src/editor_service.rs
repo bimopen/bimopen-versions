@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One supervised editor connection with one native repository owner.
+#[path = "editor_history.rs"]
+mod history;
 #[path = "editor_integration.rs"]
 mod integration;
 use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
@@ -88,6 +90,11 @@ struct Envelope {
 enum Request {
     Head {
         branch: String,
+    },
+    History {
+        tip: ContentId,
+        offset: usize,
+        limit: u16,
     },
     ReadValue {
         revision: ContentId,
@@ -186,6 +193,9 @@ enum Reply {
     Head {
         head: Option<ContentId>,
     },
+    History {
+        history: history::Page,
+    },
     Value {
         value: Option<Vec<u8>>,
     },
@@ -227,6 +237,7 @@ struct Service<'repo> {
     intake: Option<Intake>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
+    history: history::History,
     integration_models: crate::workflow::ModelCache<'repo>,
     session: Option<RecordEditSession<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
@@ -319,6 +330,9 @@ impl<'repo> Service<'repo> {
         match request {
             Request::Head { branch } => Ok(Reply::Head {
                 head: self.repo.head(&branch)?,
+            }),
+            Request::History { tip, offset, limit } => Ok(Reply::History {
+                history: self.history.page(self.repo, tip, offset, limit)?,
             }),
             Request::ReadValue { revision, element } => Ok(Reply::Value {
                 value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
@@ -600,6 +614,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         intake,
         maintenance: native.maintenance,
         baseline_limits,
+        history: history::History::default(),
         integration_models: crate::workflow::ModelCache::new(&repo),
         session: None,
         pending: None,
@@ -613,7 +628,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "delta_intake":delta_intake,
             "structured_integration":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
-                      "compare_changes":COMPARISON.max_changes,"pending_bytes":PENDING_BYTES,
+                      "compare_changes":COMPARISON.max_changes,"history_page_rows":history::PAGE_ROWS,"pending_bytes":PENDING_BYTES,
                       "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}

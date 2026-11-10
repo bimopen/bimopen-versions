@@ -140,6 +140,34 @@ impl Repository {
         }
         Ok(revision)
     }
+    /// Read exact revision metadata in caller order under one pinned native
+    /// read. Each envelope is size-, hash-, kind- and project-checked.
+    /// This does not verify the history or model closure of the selected IDs.
+    pub fn bounded_revision_envelopes(
+        &self,
+        ids: &[ContentId],
+        max_revisions: usize,
+    ) -> Result<Vec<RevisionEnvelope>> {
+        if ids.len() > max_revisions {
+            return Err(Error::Limit("revision metadata count"));
+        }
+        let tx = self.db.begin_read()?;
+        let profile = crate::schema::read_profile(&tx)?;
+        project(&tx.open_table(META)?, self)?;
+        let table = tx.open_table(OBJECTS)?;
+        let mut revisions = Vec::new();
+        revisions
+            .try_reserve_exact(ids.len())
+            .map_err(|_| Error::Limit("revision metadata allocation"))?;
+        for &id in ids {
+            let revision = envelope(&table, id, profile.has_dag())?;
+            if revision.project() != self.project {
+                return Err(Error::Integrity("foreign project revision".into()));
+            }
+            revisions.push(revision);
+        }
+        Ok(revisions)
+    }
     pub fn is_ancestor(
         &self,
         ancestor: ContentId,

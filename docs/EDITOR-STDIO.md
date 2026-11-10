@@ -64,6 +64,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | Operation | Request fields besides `op` | Result |
 | --- | --- | --- |
 | `head` | `branch` | `head`, null if the existing branch is empty. |
+| `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
 | `read_value` | `revision`, `element` | `value`, the exact stored record bytes as an array, or null if absent. |
 | `compare` | `before`, `after` | `report` and an ordered `changes` array with `element`, `before` and `after` blob IDs. |
 
@@ -75,6 +76,29 @@ payloads. The value limit is 1 MiB. A comparison can report up to 4,096 changes
 within a budget of 100,000 node reads, 16 MiB of encoded node reads, 2,048
 pending tasks and 400,000 work units. A limit failure returns an error with no
 partial result. Use the native library for larger comparisons.
+
+### Browse one immutable history
+
+Take the non-null revision ID from `head`, or select an older retained
+revision. Send `history` with that exact `tip`, an initial `offset` of zero
+and a `limit` from 1 through 128. Each row returns `revision`, ordered
+`parents`, `root`, `transaction` and `message`. The graph order places
+children before parents, with ascending content ID as the tie-breaker.
+Both sides of a merge appear exactly once.
+
+The page includes `total_revisions`, `graph_report` and `next_offset`.
+Use the same tip and `next_offset` for the next request. A null continuation
+marks the last page. A new branch head can be opened independently of the
+old history, including after a reconnect.
+
+The first request verifies the reachable revision graph under the native
+graph limits. These allow up to 100,000 revisions, 800,000 parent edges,
+64 MiB of encoded revision data and 30 seconds of graph work, subject to
+the other native graph limits. The editor retains one ordered ID list for
+the selected tip and verifies the metadata for each returned page in one
+native read. This is revision metadata evidence for a LocalDraft repository.
+Full model closure, semantic validity and user attribution use separate
+verification.
 
 ## Receive remote history during an edit
 

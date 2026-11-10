@@ -382,6 +382,14 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
     assert_eq!(finalized["edit_session_closed"], true);
     assert_eq!(finalized["integration"]["semantically_validated"], false);
     let merged = &finalized["integration"]["model_receipt"]["revision"];
+    let history_request = json!({"op":"history","tip":merged,"offset":0,"limit":1});
+    let first = editor.ok(history_request.clone());
+    assert_eq!(first["history"]["total_revisions"], 4);
+    assert_eq!(first["history"]["next_offset"], 1);
+    let merge_row = &first["history"]["revisions"][0];
+    assert_eq!(merge_row["revision"], *merged);
+    assert_eq!(merge_row["parents"], json!([ours, theirs]));
+    assert_eq!(merge_row["message"], "Integrate received model");
     let value =
         editor.ok(json!({"op":"read_value","revision":merged,"element":choices[1]["element"]}));
     let value: Vec<u8> = serde_json::from_value(value["value"].clone()).unwrap();
@@ -403,6 +411,36 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
     let latest =
         editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
     editor.ok(json!({"op":"discard_edit","token":token}));
+    let later_pages = editor.ok(json!({"op":"history","tip":merged,"offset":1,"limit":3}));
+    let mut parent_order = [ours, theirs];
+    parent_order.sort_unstable();
+    let order: Vec<_> = later_pages["history"]["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["revision"].clone())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            json!(parent_order[0]),
+            json!(parent_order[1]),
+            json!(fixture.base)
+        ]
+    );
+    assert!(later_pages["history"]["next_offset"].is_null());
+    let new_tip = editor.ok(json!({"op":"history","tip":latest,"offset":0,"limit":1}));
+    assert_eq!(new_tip["history"]["total_revisions"], 5);
+    assert_eq!(new_tip["history"]["revisions"][0]["revision"], latest);
+    assert_eq!(editor.ok(history_request), first);
+    editor.refuse(
+        json!({"op":"history","tip":merged,"offset":0,"limit":129}),
+        "limit",
+    );
+    editor.refuse(
+        json!({"op":"history","tip":merged,"offset":5,"limit":1}),
+        "invalid",
+    );
     let replayed = editor.ok(integration(finish));
     assert_eq!(replayed["edit_session_closed"], false);
     assert_eq!(replayed["integration"]["model_receipt"]["replayed"], true);

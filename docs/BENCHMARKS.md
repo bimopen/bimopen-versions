@@ -7,6 +7,26 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Editor revision history pages (2026-11-10)
+
+Two Linux x86-64 debug builds read a local fixture with 512 linear
+revisions and one small record change per revision. Each timed page
+contained 128 rows. The standalone history runs used the same tip
+and alternated the binaries in groups of five. Each mode contributed
+ten observations, including process startup and the graph walk.
+
+| Request | Median ms | p95 ms |
+|---|---:|---:|
+| Standalone DAG history with separate metadata reads | 153.06 | 160.79 |
+| Standalone DAG history with one batched metadata read | 60.75 | 67.27 |
+| Editor history after selecting the tip | 6.69 | 7.38 |
+
+The editor measurement includes 20 pipe round trips cycling through
+the four pages. The first editor request, including the graph walk
+after startup, took 31.28 ms. Every editor page matched the fixture's
+revision and parent order. This measures local revision metadata and
+leaves long and densely merged histories for separate qualification.
+
 ## Reused editor integration verification (2026-11-10)
 
 Two Linux x86-64 debug builds ran serially on separate copies of the

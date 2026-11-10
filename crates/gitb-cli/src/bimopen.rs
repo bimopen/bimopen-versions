@@ -683,12 +683,15 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
                     None => None,
                 };
                 let ids = graph.as_ref().map(|r| r.value.as_slice()).unwrap_or(&[]);
-                let mut versions = Vec::with_capacity(ids.len().min(limit));
-                for id in ids.iter().take(limit) {
-                    let metadata = repo.bounded_revision_envelope(*id)?;
-                    versions.push(json!({"revision":id,"metadata":metadata,
-                        "parents":metadata.parents()}));
-                }
+                let selected = &ids[..ids.len().min(limit)];
+                let versions: Vec<_> = selected
+                    .iter()
+                    .zip(repo.bounded_revision_envelopes(selected, limit)?)
+                    .map(|(id, metadata)| {
+                        json!({"revision":id,"metadata":metadata,
+                        "parents":metadata.parents()})
+                    })
+                    .collect();
                 return Ok(json!({"branch":branch,"versions":versions,
                     "truncated":ids.len()>limit,"complete_graph_revision_count":ids.len(),
                     "resumable":false,"order":"deterministic_topological",
