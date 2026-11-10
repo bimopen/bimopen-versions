@@ -477,6 +477,25 @@ Full runtime qualification uses actual host filesystem ownership. An isolated fi
 
 Independent literal oracles cover unknown/binary/present-empty structured records, exact opaque bytes, missing/duplicate/corrupt rows, hostile lengths, exact/one-below budgets, cancellation, context replacement and swallowed failures. Native tests compare actual roots against independently framed records, remove original sources, restore complete history and verify retry/refusal leaves stored bytes and active heads unchanged. No opaque CLI commands, BIMopen contract refactor, host GUID/schema implementation, generic session owner or unified integration/rebase path is delivered by this checkpoint. No hosted jobs, new native-vault operation or new performance/capacity measurement ran. All 24 historical benchmark JSON files and their results document remain unchanged.
 
+### Opaque file commands
+
+`gitb opaque save` writes a complete first revision or a guarded
+change to the selected prior revision. The default adapter uses
+256 KiB blocks and accepts inputs through 15 MiB. Updates verify
+the prior artifact and send changed chunks to the ordinary
+record-batch writer. Exact retries retain the original receipt.
+`gitb opaque export` verifies the full digest before publishing a
+new output file. `gitb opaque diff` reports both file digests and
+bounded changed-block samples. See [opaque file history](OPAQUE-FILES.md)
+for commands and limits.
+
+The CLI suite passed 146 tests with zero failures, including exact
+restoration of binary and empty files, stale-head refusal, retained
+retries and no-overwrite export. A separate 15 MiB local smoke run
+saved and restored the exact bytes, updated one block and verified the
+repository. CLI lint passed on Linux and Windows GNU. Android ARM64
+CLI compilation passed.
+
 ## BIMopen contract views and shared session ownership
 
 The in-repository BIMopen adapter now implements `ModelAdapter` and exposes borrowed `SnapshotRecordSource` rows through the public contract. Namespace is the original one-byte native key tag; key is its unchanged payload and values remain raw bytes. Permanent identity is not inferred: numeric element/type/view/family keys remain lineage-scoped and reusable; metadata, binary resources and journal addresses carry representation identity. A borrowed raw view does not validate native framing, clean state or model rules. Contract reference results remain `NotInspected`, validation remains `NotValidated` and field proposals remain unsupported; the separate legacy reference APIs retain their previous incomplete coverage.

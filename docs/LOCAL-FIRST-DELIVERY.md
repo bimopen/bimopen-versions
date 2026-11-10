@@ -22,11 +22,12 @@ Stable lineage/identity mapping, complete recovered-state materialization, quali
 
 ## Roadmap and current boundary
 
-Current priority is completing the existing adapter's use of the [generic contract](ADAPTER-CONTRACT.md). Its portable boundary, conformance harness and opaque adapter are implemented; BIMopen now exposes raw contract views, including an unchanged projection-1 reader, and shares core session ownership/leases. Checked generic session advancement, common whole-record decisions and shared single-model/atomic-followup publication services are implemented; incremental native candidates now use one internal engine, while one generic plan/candidate and integration/rebase path remains unfinished, with a migration proposal required before deleting old routes. This changes ownership and delivery order without claiming completed host integration. The opaque library does not yet add user-facing file commands or editor integration.
+The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conformance harness and opaque adapter. BIMopen exposes raw contract views, including an unchanged projection-1 reader, and shares core session ownership and leases. The [explicit structured workflow](STRUCTURED-WORKFLOW-CLI.md) uses the common integration and replay engine. Historical routes retain their compatibility and require a separate migration decision before deprecation. Editor integration remains open.
 
 | Phase | Current status | Remaining user-visible outcome |
 |---|---|---|
 | Local versions, history and branches | Implemented experimental core/CLI | Stable-storage and recovery qualification remains open |
+| Opaque file history | [Local CLI save, binary comparison and exact restore](OPAQUE-FILES.md) | Broader file-size and platform runtime qualification |
 | Native archival import, comparison and export | Implemented for the advertised native version-2 codec | Qualify further codec/migration pairs explicitly as the format evolves |
 | Persistent record-level integration | Experimental default complete-snapshot profile 1, opt-in bounded-delta profile 2 and edited whole-record DAG profile 4 | Permanent identity, dependency/reference rules and qualified semantic validation |
 | Offline full-history exchange | Experimental full-history union and [whole-chunk local resume](RESUMABLE-TRANSFER.md), explicit [cache retirement/collection](TRANSFER-CACHE-LIFECYCLE.md) and [read-only cache discovery/status](TRANSFER-CACHE-DISCOVERY.md) | Sparse authenticated exchange, network service and broader interruption/platform/capacity qualification; no implicit merge |

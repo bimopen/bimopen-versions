@@ -7,6 +7,7 @@ mod bimopen_references;
 mod credentials;
 mod exchange;
 mod input;
+mod opaque;
 mod rebase;
 mod storage;
 mod trust;
@@ -43,6 +44,11 @@ enum Command {
     Bimopen {
         #[command(subcommand)]
         command: bimopen::BimopenCommand,
+    },
+    /// Version, compare and restore files as exact bytes.
+    Opaque {
+        #[command(subcommand)]
+        command: opaque::OpaqueCommand,
     },
     /// Exchange complete offline history and stable, unattributed branch observations.
     Exchange {
@@ -384,6 +390,7 @@ impl MaintenanceArgs {
 fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match cli.command {
         Command::Bimopen { command } => bimopen::run(command)?,
+        Command::Opaque { command } => opaque::run(command)?,
         Command::Exchange { command } => exchange::run(command)?,
         Command::Rebase { command } => rebase::run(command)?,
         Command::Workflow { command } => workflow::run(command)?,
@@ -433,6 +440,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5","gitb-local-draft-dag-ref-events-v6","gitb-authority-journal-dag-ref-events-v6","gitb-signed-realization-dag-ref-events-v6","gitb-credential-lifecycle-dag-ref-events-v6"],
             "bimopen_adapter":{"native_version":2,"adapter_version":1,"local_draft_import":true,"raw_journal_preserved":true,"persistent_integration_workspaces":true,"integration_profile":1,"incremental_integration_profile":2,"dag_integration_profile":3,"edited_integration_profile":4,"edited_rebase_adapter_profile":2,"edited_record_choices":true,"recognized_reference_impact":true,"bounded_delta_integration":true,"structural_integration":true,"recognized_reference_inspection":true,"complete_reference_coverage":false,"qualified_model_validation":false,"semantic_merge":false,"global_lineage_identity":false},
             "offline_exchange":{"local_draft_only":true,"stable_advertisements":true,"model_head_updates":false,"authenticated_origins":false,"automatic_initialization":false},
+            "opaque_files":{"exact_file_bytes":true,"binary_diff":true,"semantic_merge":false,"max_save_file_bytes":opaque::MAX_SAVE_BYTES},
             "local_merge_dag":{"explicit_upgrade":true,"revision_kind":3,"revision_profile":2,"maximum_parents":8,"signed_merge":false,"preserve_merges_rebase":false,"parallel_graph_traversal":false},
             "reference_events":{"explicit_dag_prerequisite":true,"explicit_upgrade":true,"all_base_roles_retain_history":true,"fresh_publication_local_draft_only":true,"exchange_profile":3,"received_events_executed":false},
             "local_controlled_rebase":{"generic_linear_source":true,"cli":true,"cancellation":true,"preserve_merges":false,"native_replay":true,"native_record_replay":true,"qualified_native_semantics":false,"signed_reapplication":false,"parallel_value_hashing":true,"parallel_audit":false},
