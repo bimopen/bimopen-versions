@@ -88,8 +88,11 @@ pub(crate) enum ExchangeCommand {
         #[arg(long)]
         transaction: TransactionId,
         /// Omit the immutable closure of this revision already present at the recipient.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "offer")]
         base: Option<ContentId>,
+        /// Omit the first eligible base from a recipient's revision offer.
+        #[arg(long)]
+        offer: Option<PathBuf>,
         #[arg(long)]
         staging_directory: Option<PathBuf>,
         #[command(flatten)]
@@ -234,6 +237,16 @@ fn model_scope(model_only: bool) -> ModelTransferScope {
     }
 }
 
+fn read_delta_offer(path: &Path) -> Result<DeltaBaseOffer> {
+    let bytes = crate::input::read_regular(
+        path,
+        MAX_DELTA_OFFER_BYTES,
+        "delta base offer",
+        "delta base offer bytes",
+    )?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
     Ok(match command {
         ExchangeCommand::Diff { args } => difference::run(args)?,
@@ -294,19 +307,7 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             if !fs::symlink_metadata(parent)?.is_dir() {
                 return Err("delta output requires an existing real parent directory".into());
             }
-            let offer = offer
-                .map(|path| {
-                    let bytes = crate::input::read_regular(
-                        &path,
-                        MAX_DELTA_OFFER_BYTES,
-                        "delta base offer",
-                        "delta base offer bytes",
-                    )?;
-                    Ok::<DeltaBaseOffer, Box<dyn std::error::Error>>(serde_json::from_slice(
-                        &bytes,
-                    )?)
-                })
-                .transpose()?;
+            let offer = offer.as_deref().map(read_delta_offer).transpose()?;
             let repo = Repository::open(path)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             let mut writer = BufWriter::new(temporary.as_file_mut());
@@ -372,27 +373,40 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             output,
             transaction,
             base,
+            offer,
             staging_directory,
             limits,
         } => {
+            let offer = offer.as_deref().map(read_delta_offer).transpose()?;
             let repository = Repository::open(path)?;
             let staging = staging(staging_directory)?;
             let limits = limits.limits();
-            let capsule = if let Some(base) = base {
-                serde_json::to_value(repository.export_ref_event_delta(
+            let capsule = match (base, offer.as_ref()) {
+                (Some(base), None) => serde_json::to_value(repository.export_ref_event_delta(
                     &output,
                     staging.path(),
                     transaction,
                     base,
                     limits,
-                )?)?
-            } else {
-                serde_json::to_value(repository.export_ref_event_capsule(
+                )?)?,
+                (None, Some(offer)) => {
+                    serde_json::to_value(repository.export_ref_event_delta_for_offer(
+                        &output,
+                        staging.path(),
+                        transaction,
+                        offer,
+                        limits,
+                    )?)?
+                }
+                (None, None) => serde_json::to_value(repository.export_ref_event_capsule(
                     &output,
                     staging.path(),
                     transaction,
                     limits,
-                )?)?
+                )?)?,
+                (Some(_), Some(_)) => {
+                    return Err("choose either an exact base or a recipient offer".into());
+                }
             };
             json!({"capsule": capsule, "model_branches_updated": false, "verified_user_identity": false})
         }

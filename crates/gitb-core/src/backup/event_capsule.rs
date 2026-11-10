@@ -150,14 +150,15 @@ fn verify_selection<T>(
     )
 }
 
-fn write_selection(
+fn write_selection<T>(
     tx: &ReadTransaction,
     project: ProjectId,
     transaction: TransactionId,
     output: &mut impl Write,
     limits: MaintenanceLimits,
     start: Instant,
-) -> Result<RefEventCapsuleReport> {
+    choose: impl FnOnce(&ReadTransaction, &redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<T>,
+) -> Result<(RefEventCapsuleReport, T)> {
     let profile = schema::read_profile(tx)?;
     require_scope(profile)?;
     if tx
@@ -175,6 +176,7 @@ fn write_selection(
         limits,
         start,
         |selected, verified| {
+            let chosen = choose(tx, selected)?;
             let receipts = verified.transactions;
             limits.counts(
                 verified.objects,
@@ -248,15 +250,18 @@ fn write_selection(
             encoder.write(&(selection.canonical.len() as u64).to_be_bytes())?;
             encoder.write(&selection.canonical)?;
             let (snapshot, bytes) = encoder.finish()?;
-            Ok(RefEventCapsuleReport {
-                project,
-                snapshot,
-                event: selection.event,
-                transaction,
-                bytes,
-                objects: verified.objects,
-                receipts,
-            })
+            Ok((
+                RefEventCapsuleReport {
+                    project,
+                    snapshot,
+                    event: selection.event,
+                    transaction,
+                    bytes,
+                    objects: verified.objects,
+                    receipts,
+                },
+                chosen,
+            ))
         },
     )
 }
@@ -379,28 +384,30 @@ fn stage(
     })
 }
 
-fn prepare_capsule(
+fn prepare_capsule<T>(
     source: &Repository,
     temporary_parent: &Path,
     staging: &Path,
     transaction: TransactionId,
     limits: MaintenanceLimits,
     start: Instant,
-) -> Result<(NamedTempFile, StagedCapsule)> {
+    choose: impl FnOnce(&ReadTransaction, &redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<T>,
+) -> Result<(NamedTempFile, StagedCapsule, T)> {
     let mut temporary = NamedTempFile::new_in(temporary_parent)?;
-    let report = {
+    let (report, chosen) = {
         let tx = source.db.begin_read()?;
         let mut output = BufWriter::new(temporary.as_file_mut());
-        let report = write_selection(
+        let result = write_selection(
             &tx,
             source.project(),
             transaction,
             &mut output,
             limits,
             start,
+            choose,
         )?;
         output.flush()?;
-        report
+        result
     };
     temporary.as_file().sync_all()?;
     let verified = stage(
@@ -412,7 +419,7 @@ fn prepare_capsule(
         limits,
         start,
     )?;
-    Ok((temporary, verified))
+    Ok((temporary, verified, chosen))
 }
 
 impl Repository {
@@ -432,8 +439,10 @@ impl Repository {
                 "event capsule requires a real output directory".into(),
             ));
         }
-        let (temporary, verified) =
-            prepare_capsule(self, parent, staging, transaction, limits, start)?;
+        let (temporary, verified, ()) =
+            prepare_capsule(self, parent, staging, transaction, limits, start, |_, _| {
+                Ok(())
+            })?;
         let report = verified.report.clone();
         drop(verified);
         limits.deadline(start)?;

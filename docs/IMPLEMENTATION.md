@@ -1094,6 +1094,16 @@ after importing the thin form. The focused suites pass 25 tests on
 Linux. Strict lint and Windows GNU and Android ARM64 CLI compile
 checks pass. See the [32 MiB shared-base measurement](BENCHMARKS.md#reference-event-delta-over-a-32-mib-shared-base-2026-11-10).
 
+Event export also accepts the existing bounded recipient offer. It
+selects the first offered revision in the verified event object
+index, before archive encoding. The same base preserves the thin
+artifact bytes and both checksum commitments. A missing or
+nonrevision candidate is skipped. An offer with no eligible
+revision leaves no output. The focused model and event exchange
+suites pass 23 tests on Linux. Strict lint and Windows GNU and
+Android ARM64 CLI compile checks pass. The [offer measurement](BENCHMARKS.md#reference-event-base-selection-from-a-recipient-offer-2026-11-10)
+uses a diverged recipient with a 32 MiB shared base.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

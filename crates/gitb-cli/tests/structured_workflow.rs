@@ -598,7 +598,35 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         "--expected-head",
         &onto.to_string(),
     ]);
-    let imported = success(&import_thin);
+    let offer = fixture.dir.path().join("recipient.json");
+    let offered = fixture.dir.path().join("publication-from-offer.delta");
+    let alias = format!("received/closure/{onto}");
+    let offer_report = success(&[
+        "exchange",
+        "offer-delta",
+        p(&received_path),
+        p(&offer),
+        "--branch",
+        &alias,
+        "--limit",
+        "2",
+    ]);
+    assert_eq!(offer_report["candidates"], 2);
+    let from_offer = success(&[
+        "exchange",
+        "export-event",
+        p(&fixture.path),
+        p(&offered),
+        "--transaction",
+        &event_tx,
+        "--offer",
+        p(&offer),
+    ]);
+    assert_eq!(from_offer["capsule"], *thin);
+    assert_eq!(fs::read(&offered).unwrap(), fs::read(&thin_path).unwrap());
+    let mut import_from_offer = import_thin;
+    import_from_offer[3] = p(&offered);
+    let imported = success(&import_from_offer);
     assert_eq!(imported["model_branches_updated"], false);
     assert_eq!(imported["received"]["replayed"], false);
     assert_eq!(imported["delta"]["base"], onto.to_string());

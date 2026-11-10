@@ -280,6 +280,21 @@ gitb exchange import-event target-repository publication.delta --thin \
   --expected-snapshot "$DELTA_SNAPSHOT" --expected-event "$EVENT_ID"
 ```
 
+The recipient can also offer revisions from its local branch:
+
+```sh
+gitb exchange offer-delta target-repository recipient.json --branch structures
+gitb exchange export-event source-repository publication.delta \
+  --transaction "$EVENT_TRANSACTION" --offer recipient.json
+```
+
+The sender chooses the first offered revision inside the event's
+verified closure. It checks membership before writing the capsule and
+reports the selected revision as `base`. The same base produces the
+same artifact in either mode. If the offer has no matching revision,
+export leaves no output. Use a complete capsule when the recipient
+has no shared base.
+
 For this form, use the exported `snapshot` as the wire checksum.
 `complete_snapshot` identifies the canonical capsule after
 reconstruction. The exporter refuses a base outside the event's

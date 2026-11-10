@@ -1014,7 +1014,7 @@ fn explicit_model_transfer_from_a_published_rebase_preserves_event_scope() {
 
 #[test]
 fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
-    use gitb_core::{Error, ModelTransferScope};
+    use gitb_core::{DeltaBaseOffer, Error, ModelTransferScope};
 
     let fixture = event_fixture::published();
     let source = &fixture.repository;
@@ -1054,6 +1054,27 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
             .is_err()
     );
     assert!(!wrong_base.exists());
+    let offered = staging.join("offered.delta");
+    let mut offer = DeltaBaseOffer {
+        version: 1,
+        project: source.project(),
+        dag: true,
+        candidates: vec![unrelated, Repository::blob_id(b"boundary")],
+    };
+    assert!(matches!(
+        source.export_ref_event_delta_for_offer(&offered, staging, transaction, &offer, limits),
+        Err(Error::Invalid(message)) if message.contains("no offered delta base")
+    ));
+    assert!(!offered.exists());
+    offer
+        .candidates
+        .extend([fixture.boundary, fixture.original]);
+    let chosen = source
+        .export_ref_event_delta_for_offer(&offered, staging, transaction, &offer, limits)
+        .unwrap();
+    assert_eq!(chosen.base, fixture.boundary);
+    assert_eq!(chosen.snapshot, thin.snapshot);
+    assert_eq!(fs::read(&offered).unwrap(), fs::read(&delta).unwrap());
     let repeated = staging.join("event-again.gbback");
     let same = source
         .export_ref_event_capsule(&repeated, staging, transaction, limits)

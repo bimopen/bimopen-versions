@@ -47,7 +47,11 @@ pub struct DeltaBaseOffer {
 }
 
 impl DeltaBaseOffer {
-    fn candidate_set(&self, source: ProjectId, dag: bool) -> Result<BTreeSet<ContentId>> {
+    pub(crate) fn candidate_set(
+        &self,
+        source: ProjectId,
+        dag: bool,
+    ) -> Result<BTreeSet<ContentId>> {
         if self.version != 1 || self.candidates.is_empty() {
             return Err(Error::Invalid("invalid delta base offer".into()));
         }

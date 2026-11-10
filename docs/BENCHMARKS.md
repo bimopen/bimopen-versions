@@ -7,6 +7,35 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reference-event base selection from a recipient offer (2026-11-10)
+
+A Linux x86-64 release probe with Rust 1.99.0 reused the
+[32 MiB event boundary](#reference-event-delta-over-a-32-mib-shared-base-2026-11-10)
+on an Intel Core i9-9880H. The recipient had one additional
+independent edit. Its two-revision offer listed that edit first
+and the shared boundary second. Each timing is one wall-clock
+observation on the same fixture after setup.
+
+| Operation | Elapsed s |
+|---|---:|
+| Create recipient offer | 0.000094 |
+| Export with explicit base | 1.613 |
+| Export with recipient offer | 1.512 |
+| Refuse an offer listing only the independent edit | 0.141 |
+
+Both successful exports produced the same 6,641 bytes. Import
+reconstructed the same complete capsule, verified the event and
+preserved the recipient's edited branch. The unmatched offer left
+no output. The probes ran serially with uncontrolled caches and
+host load. These measurements cover local artifact preparation.
+The successful export times include complete capsule staging
+and verification.
+
+The probe executable SHA-256 was
+`7443ffaaecef72490ff67bf28953f02a36064f6561654d5145eb97a38e052ec0`.
+The artifact checksum was
+`163042c2e156e5cea08e10d0a62f6776d38604d98323321e1305f73775e721e7`.
+
 ## Reference-event delta over a 32 MiB shared base (2026-11-10)
 
 A Linux x86-64 release probe with Rust 1.99.0 used the legacy

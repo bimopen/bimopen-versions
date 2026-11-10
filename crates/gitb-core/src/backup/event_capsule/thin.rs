@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! An event capsule with the exact closure of one shared revision omitted.
 use super::*;
+use crate::{DeltaBase, DeltaBaseOffer};
 use std::io::{Seek, SeekFrom};
 
 const MAGIC: &[u8; 8] = b"GBEVTD01";
@@ -278,6 +279,45 @@ fn open_verified(
     Ok(reader)
 }
 
+fn choose_base(
+    tx: &ReadTransaction,
+    selected: &Index<'_>,
+    requested: DeltaBase<'_>,
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<ContentId> {
+    let candidates = match &requested {
+        DeltaBase::Explicit(id) => std::slice::from_ref(id),
+        DeltaBase::Offered(offer) => offer.candidates.as_slice(),
+    };
+    let objects = tx.open_table(OBJECTS)?;
+    for &id in candidates {
+        limits.deadline(start)?;
+        let key = id.as_bytes().as_slice();
+        if selected.get(key)?.is_none() {
+            continue;
+        }
+        let row = objects
+            .get(key)?
+            .ok_or_else(|| invalid("selected event base object is missing"))?;
+        if matches!(
+            row.value().get(3).copied(),
+            Some(codec::REVISION | codec::MERGE_REVISION)
+        ) {
+            return Ok(id);
+        }
+    }
+    Err(Error::Invalid(
+        match requested {
+            DeltaBase::Explicit(_) => "thin event base is outside the selected revision closure",
+            DeltaBase::Offered(_) => {
+                "no offered delta base is in the selected reference event closure"
+            }
+        }
+        .into(),
+    ))
+}
+
 impl Repository {
     /// Export an event while omitting one revision closure already present
     /// at the recipient. The base must be contained in the event capsule.
@@ -289,6 +329,42 @@ impl Repository {
         base: ContentId,
         limits: MaintenanceLimits,
     ) -> Result<RefEventDeltaReport> {
+        self.export_ref_event_delta_selected(
+            destination,
+            staging,
+            transaction,
+            DeltaBase::Explicit(base),
+            limits,
+        )
+    }
+
+    /// Omit the first offered revision that belongs to the event's verified
+    /// dependency closure. Candidate order is the recipient's preference.
+    pub fn export_ref_event_delta_for_offer(
+        &self,
+        destination: &Path,
+        staging: &Path,
+        transaction: TransactionId,
+        offer: &DeltaBaseOffer,
+        limits: MaintenanceLimits,
+    ) -> Result<RefEventDeltaReport> {
+        self.export_ref_event_delta_selected(
+            destination,
+            staging,
+            transaction,
+            DeltaBase::Offered(offer),
+            limits,
+        )
+    }
+
+    fn export_ref_event_delta_selected(
+        &self,
+        destination: &Path,
+        staging: &Path,
+        transaction: TransactionId,
+        requested: DeltaBase<'_>,
+        limits: MaintenanceLimits,
+    ) -> Result<RefEventDeltaReport> {
         let start = Instant::now();
         let parent = parent_of(destination);
         if !fs::symlink_metadata(parent)?.is_dir() || !fs::symlink_metadata(staging)?.is_dir() {
@@ -296,7 +372,18 @@ impl Repository {
                 "thin event requires real output and staging directories".into(),
             ));
         }
-        let (full, capsule) = prepare_capsule(self, staging, staging, transaction, limits, start)?;
+        if let DeltaBase::Offered(offer) = requested {
+            offer.candidate_set(self.project(), true)?;
+        }
+        let (full, capsule, base) = prepare_capsule(
+            self,
+            staging,
+            staging,
+            transaction,
+            limits,
+            start,
+            |tx, selected| choose_base(tx, selected, requested, limits, start),
+        )?;
         drop(full);
         let mut temporary = NamedTempFile::new_in(parent)?;
         let report = {
