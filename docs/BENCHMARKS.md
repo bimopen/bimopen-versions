@@ -7,6 +7,36 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Portable delta base offer (2026-11-10)
+
+Two Linux x86-64 release builds used Rust 1.99.0 and the
+[256 MiB opaque fixture](#disk-staged-opaque-file-save-2026-11-10)
+on an Intel Core i9-9880H. The receiving replica held the base.
+The sender had one additional revision editing one block. The
+152-byte recipient offer listed the base, and the sender found it
+after checking two revision envelopes.
+
+| Operation | Previous build s | Current build s | Current peak RSS KiB |
+|---|---:|---:|---:|
+| Create one-revision recipient offer | — | <0.01 | 11,480 |
+| Export one-block delta, explicit base previously and offer now | 2.78 | 2.91 | 542,128 |
+| Export an empty delta, explicit base previously and offer now | 2.71 | 1.53 | 542,432 |
+
+The previous and current executables produced byte-identical 265,548-byte
+deltas for the edit. With an offer containing the exact source head,
+the current executable visited one revision envelope, verified the
+selected closure once, and produced the same 122-byte empty delta
+as the previous build. These are individual whole-process GNU time
+samples with uncontrolled host load and filesystem caches. The results
+cover a short synthetic history and local storage. The edited-case
+timings include repository opening and full closure checks.
+
+Executable SHA-256 values were
+`64cfbb7fc85b05079c2efc835cbdc39186db3945e985af8aa0b8b7f57ec12dc7`
+for the previous build and
+`7c14f7612c3e3b7dccbefadf7e120d40e82259c55e48cecfcb6217e55ccbaea6`
+for the current build.
+
 ## Resumable delta over a 256 MiB base (2026-11-10)
 
 A Linux x86-64 release build with Rust 1.99.0 ran against two

@@ -166,7 +166,8 @@ pub use verification::{MaintenanceLimits, VerificationReport};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_delta::{
-    DeltaExport, DeltaFrame, DeltaImport, DeltaSelection, inspect_local_delta,
+    DeltaBaseOffer, DeltaExport, DeltaFrame, DeltaImport, DeltaSelection,
+    MAX_DELTA_BASE_CANDIDATES, inspect_local_delta,
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_intake::{IncomingRef, IntakeReport};

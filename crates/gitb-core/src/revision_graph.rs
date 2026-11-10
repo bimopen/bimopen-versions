@@ -154,6 +154,113 @@ fn push(stack: &mut Vec<Task>, task: Task, budget: &mut Budget) -> Result<()> {
     stack.push(task);
     Ok(())
 }
+fn read_parents(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    id: ContentId,
+    first_only: bool,
+    budget: &mut Budget,
+) -> Result<Vec<ContentId>> {
+    if budget.report.revisions >= budget.limits.max_revisions {
+        return Err(Error::Limit("revision graph revisions"));
+    }
+    let remaining = budget
+        .limits
+        .max_revision_bytes
+        .checked_sub(budget.report.revision_bytes)
+        .ok_or(Error::Limit("revision graph revision bytes"))?;
+    budget.add_scratch(TEMPORARY_BYTES)?;
+    let bytes = store.read_revision(id, MAX_REVISION_BYTES.min(remaining))?;
+    budget.check(store)?;
+    if bytes.len() > MAX_REVISION_BYTES {
+        return Err(Error::Integrity("oversized graph revision".into()));
+    }
+    if bytes.len() > remaining {
+        return Err(Error::Limit("revision graph revision bytes"));
+    }
+    if ContentId::hash(&bytes) != id {
+        return Err(Error::Integrity(
+            "revision graph content hash mismatch".into(),
+        ));
+    }
+    let envelope = RevisionEnvelope::decode(&bytes)?;
+    if envelope.project() != project {
+        return Err(Error::Integrity("foreign project revision graph".into()));
+    }
+    if envelope.parents().contains(&id) {
+        return Err(Error::Integrity("self-parent revision".into()));
+    }
+    let mut parents = match envelope {
+        RevisionEnvelope::Linear(r) => r.parent.into_iter().collect::<Vec<_>>(),
+        RevisionEnvelope::Merge(r) => r.parents,
+    };
+    if first_only {
+        parents.truncate(1);
+    }
+    budget.report.revisions += 1;
+    budget.report.revision_bytes = budget
+        .report
+        .revision_bytes
+        .checked_add(bytes.len())
+        .ok_or(Error::Limit("revision graph revision bytes"))?;
+    budget.report.edges = budget
+        .report
+        .edges
+        .checked_add(parents.len())
+        .ok_or(Error::Limit("revision graph edges"))?;
+    if budget.report.edges > budget.limits.max_edges {
+        return Err(Error::Limit("revision graph edges"));
+    }
+    drop(bytes);
+    budget.release(TEMPORARY_BYTES);
+    Ok(parents)
+}
+
+/// Traverse the shortest parent-edge distances from a pinned tip. The visitor
+/// may stop at a verified prefix; no assertion is made about unvisited edges.
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) fn walk_ancestor_prefix(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tip: ContentId,
+    limits: GraphLimits,
+    mut visit: impl FnMut(ContentId) -> bool,
+) -> Result<GraphReport> {
+    use std::collections::VecDeque;
+    let mut budget = Budget::new(limits);
+    budget.check(store)?;
+    budget.pending(1)?;
+    budget.add_scratch(MAP_FLAG + size_of::<ContentId>())?;
+    let mut queue = VecDeque::from([tip]);
+    let mut seen = BTreeSet::from([tip]);
+    while let Some(id) = queue.pop_front() {
+        budget.release(size_of::<ContentId>());
+        budget.step(store)?;
+        let parents = read_parents(store, project, id, false, &mut budget)?;
+        if !visit(id) {
+            break;
+        }
+        let retained = parents.capacity() * size_of::<ContentId>();
+        budget.add_scratch(retained)?;
+        for parent in parents {
+            budget.step(store)?;
+            if seen.contains(&parent) {
+                continue;
+            }
+            budget.pending(queue.len() + 1)?;
+            budget.add_scratch(MAP_FLAG + size_of::<ContentId>())?;
+            queue
+                .try_reserve(1)
+                .map_err(|_| Error::Limit("revision graph queue allocation"))?;
+            seen.insert(parent);
+            queue.push_back(parent);
+        }
+        budget.release(retained);
+    }
+    budget.check(store)?;
+    Ok(budget.report)
+}
+
 fn load(
     store: &mut impl RevisionStore,
     project: ProjectId,
@@ -191,62 +298,11 @@ fn load(
                     Some(2) => continue,
                     _ => {}
                 }
-                if budget.report.revisions >= budget.limits.max_revisions {
-                    return Err(Error::Limit("revision graph revisions"));
-                }
-                let remaining = budget
-                    .limits
-                    .max_revision_bytes
-                    .checked_sub(budget.report.revision_bytes)
-                    .ok_or(Error::Limit("revision graph revision bytes"))?;
-                budget.add_scratch(TEMPORARY_BYTES)?;
-                let bytes = store.read_revision(id, MAX_REVISION_BYTES.min(remaining))?;
-                budget.check(store)?;
-                if bytes.len() > MAX_REVISION_BYTES {
-                    return Err(Error::Integrity("oversized graph revision".into()));
-                }
-                if bytes.len() > remaining {
-                    return Err(Error::Limit("revision graph revision bytes"));
-                }
-                if ContentId::hash(&bytes) != id {
-                    return Err(Error::Integrity(
-                        "revision graph content hash mismatch".into(),
-                    ));
-                }
-                let envelope = RevisionEnvelope::decode(&bytes)?;
-                if envelope.project() != project {
-                    return Err(Error::Integrity("foreign project revision graph".into()));
-                }
-                if envelope.parents().contains(&id) {
-                    return Err(Error::Integrity("self-parent revision".into()));
-                }
-                let mut parents = match envelope {
-                    RevisionEnvelope::Linear(r) => r.parent.into_iter().collect::<Vec<_>>(),
-                    RevisionEnvelope::Merge(r) => r.parents,
-                };
-                if first_only {
-                    parents.truncate(1);
-                }
-                budget.report.revisions += 1;
-                budget.report.revision_bytes = budget
-                    .report
-                    .revision_bytes
-                    .checked_add(bytes.len())
-                    .ok_or(Error::Limit("revision graph revision bytes"))?;
-                budget.report.edges = budget
-                    .report
-                    .edges
-                    .checked_add(parents.len())
-                    .ok_or(Error::Limit("revision graph edges"))?;
-                if budget.report.edges > budget.limits.max_edges {
-                    return Err(Error::Limit("revision graph edges"));
-                }
+                let parents = read_parents(store, project, id, first_only, budget)?;
                 let parent_bytes = parents
                     .capacity()
                     .checked_mul(size_of::<ContentId>())
                     .ok_or(Error::Limit("revision graph scratch bytes"))?;
-                drop(bytes);
-                budget.release(TEMPORARY_BYTES);
                 budget.add_scratch(
                     NODE_METADATA
                         .checked_add(parent_bytes)

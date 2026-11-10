@@ -369,7 +369,7 @@ fn sync_parent(path: &Path) -> Result<()> {
     let _ = path;
     Ok(())
 }
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

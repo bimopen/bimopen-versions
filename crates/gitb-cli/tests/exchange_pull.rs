@@ -439,3 +439,139 @@ fn sparse_transfer_resumes_from_cache_and_verifies_a_base_larger_than_the_wire_b
         Some(42_u16.to_be_bytes().to_vec())
     );
 }
+
+#[test]
+fn portable_offer_selects_a_common_merge_parent_after_offline_divergence() {
+    let directory = tempfile::tempdir().unwrap();
+    let source_path = directory.path().join("source");
+    let target_path = directory.path().join("target");
+    let offer = directory.path().join("recipient.json");
+    let too_short = directory.path().join("tip-only.json");
+    let up_to_date = directory.path().join("already-current.json");
+    let delta = directory.path().join("delta");
+    let explicit = directory.path().join("explicit");
+    let empty = directory.path().join("empty");
+    let project = ProjectId::from_bytes([93; 16]);
+    let source = Repository::create(&source_path, project).unwrap();
+    let target = Repository::create(&target_path, project).unwrap();
+    let base = commit(&source, "main", 1, None, vec![row(1, 10)]);
+    assert_eq!(commit(&target, "main", 1, None, vec![row(1, 10)]), base);
+    for repo in [&source, &target] {
+        repo.upgrade_merge_dag(MaintenanceLimits::default())
+            .unwrap();
+        repo.create_branch("side", Some(base)).unwrap();
+    }
+    let common = commit(&source, "side", 2, Some(base), vec![row(2, 20)]);
+    assert_eq!(
+        commit(&target, "side", 2, Some(base), vec![row(2, 20)]),
+        common
+    );
+    let ours = commit(&source, "main", 3, Some(base), vec![row(3, 30)]);
+    let proof = source
+        .prepare_merge_parents(ours, &[common], Default::default())
+        .unwrap();
+    let head = source
+        .commit_merge(
+            &MergeCommitRequest {
+                branch: "main".into(),
+                transaction: tx(4),
+                expected_head: ours,
+                additional_parents: vec![common],
+                changes: vec![row(2, 20)],
+                message: "Join a shared side branch".into(),
+            },
+            &proof,
+        )
+        .unwrap()
+        .revision;
+    let local = commit(&target, "side", 5, Some(common), vec![row(5, 50)]);
+    drop(proof);
+    drop(source);
+    drop(target);
+
+    let offer_command = |repo: &Path, path: &Path, branch: &str, limit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .args(["exchange", "offer-delta"])
+            .arg(repo)
+            .arg(path)
+            .args(["--branch", branch, "--limit", limit])
+            .output()
+            .unwrap()
+    };
+    let export = |output: &Path, expected: ContentId, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .args(["exchange", "export-delta"])
+            .arg(&source_path)
+            .arg(output)
+            .args(["--expected-head", &expected.to_string()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let witness = target_path.join(".gitb-storage/witness.json");
+    let before = fs::read(&witness).unwrap();
+    assert_eq!(
+        result(offer_command(&target_path, &too_short, "side", "1"))["candidates"],
+        1
+    );
+    refusal(
+        export(&delta, head, &["--offer", too_short.to_str().unwrap()]),
+        "no offered delta base",
+    );
+    assert!(!delta.exists());
+    let offered = result(offer_command(&target_path, &offer, "side", "3"));
+    assert_eq!(offered["head"], local.to_string());
+    assert_eq!(offered["graph"]["revisions"], 3);
+    assert_eq!(fs::read(&witness).unwrap(), before);
+
+    let offered_path = offer.to_str().unwrap();
+    refusal(
+        export(&delta, base, &["--offer", offered_path]),
+        "head changed",
+    );
+    refusal(
+        export(
+            &delta,
+            head,
+            &["--offer", offered_path, "--max-transactions", "2"],
+        ),
+        "revision graph revisions",
+    );
+    assert!(!delta.exists());
+    let sent = result(export(&delta, head, &["--offer", offered_path]));
+    assert_eq!(sent["bundle"]["base"], common.to_string());
+    assert_eq!(sent["base_search"]["revisions"], 3);
+    let manual = result(export(&explicit, head, &["--base", &common.to_string()]));
+    assert_eq!(sent["bundle"], manual["bundle"]);
+    assert_eq!(fs::read(&delta).unwrap(), fs::read(&explicit).unwrap());
+
+    result(offer_command(&source_path, &up_to_date, "main", "1"));
+    let no_change = result(export(
+        &empty,
+        head,
+        &["--offer", up_to_date.to_str().unwrap()],
+    ));
+    assert_eq!(no_change["bundle"]["base"], head.to_string());
+    assert_eq!(no_change["bundle"]["objects"], 0);
+    assert_eq!(no_change["base_search"]["revisions"], 1);
+
+    let checksum = sent["bundle"]["checksum"].as_str().unwrap();
+    let imported = result(
+        Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .args(["exchange", "import-delta"])
+            .arg(&target_path)
+            .arg(&delta)
+            .args(["--expected-checksum", checksum])
+            .output()
+            .unwrap(),
+    );
+    let alias = format!("received/closure/{head}");
+    assert_eq!(imported["bundle"]["received_ref"], alias);
+    let target = Repository::open(&target_path).unwrap();
+    assert_eq!(target.head("side").unwrap(), Some(local));
+    assert_eq!(target.head(&alias).unwrap(), Some(head));
+    assert_eq!(
+        target.value(head, row(3, 30).element).unwrap(),
+        Some(30_u16.to_be_bytes().to_vec())
+    );
+}

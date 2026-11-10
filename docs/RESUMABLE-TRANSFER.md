@@ -117,6 +117,8 @@ gitb exchange transfer receive CACHE DELTA MANIFEST --expected-manifest TRANSFER
 gitb exchange transfer import-delta TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM
 ```
 
+The sender can also choose the base from a recipient's
+[revision offer](OFFLINE-EXCHANGE.md#portable-incremental-bundles).
 The output of `prepare-delta` includes the manifest ID, checksum,
 base and head. The same `receive`, `status` and `missing` commands
 operate on both manifest types. After all chunks are retained,
@@ -151,7 +153,7 @@ Publication shares the six cumulative typed reference-event audit axes across th
 
 ## Explicit boundaries
 
-Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Automatic base negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
+Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Automatic network negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
 
 The network protocol, credential handling, authenticated peer identity, remote service, automatic conflict policy and cache lifecycle policy remain separate work. The current commands offer a bounded local artifact interface on which an external transport can operate without changing existing bundle bytes.
 

@@ -5,15 +5,18 @@
 use crate::{
     ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, RevisionEnvelope,
     VerificationReport, codec,
+    merge_store::{NativeGraph, project},
     native_write::NativeWrite,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
+    revision_graph::{GraphLimits, GraphReport, GraphResult, walk_ancestor_prefix},
     schema::{self, Profile, REF_EVENTS},
     verification::{IntegrityTables, verify_selected_tables_then},
 };
 use redb::{Durability, ReadableTable};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     io::{Read, Write},
     time::Instant,
 };
@@ -28,6 +31,77 @@ pub struct DeltaSelection {
     pub base: ContentId,
     pub head: ContentId,
     pub dag: bool,
+}
+
+pub const MAX_DELTA_BASE_CANDIDATES: usize = 256;
+
+/// A recipient's revision hints. This is neither proof of possession nor
+/// authorization to transmit data. The importer still verifies native closure.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaBaseOffer {
+    pub version: u8,
+    pub project: ProjectId,
+    pub dag: bool,
+    pub candidates: Vec<ContentId>,
+}
+
+impl DeltaBaseOffer {
+    fn candidate_set(&self, source: ProjectId, dag: bool) -> Result<BTreeSet<ContentId>> {
+        if self.version != 1 || self.candidates.is_empty() {
+            return Err(Error::Invalid("invalid delta base offer".into()));
+        }
+        if self.project != source {
+            return Err(Error::Invalid("delta base offer project mismatch".into()));
+        }
+        if dag && !self.dag {
+            return Err(Error::Invalid(
+                "delta base offer requires a DAG-capable recipient".into(),
+            ));
+        }
+        if self.candidates.len() > MAX_DELTA_BASE_CANDIDATES {
+            return Err(Error::Limit("delta base offer candidates"));
+        }
+        let candidates: BTreeSet<_> = self.candidates.iter().copied().collect();
+        if candidates.len() != self.candidates.len() {
+            return Err(Error::Invalid(
+                "duplicate revision in delta base offer".into(),
+            ));
+        }
+        Ok(candidates)
+    }
+}
+
+enum Base<'a> {
+    Explicit(ContentId),
+    Offered(&'a DeltaBaseOffer),
+}
+
+fn delta_branch_head<T: ReadableTable<&'static str, &'static [u8]>>(
+    refs: &T,
+    branch: &str,
+) -> Result<Option<ContentId>> {
+    let head = refs
+        .get(branch)?
+        .ok_or_else(|| Error::BranchMissing(branch.into()))?;
+    read_head(head.value())
+}
+
+fn search_limits(limits: MaintenanceLimits) -> GraphLimits {
+    let mut graph = GraphLimits::default();
+    let addressable = |count| usize::try_from(count).unwrap_or(usize::MAX);
+    graph.max_revisions = graph
+        .max_revisions
+        .min(addressable(limits.max_transactions))
+        .min(addressable(limits.max_objects));
+    graph.max_edges = graph.max_edges.min(addressable(limits.max_revision_edges));
+    graph.max_revision_bytes = graph.max_revision_bytes.min(addressable(limits.max_bytes));
+    graph.max_pending_work = graph.max_pending_work.min(limits.max_pending_work);
+    graph.max_scratch_bytes = graph
+        .max_scratch_bytes
+        .min(addressable(limits.max_scratch_bytes));
+    graph.max_duration = graph.max_duration.min(limits.max_duration);
+    graph
 }
 
 #[derive(Debug, Serialize)]
@@ -248,6 +322,53 @@ fn visit_difference(
 }
 
 impl Repository {
+    /// Offer a bounded recent ancestry prefix for one local branch. Reads
+    /// revision envelopes from a single snapshot and never traverses model blobs.
+    pub fn offer_delta_bases(
+        &self,
+        branch: &str,
+        limit: usize,
+        limits: GraphLimits,
+    ) -> Result<GraphResult<DeltaBaseOffer>> {
+        let started = Instant::now();
+        if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&limit) {
+            return Err(Error::Limit("delta base offer candidates"));
+        }
+        branch_name(branch)?;
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        if profile.base() != Profile::Draft {
+            return Err(Error::Invalid(
+                "delta base offer requires LocalDraft storage".into(),
+            ));
+        }
+        project(&read.open_table(META)?, self)?;
+        let head = delta_branch_head(&read.open_table(REFS)?, branch)?
+            .ok_or_else(|| Error::Invalid("cannot offer bases from an empty branch".into()))?;
+        let mut store = NativeGraph {
+            table: read.open_table(OBJECTS)?,
+            dag: profile.has_dag(),
+            started,
+        };
+        let mut candidates = Vec::new();
+        candidates
+            .try_reserve_exact(limit)
+            .map_err(|_| Error::Limit("delta base offer allocation"))?;
+        let report = walk_ancestor_prefix(&mut store, self.project(), head, limits, |id| {
+            candidates.push(id);
+            candidates.len() < limit
+        })?;
+        Ok(GraphResult {
+            value: DeltaBaseOffer {
+                version: 1,
+                project: self.project(),
+                dag: profile.has_dag(),
+                candidates,
+            },
+            report,
+        })
+    }
+
     /// Write a canonical bundle containing the selected head closure minus the
     /// base closure. The caller must discard incomplete output on failure.
     pub fn export_local_delta(
@@ -258,6 +379,41 @@ impl Repository {
         output: &mut impl Write,
         limits: MaintenanceLimits,
     ) -> Result<DeltaExport> {
+        self.export_local_delta_inner(branch, Base::Explicit(base), expected_head, output, limits)
+            .map(|(bundle, _)| bundle)
+    }
+
+    /// Choose the nearest offered revision reachable from the exact source
+    /// head, then export from the same pinned source snapshot.
+    pub fn export_local_delta_for_offer(
+        &self,
+        branch: &str,
+        offer: &DeltaBaseOffer,
+        expected_head: ContentId,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+    ) -> Result<(DeltaExport, GraphReport)> {
+        let (bundle, report) = self.export_local_delta_inner(
+            branch,
+            Base::Offered(offer),
+            expected_head,
+            output,
+            limits,
+        )?;
+        Ok((
+            bundle,
+            report.expect("offered delta base always reports its search"),
+        ))
+    }
+
+    fn export_local_delta_inner(
+        &self,
+        branch: &str,
+        base: Base<'_>,
+        expected_head: ContentId,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+    ) -> Result<(DeltaExport, Option<GraphReport>)> {
         let mut wire = Wire::new(limits);
         branch_name(branch)?;
         let read = self.db.begin_read()?;
@@ -267,28 +423,44 @@ impl Repository {
                 "delta source requires LocalDraft without reference-event storage".into(),
             ));
         }
-        let refs = read.open_table(REFS)?;
-        let head = refs
-            .get(branch)?
-            .ok_or_else(|| Error::BranchMissing(branch.into()))?;
-        if read_head(head.value())? != Some(expected_head) {
+        if delta_branch_head(&read.open_table(REFS)?, branch)? != Some(expected_head) {
             return Err(Error::HeadChanged);
         }
+        project(&read.open_table(META)?, self)?;
+        let (base, report) = match base {
+            Base::Explicit(base) => (base, None),
+            Base::Offered(offer) => {
+                let candidates = offer.candidate_set(self.project(), profile.has_dag())?;
+                let mut store = NativeGraph {
+                    table: read.open_table(OBJECTS)?,
+                    dag: profile.has_dag(),
+                    started: wire.start,
+                };
+                let mut selected = None;
+                let report = walk_ancestor_prefix(
+                    &mut store,
+                    self.project(),
+                    expected_head,
+                    search_limits(limits),
+                    |id| {
+                        if candidates.contains(&id) {
+                            selected = Some(id);
+                        }
+                        selected.is_none()
+                    },
+                )?;
+                let base = selected.ok_or_else(|| {
+                    Error::Invalid("no offered delta base is in source ancestry".into())
+                })?;
+                (base, Some(report))
+            }
+        };
         let selection = DeltaSelection {
             project: self.project(),
             base,
             head: expected_head,
             dag: profile.has_dag(),
         };
-        if read
-            .open_table(META)?
-            .get("project")?
-            .is_none_or(|row| row.value() != selection.project.as_bytes())
-        {
-            return Err(Error::Integrity(
-                "delta source project identity changed".into(),
-            ));
-        }
         let tables = || -> Result<_> {
             Ok(IntegrityTables {
                 objects: read.open_table(OBJECTS)?,
@@ -298,46 +470,62 @@ impl Repository {
         };
         let objects = read.open_table(OBJECTS)?;
         let start = wire.start;
-        let count = verify_selected_tables_then(
-            tables()?,
-            selection.project,
-            selection.dag,
-            &[base],
-            limits,
-            start,
-            |base_set, _| {
-                verify_selected_tables_then(
-                    tables()?,
-                    selection.project,
-                    selection.dag,
-                    &[expected_head],
-                    limits,
-                    start,
-                    |head_set, _| {
-                        wire.write_selection(output, selection)?;
-                        visit_difference(base_set, head_set, limits, start, |key| {
-                            let row = objects.get(key)?.ok_or_else(|| {
-                                Error::Integrity("verified delta object is missing".into())
-                            })?;
-                            let bytes = row.value();
-                            wire.write(output, &[OBJECT])?;
-                            wire.write(output, key)?;
-                            wire.write(output, &(bytes.len() as u64).to_be_bytes())?;
-                            wire.write(output, bytes)
-                        })
-                    },
-                )
-            },
-        )?;
+        let count = if base == expected_head {
+            verify_selected_tables_then(
+                tables()?,
+                selection.project,
+                selection.dag,
+                &[base],
+                limits,
+                start,
+                |_, _| wire.write_selection(output, selection),
+            )?;
+            0
+        } else {
+            verify_selected_tables_then(
+                tables()?,
+                selection.project,
+                selection.dag,
+                &[base],
+                limits,
+                start,
+                |base_set, _| {
+                    verify_selected_tables_then(
+                        tables()?,
+                        selection.project,
+                        selection.dag,
+                        &[expected_head],
+                        limits,
+                        start,
+                        |head_set, _| {
+                            wire.write_selection(output, selection)?;
+                            visit_difference(base_set, head_set, limits, start, |key| {
+                                let row = objects.get(key)?.ok_or_else(|| {
+                                    Error::Integrity("verified delta object is missing".into())
+                                })?;
+                                let bytes = row.value();
+                                wire.write(output, &[OBJECT])?;
+                                wire.write(output, key)?;
+                                wire.write(output, &(bytes.len() as u64).to_be_bytes())?;
+                                wire.write(output, bytes)
+                            })
+                        },
+                    )
+                },
+            )?
+        };
         wire.write(output, &[END])?;
         let checksum = wire.finish()?;
         output.write_all(checksum.as_bytes())?;
-        Ok(DeltaExport {
-            selection,
-            checksum,
-            bundle_bytes: wire.bytes,
-            objects: count,
-        })
+        Ok((
+            DeltaExport {
+                selection,
+                checksum,
+                bundle_bytes: wire.bytes,
+                objects: count,
+            },
+            report,
+        ))
     }
 
     /// Receive a complete local delta atomically, leaving the working model refs in place.

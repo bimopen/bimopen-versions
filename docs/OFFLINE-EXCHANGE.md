@@ -143,6 +143,36 @@ gitb exchange import-delta target-repository changes.gbdelta \
 gitb head target-repository --branch "received/closure/$SOURCE_HEAD"
 ```
 
+When the recipient has worked independently and the shared base is
+unclear, create an offer on the receiving replica and send the small
+offer file to the sender:
+
+```sh
+gitb exchange offer-delta target-repository recipient.json --branch structures
+gitb exchange export-delta source-repository changes.gbdelta \
+  --branch structures --offer recipient.json --expected-head "$SOURCE_HEAD"
+```
+
+The offer lists at most 64 recent revision IDs by default, from
+the chosen branch tip through all parents. `--limit` accepts 1
+through 256. The ancestry walk checks the visited revision envelopes.
+Repository opening still performs its native storage checks. The
+version-1 JSON object contains
+`version`, `project`, `dag` and `candidates`. An offer is a hint
+about retained history. Native import still verifies actual possession
+and closure of the chosen base.
+
+The sender selects the offered ancestor with the shortest parent-edge
+distance from the pinned source head. Ties follow the declared parent
+order at each visited revision. The normal delta report includes the
+chosen base and graph counters. If no offered ancestor matches,
+export leaves no output. The recipient can offer another branch or
+a longer prefix, or the sender can use an exact `--base` known to be
+present on both replicas. When the recipient offers the selected
+source head, export checks its closure once and returns an empty
+object difference. The delta and resumable transfer encodings are
+identical to those used with an explicit base.
+
 The export prints the checksum and counts. Pass the checksum to
 the recipient through a trusted channel if they need to verify
 that they received the intended artifact. Without the optional

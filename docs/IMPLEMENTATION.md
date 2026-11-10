@@ -445,6 +445,21 @@ for Windows GNU and Android ARM64. See [resumable delta
 commands](RESUMABLE-TRANSFER.md#resume-a-portable-delta) and the
 [256 MiB base measurement](BENCHMARKS.md#resumable-delta-over-a-256-mib-base-2026-11-10).
 
+A [recipient revision offer](OFFLINE-EXCHANGE.md#portable-incremental-bundles)
+adds base selection to the portable exchange path. It walks a bounded
+prefix through all parents. The sender searches for the closest offered
+ancestor using the same pinned snapshot as delta export. The normal
+native verification still checks both selected closures. An exact
+head/base match verifies that closure once. The CLI regression covers
+divergent replicas, a selected second merge parent, an insufficient
+offer, stale heads, graph budget refusal, byte identity against explicit
+export and preservation of the receiver's working branch. The
+[256 MiB offer measurement](BENCHMARKS.md#portable-delta-base-offer-2026-11-10)
+covers exact changed and empty delta comparison. The focused CLI and
+revision graph suites pass 21 tests on Linux, with strict all-target
+lint for the affected core and CLI crates. Compile checks pass for the
+Windows GNU and Android ARM64 CLI and for the portable WebAssembly core.
+
 The core [pinned replica inventory](REPLICA-INVENTORY.md) holds one completely verified LocalDraft read transaction, including every historical immutable object, physical reference, transaction receipt and retained reference event. A complete logical commitment precedes ordered bounded pages and range reads. Page storage is reserved once under row/descriptor caps. Private cursors belong to their pin; bounded durable navigation checkpoints require a fresh fully verified matching inventory after reopening. Point reads hash the complete selected value, and page lookahead consumes cumulative work. Native verification, reference-name preflight and commitment scans remain explicit initialization costs; this is no persistent verification shortcut or sparse-replication protocol. Replica labels are cloneable storage context rather than machine or user identity.
 
 The adapter [selected-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) read-only reconstructs one exact pending/completed local-save journal selection using the original baseline, actual private prepared batch, canonical template and genuine verified-intent token. Explicit continuation uses the existing guarded atomic pair writer for unresolved pending work; historical completed work is verified without moving editor state, and model-only retention never triggers implicit repair. Only fixed observation assignments follow a fresh durable acknowledgment. Lane discovery, cancellation authority, external editor consumption, materialization and semantic validation remain separate work.

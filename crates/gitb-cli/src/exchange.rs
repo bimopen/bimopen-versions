@@ -3,7 +3,9 @@
 //! Explicit offline union of unattributed history and stable advertisements.
 //! A claimed origin is a label, not authenticated user or branch ownership.
 use clap::{Args, Subcommand};
-use gitb_core::{ContentId, NodeId, Repository, TransactionId};
+use gitb_core::{
+    ContentId, DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, NodeId, Repository, TransactionId,
+};
 use gitb_exchange::{CatalogLimits, ExchangeLimits};
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +18,7 @@ mod difference;
 #[path = "exchange_transfer.rs"]
 mod transfer;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 
 #[derive(Subcommand)]
 pub(crate) enum ExchangeCommand {
@@ -35,14 +38,27 @@ pub(crate) enum ExchangeCommand {
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
+    /// List recent revision hints from the receiving replica in a portable offer.
+    OfferDelta {
+        path: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=MAX_DELTA_BASE_CANDIDATES as i64))]
+        limit: u16,
+    },
     /// Write the difference between a verified base and a local branch to a portable file.
     ExportDelta {
         path: PathBuf,
         output: PathBuf,
         #[arg(long, default_value = "main")]
         branch: String,
+        /// Exact base already present in the receiving replica.
+        #[arg(long, required_unless_present = "offer", conflicts_with = "offer")]
+        base: Option<ContentId>,
+        /// A recipient's offer created with exchange offer-delta.
         #[arg(long)]
-        base: ContentId,
+        offer: Option<PathBuf>,
         #[arg(long)]
         expected_head: ContentId,
         #[command(flatten)]
@@ -191,11 +207,26 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             let pull = target.pull_local_draft(&source, &branch, expected_head, limits.limits())?;
             json!({"pull": pull, "model_branches_updated": false, "verified_user_identity": false})
         }
+        ExchangeCommand::OfferDelta {
+            path,
+            output,
+            branch,
+            limit,
+        } => {
+            let repo = Repository::open(path)?;
+            let offer = repo.offer_delta_bases(&branch, usize::from(limit), Default::default())?;
+            let bytes = serde_json::to_vec(&offer.value)?;
+            transfer::write_new(&output, &bytes)?;
+            json!({"project":offer.value.project,"candidates":offer.value.candidates.len(),
+                "head":offer.value.candidates[0],"graph":offer.report,
+                "model_branches_updated":false,"verified_user_identity":false})
+        }
         ExchangeCommand::ExportDelta {
             path,
             output,
             branch,
             base,
+            offer,
             expected_head,
             limits,
         } => {
@@ -206,16 +237,38 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             if !fs::symlink_metadata(parent)?.is_dir() {
                 return Err("delta output requires an existing real parent directory".into());
             }
+            let offer = offer
+                .map(|path| {
+                    let bytes = crate::input::read_regular(
+                        &path,
+                        MAX_DELTA_OFFER_BYTES,
+                        "delta base offer",
+                        "delta base offer bytes",
+                    )?;
+                    Ok::<DeltaBaseOffer, Box<dyn std::error::Error>>(serde_json::from_slice(
+                        &bytes,
+                    )?)
+                })
+                .transpose()?;
             let repo = Repository::open(path)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             let mut writer = BufWriter::new(temporary.as_file_mut());
-            let bundle = repo.export_local_delta(
-                &branch,
-                base,
-                expected_head,
-                &mut writer,
-                limits.limits(),
-            )?;
+            let limits = limits.limits();
+            let (bundle, base_search) = if let Some(offer) = &offer {
+                let (bundle, search) = repo.export_local_delta_for_offer(
+                    &branch,
+                    offer,
+                    expected_head,
+                    &mut writer,
+                    limits,
+                )?;
+                (bundle, Some(search))
+            } else {
+                let base = base.ok_or("an exact base or a recipient offer is required")?;
+                let bundle =
+                    repo.export_local_delta(&branch, base, expected_head, &mut writer, limits)?;
+                (bundle, None)
+            };
             writer.flush()?;
             drop(writer);
             temporary.as_file().sync_all()?;
@@ -224,7 +277,12 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
                 .map_err(|error| error.error)?;
             #[cfg(unix)]
             File::open(parent)?.sync_all()?;
-            json!({"bundle": bundle, "model_branches_updated": false, "verified_user_identity": false})
+            let mut result = json!({"bundle": bundle, "model_branches_updated": false,
+                "verified_user_identity": false});
+            if let Some(search) = base_search {
+                result["base_search"] = json!(search);
+            }
+            result
         }
         ExchangeCommand::ImportDelta {
             path,
