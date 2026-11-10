@@ -216,23 +216,43 @@ fn read_parents(
     Ok(parents)
 }
 
-/// Traverse the shortest parent-edge distances from a pinned tip. The visitor
-/// may stop at a verified prefix; no assertion is made about unvisited edges.
+/// Traverse the shortest parent-edge distances from pinned tips, in caller
+/// order at equal distance. The visitor may stop at a verified prefix.
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub(crate) fn walk_ancestor_prefix(
     store: &mut impl RevisionStore,
     project: ProjectId,
-    tip: ContentId,
+    tips: &[ContentId],
     limits: GraphLimits,
     mut visit: impl FnMut(ContentId) -> bool,
 ) -> Result<GraphReport> {
     use std::collections::VecDeque;
+    fn enqueue(
+        id: ContentId,
+        queue: &mut VecDeque<ContentId>,
+        seen: &mut BTreeSet<ContentId>,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        if seen.contains(&id) {
+            return Ok(());
+        }
+        budget.pending(queue.len() + 1)?;
+        budget.add_scratch(MAP_FLAG + size_of::<ContentId>())?;
+        queue
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("revision graph queue allocation"))?;
+        seen.insert(id);
+        queue.push_back(id);
+        Ok(())
+    }
+
     let mut budget = Budget::new(limits);
     budget.check(store)?;
-    budget.pending(1)?;
-    budget.add_scratch(MAP_FLAG + size_of::<ContentId>())?;
-    let mut queue = VecDeque::from([tip]);
-    let mut seen = BTreeSet::from([tip]);
+    let mut queue = VecDeque::new();
+    let mut seen = BTreeSet::new();
+    for &tip in tips {
+        enqueue(tip, &mut queue, &mut seen, &mut budget)?;
+    }
     while let Some(id) = queue.pop_front() {
         budget.release(size_of::<ContentId>());
         budget.step(store)?;
@@ -244,21 +264,42 @@ pub(crate) fn walk_ancestor_prefix(
         budget.add_scratch(retained)?;
         for parent in parents {
             budget.step(store)?;
-            if seen.contains(&parent) {
-                continue;
-            }
-            budget.pending(queue.len() + 1)?;
-            budget.add_scratch(MAP_FLAG + size_of::<ContentId>())?;
-            queue
-                .try_reserve(1)
-                .map_err(|_| Error::Limit("revision graph queue allocation"))?;
-            seen.insert(parent);
-            queue.push_back(parent);
+            enqueue(parent, &mut queue, &mut seen, &mut budget)?;
         }
         budget.release(retained);
     }
     budget.check(store)?;
     Ok(budget.report)
+}
+
+/// Keep the candidate roots whose closures are not covered by another root.
+/// Every parent in this graph is a strict ancestor of at least one candidate.
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) fn maximal_roots(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    candidates: &[ContentId],
+    limits: GraphLimits,
+) -> Result<Vec<ContentId>> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, candidates, false, &mut budget)?;
+    budget.add_scratch(
+        candidates
+            .len()
+            .checked_mul(READY_ENTRY)
+            .ok_or(Error::Limit("revision graph scratch bytes"))?,
+    )?;
+    let mut roots: BTreeSet<_> = candidates.iter().copied().collect();
+    for vertex in graph.values() {
+        budget.step(store)?;
+        for parent in &vertex.parents {
+            budget.step(store)?;
+            roots.remove(parent);
+        }
+    }
+    budget.add_scratch(roots.len() * size_of::<ContentId>())?;
+    budget.check(store)?;
+    Ok(roots.into_iter().collect())
 }
 
 fn load(
@@ -608,6 +649,15 @@ mod tests {
                 .unwrap()
                 .value
         );
+        #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+        {
+            let mut tips = vec![d, e];
+            tips.sort_unstable();
+            assert_eq!(
+                maximal_roots(&mut s, project(), &[a, d, c, e, b], GraphLimits::default()).unwrap(),
+                tips
+            );
+        }
         let mut expected = vec![b, c];
         expected.sort_unstable();
         assert_eq!(

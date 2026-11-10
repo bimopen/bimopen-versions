@@ -679,13 +679,55 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(fixture.dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     }
+    let multi_offer = fixture.dir.path().join("two-branches.json");
+    let automatic = fixture.dir.path().join("automatic-bases.delta");
+    let archive_alias = format!("received/closure/{original_tip}");
+    let offer_command = [
+        "exchange",
+        "offer-delta",
+        p(&received_path),
+        p(&multi_offer),
+        "--branch",
+        &alias,
+        "--branch",
+        &archive_alias,
+        "--limit",
+    ];
+    refusal(
+        &[offer_command.as_slice(), &["1"]].concat(),
+        "room for every distinct head",
+    );
+    assert!(!multi_offer.exists());
+    assert_eq!(
+        success(&[offer_command.as_slice(), &["4"]].concat())["candidates"],
+        4
+    );
+    let offered: serde_json::Value =
+        serde_json::from_slice(&fs::read(&multi_offer).unwrap()).unwrap();
+    assert_eq!(
+        offered["candidates"],
+        serde_json::json!([onto, original_tip, fixture.base, original])
+    );
+    let selected = success(&[
+        "exchange",
+        "export-event",
+        p(&fixture.path),
+        p(&automatic),
+        "--transaction",
+        &event_tx,
+        "--offer",
+        p(&multi_offer),
+        "--all-offered-bases",
+    ]);
+    assert_eq!(selected["capsule"], *multi);
+    assert_eq!(fs::read(&automatic).unwrap(), fs::read(&multiple).unwrap());
     let manifest = fixture.dir.path().join("event.manifest");
     let cache = fixture.dir.path().join("transfer-cache");
     let prepared = success(&[
         "exchange",
         "transfer",
         "prepare-event",
-        p(&multiple),
+        p(&automatic),
         p(&manifest),
     ]);
     assert_eq!(prepared["artifact_kind"], "thin");
@@ -697,7 +739,7 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         "transfer",
         "receive",
         p(&cache),
-        p(&multiple),
+        p(&automatic),
         p(&manifest),
         "--expected-manifest",
         transfer_id,
@@ -721,7 +763,7 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
     ];
     refusal(&import, "incomplete");
     assert_eq!(success(&receive)["transport_complete"], true);
-    fs::remove_file(multiple).unwrap();
+    fs::remove_file(automatic).unwrap();
     fs::remove_file(manifest).unwrap();
     let mut wrong_event = import;
     let wrong = ContentId::hash(b"different expected event").to_string();

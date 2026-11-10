@@ -1128,6 +1128,17 @@ under a larger allowance. Strict lint and Windows GNU and Android
 ARM64 CLI compile checks pass. The [resumable event measurement](BENCHMARKS.md#resumable-reference-event-with-two-local-bases-2026-11-10)
 uses a 16 KiB wire cap with a reconstructed capsule above 32 MiB.
 
+A multi-branch recipient offer reads all heads in one snapshot and
+walks a bounded ancestry prefix. Automatic multiple-base export
+filters that offer against the verified event closure, then walks the
+revision graph once to discard candidates covered by another eligible
+base. The output reuses the existing single- and multiple-base
+encodings. The CLI regression checks offer ordering and limits,
+compares the automatic artifact to the explicit one byte for byte,
+and resumes it across processes. The graph and exchange regressions
+cover non-first-parent ancestry and reduction to the single-base format.
+See the [multi-branch offer measurement](BENCHMARKS.md#reference-event-delta-from-a-multi-branch-offer-2026-11-10).
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

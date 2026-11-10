@@ -295,7 +295,26 @@ same artifact in either mode. If the offer has no matching revision,
 export leaves no output. Use a complete capsule when the recipient
 has no shared base.
 
-For multiple shared revisions, repeat `--base`:
+The recipient can also offer revisions from several branches, and the
+sender can choose all eligible bases in one export:
+
+```sh
+gitb exchange offer-delta target-repository recipient.json \
+  --branch structures --branch architecture
+gitb exchange export-event source-repository publication.delta \
+  --transaction "$EVENT_TRANSACTION" --offer recipient.json --all-offered-bases
+```
+
+Every distinct branch head precedes the ancestors in the offer. Set
+`--limit` high enough to include every distinct head. Within each
+ancestry distance, the search follows the branch order and recorded
+parent order. With `--all-offered-bases`, export keeps the eligible
+revisions whose closures are not already covered by other eligible
+revisions, following every parent edge. One remaining base uses the
+single-base encoding. The same selected bases produce identical bytes
+whether named explicitly or selected from an offer.
+
+To name multiple shared revisions explicitly, repeat `--base`:
 
 ```sh
 gitb exchange export-event source-repository publication.delta \

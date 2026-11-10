@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! An event capsule with the union of shared revision closures omitted.
 use super::*;
-use crate::{DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES};
+use crate::{
+    DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, merge_store::NativeGraph,
+    replica_delta::search_limits, revision_graph::maximal_roots,
+};
 use std::io::{Seek, SeekFrom};
 
 pub(super) const SINGLE_MAGIC: &[u8; 8] = b"GBEVTD01";
@@ -325,7 +328,10 @@ fn open_verified(
 
 enum BaseSelection<'a> {
     Explicit(&'a [ContentId]),
-    Offered(&'a DeltaBaseOffer),
+    Offered {
+        offer: &'a DeltaBaseOffer,
+        all: bool,
+    },
 }
 
 fn is_selected_revision(
@@ -366,16 +372,31 @@ fn choose_bases(
             }
             Ok(bases.to_vec())
         }
-        BaseSelection::Offered(offer) => {
+        BaseSelection::Offered { offer, all } => {
+            let mut matching = Vec::new();
             for &id in &offer.candidates {
                 limits.deadline(start)?;
                 if is_selected_revision(&objects, selected, id)? {
-                    return Ok(vec![id]);
+                    if !all {
+                        return Ok(vec![id]);
+                    }
+                    matching.push(id);
                 }
             }
-            Err(Error::Invalid(
-                "no offered delta base is in the selected reference event closure".into(),
-            ))
+            if matching.is_empty() {
+                return Err(Error::Invalid(
+                    "no offered delta base is in the selected reference event closure".into(),
+                ));
+            }
+            if matching.len() == 1 {
+                return Ok(matching);
+            }
+            let mut graph = NativeGraph {
+                table: objects,
+                dag: true,
+                started: start,
+            };
+            maximal_roots(&mut graph, offer.project, &matching, search_limits(limits))
         }
     }
 }
@@ -441,7 +462,26 @@ impl Repository {
             destination,
             staging,
             transaction,
-            BaseSelection::Offered(offer),
+            BaseSelection::Offered { offer, all: false },
+            limits,
+        )
+    }
+
+    /// Omit the union of eligible offered revisions, removing any candidate
+    /// already covered by a newer eligible revision.
+    pub fn export_ref_event_delta_for_all_offered_bases(
+        &self,
+        destination: &Path,
+        staging: &Path,
+        transaction: TransactionId,
+        offer: &DeltaBaseOffer,
+        limits: MaintenanceLimits,
+    ) -> Result<RefEventDeltaReport> {
+        self.export_ref_event_delta_selected(
+            destination,
+            staging,
+            transaction,
+            BaseSelection::Offered { offer, all: true },
             limits,
         )
     }
@@ -461,7 +501,7 @@ impl Repository {
                 "thin event requires real output and staging directories".into(),
             ));
         }
-        if let BaseSelection::Offered(offer) = &requested {
+        if let BaseSelection::Offered { offer, .. } = &requested {
             offer.candidate_set(self.project(), true)?;
         }
         let (full, capsule, bases) = prepare_capsule(

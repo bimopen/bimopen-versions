@@ -46,8 +46,9 @@ pub(crate) enum ExchangeCommand {
     OfferDelta {
         path: PathBuf,
         output: PathBuf,
+        /// Include a branch head and its ancestry. Repeat to offer multiple branches.
         #[arg(long, default_value = "main")]
-        branch: String,
+        branch: Vec<String>,
         #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=MAX_DELTA_BASE_CANDIDATES as i64))]
         limit: u16,
     },
@@ -93,6 +94,9 @@ pub(crate) enum ExchangeCommand {
         /// Omit the first eligible base from a recipient's revision offer.
         #[arg(long)]
         offer: Option<PathBuf>,
+        /// Omit all eligible offered closures, dropping redundant ancestor bases.
+        #[arg(long, requires = "offer")]
+        all_offered_bases: bool,
         #[arg(long)]
         staging_directory: Option<PathBuf>,
         #[command(flatten)]
@@ -283,7 +287,12 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             limit,
         } => {
             let repo = Repository::open(path)?;
-            let offer = repo.offer_delta_bases(&branch, usize::from(limit), Default::default())?;
+            let branches = branch.iter().map(String::as_str).collect::<Vec<_>>();
+            let offer = repo.offer_delta_bases_for_branches(
+                &branches,
+                usize::from(limit),
+                Default::default(),
+            )?;
             let bytes = serde_json::to_vec(&offer.value)?;
             transfer::write_new(&output, &bytes)?;
             json!({"project":offer.value.project,"candidates":offer.value.candidates.len(),
@@ -374,6 +383,7 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             transaction,
             base,
             offer,
+            all_offered_bases,
             staging_directory,
             limits,
         } => {
@@ -382,6 +392,15 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             let staging = staging(staging_directory)?;
             let limits = limits.limits();
             let capsule = match (base.as_slice(), offer.as_ref()) {
+                ([], Some(offer)) if all_offered_bases => {
+                    serde_json::to_value(repository.export_ref_event_delta_for_all_offered_bases(
+                        &output,
+                        staging.path(),
+                        transaction,
+                        offer,
+                        limits,
+                    )?)?
+                }
                 ([], Some(offer)) => {
                     serde_json::to_value(repository.export_ref_event_delta_for_offer(
                         &output,

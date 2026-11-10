@@ -101,7 +101,7 @@ fn delta_branch_head<T: ReadableTable<&'static str, &'static [u8]>>(
     read_head(head.value())
 }
 
-fn search_limits(limits: MaintenanceLimits) -> GraphLimits {
+pub(crate) fn search_limits(limits: MaintenanceLimits) -> GraphLimits {
     let mut graph = GraphLimits::default();
     let addressable = |count| usize::try_from(count).unwrap_or(usize::MAX);
     graph.max_revisions = graph
@@ -344,11 +344,27 @@ impl Repository {
         limit: usize,
         limits: GraphLimits,
     ) -> Result<GraphResult<DeltaBaseOffer>> {
+        self.offer_delta_bases_for_branches(&[branch], limit, limits)
+    }
+
+    /// Offer one bounded ancestry prefix from several pinned local heads.
+    /// Every distinct head is included before walking its parents.
+    pub fn offer_delta_bases_for_branches(
+        &self,
+        branches: &[&str],
+        limit: usize,
+        limits: GraphLimits,
+    ) -> Result<GraphResult<DeltaBaseOffer>> {
         let started = Instant::now();
         if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&limit) {
             return Err(Error::Limit("delta base offer candidates"));
         }
-        branch_name(branch)?;
+        if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&branches.len()) {
+            return Err(Error::Limit("delta base offer branches"));
+        }
+        for branch in branches {
+            branch_name(branch)?;
+        }
         let read = self.db.begin_read()?;
         let profile = schema::read_profile(&read)?;
         if profile.base() != Profile::Draft {
@@ -357,8 +373,21 @@ impl Repository {
             ));
         }
         project(&read.open_table(META)?, self)?;
-        let head = delta_branch_head(&read.open_table(REFS)?, branch)?
-            .ok_or_else(|| Error::Invalid("cannot offer bases from an empty branch".into()))?;
+        let refs = read.open_table(REFS)?;
+        let mut heads = Vec::new();
+        let mut seen = BTreeSet::new();
+        for branch in branches {
+            let head = delta_branch_head(&refs, branch)?
+                .ok_or_else(|| Error::Invalid("cannot offer bases from an empty branch".into()))?;
+            if seen.insert(head) {
+                if heads.len() == limit {
+                    return Err(Error::Limit(
+                        "delta base offer requires room for every distinct head",
+                    ));
+                }
+                heads.push(head);
+            }
+        }
         let mut store = NativeGraph {
             table: read.open_table(OBJECTS)?,
             dag: profile.has_dag(),
@@ -368,7 +397,7 @@ impl Repository {
         candidates
             .try_reserve_exact(limit)
             .map_err(|_| Error::Limit("delta base offer allocation"))?;
-        let report = walk_ancestor_prefix(&mut store, self.project(), head, limits, |id| {
+        let report = walk_ancestor_prefix(&mut store, self.project(), &heads, limits, |id| {
             candidates.push(id);
             candidates.len() < limit
         })?;
@@ -469,7 +498,7 @@ impl Repository {
                 let report = walk_ancestor_prefix(
                     &mut store,
                     self.project(),
-                    expected_head,
+                    &[expected_head],
                     search_limits(limits),
                     |id| {
                         if candidates.contains(&id) {

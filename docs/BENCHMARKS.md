@@ -7,6 +7,32 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reference-event delta from a multi-branch offer (2026-11-10)
+
+A Linux x86-64 release probe with Rust 1.99.0 reused the
+[two-branch fixture](#reference-event-delta-with-two-shared-branches-2026-11-10)
+on an Intel Core i9-9880H. The recipient added an independent edit
+and offered four revisions from two branches. The sender skipped
+the independent edit and dropped the shared ancestor already
+covered by the two selected bases.
+
+| Operation | Elapsed s |
+|---|---:|
+| Create a two-branch recipient offer | 0.000114 |
+| Export with two explicit bases | 1.657444 |
+| Select the two bases and export | 1.521904 |
+
+Both exports produced the same 5,643 bytes. Import verified the
+event and preserved the recipient's independent branch head.
+These are single local wall-clock observations with uncontrolled
+caches and host load. The export figures include verification and
+staging, so their difference does not isolate base selection.
+
+The probe executable SHA-256 was
+`8f32b7343dbb0a2e5f071826d37e696687f58d1696bca486ed71a215faa61ef2`.
+The artifact checksum was
+`e5595654b759f2da088e7fc40b755d4ebc1cb9807bf07027a6f81b9c4b39cf13`.
+
 ## Resumable reference event with two local bases (2026-11-10)
 
 A Linux x86-64 release probe with Rust 1.99.0 reused the

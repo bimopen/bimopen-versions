@@ -1245,6 +1245,32 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
         .unwrap();
     assert_eq!(multi.complete_snapshot, capsule.snapshot);
     assert!(multi.objects < thin.objects);
+    let ancestor_only = staging.join("event-selected-frontier-one.delta");
+    let one = source
+        .export_ref_event_delta_for_all_offered_bases(
+            &ancestor_only,
+            staging,
+            transaction,
+            &offer,
+            limits,
+        )
+        .unwrap();
+    assert_eq!(one.base, fixture.original);
+    assert!(one.bases.is_empty());
+    offer.candidates.push(fixture.completion);
+    let automatic = staging.join("event-selected-frontier.delta");
+    let all = source
+        .export_ref_event_delta_for_all_offered_bases(
+            &automatic,
+            staging,
+            transaction,
+            &offer,
+            limits,
+        )
+        .unwrap();
+    assert_eq!(all.bases, multi.bases);
+    assert_eq!(all.snapshot, multi.snapshot);
+    assert_eq!(fs::read(&automatic).unwrap(), fs::read(&multiple).unwrap());
     let duplicated = staging.join("duplicate-base.delta");
     assert!(
         source
