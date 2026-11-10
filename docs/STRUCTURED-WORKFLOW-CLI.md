@@ -33,6 +33,35 @@ for Inputs. Integration needs explicit local DAG capability. LinearReplay
 also needs explicit reference-event capability. Keep the returned
 `genesis` and `checkpoint`. They are equal after a fresh start.
 
+### Start a replay from revisions
+
+`start-replay` builds the same structured plan from explicit local
+selections. It takes the commits after the excluded boundary up to
+the original source tip, in oldest-first order.
+
+```sh
+gitb workflow start-replay project --source topic --source-tip "$ORIGINAL_TIP" \
+  --boundary "$BOUNDARY" --onto "$DESTINATION" --onto-branch main \
+  --operation "$OPERATION_ID" --transaction "$START_TX"
+```
+
+The source range must contain 1 through 4,096 linear revisions.
+The excluded boundary may itself be a merge revision. Use
+`--onto-branch` to guard the named destination branch at the selected
+revision. Omit it to pin the destination by revision alone.
+
+The operation ID determines three fresh refs under
+`workflow/replay/`, `workflow/candidate/` and `workflow/archive/`.
+The result gives their names, the number of source revisions and the
+genesis and checkpoint for subsequent commands. Creation is atomic.
+The archive points to the original tip. The source branch moves only
+when the completed replay is explicitly published.
+
+Keep the original command arguments for an exact retry. GitB derives
+the plan from the same immutable IDs and returns the original start
+receipt, including after the source advances. Hosts can still supply
+canonical files with `workflow start` to use their own branch names.
+
 ## Inspect and resolve
 
 ```sh

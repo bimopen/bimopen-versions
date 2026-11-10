@@ -4,10 +4,9 @@
 use crate::workflow as commands;
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, Repository, Result, TransactionId, WorkflowOperationId,
-    adapter::{OperationContext, RecordAddressRef, codec, merge::Choice},
+    adapter::{OperationContext, RecordAddressRef, merge::Choice},
     workflow::{
-        self, Context, Endpoints, Inputs, Record, Roles, Selection, State,
-        WorkflowWorkspaceDescription, WorkspaceAt,
+        Endpoints, Inputs, Roles, Selection, State, WorkflowWorkspaceDescription, WorkspaceAt,
     },
 };
 use serde::Deserialize;
@@ -143,40 +142,25 @@ impl Integration<'_> {
                 "integration requires one common merge base".into(),
             ));
         };
-        let manifest = self
-            .repo
-            .value_bounded(ours, codec::manifest_id(), cx.remaining_metadata_bytes())?
-            .ok_or_else(|| {
-                Error::Invalid("integration target has no adapter declaration".into())
-            })?;
-        cx.charge_input(manifest.len())?;
-        cx.charge_work(manifest.len())?;
-        let declaration = ContentId::hash(&manifest);
         let source = format!("received/closure/{theirs}");
         let workspace = format!("{PREFIX}{operation}");
-        let inputs = workflow::encode(
-            Record::Inputs(Inputs::Integration(Endpoints {
+        let receipt = commands::start_selected(
+            self.repo,
+            operation,
+            Roles::Integration {
+                target: self.branch,
+                source: &source,
+                workspace: &workspace,
+            },
+            Inputs::Integration(Endpoints {
                 base: *base,
                 ours,
                 theirs,
-            })),
-            cx,
-        )?;
-        let context = workflow::encode(
-            Record::Context(Context {
-                project: self.repo.project(),
-                operation,
-                declaration,
-                inputs: ContentId::hash(&inputs),
-                roles: Roles::Integration {
-                    target: self.branch,
-                    source: &source,
-                    workspace: &workspace,
-                },
             }),
+            transaction,
+            self.limits,
             cx,
         )?;
-        let receipt = commands::start(self.repo, &context, &inputs, transaction, self.limits, cx)?;
         Ok(
             json!({"genesis":receipt.revision,"checkpoint":receipt.revision,
                   "workspace_branch":workspace,"base":base,"workspace_receipt":receipt}),

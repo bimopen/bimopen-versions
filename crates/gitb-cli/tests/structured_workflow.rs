@@ -420,12 +420,24 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
         repo.bounded_revision_envelope(revision).unwrap().parents(),
         [ours, theirs]
     );
+    assert!(matches!(
+        repo.workflow_replay_sources(ours, revision, &mut cx()),
+        Err(gitb_core::Error::Invalid(message)) if message.contains("contains a merge revision")
+    ));
     assert_eq!(value(&repo, revision, b"\x80\xff"), b"theirs");
     assert_eq!(value(&repo, revision, b"other"), b"");
     assert_eq!(value(&repo, revision, b"base"), b"unchanged");
     drop(repo);
 
     let later = fixture.edit("main", 22, &[(b"later", b"keep")]);
+    {
+        let repo = Repository::open(&fixture.path).unwrap();
+        assert_eq!(
+            repo.workflow_replay_sources(revision, later, &mut cx())
+                .unwrap(),
+            [later]
+        );
+    }
     assert_eq!(success(&finish)["workspace_receipt"]["replayed"], true);
     let backup = fixture.dir.path().join("workflow.backup");
     let restored = fixture.dir.path().join("restored");
@@ -450,6 +462,10 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
     let onto = fixture.edit("main", 2, &[(b"k", b"onto")]);
     let original = fixture.edit("topic", 3, &[(b"k", b"source")]);
     let original_tip = fixture.edit("topic", 4, &[(b"k", b"updated")]);
+    let operation = WorkflowOperationId::from_bytes([11; 16]);
+    let candidate = format!("workflow/candidate/{operation}");
+    let archive = format!("workflow/archive/{operation}");
+    let workspace = format!("workflow/replay/{operation}");
     let files = fixture.plan(
         Inputs::LinearReplay(ReplayInputs {
             boundary: fixture.base,
@@ -462,12 +478,57 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         }),
         Roles::LinearReplay {
             source: "topic",
-            candidate: "candidate",
-            archive: "archive",
-            workspace: "review/replay",
+            candidate: &candidate,
+            archive: &archive,
+            workspace: &workspace,
         },
     );
-    let start = fixture.start(&files);
+    let base = fixture.base.to_string();
+    let tip = original_tip.to_string();
+    let onto_id = onto.to_string();
+    let operation_id = operation.to_string();
+    let transaction = tx(10).to_string();
+    let replay = [
+        "workflow",
+        "start-replay",
+        p(&fixture.path),
+        "--source",
+        "topic",
+        "--source-tip",
+        &tip,
+        "--operation",
+        &operation_id,
+        "--transaction",
+        &transaction,
+        "--onto-branch",
+        "main",
+    ];
+    refusal(
+        &[
+            replay.as_slice(),
+            &["--boundary", &onto_id, "--onto", &onto_id],
+        ]
+        .concat(),
+        "boundary is outside",
+    );
+    refusal(
+        &[replay.as_slice(), &["--boundary", &base, "--onto", &base]].concat(),
+        "branch head changed",
+    );
+    let replay = [
+        replay.as_slice(),
+        &["--boundary", &base, "--onto", &onto_id],
+    ]
+    .concat();
+    let start = success(&replay);
+    assert_eq!(start["source_revisions"], 2);
+    assert_eq!(start["candidate_branch"], candidate);
+    assert_eq!(start["archive_branch"], archive);
+    assert_eq!(start["workspace_branch"], workspace);
+    assert_eq!(start["workspace_receipt"]["replayed"], false);
+    let host_retry = fixture.start(&files);
+    assert_eq!(host_retry["genesis"], start["genesis"]);
+    assert_eq!(host_retry["workspace_receipt"]["replayed"], true);
     let genesis = start["genesis"].as_str().unwrap();
     let mut checkpoint = genesis.to_owned();
     for (index, take) in ["ours", "theirs"].into_iter().enumerate() {
@@ -531,9 +592,12 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
     let published = success(&publish);
     assert_eq!(published["state"]["phase"], "published");
     assert_eq!(success(&publish)["workspace_receipt"]["replayed"], true);
+    let retry = success(&replay);
+    assert_eq!(retry["genesis"], start["genesis"]);
+    assert_eq!(retry["workspace_receipt"]["replayed"], true);
     let repo = Repository::open(&fixture.path).unwrap();
     assert_eq!(repo.head("topic").unwrap(), Some(mapped));
-    assert_eq!(repo.head("archive").unwrap(), Some(original_tip));
+    assert_eq!(repo.head(&archive).unwrap(), Some(original_tip));
     assert_eq!(repo.head("main").unwrap(), Some(onto));
     assert_eq!(value(&repo, mapped, b"k"), b"updated");
     assert_eq!(
@@ -676,7 +740,7 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         p(&received_path),
         "--model-only",
         "--branch",
-        "archive",
+        &archive,
         "--expected-head",
         &original_tip.to_string(),
     ]);

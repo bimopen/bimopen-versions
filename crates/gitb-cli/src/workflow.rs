@@ -4,10 +4,13 @@
 
 #[path = "workflow_history.rs"]
 mod history;
+#[path = "workflow_replay_start.rs"]
+mod replay_start;
 
 use clap::{Args, Subcommand, ValueEnum};
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, MergeParentLimits, Receipt, Repository, TransactionId,
+    WorkflowOperationId,
     adapter::{
         Clock, NeverCancelled, OperationContext, OperationLimits, RecordAddressRef, codec,
         merge::{Choice, Conflict, Decision},
@@ -19,9 +22,9 @@ use gitb_core::{
     },
     revision_graph::GraphLimits,
     workflow::{
-        self, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState, Selection, State,
-        Step, WorkflowCandidateLimits, WorkflowIntegrationLimits, WorkflowWorkspaceDescription,
-        WorkspaceAt,
+        self, Context, Inputs, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState,
+        Roles, Selection, State, Step, WorkflowCandidateLimits, WorkflowIntegrationLimits,
+        WorkflowWorkspaceDescription, WorkspaceAt,
     },
 };
 use serde_json::{Value, json};
@@ -159,6 +162,11 @@ pub(crate) enum WorkflowCommand {
         #[command(flatten)]
         limits: WorkflowLimits,
     },
+    /// Start a structured replay from exact revisions and a source branch.
+    StartReplay {
+        #[command(flatten)]
+        selection: replay_start::ReplayArgs,
+    },
     /// Inspect an exact retained checkpoint, including terminal states.
     Status {
         #[command(flatten)]
@@ -216,6 +224,7 @@ impl WorkflowCommand {
     fn limits(&self) -> &WorkflowLimits {
         match self {
             Self::Start { limits, .. } => limits,
+            Self::StartReplay { selection } => &selection.limits,
             Self::Status { workspace } => &workspace.limits,
             Self::Conflicts { workspace, .. }
             | Self::Resolve { workspace, .. }
@@ -267,6 +276,44 @@ pub(crate) fn start(
             .ok_or(Error::HeadChanged),
         Err(error) => Err(error),
     }
+}
+
+pub(crate) fn start_selected(
+    repo: &Repository,
+    operation: WorkflowOperationId,
+    roles: Roles<'_>,
+    selection: Inputs<'_>,
+    transaction: TransactionId,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> gitb_core::Result<Receipt> {
+    let (model, missing_manifest) = match selection {
+        Inputs::Integration(endpoints) => (
+            endpoints.ours,
+            "integration target has no adapter declaration",
+        ),
+        Inputs::LinearReplay(replay) => (
+            replay.original_tip,
+            "replay source has no adapter declaration",
+        ),
+    };
+    let manifest = repo
+        .value_bounded(model, codec::manifest_id(), cx.remaining_metadata_bytes())?
+        .ok_or_else(|| invalid(missing_manifest))?;
+    cx.charge_input(manifest.len())?;
+    cx.charge_work(manifest.len())?;
+    let inputs = workflow::encode(Record::Inputs(selection), cx)?;
+    let context = workflow::encode(
+        Record::Context(Context {
+            project: repo.project(),
+            operation,
+            declaration: ContentId::hash(&manifest),
+            inputs: ContentId::hash(&inputs),
+            roles,
+        }),
+        cx,
+    )?;
+    start(repo, &context, &inputs, transaction, limits, cx)
 }
 
 struct Model<'a> {
@@ -686,6 +733,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             let receipt = start(&repo, &context, &inputs, transaction, limits, &mut cx)?;
             json!({"genesis": receipt.revision, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
+        WorkflowCommand::StartReplay { selection } => selection.start(limits, &mut cx)?,
         WorkflowCommand::Status { workspace } => {
             return workspace.inspect(limits, &mut cx);
         }

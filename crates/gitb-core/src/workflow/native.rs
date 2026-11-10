@@ -64,6 +64,68 @@ impl<'plan> PreparedWorkflowStart<'_, 'plan> {
 }
 
 impl Repository {
+    /// Select the exact linear range after an excluded boundary, oldest first.
+    /// Only the selected range is read. This returns immutable IDs for plan
+    /// encoding. The ordinary workflow writer still checks the model
+    /// declarations, branch guards and retained receipt.
+    pub fn workflow_replay_sources(
+        &self,
+        boundary: ContentId,
+        tip: ContentId,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Vec<ContentId>> {
+        if boundary == tip {
+            return Err(invalid("empty workflow source range"));
+        }
+        cx.check()?;
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        crate::merge_store::project(&read.open_table(META)?, self)?;
+        let objects = read.open_table(OBJECTS)?;
+        let scratch =
+            2 * MAX_REVISION_BYTES + super::MAX_REPLAY_SOURCES * std::mem::size_of::<ContentId>();
+        cx.reserve_staging(scratch)?;
+        let result = (|| {
+            let mut sources = Vec::new();
+            let mut current = tip;
+            while current != boundary {
+                if sources.len() == super::MAX_REPLAY_SOURCES {
+                    return Err(Error::Limit("workflow source revisions"));
+                }
+                cx.charge_edges(1)?;
+                let bytes = revision_bytes_preflight(
+                    &objects,
+                    current,
+                    profile.has_dag(),
+                    MAX_REVISION_BYTES,
+                    |size| {
+                        cx.charge_input(size)?;
+                        cx.charge_work(size * 2)
+                    },
+                )?;
+                let revision = RevisionEnvelope::decode(&bytes)?;
+                if revision.project() != self.project() {
+                    return Err(Error::Integrity("foreign project workflow revision".into()));
+                }
+                let RevisionEnvelope::Linear(revision) = revision else {
+                    return Err(invalid("workflow replay range contains a merge revision"));
+                };
+                sources
+                    .try_reserve(1)
+                    .map_err(|_| Error::Limit("workflow source allocation"))?;
+                sources.push(current);
+                current = revision.parent.ok_or_else(|| {
+                    invalid("workflow replay boundary is outside the source history")
+                })?;
+            }
+            sources.reverse();
+            Ok(sources)
+        })();
+        cx.release_staging(scratch)?;
+        cx.check()?;
+        result
+    }
+
     /// Verify a proposed integration or linear replay against one native read
     /// transaction. Integration uses a shared all-parent graph budget. Replay
     /// checks only the selected linear edges under the portable range bound
