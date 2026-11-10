@@ -12,7 +12,12 @@ use redb::{ReadTransaction, TableDefinition};
 use tempfile::{NamedTempFile, TempDir};
 
 mod thin;
+mod transport;
 pub use thin::RefEventDeltaReport;
+pub use transport::{
+    RefEventArtifact, RefEventArtifactKind, RefEventFrame, RefEventFrameKind,
+    inspect_ref_event_artifact,
+};
 
 const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("selected_receipts");
 

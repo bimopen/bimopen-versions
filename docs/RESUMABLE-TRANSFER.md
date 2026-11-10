@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Resumable local transfer
 
-The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle or portable model delta in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
+The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta or reference-event artifact in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
 
 This is a local transfer mechanism. It supplies no socket transport, peer discovery, remote authentication, shared admission or automatic model integration. An origin label and a content hash do not establish user identity or ownership. The [offline exchange contract](OFFLINE-EXCHANGE.md) continues to govern the eventual history union and catalog publication.
 
@@ -48,6 +48,21 @@ importer. It retains a `received/closure/HEAD` reference. A retry
 against the same received reference does not write another
 checkpoint. Use ordinary archive import for catalog observations
 and full-history intake.
+
+### Reference-event manifests
+
+Reference events use manifest magic `GBETMAN1` and the same
+106-byte header and 82-byte descriptor widths. The profile pair
+is `(0, 3)` for a complete event capsule and `(0, 4)` for either
+thin event format. The archive snapshot slot contains the event
+ID. The checksum slot contains the artifact's wire checksum.
+
+The inventory covers the exact header, strictly ordered objects
+and receipts, one event row and the checksum trailer. The
+preparation pass checks canonical wire framing and bytes. The
+native import separately verifies the selected dependency closure
+and typed publication evidence. Existing event artifacts keep
+their wire encodings.
 
 ## Sender and receiver owners
 
@@ -129,6 +144,26 @@ the sender artifact is unnecessary for import. The delta transfer
 byte and row caps bound the artifact, while the native maintenance
 caps govern verification of the potentially larger closures. The
 source and target profile rules follow [portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles).
+
+### Resume a reference event
+
+After [exporting an event](OFFLINE-EXCHANGE.md#transfer-a-retained-reference-event),
+prepare a manifest and retain a bounded number of chunks per run:
+
+```sh
+gitb exchange transfer prepare-event ARTIFACT MANIFEST
+gitb exchange transfer receive CACHE ARTIFACT MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
+gitb exchange transfer import-event TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM --expected-event EVENT_ID
+```
+
+Repeat `receive` with the same manifest until the cache is
+complete. `prepare-event` prints the transfer ID, wire checksum,
+event ID and artifact kind. Import accepts a complete capsule or a
+thin artifact through the same command. Thin import requires all
+advertised bases on the target. The transport byte budget covers
+the received artifact. Native maintenance limits separately cover
+the reconstructed capsule and its local dependency verification.
+The importer retains the event without moving local branches.
 
 ## Independent resource limits
 

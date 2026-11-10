@@ -1115,6 +1115,19 @@ The focused suites pass 23 tests on Linux. Strict lint and Windows
 GNU and Android ARM64 CLI compile checks pass. The [two-branch measurement](BENCHMARKS.md#reference-event-delta-with-two-shared-branches-2026-11-10)
 records artifact size and local verification time.
 
+The [resumable event transfer](RESUMABLE-TRANSFER.md#resume-a-reference-event)
+inventories complete and thin event artifacts by exact wire frames
+and reuses the private verified chunk cache. Publication rechecks the
+inventory and pins the event ID and artifact checksum before native
+import. The transport cap covers the artifact, and native limits cover
+the larger reconstructed closure. The CLI test resumes from a second
+process and imports after the original artifact and manifest are removed.
+The focused exchange suites pass 97 tests on Linux. A final event
+regression verifies scratch-limit refusal and reuse of the same cache
+under a larger allowance. Strict lint and Windows GNU and Android
+ARM64 CLI compile checks pass. The [resumable event measurement](BENCHMARKS.md#resumable-reference-event-with-two-local-bases-2026-11-10)
+uses a 16 KiB wire cap with a reconstructed capsule above 32 MiB.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

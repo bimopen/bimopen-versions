@@ -367,6 +367,9 @@ impl Receiver {
         if self.manifest.is_delta() {
             return Err(invalid("delta transfer requires delta import"));
         }
+        if self.manifest.is_event() {
+            return Err(invalid("reference event transfer requires event import"));
+        }
         self.owner.deadline.check()?;
         // Native staging requires a real directory, under the caller's trusted
         // private staging policy. It is independent of the cache namespace.
@@ -479,5 +482,71 @@ impl Receiver {
             maintenance,
             wire,
         )
+    }
+
+    /// Verify a completed event transfer and atomically retain the selected
+    /// event and its dependencies. Transfer limits bound the wire artifact.
+    /// Native limits separately bound verification of any larger local bases.
+    pub fn publish_event(
+        &mut self,
+        target: &Repository,
+        staging: &Path,
+        expected_checksum: ContentId,
+        expected_event: ContentId,
+        exchange: ExchangeLimits,
+    ) -> Result<gitb_core::RefEventImportReport> {
+        let started = Instant::now();
+        self.owner.deadline.check()?;
+        if !self.manifest.is_event()
+            || self.manifest.checksum != expected_checksum
+            || self.manifest.backup_snapshot != expected_event
+        {
+            return Err(invalid(
+                "publication requires an exact reference event manifest and checksum",
+            ));
+        }
+        if self.manifest.project != target.project() {
+            return Err(invalid("reference event transfer project mismatch"));
+        }
+        let path = self.reconstruct()?;
+        let native = ExchangeLimits {
+            maintenance: crate::bundle::remaining_after(exchange, started.elapsed())?,
+            ..exchange
+        };
+        let (actual, artifact) =
+            super::build_event_manifest(&path, self.owner.remaining_limits()?, native)?;
+        if actual != self.manifest {
+            return Err(Error::Integrity(
+                "verified event inventory differs from manifest".into(),
+            ));
+        }
+        let remaining = self.owner.remaining_limits()?;
+        let mut maintenance = crate::bundle::remaining_after(exchange, started.elapsed())?;
+        maintenance.max_duration = maintenance.max_duration.min(remaining.max_duration);
+        maintenance.max_scratch_bytes = maintenance
+            .max_scratch_bytes
+            .min(remaining.max_scratch_bytes as u64);
+        maintenance.rebase_audit.max_scratch_bytes = maintenance
+            .rebase_audit
+            .max_scratch_bytes
+            .min(remaining.max_scratch_bytes as u64);
+        match artifact.kind {
+            gitb_core::RefEventArtifactKind::Complete => target.import_ref_event_capsule(
+                &path,
+                staging,
+                expected_checksum,
+                expected_event,
+                maintenance,
+            ),
+            gitb_core::RefEventArtifactKind::Thin => target
+                .import_ref_event_delta(
+                    &path,
+                    staging,
+                    expected_checksum,
+                    expected_event,
+                    maintenance,
+                )
+                .map(|(_, report)| report),
+        }
     }
 }

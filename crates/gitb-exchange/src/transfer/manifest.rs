@@ -15,6 +15,7 @@ use std::{
 
 const MAGIC: &[u8; 8] = b"GBTMAN01";
 const DELTA_MAGIC: &[u8; 8] = b"GBDTMAN1";
+const EVENT_MAGIC: &[u8; 8] = b"GBETMAN1";
 const HEADER: usize = 106;
 const ROW: usize = 82;
 fn invalid(message: &str) -> Error {
@@ -48,12 +49,15 @@ fn kind(tag: u8) -> Result<ChunkKind> {
 enum Payload {
     Archive { backup_profile: u8 },
     Delta,
+    Event { thin: bool },
 }
 impl Payload {
     fn from_profiles(exchange_profile: u8, backup_profile: u8) -> Result<Self> {
         match (exchange_profile, backup_profile) {
             (1, 1) | (2, 5) | (3, 6) => Ok(Self::Archive { backup_profile }),
             (0, 1 | 2) => Ok(Self::Delta),
+            (0, 3) => Ok(Self::Event { thin: false }),
+            (0, 4) => Ok(Self::Event { thin: true }),
             _ => Err(invalid("unsupported transfer payload profile")),
         }
     }
@@ -62,6 +66,7 @@ impl Payload {
         match self {
             Self::Archive { .. } => MAGIC,
             Self::Delta => DELTA_MAGIC,
+            Self::Event { .. } => EVENT_MAGIC,
         }
     }
 }
@@ -72,6 +77,7 @@ struct Coverage {
     last: u8,
     counts: [u64; 3],
     previous_object: Option<ContentId>,
+    event_seen: bool,
 }
 impl Coverage {
     fn observe(
@@ -104,6 +110,34 @@ impl Coverage {
                 self.previous_object = chunk.object;
             }
             (Payload::Delta, _) => return Err(invalid("invalid delta transfer frame")),
+            (Payload::Event { thin: false }, ChunkKind::Prefix) if chunk.length == 57 => {}
+            (Payload::Event { thin: true }, ChunkKind::Prefix)
+                if chunk.length == 136
+                    || (170..=106 + 32 * gitb_core::MAX_DELTA_BASE_CANDIDATES as u64)
+                        .contains(&chunk.length)
+                        && (chunk.length - 106).is_multiple_of(32) => {}
+            (Payload::Event { .. }, ChunkKind::Object)
+                if chunk.length >= 44 && self.previous_object < chunk.object =>
+            {
+                self.counts[0] += 1;
+                self.previous_object = chunk.object;
+            }
+            (Payload::Event { .. }, ChunkKind::Transaction) if chunk.length == 80 => {
+                self.counts[2] += 1;
+            }
+            (Payload::Event { .. }, ChunkKind::RefEvent)
+                if !self.event_seen
+                    && (24..=24 + gitb_core::ref_event::MAX_REF_UPDATE_EVENT_BYTES as u64)
+                        .contains(&chunk.length) =>
+            {
+                self.counts[2] += 1;
+                self.event_seen = true;
+            }
+            (Payload::Event { .. }, ChunkKind::Trailer)
+                if chunk.length == 32 && self.event_seen => {}
+            (Payload::Event { .. }, _) => {
+                return Err(invalid("invalid reference event transfer frame"));
+            }
             (Payload::Archive { .. }, ChunkKind::Object) if chunk.length >= 40 => {
                 self.counts[0] += 1;
             }
@@ -144,6 +178,11 @@ impl Coverage {
 
 impl Manifest {
     /// Whether the payload is a selected native closure difference.
+    /// Whether this inventory carries one complete or thin reference event.
+    pub fn is_event(&self) -> bool {
+        matches!((self.exchange_profile, self.backup_profile), (0, 3 | 4))
+    }
+
     pub fn is_delta(&self) -> bool {
         matches!((self.exchange_profile, self.backup_profile), (0, 1 | 2))
     }
@@ -383,6 +422,88 @@ pub fn build_delta_manifest(
         backup_profile: if report.selection.dag { 2 } else { 1 },
         checksum: report.checksum,
         backup_snapshot: report.selection.head,
+        total_bytes,
+        chunks,
+    };
+    manifest.validated_id(limits, deadline)?;
+    Ok((manifest, report))
+}
+
+/// Inventory one event artifact. Full typed verification takes place during
+/// native import after the receiver has the bytes and any required bases.
+pub fn build_event_manifest(
+    artifact: &Path,
+    limits: Limits,
+    exchange: ExchangeLimits,
+) -> Result<(Manifest, gitb_core::RefEventArtifact)> {
+    use gitb_core::{RefEventArtifactKind, RefEventFrameKind, inspect_ref_event_artifact};
+
+    let deadline = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
+    let file = super::sender::open_regular(artifact)?;
+    let total_bytes = file.metadata()?.len();
+    let rows = limits
+        .max_chunks
+        .min(limits.max_manifest_bytes.saturating_sub(HEADER) / ROW);
+    if rows < 3 || limits.max_chunk_bytes < 57 {
+        return Err(Error::Limit("event transfer framing"));
+    }
+    let mut wire = exchange.maintenance;
+    wire.max_bytes = wire
+        .max_bytes
+        .min(exchange.max_bundle_bytes)
+        .min(limits.max_bundle_bytes);
+    wire.max_objects = wire
+        .max_objects
+        .min(limits.max_objects)
+        .min((rows - 3) as u64);
+    wire.max_transactions = wire
+        .max_transactions
+        .min(limits.max_transactions)
+        .min((rows - 2) as u64);
+    if total_bytes > wire.max_bytes {
+        return Err(Error::Limit("event transfer bytes"));
+    }
+    wire.max_duration = deadline.remaining()?;
+    let mut input = BufReader::new(file);
+    let mut chunks = Vec::new();
+    let report = inspect_ref_event_artifact(&mut input, wire, limits.max_chunk_bytes, |frame| {
+        deadline.check()?;
+        if chunks.len() >= rows || frame.length > limits.max_chunk_bytes as u64 {
+            return Err(Error::Limit(
+                "event transfer inventory count or chunk bytes",
+            ));
+        }
+        let (kind, object) = match frame.kind {
+            RefEventFrameKind::Prefix => (ChunkKind::Prefix, None),
+            RefEventFrameKind::Object(id) => (ChunkKind::Object, Some(id)),
+            RefEventFrameKind::Receipt => (ChunkKind::Transaction, None),
+            RefEventFrameKind::Event => (ChunkKind::RefEvent, None),
+            RefEventFrameKind::Trailer => (ChunkKind::Trailer, None),
+        };
+        chunks
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("event transfer inventory allocation"))?;
+        chunks.push(Chunk {
+            kind,
+            offset: frame.offset,
+            length: frame.length,
+            hash: frame.hash,
+            object,
+        });
+        Ok(())
+    })?;
+    if report.bytes != total_bytes || input.get_ref().metadata()?.len() != total_bytes {
+        return Err(invalid("event transfer source length changed"));
+    }
+    let manifest = Manifest {
+        project: report.project,
+        exchange_profile: 0,
+        backup_profile: match report.kind {
+            RefEventArtifactKind::Complete => 3,
+            RefEventArtifactKind::Thin => 4,
+        },
+        checksum: report.checksum,
+        backup_snapshot: report.event,
         total_bytes,
         chunks,
     };

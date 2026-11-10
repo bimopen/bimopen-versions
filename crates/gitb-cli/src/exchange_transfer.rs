@@ -41,7 +41,16 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
-    /// Receive missing complete chunks from an exact exported bundle.
+    /// Verify a complete or thin event artifact and create its transfer manifest.
+    PrepareEvent {
+        artifact: PathBuf,
+        manifest: PathBuf,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Receive missing complete chunks from an exact exported artifact.
     Receive {
         cache: PathBuf,
         bundle: PathBuf,
@@ -154,6 +163,24 @@ pub(crate) enum TransferCommand {
         expected_manifest: ContentId,
         #[arg(long)]
         expected_bundle: ContentId,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Verify and retain a completed reference event without moving branches.
+    ImportEvent {
+        target: PathBuf,
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long)]
+        expected_manifest: ContentId,
+        #[arg(long)]
+        expected_bundle: ContentId,
+        #[arg(long)]
+        expected_event: ContentId,
+        #[arg(long)]
+        staging_directory: Option<PathBuf>,
         #[command(flatten)]
         native: ExchangeBudget,
         #[command(flatten)]
@@ -524,6 +551,27 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 "base":report.selection.base,"head":report.selection.head,"dag":report.selection.dag,
                 "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
         }
+        TransferCommand::PrepareEvent {
+            artifact,
+            manifest,
+            native,
+            transfer,
+        } => {
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let (prepared, report) = gitb_exchange::transfer::build_event_manifest(
+                &artifact,
+                remaining(limits, started)?,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            let id = prepared.id(remaining(limits, started)?)?;
+            let bytes = prepared.encode(remaining(limits, started)?)?;
+            remaining(limits, started)?;
+            write_new(&manifest, &bytes)?;
+            json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
+                "event":report.event,"artifact_kind":report.kind,"total_chunks":prepared.chunks.len(),
+                "total_bytes":prepared.total_bytes})
+        }
         TransferCommand::Receive {
             cache,
             bundle,
@@ -701,6 +749,35 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 native_remaining(native, started.elapsed())?,
             )?;
             json!({"transfer_id":transfer_id,"delta":delta})
+        }
+        TransferCommand::ImportEvent {
+            target,
+            cache,
+            transfer_id,
+            expected_manifest,
+            expected_bundle,
+            expected_event,
+            staging_directory,
+            native,
+            transfer,
+        } => {
+            if expected_manifest != transfer_id {
+                return Err("unexpected transfer manifest identity".into());
+            }
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let mut receiver =
+                Receiver::resume_existing(&cache, transfer_id, remaining(limits, started)?)?;
+            let staging = staging(staging_directory)?;
+            let target = Repository::open(target)?;
+            let received = receiver.publish_event(
+                &target,
+                staging.path(),
+                expected_bundle,
+                expected_event,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            json!({"transfer_id":transfer_id,"received":received})
         }
         TransferCommand::Import {
             target,

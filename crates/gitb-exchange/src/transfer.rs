@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Bounded local transfer of complete canonical exchange archives.
-//! Source export and final native intake remain complete-history operations.
+//! Bounded, resumable local transfer of canonical archives, model deltas and
+//! reference-event artifacts. Native intake verifies each selected scope.
 mod maintenance;
 mod manifest;
 pub use maintenance::discovery::{
@@ -14,7 +14,7 @@ pub use maintenance::{
 mod receiver;
 mod sender;
 use gitb_core::{ContentId, ProjectId};
-pub use manifest::{build_delta_manifest, build_manifest, read_chunk};
+pub use manifest::{build_delta_manifest, build_event_manifest, build_manifest, read_chunk};
 pub use receiver::Receiver;
 pub use sender::Sender;
 use std::time::Duration;
@@ -78,6 +78,7 @@ pub struct Manifest {
     pub exchange_profile: u8,
     pub backup_profile: u8,
     pub checksum: ContentId,
+    /// Backup snapshot, selected model head or event ID, depending on the payload.
     pub backup_snapshot: ContentId,
     pub total_bytes: u64,
     pub chunks: Vec<Chunk>,

@@ -160,7 +160,11 @@ pub use revert::{
 pub use revision::{MergeRevision, Revision, RevisionEnvelope};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use backup::{BackupReport, RefEventCapsuleReport, RefEventDeltaReport, RefEventImportReport};
+pub use backup::{
+    BackupReport, RefEventArtifact, RefEventArtifactKind, RefEventCapsuleReport,
+    RefEventDeltaReport, RefEventFrame, RefEventFrameKind, RefEventImportReport,
+    inspect_ref_event_artifact,
+};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use verification::{MaintenanceLimits, VerificationReport};
 

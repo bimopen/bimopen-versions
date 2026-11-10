@@ -5,8 +5,8 @@ use super::*;
 use crate::{DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES};
 use std::io::{Seek, SeekFrom};
 
-const SINGLE_MAGIC: &[u8; 8] = b"GBEVTD01";
-const MULTIPLE_MAGIC: &[u8; 8] = b"GBEVTD02";
+pub(super) const SINGLE_MAGIC: &[u8; 8] = b"GBEVTD01";
+pub(super) const MULTIPLE_MAGIC: &[u8; 8] = b"GBEVTD02";
 type Index<'a> = redb::Table<'a, &'static [u8], &'static [u8]>;
 
 #[derive(Clone, Debug, Serialize)]
@@ -25,16 +25,16 @@ pub struct RefEventDeltaReport {
     pub receipts: u64,
 }
 
-struct Header {
-    project: ProjectId,
+pub(super) struct Header {
+    pub(super) project: ProjectId,
     bases: Vec<ContentId>,
     complete_snapshot: ContentId,
-    event: ContentId,
-    objects: u64,
-    receipts: u64,
+    pub(super) event: ContentId,
+    pub(super) objects: u64,
+    pub(super) receipts: u64,
 }
 impl Header {
-    fn read(input: &mut Decoder<impl Read>) -> Result<Self> {
+    pub(super) fn read(input: &mut Decoder<impl Read>) -> Result<Self> {
         let magic = input.array::<8>()?;
         if &magic != SINGLE_MAGIC && &magic != MULTIPLE_MAGIC {
             return Err(invalid("unsupported thin reference event format"));

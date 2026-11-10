@@ -674,10 +674,67 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         "--expected-head",
         &original_tip.to_string(),
     ]);
-    let imported = success(&import_multiple);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(fixture.dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let manifest = fixture.dir.path().join("event.manifest");
+    let cache = fixture.dir.path().join("transfer-cache");
+    let prepared = success(&[
+        "exchange",
+        "transfer",
+        "prepare-event",
+        p(&multiple),
+        p(&manifest),
+    ]);
+    assert_eq!(prepared["artifact_kind"], "thin");
+    assert_eq!(prepared["bundle_checksum"], multi["snapshot"]);
+    assert_eq!(prepared["event"], capsule["event"]);
+    let transfer_id = prepared["transfer_id"].as_str().unwrap();
+    let receive = [
+        "exchange",
+        "transfer",
+        "receive",
+        p(&cache),
+        p(&multiple),
+        p(&manifest),
+        "--expected-manifest",
+        transfer_id,
+    ];
+    let partial = success(&[receive.as_slice(), &["--max-chunks-per-run", "1"]].concat());
+    assert_eq!(partial["received_chunks"], 1);
+    assert_eq!(partial["transport_complete"], false);
+    let import = [
+        "exchange",
+        "transfer",
+        "import-event",
+        p(&received_path),
+        p(&cache),
+        transfer_id,
+        "--expected-manifest",
+        transfer_id,
+        "--expected-bundle",
+        multi["snapshot"].as_str().unwrap(),
+        "--expected-event",
+        capsule["event"].as_str().unwrap(),
+    ];
+    refusal(&import, "incomplete");
+    assert_eq!(success(&receive)["transport_complete"], true);
+    fs::remove_file(multiple).unwrap();
+    fs::remove_file(manifest).unwrap();
+    let mut wrong_event = import;
+    let wrong = ContentId::hash(b"different expected event").to_string();
+    *wrong_event.last_mut().unwrap() = &wrong;
+    refusal(&wrong_event, "exact reference event manifest");
+    let imported = success(&import);
     assert_eq!(imported["model_branches_updated"], false);
     assert_eq!(imported["received"]["replayed"], false);
-    assert_eq!(imported["delta"]["bases"], serde_json::json!(bases));
+    assert_eq!(
+        imported["received"]["capsule"]["snapshot"],
+        capsule["snapshot"]
+    );
+    assert_eq!(success(&import)["received"]["replayed"], true);
     assert_eq!(success(&import_from_offer)["received"]["replayed"], true);
     let retry = success(&args);
     assert_eq!(retry["received"]["replayed"], true);

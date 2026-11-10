@@ -317,7 +317,7 @@ local base and merges only disjoint ordered rows. It checks the
 reconstructed checksum before the same private typed verification and
 atomic intake used by a complete capsule. A missing base prevents
 import, and either artifact can be retried against an already retained
-event.
+event. Both forms can use the [resumable event cache](RESUMABLE-TRANSFER.md#resume-a-reference-event).
 
 The format starts with `GBEVTD01`, a 16-byte project ID, the 32-byte
 base, complete capsule checksum and event ID, and two big-endian

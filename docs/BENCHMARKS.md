@@ -7,6 +7,34 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Resumable reference event with two local bases (2026-11-10)
+
+A Linux x86-64 release probe with Rust 1.99.0 reused the
+[two-branch event fixture](#reference-event-delta-with-two-shared-branches-2026-11-10)
+on an Intel Core i9-9880H. The thin artifact was 5,643 bytes
+and its manifest was 2,648 bytes. The receiver retained two of
+31 frames, closed the cache owner and reopened it to receive
+the remaining 29. The wire byte limit was 16 KiB.
+
+| Operation | Elapsed s |
+|---|---:|
+| Inventory and encode the manifest | 0.000137 |
+| Open cache and retain the first two frames | 0.007252 |
+| Reopen cache and retain the remaining frames | 0.043684 |
+| Reconstruct, verify and import | 1.450079 |
+
+The receiver imported after the original artifact was removed.
+The complete verified capsule was 33,584,039 bytes. Its identity
+matched the export commitment, the event and completion verified
+locally, and the target retained its original branch head. These
+are single local wall-clock measurements with uncontrolled caches
+and host load.
+
+The probe executable SHA-256 was
+`9cc332d968227a5b8065052aef4261d7d1f7624f570c2ffedc45abad62e582c9`.
+The thin artifact checksum was
+`e5595654b759f2da088e7fc40b755d4ebc1cb9807bf07027a6f81b9c4b39cf13`.
+
 ## Reference-event delta with two shared branches (2026-11-10)
 
 A Linux x86-64 release probe with Rust 1.99.0 ran the legacy

@@ -1037,6 +1037,53 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
     let capsule = source
         .export_ref_event_capsule(&path, staging, transaction, limits)
         .unwrap();
+    let exchange = ExchangeLimits::default();
+    let (event_manifest, artifact) =
+        gitb_exchange::transfer::build_event_manifest(&path, Limits::default(), exchange).unwrap();
+    assert_eq!(artifact.kind, gitb_core::RefEventArtifactKind::Complete);
+    assert_eq!(artifact.checksum, capsule.snapshot);
+    assert_eq!(artifact.event, capsule.event);
+    assert_eq!(event_manifest.backup_snapshot, capsule.event);
+    assert!(
+        gitb_exchange::transfer::build_event_manifest(
+            &path,
+            Limits {
+                max_chunks: 2,
+                ..Limits::default()
+            },
+            exchange,
+        )
+        .is_err()
+    );
+
+    let fresh = Repository::create(staging.join("event-cache-target"), source.project()).unwrap();
+    fresh.upgrade_merge_dag(limits).unwrap();
+    fresh.upgrade_ref_events(limits).unwrap();
+    let event_cache = cache(staging, "complete-event-cache");
+    let mut receiver = Receiver::open(
+        &event_cache,
+        event_manifest.clone(),
+        Limits {
+            max_scratch_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    receive_all(&mut receiver, &path);
+    assert!(matches!(
+        receiver.publish_event(&fresh, staging, capsule.snapshot, capsule.event, exchange),
+        Err(Error::Limit(label)) if label.contains("scratch")
+    ));
+    assert_eq!(fresh.verify(limits).unwrap().ref_events, 0);
+    drop(receiver);
+    let mut receiver = Receiver::open(&event_cache, event_manifest, Limits::default()).unwrap();
+    let retained = receiver
+        .publish_event(&fresh, staging, capsule.snapshot, capsule.event, exchange)
+        .unwrap();
+    assert!(!retained.replayed);
+    assert_eq!(fresh.verify(limits).unwrap().ref_events, 1);
+    assert_eq!(fresh.head("main").unwrap(), None);
+
     let mut full_bytes = Vec::new();
     let full = source.write_backup(&mut full_bytes, limits).unwrap();
     assert!(capsule.bytes + (256 << 10) < full.bytes);
@@ -1044,6 +1091,10 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
     let thin = source
         .export_ref_event_delta(&delta, staging, transaction, fixture.boundary, limits)
         .unwrap();
+    let (_, thin_artifact) =
+        gitb_exchange::transfer::build_event_manifest(&delta, Limits::default(), exchange).unwrap();
+    assert_eq!(thin_artifact.kind, gitb_core::RefEventArtifactKind::Thin);
+    assert_eq!(thin_artifact.checksum, thin.snapshot);
     assert_eq!(thin.complete_snapshot, capsule.snapshot);
     assert_eq!(thin.event, capsule.event);
     assert!(thin.objects < capsule.objects && thin.receipts < capsule.receipts);
