@@ -122,8 +122,35 @@ fn context(
     })
 }
 
+impl ApprovalPreparation {
+    pub(super) fn check_writer(
+        &self,
+        project: ProjectId,
+        tx: &NativeWrite,
+        proposal: &Proposal,
+    ) -> Result<()> {
+        if !schema::write_profile(tx)?.has_realizations() {
+            return Err(invalid(
+                "review approval requires registered model branch identities",
+            ));
+        }
+        if context(
+            project,
+            self.selection,
+            self.opening,
+            proposal,
+            &tx.open_table(REFS)?,
+            &tx.open_table(BRANCH_IDENTITIES)?,
+        )? != self.context
+        {
+            return Err(invalid("review approval context changed"));
+        }
+        Ok(())
+    }
+}
+
 impl Repository {
-    fn prepare_review_approval_inner(
+    pub(super) fn prepare_review_approval_inner(
         &self,
         selection: ApprovalSelection,
         limits: MaintenanceLimits,
@@ -207,22 +234,7 @@ impl Repository {
             .map_err(|error| invalid(&error.to_string()))?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
-        if !schema::write_profile(&tx)?.has_realizations() {
-            return Err(invalid(
-                "review approval requires registered model branch identities",
-            ));
-        }
-        if context(
-            self.project(),
-            request.selection,
-            preparation.opening,
-            &proposal,
-            &tx.open_table(REFS)?,
-            &tx.open_table(BRANCH_IDENTITIES)?,
-        )? != preparation.context
-        {
-            return Err(invalid("review approval context changed"));
-        }
+        preparation.check_writer(self.project(), &tx, &proposal)?;
         let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
         let presented_policy = authority.head();
         if presented_policy != request.expected_policy {

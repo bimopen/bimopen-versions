@@ -74,6 +74,14 @@ retained at the presented policy after native closure verification.
 External validation, profile transition ergonomics and protected
 publication remain separate.
 
+The [signed publication evaluator](LOCAL-FIRST-DELIVERY.md#prepare-and-inspect-signed-publication-evidence)
+checks a caller-selected approval set and publisher signature without
+moving refs. Registered branch identities still permit ordinary
+unsigned draft commits. The controlled phase needs an explicit
+protection policy and a native gate covering every ref writer.
+The authority for enabling or disabling protection, and the durable
+publication receipt and transition contract, remain open.
+
 The [incremental local pull](OFFLINE-EXCHANGE.md#incremental-local-pull)
 adds selected native closure transfer between accessible repositories.
 It verifies the selected destination closure before publishing a received

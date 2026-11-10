@@ -1077,6 +1077,19 @@ Validator execution, durable external report bytes, protected
 publication and consensus ordering remain open.
 See [retain a signed approval](LOCAL-FIRST-DELIVERY.md#retain-a-signed-approval).
 
+Publication evidence reuses the existing signed `Publish` operation.
+Its manifest root is SHA-256 over `gitb/review-publication/v1` and NUL,
+then fixed-width project, domain and review IDs, opening revision,
+expected review head, observed policy, validation profile and
+validation commitment, then a big-endian 16-bit approval count and the
+ascending signed approval content IDs. The approval set has one to
+64 actions from distinct verified users. Current review/model heads,
+record closure, bindings and known policy are checked before returning
+evidence. Signed publisher inspection adds independent `Publish`
+permission and exact intent verification. The caller selects the
+evidence. No threshold or branch-protection decision is inferred.
+See [signed publication evidence](LOCAL-FIRST-DELIVERY.md#prepare-and-inspect-signed-publication-evidence).
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

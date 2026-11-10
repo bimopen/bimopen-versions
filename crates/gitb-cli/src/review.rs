@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use clap::{Args, Subcommand};
 use gitb_core::{
-    ActionId, ContentId, CredentialId, DomainId, NodeId, Repository, SessionId, TransactionId,
-    UserId,
+    ActionId, ContentId, CredentialId, DomainId, NodeId, ProjectId, Repository, SessionId,
+    TransactionId, UserId,
     identity::{
-        action::{ACTION_VERSION, ActionBody, CANONICAL_PROFILE, Operation},
+        action::{ACTION_VERSION, ActionBody, CANONICAL_PROFILE, Operation, SignedAction},
         policy::Subject,
     },
-    review::{Anchor, ApprovalRequest, ApprovalSelection, Proposal, ReplacementRequest},
+    review::{
+        Anchor, ApprovalRequest, ApprovalSelection, Proposal, PublicationEvidence,
+        PublicationRequest, ReplacementRequest,
+    },
     revision_graph::GraphLimits,
 };
 use serde_json::{Value, json};
@@ -76,16 +79,8 @@ pub(crate) enum ReviewCommand {
         domain: DomainId,
         #[arg(long)]
         policy: ContentId,
-        #[arg(long)]
-        action: ActionId,
-        #[arg(long)]
-        user: UserId,
-        #[arg(long)]
-        credential: CredentialId,
-        #[arg(long)]
-        node: NodeId,
-        #[arg(long)]
-        session: SessionId,
+        #[command(flatten)]
+        actor: ActorArgs,
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
@@ -105,6 +100,23 @@ pub(crate) enum ReviewCommand {
         action: PathBuf,
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
+    },
+    /// Prepare a publisher action from an exact set of retained approvals.
+    PreparePublication {
+        path: PathBuf,
+        #[command(flatten)]
+        publication: PublicationArgs,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Verify the publisher signature and the exact selected approval set.
+    InspectPublication {
+        path: PathBuf,
+        #[command(flatten)]
+        publication: PublicationArgs,
+        /// Signed publication action.
+        #[arg(long)]
+        action: PathBuf,
     },
     /// Read retained proposals and comments newest first.
     History {
@@ -130,7 +142,7 @@ pub(crate) struct ApprovalArgs {
     validation_report: ContentId,
 }
 impl ApprovalArgs {
-    fn selection(self, domain: DomainId) -> ApprovalSelection {
+    fn selection(&self, domain: DomainId) -> ApprovalSelection {
         ApprovalSelection {
             review: self.review,
             expected_head: self.expected_head,
@@ -138,6 +150,85 @@ impl ApprovalArgs {
             validation_profile: self.validation_profile,
             validation_report: self.validation_report,
         }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct ActorArgs {
+    #[arg(long)]
+    action: ActionId,
+    #[arg(long)]
+    user: UserId,
+    #[arg(long)]
+    credential: CredentialId,
+    #[arg(long)]
+    node: NodeId,
+    #[arg(long)]
+    session: SessionId,
+}
+impl ActorArgs {
+    fn body(
+        self,
+        project: ProjectId,
+        domain: DomainId,
+        policy: ContentId,
+        operation: Operation,
+    ) -> ActionBody {
+        ActionBody {
+            version: ACTION_VERSION,
+            profile: CANONICAL_PROFILE,
+            project,
+            domain,
+            id: self.action,
+            actor: Subject::User(self.user),
+            credential: self.credential,
+            node: self.node,
+            session: self.session,
+            policy,
+            claimed_timestamp: None,
+            sources: Vec::new(),
+            operation,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct PublicationArgs {
+    #[command(flatten)]
+    selection: ApprovalArgs,
+    #[command(flatten)]
+    authority: crate::AuthorityArgs,
+    #[arg(long)]
+    expected_policy: ContentId,
+    #[arg(long)]
+    remembered_policy: Option<ContentId>,
+    /// Retained approval action ID. Repeat for each distinct reviewer.
+    #[arg(long = "approval", required = true)]
+    approvals: Vec<ActionId>,
+    #[command(flatten)]
+    limits: crate::MaintenanceArgs,
+}
+impl PublicationArgs {
+    fn evaluate(
+        &self,
+        path: PathBuf,
+        publisher: Option<&SignedAction>,
+    ) -> Result<PublicationEvidence> {
+        let store = crate::trust::independent_store(&self.authority.trust_store, &path)?;
+        let repo = Repository::open(path)?;
+        Ok(gitb_trust::repository::evaluate_review_publication(
+            &store,
+            &repo,
+            &self.authority.anchor(&repo)?,
+            self.remembered_policy,
+            &PublicationRequest {
+                selection: self.selection.selection(self.authority.domain),
+                expected_policy: self.expected_policy,
+                approvals: self.approvals.clone(),
+            },
+            publisher,
+            self.limits.limits(),
+        )?)
     }
 }
 
@@ -241,31 +332,18 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             selection,
             domain,
             policy,
-            action,
-            user,
-            credential,
-            node,
-            session,
+            actor,
             limits,
         } => {
             let repo = Repository::open(path)?;
             let preparation =
                 repo.prepare_review_approval(selection.selection(domain), limits.limits())?;
-            let body = ActionBody {
-                version: ACTION_VERSION,
-                profile: CANONICAL_PROFILE,
-                project: repo.project(),
+            let body = actor.body(
+                repo.project(),
                 domain,
-                id: action,
-                actor: Subject::User(user),
-                credential,
-                node,
-                session,
                 policy,
-                claimed_timestamp: None,
-                sources: Vec::new(),
-                operation: Operation::Approve(preparation.context.clone()),
-            };
+                Operation::Approve(preparation.context.clone()),
+            );
             json!({"preparation": preparation, "confirmation": body.digest()?, "body": body})
         }
         ReviewCommand::RetainApproval {
@@ -299,6 +377,37 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
                 "semantically_validated": false,
                 "model_ref_published": false,
                 "shared_admission": false
+            }));
+        }
+        ReviewCommand::PreparePublication {
+            path,
+            publication,
+            actor,
+        } => {
+            let evidence = publication.evaluate(path, None)?;
+            let body = actor.body(
+                publication.authority.project,
+                publication.authority.domain,
+                evidence.presented_policy,
+                evidence.operation.clone(),
+            );
+            return Ok(json!({
+                "local_review":{"evidence": evidence, "confirmation": body.digest()?, "body": body},
+                "approval_set_verified":true, "publisher_identity_verified":false,
+                "model_ref_published":false, "shared_admission":false
+            }));
+        }
+        ReviewCommand::InspectPublication {
+            path,
+            publication,
+            action,
+        } => {
+            let publisher = crate::public_json(action, 64 << 10)?;
+            let evidence = publication.evaluate(path, Some(&publisher))?;
+            return Ok(json!({
+                "local_review": evidence,
+                "approval_set_verified":true, "publisher_identity_verified":true,
+                "model_ref_published":false, "shared_admission":false
             }));
         }
         ReviewCommand::History {

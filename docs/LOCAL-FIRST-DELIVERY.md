@@ -261,6 +261,47 @@ The signed action remains available as historical evidence after a
 revocation or model change. An exact retention retry checks the current
 observed context and eligibility again before returning success.
 
+### Prepare and inspect signed publication evidence
+
+Use `review prepare-publication` to select retained approval action IDs
+and prepare the publisher's unsigned `Publish` action. Supply the
+same review, validation digests and trust inputs as for approval.
+Use the publisher's user, credential, node, session and action IDs.
+
+```sh
+gitb review prepare-publication repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
+  --trust-store account-trust --expected-policy "$POLICY" --approval "$APPROVAL_ACTION" \
+  --action "$PUBLISH_ACTION" --user "$PUBLISHER" --credential "$PUBLISHER_CREDENTIAL" \
+  --node "$NODE" --session "$SESSION"
+```
+
+Save `local_review.body` and use `credentials sign-action` with the
+publisher's handle and the returned confirmation digest. Then inspect
+the signed publication with the same context and approval IDs.
+
+```sh
+gitb review inspect-publication repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
+  --trust-store account-trust --expected-policy "$POLICY" --approval "$APPROVAL_ACTION" \
+  --action signed-publication.json
+```
+
+Repeat `--approval` to select additional retained actions. GitB checks
+each distinct reviewer's identity, approval context and current
+eligibility. The publisher requires the separate `Publish` permission
+and explicit confirmation. The publisher signs the candidate, expected
+destination, approval-set commitment and validation commitment. Changes
+to the review head, selected approvals or expected policy require a new
+publisher signature. Reordering the same approval IDs has no effect.
+
+This checks the caller's selected evidence and leaves model refs and
+the action journal intact. The authority floor can advance in the
+account trust store as usual. Approval thresholds, branch protection
+and a writer that applies approved publication remain separate.
+
 ## Full acceptance targets
 
 These are the full workflow targets, not a list of universally completed checks. The executed local subset and remaining platform/durability gates are recorded in implementation status.

@@ -459,6 +459,10 @@ fn signed_review_approval_binds_one_opening_and_obeys_revocation() {
     let domain = DomainId::from_bytes([22; 16]);
     let user_id = UserId::from_bytes([23; 16]);
     let mut reviewer = MemorySigner::from_seed([24; 32]);
+    let publisher_id = UserId::from_bytes([29; 16]);
+    let mut publisher = MemorySigner::from_seed([30; 32]);
+    let alternate_user = UserId::from_bytes([38; 16]);
+    let mut alternate_reviewer = MemorySigner::from_seed([39; 32]);
     let mut root = MemorySigner::from_seed([25; 32]);
     let anchor = TrustAnchor::new(project, domain, root.public_key());
     let trust = temp.path().join("trust");
@@ -516,6 +520,24 @@ fn signed_review_approval_binds_one_opening_and_obeys_revocation() {
         ControlChange::Enroll {
             subject: Subject::User(user_id),
             public_key: reviewer.public_key(),
+            permissions: vec![Permission::Approve],
+        },
+    );
+    apply_control(
+        &repo,
+        &mut policy,
+        ControlChange::Enroll {
+            subject: Subject::User(publisher_id),
+            public_key: publisher.public_key(),
+            permissions: vec![Permission::Publish],
+        },
+    );
+    apply_control(
+        &repo,
+        &mut policy,
+        ControlChange::Enroll {
+            subject: Subject::User(alternate_user),
+            public_key: alternate_reviewer.public_key(),
             permissions: vec![Permission::Approve],
         },
     );
@@ -657,6 +679,157 @@ fn signed_review_approval_binds_one_opening_and_obeys_revocation() {
     assert_eq!(success(&retain)["local_review"]["replayed"], true);
     assert_eq!(fs::read(&witness).unwrap(), floor);
 
+    let mut alternate_body = signed.body.clone();
+    let alternate_id = ActionId::from_bytes([40; 16]);
+    alternate_body.id = alternate_id;
+    alternate_body.actor = Subject::User(alternate_user);
+    alternate_body.credential = alternate_reviewer.public_key().credential_id();
+    let alternate_digest = alternate_body.digest().unwrap();
+    let alternate = sign_action(
+        alternate_body,
+        &mut alternate_reviewer,
+        SigningIntent::ExplicitConfirmation {
+            body_digest: alternate_digest,
+        },
+    )
+    .unwrap();
+    let alternate_file = temp.path().join("alternate-approval.json");
+    fs::write(&alternate_file, serde_json::to_vec(&alternate).unwrap()).unwrap();
+    let mut retain_alternate = retain;
+    *retain_alternate.last_mut().unwrap() = p(&alternate_file);
+    success(&retain_alternate);
+    let floor = fs::read(&witness).unwrap();
+
+    let publication_action = ActionId::from_bytes([35; 16]).to_string();
+    let publisher_text = publisher_id.to_string();
+    let publisher_credential = publisher.public_key().credential_id().to_string();
+    let node = NodeId::from_bytes([36; 16]).to_string();
+    let session = SessionId::from_bytes([37; 16]).to_string();
+    let approval_action = action_id.to_string();
+    let publication_args = [
+        p(&path),
+        &first_review,
+        "--expected-head",
+        &first_head,
+        "--validation-profile",
+        &validation_profile,
+        "--validation-report",
+        &validation_report,
+        "--project",
+        &project_text,
+        "--domain",
+        &domain_text,
+        "--trusted-root",
+        &trusted_root,
+        "--trust-store",
+        p(&trust),
+        "--expected-policy",
+        &policy_head,
+        "--approval",
+        &approval_action,
+    ];
+    let prepare_publication = [
+        ["review", "prepare-publication"].as_slice(),
+        publication_args.as_slice(),
+        &[
+            "--action",
+            &publication_action,
+            "--user",
+            &publisher_text,
+            "--credential",
+            &publisher_credential,
+            "--node",
+            &node,
+            "--session",
+            &session,
+        ],
+    ]
+    .concat();
+    let manifest = success(&prepare_publication);
+    assert_eq!(manifest["approval_set_verified"], true);
+    assert_eq!(manifest["publisher_identity_verified"], false);
+    assert_eq!(
+        manifest["local_review"]["evidence"]["approvals"][0]["reviewer"]["action"],
+        approval_action
+    );
+    let publish_body: ActionBody =
+        serde_json::from_value(manifest["local_review"]["body"].clone()).unwrap();
+    assert_eq!(
+        manifest["local_review"]["confirmation"],
+        publish_body.digest().unwrap().to_string()
+    );
+    let sign = |body: ActionBody, signer: &mut MemorySigner| {
+        let body_digest = body.digest().unwrap();
+        sign_action(
+            body,
+            signer,
+            SigningIntent::ExplicitConfirmation { body_digest },
+        )
+        .unwrap()
+    };
+    let signed_publication = sign(publish_body.clone(), &mut publisher);
+    let publish_file = temp.path().join("publication.json");
+    let inspect = [
+        ["review", "inspect-publication"].as_slice(),
+        publication_args.as_slice(),
+        &["--action", p(&publish_file)],
+    ]
+    .concat();
+    fs::write(
+        &publish_file,
+        serde_json::to_vec(&signed_publication).unwrap(),
+    )
+    .unwrap();
+    let inspected = success(&inspect);
+    assert_eq!(inspected["publisher_identity_verified"], true);
+    assert_eq!(inspected["model_ref_published"], false);
+    assert_eq!(
+        inspected["local_review"]["publisher"]["actor"],
+        json!({"kind":"user","id":publisher_id})
+    );
+    let alternate_id = alternate_id.to_string();
+    let changed_set = [inspect.as_slice(), &["--approval", &alternate_id]].concat();
+    refuse(&changed_set, "does not match the exact candidate");
+    let pair = [
+        prepare_publication.as_slice(),
+        &["--approval", &alternate_id],
+    ]
+    .concat();
+    let forward = success(&pair);
+    let mut reverse = pair;
+    let first_approval = reverse.iter().position(|arg| *arg == "--approval").unwrap() + 1;
+    let second_approval = reverse.len() - 1;
+    reverse.swap(first_approval, second_approval);
+    assert_eq!(
+        forward["local_review"]["confirmation"],
+        success(&reverse)["local_review"]["confirmation"]
+    );
+    let duplicate_approvals = [inspect.as_slice(), &["--approval", &approval_action]].concat();
+    refuse(&duplicate_approvals, "approval identifiers must be unique");
+
+    let mut wrong_publisher = publish_body.clone();
+    wrong_publisher.actor = Subject::User(user_id);
+    wrong_publisher.credential = credential;
+    let wrong_publisher = sign(wrong_publisher, &mut reviewer);
+    fs::write(&publish_file, serde_json::to_vec(&wrong_publisher).unwrap()).unwrap();
+    refuse(&inspect, "permission");
+    let mut wrong_context = publish_body;
+    let gitb_core::identity::action::Operation::Publish { manifest_root, .. } =
+        &mut wrong_context.operation
+    else {
+        panic!("expected a publication operation");
+    };
+    *manifest_root = ContentId::hash(b"Different publication manifest");
+    let wrong_context = sign(wrong_context, &mut publisher);
+    fs::write(&publish_file, serde_json::to_vec(&wrong_context).unwrap()).unwrap();
+    refuse(&inspect, "does not match the exact candidate");
+    fs::write(
+        &publish_file,
+        serde_json::to_vec(&signed_publication).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(&witness).unwrap(), floor);
+
     let repo = Repository::open(&path).unwrap();
     assert_eq!(repo.head("main").unwrap(), Some(base));
     assert_eq!(repo.head("feature").unwrap(), Some(candidate));
@@ -672,6 +845,16 @@ fn signed_review_approval_binds_one_opening_and_obeys_revocation() {
     let mut revoked = retain;
     revoked[19] = &revoked_head;
     refuse(&revoked, "approval is ineligible under the observed policy");
+    refuse(&inspect, "publication policy head changed");
+    let mut revoked_publication = inspect;
+    let policy_position = revoked_publication
+        .iter()
+        .position(|arg| *arg == "--expected-policy")
+        .unwrap()
+        + 1;
+    revoked_publication[policy_position] = &revoked_head;
+    refuse(&revoked_publication, "publication evidence is ineligible");
+
     assert_eq!(fs::read(&witness).unwrap(), after_revoke);
     assert_eq!(
         Repository::open(&path)

@@ -19,8 +19,11 @@ use std::time::Instant;
 
 mod approval;
 mod lifecycle;
+mod publication;
 pub use approval::{ApprovalPreparation, ApprovalReceipt, ApprovalRequest, ApprovalSelection};
 pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
+
+pub use publication::{PublicationEvidence, PublicationRequest, VerifiedReviewApproval};
 
 const PREFIX_V1: &[u8] = b"gitb/local-review-event/v1\0";
 const PREFIX_V2: &[u8] = b"gitb/local-review-event/v2\0";

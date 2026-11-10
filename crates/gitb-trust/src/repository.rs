@@ -14,7 +14,7 @@ use gitb_core::{
         policy::{PolicyState, SignedControlRecord, TrustAnchor},
         trust::{PolicyCheckpoint, TrustPin, TrustPinRecord, VerifiedCheckpointAdvance},
     },
-    review::{ApprovalReceipt, ApprovalRequest},
+    review::{ApprovalReceipt, ApprovalRequest, PublicationEvidence, PublicationRequest},
 };
 use serde::Serialize;
 use std::fmt;
@@ -493,6 +493,26 @@ pub fn retain_review_approval(
         error
     })?;
     Ok(receipt)
+}
+
+pub fn evaluate_review_publication(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    request: &PublicationRequest,
+    publisher: Option<&SignedAction>,
+    limits: MaintenanceLimits,
+) -> Result<PublicationEvidence> {
+    let guard = store.guard()?;
+    let pin = observe(&guard, repo, anchor, remembered)?;
+    Ok(repo.evaluate_review_publication(
+        anchor,
+        Some(pin.checkpoint().head),
+        request,
+        publisher,
+        limits,
+    )?)
 }
 
 pub fn retain_actions(

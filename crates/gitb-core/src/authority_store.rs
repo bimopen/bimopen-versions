@@ -412,17 +412,34 @@ impl AuthorityWrite<'_> {
         }
         Ok(())
     }
+    pub(crate) fn retained_by_id(
+        &self,
+        tx: &NativeWrite,
+        domain: DomainId,
+        id: ActionId,
+    ) -> Result<Option<RetainedAction>> {
+        let table = tx.open_table(ACTIONS)?;
+        let key = action_key(domain, id);
+        let Some(row) = table.get(key.as_slice())? else {
+            return Ok(None);
+        };
+        let retained = decode_retained(row.value())?;
+        if retained.action.body.domain != domain || retained.action.body.id != id {
+            return Err(Error::Integrity(
+                "retained action key does not match signed content".into(),
+            ));
+        }
+        Ok(Some(retained))
+    }
+
     pub(crate) fn retained(
         &self,
         tx: &NativeWrite,
         action: &SignedAction,
     ) -> Result<Option<RetainedAction>> {
-        let table = tx.open_table(ACTIONS)?;
-        let key = action_key(action.body.domain, action.body.id);
-        let Some(row) = table.get(key.as_slice())? else {
+        let Some(retained) = self.retained_by_id(tx, action.body.domain, action.body.id)? else {
             return Ok(None);
         };
-        let retained = decode_retained(row.value())?;
         if retained.action != *action {
             return Err(Error::Invalid(
                 "action identifier was reused for different signed content".into(),
