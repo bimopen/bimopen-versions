@@ -149,7 +149,7 @@ pub(super) fn fetch_replica(
 }
 
 pub(super) fn fetch_delta(
-    endpoint: Endpoint<'_>,
+    link: DeltaLink<'_>,
     cache: &Path,
     request: &stream::DeltaRequest,
     max_chunks: usize,
@@ -157,12 +157,28 @@ pub(super) fn fetch_delta(
     started: Instant,
     retained: impl FnOnce(ContentId),
 ) -> Result<stream::DeltaDownloadReport> {
+    let DeltaLink { endpoint, reuse } = link;
+    if reuse.rounds > 1 {
+        return reuse.round(endpoint, limits, started, |session| {
+            let download = session.fetch(request, remaining(limits, started)?)?;
+            receive_delta(download, cache, max_chunks, retained)
+        });
+    }
     with_ssh(endpoint, limits, started, |input, output| {
         let download =
             stream::DeltaDownload::connect(input, output, request, remaining(limits, started)?)?;
-        initialize_cache(cache)?;
-        Ok(download.receive_checkpointed(cache, max_chunks, retained)?)
+        receive_delta(download, cache, max_chunks, retained)
     })
+}
+
+fn receive_delta<R: Read, W: Write>(
+    download: stream::DeltaDownload<R, W>,
+    cache: &Path,
+    max_chunks: usize,
+    retained: impl FnOnce(ContentId),
+) -> Result<stream::DeltaDownloadReport> {
+    initialize_cache(cache)?;
+    Ok(download.receive_checkpointed(cache, max_chunks, retained)?)
 }
 
 pub(super) struct SyncRequest<'a> {
@@ -179,13 +195,25 @@ pub(super) enum SyncResult {
 }
 
 pub(super) fn sync_delta(
-    endpoint: Endpoint<'_>,
+    link: DeltaLink<'_>,
     request: SyncRequest<'_>,
     limits: Limits,
     started: Instant,
     choose_offer: impl FnOnce(&DeltaBaseOffer) -> Result<Option<DeltaBaseOffer>>,
     retained: impl FnOnce(ContentId),
 ) -> Result<SyncResult> {
+    let DeltaLink { endpoint, reuse } = link;
+    if reuse.rounds > 1 {
+        return reuse.round(endpoint, limits, started, |session| {
+            let sync = session.sync(
+                request.project,
+                request.dag,
+                request.offer_limit,
+                remaining(limits, started)?,
+            )?;
+            sync_round(sync, request, choose_offer, retained)
+        });
+    }
     with_ssh(endpoint, limits, started, |input, output| {
         let sync = stream::DeltaSync::connect(
             input,
@@ -195,19 +223,27 @@ pub(super) fn sync_delta(
             request.offer_limit,
             remaining(limits, started)?,
         )?;
-        let Some(offer) = choose_offer(sync.offer())? else {
-            let head = sync.offer().candidates[0];
-            sync.finish()?;
-            return Ok(SyncResult::AlreadyRetained(head));
-        };
-        let download = sync.download(offer)?;
-        initialize_cache(request.cache)?;
-        Ok(SyncResult::Downloaded(download.receive_checkpointed(
-            request.cache,
-            request.max_chunks,
-            retained,
-        )?))
+        sync_round(sync, request, choose_offer, retained)
     })
+}
+
+fn sync_round<R: Read, W: Write>(
+    sync: stream::DeltaSync<R, W>,
+    request: SyncRequest<'_>,
+    choose_offer: impl FnOnce(&DeltaBaseOffer) -> Result<Option<DeltaBaseOffer>>,
+    retained: impl FnOnce(ContentId),
+) -> Result<SyncResult> {
+    let Some(offer) = choose_offer(sync.offer())? else {
+        let head = sync.offer().candidates[0];
+        sync.finish()?;
+        return Ok(SyncResult::AlreadyRetained(head));
+    };
+    Ok(SyncResult::Downloaded(receive_delta(
+        sync.download(offer)?,
+        request.cache,
+        request.max_chunks,
+        retained,
+    )?))
 }
 
 #[derive(Debug)]
@@ -268,12 +304,147 @@ impl<T: Write> Write for SshPipe<T> {
     }
 }
 
+type SshInput = SshPipe<BufReader<ChildStdout>>;
+type SshOutput = SshPipe<BufWriter<ChildStdin>>;
+type Session = stream::DeltaSession<SshInput, SshOutput>;
+
+struct SessionOwner {
+    stream: Session,
+    monitor: SshMonitor,
+}
+
+pub(super) struct Reuse {
+    rounds: u8,
+    active: Option<SessionOwner>,
+}
+
+pub(super) struct DeltaLink<'a> {
+    pub endpoint: Endpoint<'a>,
+    pub reuse: &'a mut Reuse,
+}
+
+impl Reuse {
+    pub(super) fn new(rounds: u8) -> Self {
+        Self {
+            rounds,
+            active: None,
+        }
+    }
+
+    fn open(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        limits: Limits,
+        started: Instant,
+    ) -> Result<&mut Session> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|owner| !owner.stream.can_round_after(Duration::ZERO))
+        {
+            self.close();
+        }
+        if self.active.is_none() {
+            let (input, output, monitor) = start_ssh(endpoint, limits, started)?;
+            let stream = Session::connect(input, output, self.rounds, remaining(limits, started)?)?;
+            self.active = Some(SessionOwner { stream, monitor });
+        }
+        Ok(&mut self.active.as_mut().expect("active SSH session").stream)
+    }
+
+    fn round<T>(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        limits: Limits,
+        started: Instant,
+        operation: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
+        let session = self.open(endpoint, limits, started)?;
+        let result = operation(session);
+        if session.lease_expired()
+            && result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.downcast_ref::<Error>(),
+                    Some(Error::Limit("transfer duration" | "delta session duration"))
+                )
+            })
+        {
+            return Err(Interrupted("SSH session lease expired during a round".into()).into());
+        }
+        result
+    }
+
+    pub(super) fn wait_for(&mut self, delay: Duration) {
+        // Leave time for a bounded close and for the next request to arrive.
+        if self.active.as_ref().is_some_and(|owner| {
+            !owner
+                .stream
+                .can_round_after(delay.saturating_add(Duration::from_secs(1)))
+        }) {
+            self.close();
+        }
+    }
+
+    pub(super) fn abort(&mut self) {
+        self.active = None;
+    }
+
+    pub(super) fn close(&mut self) {
+        if let Some(SessionOwner {
+            stream,
+            mut monitor,
+        }) = self.active.take()
+        {
+            // Completed rounds have their own framing and checksums. A close
+            // failure between rounds does not change their local outcomes.
+            let _ = monitor.complete(stream.finish().is_ok());
+        }
+    }
+}
+
+struct SshMonitor {
+    complete: mpsc::Sender<bool>,
+    worker: Option<thread::JoinHandle<io::Result<ExitStatus>>>,
+}
+
+impl SshMonitor {
+    fn complete(&mut self, success: bool) -> Result<()> {
+        if let Some(worker) = self.worker.take() {
+            let _ = self.complete.send(success);
+            let status = worker.join().map_err(|_| "SSH process monitor failed")??;
+            if success && !status.success() {
+                return Err(
+                    Interrupted(format!("SSH transfer subsystem exited with {status}")).into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SshMonitor {
+    fn drop(&mut self) {
+        let _ = self.complete(false);
+    }
+}
+
 fn with_ssh<T>(
     endpoint: Endpoint<'_>,
     limits: Limits,
     started: Instant,
-    operation: impl FnOnce(SshPipe<BufReader<ChildStdout>>, SshPipe<BufWriter<ChildStdin>>) -> Result<T>,
+    operation: impl FnOnce(SshInput, SshOutput) -> Result<T>,
 ) -> Result<T> {
+    let (input, output, mut monitor) = start_ssh(endpoint, limits, started)?;
+    let result = operation(input, output);
+    monitor.complete(result.is_ok())?;
+    result
+}
+
+fn start_ssh(
+    endpoint: Endpoint<'_>,
+    limits: Limits,
+    started: Instant,
+) -> Result<(SshInput, SshOutput, SshMonitor)> {
     if !valid_ssh_name(endpoint.host) || !valid_ssh_name(endpoint.subsystem) {
         return Err(Error::Invalid("expected an SSH host alias and subsystem name".into()).into());
     }
@@ -337,20 +508,15 @@ fn with_ssh<T>(
     let input = child.stdout.take().expect("piped SSH stdout");
     let output = child.stdin.take().expect("piped SSH stdin");
     let (complete, waiting) = mpsc::channel();
-    thread::scope(|scope| {
-        let monitor = scope.spawn(move || wait_ssh(child, waiting, limits, started));
-        let result = operation(
-            SshPipe(BufReader::with_capacity(64 * 1024, input)),
-            SshPipe(BufWriter::with_capacity(8 * 1024, output)),
-        );
-        let _ = complete.send(result.is_ok());
-        let status = monitor.join().map_err(|_| "SSH process monitor failed")??;
-        let report = result?;
-        if !status.success() {
-            return Err(Interrupted(format!("SSH transfer subsystem exited with {status}")).into());
-        }
-        Ok(report)
-    })
+    let worker = thread::spawn(move || wait_ssh(child, waiting, limits, started));
+    Ok((
+        SshPipe(BufReader::with_capacity(64 * 1024, input)),
+        SshPipe(BufWriter::with_capacity(8 * 1024, output)),
+        SshMonitor {
+            complete,
+            worker: Some(worker),
+        },
+    ))
 }
 
 fn wait_ssh(

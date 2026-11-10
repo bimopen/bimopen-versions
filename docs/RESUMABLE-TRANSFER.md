@@ -456,6 +456,37 @@ explicit inspection. The [cache lifecycle
 limits](TRANSFER-CACHE-LIFECYCLE.md#resource-limits) govern each
 retirement separately from the synchronization pass.
 
+### Reuse the SSH session
+
+With an updated `serve-delta` subsystem, opt into session
+framing from the client:
+
+```sh
+gitb exchange transfer watch-ssh project-source TARGET CACHE --session-rounds 4
+```
+
+The flag allows 1 through 32 rounds per connection. The default
+of 1 uses the single-pass protocol for compatibility with earlier
+servers. The client renews its connection at the round limit or
+before the next configured wait would consume its lease. Server
+and client use their existing transfer duration limits. Each round
+gets a fresh source snapshot, and the source closes that snapshot
+before sending model chunks. The source holds the SSH process
+between rounds while model and cache ownership is released.
+
+A disconnect invalidates the current byte stream. The watcher's
+normal retry opens another authenticated connection and uses the
+exact cached transfer when its prefix is already durable. Successful
+earlier rounds retain their normal native receipts.
+
+Session v1 starts with `GBXSES01` and one byte for the maximum
+number of rounds. The server responds with `GBXSES01` and the
+remaining lease in big-endian `u32` milliseconds. Each round
+then uses `GBXSYN01` or the existing `GBXDEL01` exact delta
+request. The completion marker ends each round without closing
+the stream. `GBXEND01` requests final closure and is followed
+by the completion marker and EOF.
+
 ### Branch synchronization v1
 
 The client sends `GBXSYN01`, its 16-byte project ID, one byte for

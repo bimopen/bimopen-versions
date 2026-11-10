@@ -1982,7 +1982,7 @@ fn complete_checkpoint_resumes_and_restores_offline_with_project_guard() {
 #[test]
 fn branch_sync_observation_can_finish_without_staging_and_reuse_received_history() {
     use gitb_core::ModelTransferScope;
-    use gitb_exchange::transfer::stream::{DeltaSource, DeltaSync, serve_delta};
+    use gitb_exchange::transfer::stream::{DeltaSession, DeltaSource, DeltaSync, serve_delta};
     use std::io::Cursor;
 
     let dir = private_tempdir();
@@ -2073,7 +2073,7 @@ fn branch_sync_observation_can_finish_without_staging_and_reuse_received_history
     assert!(sync.download(offer).is_err()); // Only the metadata response is present.
     request.extend_from_slice(&0u16.to_be_bytes());
     let mut transfer = Vec::new();
-    serve(request, &mut transfer, dir.path()).unwrap();
+    serve(request.clone(), &mut transfer, dir.path()).unwrap();
     let metadata_end = observed.len() - b"GBXDONE1".len();
     let manifest_size =
         u32::from_be_bytes(transfer[metadata_end..metadata_end + 4].try_into().unwrap()) as usize;
@@ -2085,6 +2085,46 @@ fn branch_sync_observation_can_finish_without_staging_and_reuse_received_history
     let selection = gitb_core::inspect_local_delta_header(header).unwrap();
     assert_eq!((selection.base, selection.head), (previous, head));
     assert_eq!(target.head("main").unwrap(), Some(local));
+
+    let mut session_input = b"GBXSES01".to_vec();
+    session_input.push(2);
+    session_input.extend_from_slice(&hello);
+    session_input.push(0);
+    session_input.extend_from_slice(&request);
+    let mut over_limit = session_input.clone();
+    over_limit.extend_from_slice(&hello);
+    let failure = serve(over_limit, &mut Vec::new(), dir.path()).unwrap_err();
+    assert!(failure.to_string().contains("session rounds"));
+    session_input.extend_from_slice(b"GBXEND01");
+    let mut session_response = Vec::new();
+    serve(session_input.clone(), &mut session_response, dir.path()).unwrap();
+    let mut actual = Vec::new();
+    let mut session =
+        DeltaSession::connect(Cursor::new(session_response), &mut actual, 2, limits).unwrap();
+    let sync = session.sync(PROJECT, false, 3, limits).unwrap();
+    assert_eq!(sync.offer().candidates, [head, previous, base]);
+    sync.finish().unwrap();
+    let mut offer = target
+        .offer_delta_bases("main", 4, Default::default())
+        .unwrap()
+        .value;
+    offer.candidates.insert(0, previous);
+    let cache = private_tempdir();
+    let report = session
+        .sync(PROJECT, false, 3, limits)
+        .unwrap()
+        .download(offer)
+        .unwrap()
+        .receive(cache.path(), 0)
+        .unwrap();
+    assert_eq!(
+        (report.selection.base, report.selection.head),
+        (previous, head)
+    );
+    assert!(!report.transfer.transport_complete);
+    assert!(!session.can_round_after(Duration::ZERO));
+    session.finish().unwrap();
+    assert_eq!(actual, session_input);
 }
 
 #[test]

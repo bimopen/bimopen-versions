@@ -28,6 +28,9 @@ pub(crate) struct WatchArgs {
     /// Stop after this many passes, including failed attempts.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     attempts: Option<u64>,
+    /// Number of passes allowed per SSH connection. One uses the single-pass protocol.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=gitb_exchange::transfer::stream::MAX_SESSION_ROUNDS as i64))]
+    session_rounds: u8,
     /// Retire each admitted delta and its otherwise unreferenced chunks.
     #[arg(long)]
     retire_completed: bool,
@@ -51,6 +54,7 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
     }
 
     let mut pending = PendingSync::new(args.resume);
+    let mut reuse = ssh::Reuse::new(watch.session_rounds);
     let mut retirement = watch
         .retire_completed
         .then(|| Retirement::new(watch.maintenance.limits()));
@@ -75,7 +79,7 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                 retired = Some(report);
                 return Ok(());
             }
-            let sync = args.sync_once(&mut pending)?;
+            let sync = args.sync_once(&mut pending, &mut reuse)?;
             if let Some(retirement) = retirement.as_mut() {
                 retirement.queue(&sync);
             }
@@ -101,6 +105,7 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                 delay
             }
             Err(error) => {
+                reuse.abort();
                 failures = failures.saturating_add(1);
                 let storage = crate::storage::error_code(error.as_ref());
                 let interrupted = ssh::is_interruption(error.as_ref());
@@ -128,9 +133,11 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                 delay
             }
         };
-        let Some(delay) = delay else {
+        let Some(delay) = delay.map(Duration::from_secs) else {
+            reuse.close();
             return Ok(());
         };
-        thread::sleep(Duration::from_secs(delay));
+        reuse.wait_for(delay);
+        thread::sleep(delay);
     }
 }

@@ -1270,6 +1270,28 @@ The focused exchange, cache and CLI suites passed 60 tests on Linux.
 Strict host lint, Windows GNU and Android ARM64 CLI checks, and
 portable WebAssembly exchange compilation passed.
 
+### Leased SSH synchronization sessions
+
+The [watcher session option](RESUMABLE-TRANSFER.md#reuse-the-ssh-session)
+reuses one OpenSSH child and byte stream for a bounded number of
+branch observations and exact delta requests. The server advertises
+a relative lease. Both CLI ends retain their existing hard process
+deadlines and rotate before a configured interval would exhaust
+the lease. Each round uses a fresh native source snapshot and
+keeps its own completion frame.
+
+The transport regression executes both an idle observation and a
+delta round on one stream, closes the connection explicitly and
+refuses an extra round. Native import still runs after a completed
+round. The watcher discards a failed stream and retains any durable
+resume identity for its next authenticated connection. The Linux
+OpenSSH probe receives two updates on one connection, measures
+idle connection reuse and checks exact resumption after a lost
+session. See the [session measurement](BENCHMARKS.md#reused-ssh-watcher-session-2026-11-10).
+The focused exchange, cache and CLI suites passed 43 tests.
+Strict host lint, Windows GNU and Android ARM64 CLI checks, and
+portable WebAssembly exchange compilation passed.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

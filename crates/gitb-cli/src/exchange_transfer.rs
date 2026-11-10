@@ -393,6 +393,7 @@ impl DeltaSshArgs {
         started: Instant,
         resume: Option<ContentId>,
         retained: impl FnOnce(ContentId),
+        reuse: &mut ssh::Reuse,
     ) -> Result<stream::DeltaDownloadReport> {
         let target = Repository::open(&self.target)?;
         let (offer, head) = if let Some(id) = resume {
@@ -422,7 +423,10 @@ impl DeltaSshArgs {
         };
         drop(target);
         ssh::fetch_delta(
-            self.endpoint(),
+            ssh::DeltaLink {
+                endpoint: self.endpoint(),
+                reuse,
+            },
             &self.cache,
             &stream::DeltaRequest {
                 offer,
@@ -441,6 +445,7 @@ impl DeltaSshArgs {
         limits: Limits,
         started: Instant,
         resume: &mut Option<ContentId>,
+        reuse: &mut ssh::Reuse,
     ) -> Result<ssh::SyncResult> {
         if resume.is_some() {
             return Ok(ssh::SyncResult::Downloaded(self.fetch(
@@ -449,6 +454,7 @@ impl DeltaSshArgs {
                 started,
                 *resume,
                 |id| *resume = Some(id),
+                reuse,
             )?));
         }
         let identity = |target: &Repository| -> Result<_> {
@@ -459,7 +465,10 @@ impl DeltaSshArgs {
         };
         let (project, dag) = identity(&Repository::open(&self.target)?)?;
         ssh::sync_delta(
-            self.endpoint(),
+            ssh::DeltaLink {
+                endpoint: self.endpoint(),
+                reuse,
+            },
             ssh::SyncRequest {
                 cache: &self.cache,
                 project,
@@ -493,12 +502,12 @@ impl DeltaSshArgs {
         )
     }
 
-    fn sync_once(&self, pending: &mut PendingSync) -> Result<SyncPass> {
+    fn sync_once(&self, pending: &mut PendingSync, reuse: &mut ssh::Reuse) -> Result<SyncPass> {
         let started = Instant::now();
         let native = self.native.exchange();
         let limits = self.transfer.limits(native);
         if pending.ready.is_none() {
-            match self.sync(limits, started, &mut pending.resume)? {
+            match self.sync(limits, started, &mut pending.resume, reuse)? {
                 ssh::SyncResult::AlreadyRetained(head) => {
                     return Ok(SyncPass::AlreadyRetained {
                         head,
@@ -1163,11 +1172,12 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 started,
                 args.resume,
                 |_| {},
+                &mut ssh::Reuse::new(1),
             )?)?
         }
-        TransferCommand::SyncSsh { args } => {
-            serde_json::to_value(args.sync_once(&mut PendingSync::new(args.resume))?)?
-        }
+        TransferCommand::SyncSsh { args } => serde_json::to_value(
+            args.sync_once(&mut PendingSync::new(args.resume), &mut ssh::Reuse::new(1))?,
+        )?,
         TransferCommand::WatchSsh { args, watch } => {
             watch::run(&args, *watch)?;
             Value::Null

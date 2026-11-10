@@ -12,6 +12,8 @@ use std::{
 
 mod delta;
 mod replica;
+mod session;
+pub use session::{DeltaSession, MAX_SESSION_ROUNDS};
 mod sync;
 pub(super) use delta::check_delta_prefix;
 pub use delta::{DeltaDownload, DeltaDownloadReport, DeltaRequest, DeltaSource, serve_delta};
@@ -101,12 +103,20 @@ fn complete_output(output: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-fn complete_input(input: &mut impl Read) -> Result<()> {
-    check_magic(input, COMPLETE)?;
-    if input.read(&mut [0])? != 0 {
-        return Err(invalid("trailing bytes after transfer stream completion"));
+#[derive(Clone, Copy)]
+enum Completion {
+    Stream,
+    Round,
+}
+
+impl Completion {
+    fn read(self, input: &mut impl Read) -> Result<()> {
+        check_magic(input, COMPLETE)?;
+        if matches!(self, Self::Stream) && input.read(&mut [0])? != 0 {
+            return Err(invalid("trailing bytes after transfer stream completion"));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn serve_chunks(
@@ -202,7 +212,7 @@ impl<R: Read, W: Write> Download<R, W> {
     /// The cache root must already exist with the usual private permissions.
     /// Completed chunks survive both protocol errors and lost acknowledgments.
     pub fn receive(self, cache: &Path, max_chunks: usize) -> Result<DownloadReport> {
-        self.receive_seeded(cache, max_chunks, None, |_| {})
+        self.receive_seeded(cache, max_chunks, None, Completion::Stream, |_| {})
     }
 
     fn receive_seeded(
@@ -210,6 +220,7 @@ impl<R: Read, W: Write> Download<R, W> {
         cache: &Path,
         max_chunks: usize,
         prefix: Option<&[u8]>,
+        completion: Completion,
         retained: impl FnOnce(ContentId),
     ) -> Result<DownloadReport> {
         let mut receiver = Receiver::open(
@@ -254,7 +265,7 @@ impl<R: Read, W: Write> Download<R, W> {
         self.output.write_all(&0u16.to_be_bytes())?;
         self.output.flush()?;
         drop(self.output);
-        complete_input(&mut self.input)?;
+        completion.read(&mut self.input)?;
         let missing_chunks = receiver.missing()?.len();
         self.deadline.check()?;
         Ok(DownloadReport {

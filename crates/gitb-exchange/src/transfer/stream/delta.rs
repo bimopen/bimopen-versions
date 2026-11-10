@@ -3,8 +3,8 @@
 //! On-demand delta negotiation for one server-selected branch.
 
 use super::{
-    Download, DownloadReport, invalid, read_magic, read_manifest, serve_chunks, with_remaining,
-    write_manifest,
+    Completion, Download, DownloadReport, invalid, read_magic, read_manifest, serve_chunks,
+    with_remaining, write_manifest,
 };
 use crate::{
     ExchangeLimits,
@@ -163,14 +163,38 @@ pub fn serve_delta(
     mut output: impl Write,
     source: DeltaSource<'_>,
     limits: Limits,
-    mut exchange: ExchangeLimits,
+    exchange: ExchangeLimits,
 ) -> Result<()> {
     let deadline = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
-    let request = match read_magic(&mut input)? {
-        REQUEST => DeltaRequest::read_body(&mut input)?,
+    let magic = read_magic(&mut input)?;
+    if magic == super::session::OPEN {
+        return super::session::serve_session(input, output, &source, limits, exchange, deadline);
+    }
+    serve_round(
+        &mut input,
+        &mut output,
+        &source,
+        limits,
+        exchange,
+        deadline,
+        magic,
+    )
+}
+
+pub(super) fn serve_round(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    source: &DeltaSource<'_>,
+    limits: Limits,
+    mut exchange: ExchangeLimits,
+    deadline: Deadline,
+    magic: [u8; 8],
+) -> Result<()> {
+    let request = match magic {
+        REQUEST => DeltaRequest::read_body(input)?,
         super::sync::REQUEST => {
             let Some(request) =
-                super::sync::serve_offer(&mut input, &mut output, &source, exchange, deadline)?
+                super::sync::serve_offer(input, output, source, exchange, deadline)?
             else {
                 return Ok(());
             };
@@ -216,11 +240,7 @@ pub fn serve_delta(
         ));
     }
     let prefix = sender.read_chunk(0)?;
-    write_manifest(
-        &mut output,
-        sender.manifest(),
-        with_remaining(limits, deadline)?,
-    )?;
+    write_manifest(output, sender.manifest(), with_remaining(limits, deadline)?)?;
     output.write_all(&prefix)?;
     output.flush()?;
     serve_chunks(input, output, sender, deadline)
@@ -259,14 +279,20 @@ pub struct DeltaDownload<R, W> {
     transfer: Download<R, W>,
     selection: DeltaSelection,
     prefix: [u8; DELTA_HEADER_BYTES],
+    completion: Completion,
 }
 
 impl<R: Read, W: Write> DeltaDownload<R, W> {
-    pub fn connect(
+    pub fn connect(input: R, output: W, request: &DeltaRequest, limits: Limits) -> Result<Self> {
+        Self::connect_inner(input, output, request, limits, Completion::Stream)
+    }
+
+    pub(super) fn connect_inner(
         mut input: R,
         mut output: W,
         request: &DeltaRequest,
         limits: Limits,
+        completion: Completion,
     ) -> Result<Self> {
         let deadline = Deadline::new(limits.max_duration);
         deadline.check()?;
@@ -301,6 +327,7 @@ impl<R: Read, W: Write> DeltaDownload<R, W> {
             },
             selection,
             prefix,
+            completion,
         })
     }
 
@@ -324,6 +351,7 @@ impl<R: Read, W: Write> DeltaDownload<R, W> {
                 cache,
                 max_chunks,
                 Some(&self.prefix),
+                self.completion,
                 retained,
             )?,
         })

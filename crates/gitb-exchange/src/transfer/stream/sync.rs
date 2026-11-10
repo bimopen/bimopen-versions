@@ -3,7 +3,7 @@
 //! Observe one served branch before requesting a model delta.
 
 use super::{
-    DeltaDownload, DeltaRequest, DeltaSource, check_magic, complete_input, complete_output,
+    Completion, DeltaDownload, DeltaRequest, DeltaSource, check_magic, complete_output,
     delta::{read_candidates, write_candidates},
     invalid, with_remaining,
 };
@@ -88,16 +88,37 @@ pub struct DeltaSync<R, W> {
     recipient_dag: bool,
     limits: Limits,
     deadline: Deadline,
+    completion: Completion,
 }
 
 impl<R: Read, W: Write> DeltaSync<R, W> {
     pub fn connect(
+        input: R,
+        output: W,
+        project: ProjectId,
+        recipient_dag: bool,
+        maximum: usize,
+        limits: Limits,
+    ) -> Result<Self> {
+        Self::connect_inner(
+            input,
+            output,
+            project,
+            recipient_dag,
+            maximum,
+            limits,
+            Completion::Stream,
+        )
+    }
+
+    pub(super) fn connect_inner(
         mut input: R,
         mut output: W,
         project: ProjectId,
         recipient_dag: bool,
         maximum: usize,
         limits: Limits,
+        completion: Completion,
     ) -> Result<Self> {
         if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&maximum) {
             return Err(invalid("invalid synchronization ancestry limit"));
@@ -123,6 +144,7 @@ impl<R: Read, W: Write> DeltaSync<R, W> {
             recipient_dag,
             limits,
             deadline,
+            completion,
             offer: DeltaBaseOffer {
                 version: 1,
                 project,
@@ -141,7 +163,7 @@ impl<R: Read, W: Write> DeltaSync<R, W> {
         self.output.write_all(&[0])?;
         self.output.flush()?;
         drop(self.output);
-        complete_input(&mut self.input)?;
+        self.completion.read(&mut self.input)?;
         self.deadline.check()
     }
 
@@ -156,11 +178,12 @@ impl<R: Read, W: Write> DeltaSync<R, W> {
             head: Some(self.offer.candidates[0]),
             expected_manifest: None,
         };
-        DeltaDownload::connect(
+        DeltaDownload::connect_inner(
             self.input,
             self.output,
             &request,
             with_remaining(self.limits, self.deadline)?,
+            self.completion,
         )
     }
 }

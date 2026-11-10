@@ -7,6 +7,26 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reused SSH watcher session (2026-11-10)
+
+A Linux x86-64 debug build watched a 2 MiB opaque model over
+OpenSSH and an isolated Paramiko loopback endpoint. Four idle
+passes used the same project, recipient and one-second interval.
+
+| Session policy | SSH connections | Wall time s |
+|---|---:|---:|
+| One round per connection | 4 | 4.431 |
+| Four rounds per connection | 1 | 3.974 |
+
+Both measurements include three seconds of configured waits.
+A two-round limit used two connections for the same four passes.
+A separate run received two distinct updates on one connection
+after the source advanced. After an injected disconnect following
+a partial round, the next session resumed the exact manifest.
+The final export matched the source bytes and the local branch
+retained its independent edit. These are single loopback
+observations and include process and repository opening costs.
+
 ## SSH watcher with one cache slot (2026-11-10)
 
 A Linux x86-64 debug build watched a 2 MiB opaque model over
