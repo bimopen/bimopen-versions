@@ -158,7 +158,8 @@ pub use repository::{
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use revert::{
-    RevertLimits, RevertPlan, RevertRecord, RevertRequest, RevertSelection, RevertStatus,
+    PreparedLocalRevert, RevertLimits, RevertPlan, RevertRecord, RevertRequest, RevertSelection,
+    RevertStatus,
 };
 pub use revision::{MergeRevision, Revision, RevisionEnvelope};
 

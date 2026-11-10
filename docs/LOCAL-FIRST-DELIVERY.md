@@ -121,6 +121,9 @@ also exposes these operations while it owns the repository.
 
 ## Undo a revision
 
+The [editor protocol](EDITOR-STDIO.md#revert-a-local-revision) exposes
+preview and apply while the editor owns the repository.
+
 Use `gitb head` to obtain the current head of the working model branch.
 Give `revert preview` that head and the revision to undo. The preview
 reads immutable history and changes no branch.

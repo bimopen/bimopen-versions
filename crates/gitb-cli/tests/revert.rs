@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use gitb_core::{
-    Change, CommitRequest, ContentId, ElementId, MergeCommitRequest, ProjectId, Repository,
-    TransactionId,
+    Change, CommitRequest, ContentId, ElementId, Error, MergeCommitRequest, ProjectId, Repository,
+    RevertRequest, RevertSelection, TransactionId,
 };
 use serde_json::Value;
 use std::{
@@ -64,6 +64,68 @@ fn refusal(output: Output, reason: &str) {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(reason), "{stderr}");
+}
+
+#[test]
+fn prepared_revert_is_bound_to_its_repository_selection_and_format() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = ProjectId::from_bytes([44; 16]);
+    let repo = Repository::create(temp.path().join("repo"), project).unwrap();
+    let other = Repository::create(temp.path().join("other"), project).unwrap();
+    let selected = commit(
+        &repo,
+        "main",
+        None,
+        1,
+        vec![change(1, None, Some(b"first"))],
+    );
+    assert_eq!(
+        commit(
+            &other,
+            "main",
+            None,
+            1,
+            vec![change(1, None, Some(b"first"))]
+        ),
+        selected
+    );
+    let mut request = RevertRequest {
+        selection: RevertSelection {
+            revision: selected,
+            expected_head: selected,
+            mainline: None,
+        },
+        branch: "main".into(),
+        transaction: tx(2),
+        message: String::new(),
+        allow_unvalidated: true,
+    };
+    let prepared = repo
+        .prepare_local_revert(request.selection, Default::default())
+        .unwrap();
+    assert!(matches!(
+        other.apply_prepared_local_revert(&request, &prepared),
+        Err(Error::Invalid(_))
+    ));
+    request.selection.expected_head = ContentId::hash(b"different head");
+    assert!(matches!(
+        repo.apply_prepared_local_revert(&request, &prepared),
+        Err(Error::Invalid(_))
+    ));
+    request.selection.expected_head = selected;
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    assert!(matches!(
+        repo.apply_prepared_local_revert(&request, &prepared),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(repo.head("main").unwrap(), Some(selected));
+    assert_eq!(other.head("main").unwrap(), Some(selected));
+    assert!(
+        !repo
+            .revert_local_draft(&request, Default::default())
+            .unwrap()
+            .replayed
+    );
 }
 
 #[test]

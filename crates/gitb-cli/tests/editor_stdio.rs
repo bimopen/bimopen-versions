@@ -227,6 +227,96 @@ fn batch(base: Value, declaration: &Value, key: &[u8], transaction: u8) -> Value
 }
 
 #[test]
+fn editor_revert_preserves_later_edits_and_recovers_exact_receipts() {
+    let fixture = Fixture::new(true);
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let opened = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let declaration = &opened["session"]["declaration"];
+    let save = |editor: &mut Editor, base: Value, key: &[u8], mark: u8| {
+        let batch = batch(base, declaration, key, mark);
+        let token = editor.ok(json!({"op":"prepare_edit","batch":batch}))["token"].clone();
+        let revision =
+            editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+        editor.ok(json!({"op":"discard_edit","token":token}));
+        revision
+    };
+    let first = save(&mut editor, json!(fixture.base), b"undo", 2);
+    let stale = json!({"revision":first,"expected_head":first});
+    assert_eq!(
+        editor.ok(json!({"op":"revert_preview","selection":stale}))["plan"]["records"][0]["status"],
+        "apply"
+    );
+    let later = save(&mut editor, first.clone(), b"later", 3);
+    let transaction = TransactionId::from_bytes([5; 16]);
+    editor.refuse(
+        json!({
+            "op":"revert_apply","selection":stale,"transaction":transaction,"allow_unvalidated":true
+        }),
+        "head_changed",
+    );
+    let selection = json!({"revision":first,"expected_head":later});
+    let preview = editor.ok(json!({"op":"revert_preview","selection":selection}));
+    let removed = codec::record_id(address(b"undo"), &mut context()).unwrap();
+    let retained = codec::record_id(address(b"later"), &mut context()).unwrap();
+    assert_eq!(preview["plan"]["records"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["plan"]["records"][0]["element"], json!(removed));
+    let apply = json!({
+        "op":"revert_apply","selection":selection,"transaction":transaction,
+        "message":"Undo a selected edit","allow_unvalidated":true
+    });
+    let pending = batch(later.clone(), declaration, b"unsaved", 4);
+    let token = editor.ok(json!({"op":"prepare_edit","batch":pending}))["token"].clone();
+    editor.refuse(apply.clone(), "invalid");
+    editor.ok(json!({"op":"discard_edit","token":token}));
+    let mut unconfirmed = apply.clone();
+    unconfirmed["allow_unvalidated"] = json!(false);
+    editor.refuse(unconfirmed, "invalid");
+    let applied = editor.ok(apply.clone());
+    let compensated = applied["receipt"]["revision"].clone();
+    assert_eq!(applied["edit_session_closed"], true);
+    assert_eq!(applied["semantically_validated"], false);
+    assert_eq!(applied["receipt"]["replayed"], false);
+    assert!(
+        editor.ok(json!({"op":"read_value","revision":compensated,"element":removed}))["value"]
+            .is_null()
+    );
+    assert!(
+        editor.ok(json!({"op":"read_value","revision":compensated,"element":retained}))["value"]
+            .is_array()
+    );
+    assert!(
+        editor.ok(json!({"op":"read_value","revision":first,"element":removed}))["value"]
+            .is_array()
+    );
+    editor.ok(json!({"op":"open_edit","revision":compensated}));
+    let latest = save(&mut editor, compensated.clone(), b"latest", 6);
+    let replayed = editor.ok(apply.clone());
+    assert_eq!(replayed["edit_session_closed"], false);
+    assert_eq!(replayed["receipt"]["revision"], compensated);
+    assert_eq!(replayed["receipt"]["replayed"], true);
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        latest
+    );
+    editor.shutdown();
+
+    let mut restarted = Editor::start(&fixture, &["--edit-branch", "main"]);
+    assert_eq!(restarted.ok(apply)["receipt"]["revision"], compensated);
+    assert_eq!(
+        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
+        latest
+    );
+    restarted.shutdown();
+    let repo = Repository::open(&fixture.path).unwrap();
+    let id: ContentId = serde_json::from_value(compensated).unwrap();
+    let parent: ContentId = serde_json::from_value(later).unwrap();
+    assert_eq!(
+        repo.bounded_revision_envelope(id).unwrap().parents(),
+        [parent]
+    );
+}
+
+#[test]
 fn branch_pages_and_guarded_creation_preserve_prepared_and_advanced_work() {
     let fixture = Fixture::new(true);
     let received = format!("received/closure/{}", fixture.base);

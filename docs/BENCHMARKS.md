@@ -7,6 +7,27 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Editor revision compensation (2026-11-10)
+
+A Linux x86-64 debug build selected revision 128 for compensation
+at the tip of a 512-revision linear fixture. Each revision had added
+one independent record. The supervised process timed one first
+preview and one durable apply, then measured twenty identical
+previews of the checked selection and twenty exact receipt retries.
+Times include the pipe round trip.
+
+| Request | Samples | Observed or median ms | p95 ms |
+|---|---:|---:|---:|
+| First preview, including ancestry and comparison | 1 | 24.19 | — |
+| Reuse the checked preview | 20 | 0.60 | 0.67 |
+| Apply with the preview already checked | 1 | 18.28 | — |
+| Retry the exact compensation | 20 | 2.36 | 2.75 |
+
+The selected record was removed at the new head, remained present at
+the original revision, and the latest unrelated record was retained.
+All retries returned the original receipt identity. This fixture
+measures compensation of one record in a local linear history.
+
 ## Editor branch discovery and creation (2026-11-10)
 
 A Linux x86-64 debug build used one supervised editor process to

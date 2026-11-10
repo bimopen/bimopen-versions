@@ -229,6 +229,33 @@ still verifies the selected parent closure and checks the live references
 before the atomic write. The repository maintenance limits separately bound
 native audits and finalization.
 
+## Revert a local revision
+
+Send `revert_preview` with a `selection` object containing `revision`
+and `expected_head`. For a merge, include the one-based `mainline`
+parent. The reply contains a `plan` with the exact selected parent and
+changed record identities. Each record is marked `apply`,
+`already_restored` or `conflict`. The preview can inspect a retained
+historical head and writes no references.
+
+To confirm, send `revert_apply` with the same `selection`, a
+`transaction` ID, optional `message`, and
+`allow_unvalidated: true`. The owner targets its authorized
+`--edit-branch`. Finish or discard a prepared editor batch before
+applying. The same checked preview can be reused under the open
+repository. The native writer still verifies the format, live branch
+head and affected record preimages. Conflicts or a stale head leave the
+branch unchanged.
+
+A fresh success appends a compensating revision, retains unrelated
+later edits and returns a durable `receipt` with
+`semantically_validated: false`. If an incremental edit baseline was
+open, the reply reports `edit_session_closed: true`. Reload the resulting
+revision before reopening an edit baseline. For a lost response, retry
+the exact selection, transaction and message, including after a reconnect.
+Retained success returns the original receipt and preserves newer work
+and any newer edit baseline.
+
 ## Save and recover
 
 1. Call `open_edit` with the current branch `revision`. The result contains

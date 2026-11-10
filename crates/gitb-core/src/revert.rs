@@ -3,8 +3,8 @@
 //! Conservative local compensation against immutable record identities.
 
 use crate::{
-    Change, CommitRequest, ContentId, ElementId, Error, Receipt, Repository, Result, TransactionId,
-    codec,
+    Change, CommitRequest, ContentId, ElementId, Error, LocalDraftCapabilities, Receipt,
+    Repository, Result, TransactionId, codec,
     merge_store::{self, NativeGraph},
     record_read::BoundedReadObjects,
     repository::{META, OBJECTS},
@@ -12,7 +12,7 @@ use crate::{
     schema::{self, Profile},
     tree::{self, ChangeLimits, ChangeReport},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -21,7 +21,8 @@ pub struct RevertLimits {
     pub comparison: ChangeLimits,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevertSelection {
     pub revision: ContentId,
     pub expected_head: ContentId,
@@ -64,6 +65,29 @@ pub struct RevertPlan {
     pub graph: GraphReport,
     pub comparison: ChangeReport,
     pub semantically_validated: bool,
+}
+
+/// A checked compensation plan retained by the same native repository owner.
+/// The exposed preview cannot be edited into new publication evidence.
+pub struct PreparedLocalRevert<'repo> {
+    repository: &'repo Repository,
+    capabilities: LocalDraftCapabilities,
+    plan: RevertPlan,
+}
+
+impl PreparedLocalRevert<'_> {
+    pub fn plan(&self) -> &RevertPlan {
+        &self.plan
+    }
+}
+
+fn check_request(request: &RevertRequest) -> Result<()> {
+    if !request.allow_unvalidated {
+        return Err(Error::Invalid(
+            "revert requires explicit acceptance of an unvalidated result".into(),
+        ));
+    }
+    crate::draft::branch_name(&request.branch)
 }
 
 impl Repository {
@@ -192,13 +216,50 @@ impl Repository {
         request: &RevertRequest,
         limits: RevertLimits,
     ) -> Result<Receipt> {
-        if !request.allow_unvalidated {
+        check_request(request)?;
+        let prepared = self.prepare_local_revert(request.selection, limits)?;
+        self.write_prepared_revert(request, &prepared)
+    }
+
+    /// Retain one exact checked plan for preview and subsequent local apply.
+    pub fn prepare_local_revert(
+        &self,
+        selection: RevertSelection,
+        limits: RevertLimits,
+    ) -> Result<PreparedLocalRevert<'_>> {
+        let capabilities = self.local_draft_capabilities()?;
+        let plan = self.plan_local_revert(selection, limits)?;
+        self.check_local_draft_capabilities(capabilities)?;
+        Ok(PreparedLocalRevert {
+            repository: self,
+            capabilities,
+            plan,
+        })
+    }
+
+    /// Reuse the exact preview while checking the live format, branch and
+    /// record preimages under the native writer. Replayed success keeps later heads.
+    pub fn apply_prepared_local_revert(
+        &self,
+        request: &RevertRequest,
+        prepared: &PreparedLocalRevert<'_>,
+    ) -> Result<Receipt> {
+        check_request(request)?;
+        if !std::ptr::eq(self, prepared.repository) || request.selection != prepared.plan.selection
+        {
             return Err(Error::Invalid(
-                "revert requires explicit acceptance of an unvalidated result".into(),
+                "prepared revert belongs to another repository or selection".into(),
             ));
         }
-        crate::draft::branch_name(&request.branch)?;
-        let plan = self.plan_local_revert(request.selection, limits)?;
+        self.write_prepared_revert(request, prepared)
+    }
+
+    fn write_prepared_revert(
+        &self,
+        request: &RevertRequest,
+        prepared: &PreparedLocalRevert<'_>,
+    ) -> Result<Receipt> {
+        let plan = prepared.plan();
         if let Some(conflict) = plan
             .records
             .iter()
@@ -233,10 +294,14 @@ impl Repository {
         let mut remaining = self.limits.max_commit_bytes;
         {
             let tx = self.db.begin_read()?;
+            prepared
+                .capabilities
+                .check(self.project(), schema::read_profile(&tx)?)?;
+            merge_store::project(&tx.open_table(META)?, self)?;
             let objects = tx.open_table(OBJECTS)?;
             for record in plan
                 .records
-                .into_iter()
+                .iter()
                 .filter(|record| record.status == RevertStatus::Apply)
             {
                 let value = record
@@ -272,12 +337,15 @@ impl Repository {
                 "revision has no remaining changes to revert".into(),
             ));
         }
-        self.commit_in_local_draft_profile(&CommitRequest {
-            branch: request.branch.clone(),
-            transaction: request.transaction,
-            expected_head: Some(request.selection.expected_head),
-            changes,
-            message,
-        })
+        self.commit_in_local_draft_capabilities(
+            &CommitRequest {
+                branch: request.branch.clone(),
+                transaction: request.transaction,
+                expected_head: Some(request.selection.expected_head),
+                changes,
+                message,
+            },
+            prepared.capabilities,
+        )
     }
 }

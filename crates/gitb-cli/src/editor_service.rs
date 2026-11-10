@@ -11,7 +11,8 @@ use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
 use clap::Args;
 use gitb_core::{
     ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MAX_BRANCH_PAGE_ROWS,
-    MaintenanceLimits, ProjectId, Receipt, Repository, RepositoryProfile, Result, TransactionId,
+    MaintenanceLimits, PreparedLocalRevert, ProjectId, Receipt, Repository, RepositoryProfile,
+    Result, RevertLimits, RevertPlan, RevertRequest, RevertSelection, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
@@ -128,6 +129,16 @@ enum Request {
     Integration {
         command: integration::Request,
     },
+    RevertPreview {
+        selection: RevertSelection,
+    },
+    RevertApply {
+        selection: RevertSelection,
+        transaction: TransactionId,
+        #[serde(default)]
+        message: String,
+        allow_unvalidated: bool,
+    },
     OpenEdit {
         revision: ContentId,
     },
@@ -233,6 +244,15 @@ enum Reply {
         integration: serde_json::Value,
         edit_session_closed: bool,
     },
+    RevertPreview {
+        plan: Box<RevertPlan>,
+    },
+    Reverted {
+        reverted: ContentId,
+        receipt: Receipt,
+        edit_session_closed: bool,
+        semantically_validated: bool,
+    },
     Opened {
         session: EditState,
     },
@@ -260,6 +280,7 @@ struct Service<'repo> {
     baseline_limits: OperationLimits,
     history: history::History,
     integration_models: crate::workflow::ModelCache<'repo>,
+    revert_plan: Option<PreparedLocalRevert<'repo>>,
     session: Option<RecordEditSession<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
 }
@@ -343,6 +364,21 @@ impl<'repo> Service<'repo> {
                 .collect(),
             message: wire.message,
         })
+    }
+
+    fn revert_plan(&mut self, selection: RevertSelection) -> Result<&PreparedLocalRevert<'repo>> {
+        if self
+            .revert_plan
+            .as_ref()
+            .is_none_or(|prepared| prepared.plan().selection != selection)
+        {
+            let limits = RevertLimits {
+                graph: crate::workflow::graph_limits(self.maintenance),
+                ..RevertLimits::default()
+            };
+            self.revert_plan = Some(self.repo.prepare_local_revert(selection, limits)?);
+        }
+        Ok(self.revert_plan.as_ref().expect("selected revert plan"))
     }
 
     fn request(&mut self, id: u64, request: Request) -> Result<Reply> {
@@ -431,6 +467,46 @@ impl<'repo> Service<'repo> {
                 Ok(Reply::Integration {
                     integration: response.result,
                     edit_session_closed,
+                })
+            }
+            Request::RevertPreview { selection } => Ok(Reply::RevertPreview {
+                plan: Box::new(self.revert_plan(selection)?.plan().clone()),
+            }),
+            Request::RevertApply {
+                selection,
+                transaction,
+                message,
+                allow_unvalidated,
+            } => {
+                let branch = self.branch()?.into();
+                if self.pending.is_some() {
+                    return Err(invalid(
+                        "finish or discard the prepared edit before applying revert",
+                    ));
+                }
+                if !allow_unvalidated {
+                    return Err(invalid(
+                        "revert requires explicit acceptance of an unvalidated result",
+                    ));
+                }
+                let repo = self.repo;
+                let prepared = self.revert_plan(selection)?;
+                let receipt = repo.apply_prepared_local_revert(
+                    &RevertRequest {
+                        selection,
+                        branch,
+                        transaction,
+                        message,
+                        allow_unvalidated,
+                    },
+                    prepared,
+                )?;
+                let edit_session_closed = !receipt.replayed && self.session.take().is_some();
+                Ok(Reply::Reverted {
+                    reverted: selection.revision,
+                    receipt,
+                    edit_session_closed,
+                    semantically_validated: false,
                 })
             }
             Request::OpenEdit { revision } => {
@@ -646,6 +722,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         baseline_limits,
         history: history::History::default(),
         integration_models: crate::workflow::ModelCache::new(&repo),
+        revert_plan: None,
         session: None,
         pending: None,
     };
