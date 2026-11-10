@@ -92,11 +92,17 @@ pub(crate) enum BimopenCommand {
         #[command(flatten)]
         limits: NativeLimits,
     },
-    /// Write all archived rows, including the journal, to a new native file.
+    /// Export archived rows or a selected state to a new native file.
     Export {
         path: PathBuf,
         revision: ContentId,
         output: PathBuf,
+        /// Omit this option to preserve the complete archive, including the journal.
+        #[arg(long, value_enum)]
+        state: Option<ComparisonState>,
+        /// Host-supplied placement plan for nonempty recovered journal rows.
+        #[arg(long, requires = "state")]
+        placements: Option<PathBuf>,
         #[command(flatten)]
         limits: NativeLimits,
     },
@@ -721,15 +727,30 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
             path,
             revision,
             output,
+            state,
+            placements,
             limits,
         } => {
-            let limits = limits.adapter();
+            let plan: Option<native::RecoveryPlacementPlan> = match (state, placements) {
+                (Some(ComparisonState::Recovered), Some(path)) => {
+                    Some(crate::public_json(path, 64 << 20)?)
+                }
+                (_, None) => None,
+                (_, Some(_)) => return Err("placements require recovered export".into()),
+            };
+            let (mode, label) = match state {
+                None => (native::ExportMode::Archive, "raw-rows-with-journal"),
+                Some(ComparisonState::Saved) => (native::ExportMode::Saved, "saved"),
+                Some(ComparisonState::Recovered) => {
+                    (native::ExportMode::Recovered(plan.as_ref()), "recovered")
+                }
+            };
             let repo = Repository::open(path)?;
-            let snapshot = repository::load_snapshot(&repo, revision, limits)?;
-            native::write_new(&snapshot, output, limits)?;
-            json!({"revision":revision,"records":record_totals(&snapshot),
-                "native_codec":"bimopen-native-v2/adapter-v1","export_mode":"raw-rows-with-journal",
-                "materialized_recovered_state":false})
+            let report = native::export_revision(&repo, revision, output, mode, limits.adapter())?;
+            json!({"revision":revision,"records":report.records,
+                "native_codec":"bimopen-native-v2/adapter-v1","export_mode":label,
+                "materialized_recovered_state":matches!(mode,native::ExportMode::Recovered(_)),
+                "source_journal_rows":report.source_journal_rows,"source_journal_header":report.source_journal_header})
         }
     })
 }

@@ -232,7 +232,7 @@ The [BIMopen adapter](BIMOPEN-ADAPTER.md) supports exported native version-2 cop
 
 Two actual exported copies completed import, history, new-file export, reimport-with-no-change and full repository verification. One retained 251 rows (189 elements, 54 types, 4 views, 4 metadata); the other retained 253 rows (193 elements, 52 types, 4 views, 4 metadata). Both had empty blob/family/journal tables; synthetic tests separately cover those namespaces and unknown data. Source SHA-256 values remained unchanged. These are row-preservation checks, not editor-open or geometry qualification.
 
-Native file import/export, full native diff and default integration profile 1 still materialize complete snapshots and additional comparison/projection structures. The separate opt-in [profile-2 workflow](INCREMENTAL-INTEGRATION.md) derives bounded whole-record plans from a completely validated private base and complete endpoint deltas; it does not materialize all three native snapshots. Opening a native session validates the complete baseline once through a pinned tree/blob traversal, borrowing native payloads instead of building a complete native payload map. A temporary saved-u64 identity set remains O(saved IDs), bounded by the record quota; opening is still a full scan, not constant-memory validation or a process-RSS bound. Subsequent declared session batches check changed records and affected identity neighborhoods; separate session comparisons validate changed envelopes and complete touched Saved/Recovered neighborhoods before explicit in-memory adoption. Those two-way session paths leave native import/export and the full-snapshot CLI diff unchanged. The separate `bimopen integrate --incremental` path explicitly selects integration profile 2. Input limits do not bound total process memory; a one-object full-file import still examines the full snapshot. The earlier 10M opaque-store measurements do not qualify 10M native models. A direct incremental editor change interface, persistent identity mapping, semantic merge/conflicts, qualified recovered-state materialization and editor integration remain open.
+Native file import, full native diff and default integration profile 1 still materialize complete snapshots and additional comparison/projection structures. Current native export uses a staged streaming writer. The separate opt-in [profile-2 workflow](INCREMENTAL-INTEGRATION.md) derives bounded whole-record plans from a completely validated private base and complete endpoint deltas; it does not materialize all three native snapshots. Opening a native session validates the complete baseline once through a pinned tree/blob traversal, borrowing native payloads instead of building a complete native payload map. A temporary saved-u64 identity set remains O(saved IDs), bounded by the record quota; opening is still a full scan, not constant-memory validation or a process-RSS bound. Subsequent declared session batches check changed records and affected identity neighborhoods; separate session comparisons validate changed envelopes and complete touched Saved/Recovered neighborhoods before explicit in-memory adoption. Those two-way session paths leave native import/export and the full-snapshot CLI diff unchanged. The separate `bimopen integrate --incremental` path explicitly selects integration profile 2. Input limits do not bound total process memory; a one-object full-file import still examines the full snapshot. The earlier 10M opaque-store measurements do not qualify 10M native models. A direct incremental editor change interface, persistent identity mapping, semantic merge/conflicts, qualified recovered-state materialization and editor integration remain open.
 
 ## Incremental native-record batches
 
@@ -1013,13 +1013,26 @@ mainline selection and unvalidated results. Adapter-specific validation,
 signed compensation and a persistent conflict workflow remain open.
 See [undo a revision](LOCAL-FIRST-DELIVERY.md#undo-a-revision).
 
+### Streaming native v2 export and selected states
+
+`gitb bimopen export` streams one validated revision into a staged native
+file. Its default archive preserves exact rows. `--state saved` omits
+the working journal. `--state recovered` materializes the journal's
+header, upserts and deletions and leaves an empty journal. The v2 journal
+has no destination table for upserts, so those require a versioned host
+placement declaration for the exact revision. The writer preserves all
+other resources and metadata and publishes only a new path. See
+[export a model state](BIMOPEN-ADAPTER.md#export-a-model-state).
+Host placement generation, editor consumption, new native codecs and
+large-model runtime qualification for this path remain open.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.
 
 Bounded offline local-draft exchange, resumable local archive transfer and a concrete two-replica native-model flow are implemented. Sparse negotiated exchange, authenticated shared synchronization and network deployment remain unfinished. The broader user-facing milestone remains the [local BIMopen workflow](LOCAL-FIRST-DELIVERY.md). Advanced collaboration requirements remain in the specification; their implementation must follow a working local path rather than postpone it.
 
-1. Extend the initial version-2 native-record adapter with qualified stable lineage/identity mapping, explicit selected-state materialization, incremental editor changes and large-resource handling. Preserve existing exact archive/import/export and unsupported-version rejection.
+1. Extend the initial version-2 native-record adapter with qualified stable lineage/identity mapping, host-supplied recovery placement, incremental editor changes and large-resource handling. Preserve existing exact archive/import/export and unsupported-version rejection.
 2. Extend delivered local history, bounded native comparison/adoption and persistent record-conflict workflows with qualified semantic/dependency rules and permanent identity mapping, and extend guarded LinearSource/native-record rebase with qualified model semantics, preserve-merges and signed reapplication. Broader graph qualification remains required. Keep document-wide settings, identity collisions and coupled references explicit. Connect the delivered comparison data to a qualified editor overlay before claiming completed editor integration.
 3. Extend the delivered resumable local archive transfer and pinned replica inventory with incremental catalog-history inspection, sparse negotiated exchange and authenticated synchronization. Preserve complete replicas and separate synchronization from model integration.
 4. Extend the delivered completed/proposed-history recovery with incompatible-policy administrative resolution, verified checkpoint coverage and long-history/platform qualification. Complete further power-loss, capacity, filesystem, portable persistence and materialization qualification before a stable-storage claim. Existing integrity checks and independent backups are a foundation, not closure of this gap.

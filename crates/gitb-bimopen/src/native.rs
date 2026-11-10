@@ -9,11 +9,17 @@
 use crate::{AdapterLimits, Error, NativeSnapshot, RecordKey, Result};
 use redb::{
     Database, Durability, ReadOnlyDatabase, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition, TableHandle,
+    TableDefinition, TableHandle, WriteTransaction,
 };
 #[cfg(unix)]
 use std::fs::File;
 use std::path::Path;
+
+mod export;
+pub use export::{
+    ExportMode, ExportReport, NativeRecordCounts, RecoveryPlacement, RecoveryPlacementPlan,
+    SavedTable, export_revision,
+};
 
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const ELEMENTS: TableDefinition<u64, &[u8]> = TableDefinition::new("elements");
@@ -181,56 +187,37 @@ pub fn write_new(
     limits: AdapterLimits,
 ) -> Result<()> {
     snapshot.validate(limits)?;
-    let path = path.as_ref();
+    write_staged(path.as_ref(), limits, |tx| {
+        let mut output = export::OutputTables::open(tx)?;
+        for (key, value) in &snapshot.records {
+            output.insert(key, value)?;
+        }
+        Ok(())
+    })
+}
+
+/// Run a complete export in an isolated database before publishing the path.
+fn write_staged<T>(
+    path: &Path,
+    limits: AdapterLimits,
+    write: impl FnOnce(&WriteTransaction) -> Result<T>,
+) -> Result<T> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let temporary = tempfile::NamedTempFile::new_in(parent)?;
-    {
+    let result = {
         let mut builder = Database::builder();
         builder.set_cache_size(CACHE_BYTES);
         let db = builder.create_file(temporary.reopen()?).map_err(storage)?;
         let mut tx = db.begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
         tx.set_two_phase_commit(true);
-        {
-            let mut meta = tx.open_table(META).map_err(storage)?;
-            let mut blobs = tx.open_table(BLOBS).map_err(storage)?;
-            let mut elements = tx.open_table(ELEMENTS).map_err(storage)?;
-            let mut types = tx.open_table(TYPES).map_err(storage)?;
-            let mut views = tx.open_table(VIEWS).map_err(storage)?;
-            let mut families = tx.open_table(FAMILIES).map_err(storage)?;
-            let mut journal = tx.open_table(JOURNAL).map_err(storage)?;
-            for (key, value) in &snapshot.records {
-                let value = value.as_slice();
-                match key {
-                    RecordKey::Meta(key) => {
-                        meta.insert(key.as_str(), value).map_err(storage)?;
-                    }
-                    RecordKey::Blob(key) => {
-                        blobs.insert(key.as_slice(), value).map_err(storage)?;
-                    }
-                    RecordKey::Element(key) => {
-                        elements.insert(*key, value).map_err(storage)?;
-                    }
-                    RecordKey::Type(key) => {
-                        types.insert(*key, value).map_err(storage)?;
-                    }
-                    RecordKey::View(key) => {
-                        views.insert(*key, value).map_err(storage)?;
-                    }
-                    RecordKey::Family(key) => {
-                        families.insert(*key, value).map_err(storage)?;
-                    }
-                    RecordKey::Journal(key) => {
-                        journal.insert(*key, value).map_err(storage)?;
-                    }
-                }
-            }
-        }
+        let result = write(&tx)?;
         tx.commit().map_err(storage)?;
-    }
+        result
+    };
     if temporary.as_file().metadata()?.len() > limits.max_file_bytes {
         return Err(Error::Limit("native database file bytes"));
     }
@@ -240,7 +227,7 @@ pub fn write_new(
         .map_err(|error| Error::Io(error.error))?;
     drop(published);
     sync_directory(parent)?;
-    Ok(())
+    Ok(result)
 }
 
 fn sync_directory(path: &Path) -> Result<()> {

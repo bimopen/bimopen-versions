@@ -328,3 +328,122 @@ fn native_diff_bounds_unicode_kind_previews_without_changing_archived_bytes() {
         updated
     );
 }
+
+#[test]
+fn export_saved_and_recovered_materialize_exact_selected_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("source.bimopen");
+    let mut original = snapshot();
+    let recovered_header = vec![0x81, 0xa1, b'x', 0xcc, 5];
+    original.records.insert(
+        RecordKey::Meta("journal_header".into()),
+        recovered_header.clone(),
+    );
+    original
+        .records
+        .insert(RecordKey::Journal(HIGH), element(HIGH, 9));
+    original.records.insert(RecordKey::Journal(2), Vec::new());
+    original
+        .records
+        .insert(RecordKey::Journal(5), element(5, 3));
+    original.records.insert(RecordKey::Journal(9), Vec::new());
+    write(&original, &source);
+    let source_bytes = std::fs::read(&source).unwrap();
+    ok(&["init", path(&repo), "--project", PROJECT]);
+    let imported = import(&repo, &source);
+    let revision = imported["import"]["revision"].as_str().unwrap();
+    let witness = repo.join(".gitb-storage/witness.json");
+    let before = std::fs::read(&witness).unwrap();
+
+    let saved_file = temp.path().join("saved.bimopen");
+    let saved = ok(&[
+        "bimopen",
+        "export",
+        path(&repo),
+        revision,
+        path(&saved_file),
+        "--state",
+        "saved",
+    ]);
+    let mut expected = original.clone();
+    expected.records.retain(|key, _| {
+        !matches!(key, RecordKey::Journal(_))
+            && !matches!(key, RecordKey::Meta(key) if key == "journal_header")
+    });
+    assert_eq!(saved["export_mode"], "saved");
+    assert_eq!(saved["records"]["journal"], 0);
+    assert_eq!(saved["source_journal_rows"], 4);
+    assert_eq!(saved["source_journal_header"], true);
+    assert_eq!(
+        native::read_exported_copy(&saved_file, AdapterLimits::default()).unwrap(),
+        expected
+    );
+
+    let recovered_file = temp.path().join("recovered.bimopen");
+    let recovered_args = [
+        "bimopen",
+        "export",
+        path(&repo),
+        revision,
+        path(&recovered_file),
+        "--state",
+        "recovered",
+    ];
+    fail(&recovered_args, "missing placement for journal upsert");
+    assert!(!recovered_file.exists());
+    let placements = temp.path().join("placements.json");
+    let with_plan = [
+        recovered_args.as_slice(),
+        &["--placements", path(&placements)],
+    ]
+    .concat();
+    let plan = |revision: &str, entries: Value| {
+        std::fs::write(
+            &placements,
+            serde_json::to_vec(
+                &serde_json::json!({"version": 1, "revision": revision, "placements": entries}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    let entries = serde_json::json!([
+        {"id": HIGH_TEXT, "table": "type"},
+        {"id": "5", "table": "view"}
+    ]);
+    plan(&"00".repeat(32), entries.clone());
+    fail(&with_plan, "source revision mismatch");
+    let mut duplicate = entries.clone();
+    duplicate.as_array_mut().unwrap().push(entries[0].clone());
+    plan(revision, duplicate);
+    fail(&with_plan, "duplicate journal placement");
+    let mut unused = entries.clone();
+    unused
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id": "2", "table": "element"}));
+    plan(revision, unused);
+    fail(&with_plan, "does not name a journal upsert");
+    assert!(!recovered_file.exists());
+    plan(revision, entries);
+    let recovered = ok(&with_plan);
+    assert_eq!(recovered["materialized_recovered_state"], true);
+    assert_eq!(recovered["records"]["journal"], 0);
+    expected.records.remove(&RecordKey::Element(HIGH));
+    expected.records.remove(&RecordKey::Type(2));
+    expected
+        .records
+        .insert(RecordKey::Type(HIGH), element(HIGH, 9));
+    expected.records.insert(RecordKey::View(5), element(5, 3));
+    expected
+        .records
+        .insert(RecordKey::Meta("header".into()), recovered_header);
+    assert_eq!(
+        native::read_exported_copy(&recovered_file, AdapterLimits::default()).unwrap(),
+        expected
+    );
+    assert_eq!(recovered["records"]["total"], expected.records.len());
+    assert_eq!(std::fs::read(source).unwrap(), source_bytes);
+    assert_eq!(std::fs::read(witness).unwrap(), before);
+}

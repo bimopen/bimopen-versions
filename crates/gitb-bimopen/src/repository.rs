@@ -147,7 +147,7 @@ fn snapshot_walk_count() -> usize {
 /// native keys are retained here. Canonical key projection plus strict core-key
 /// uniqueness excludes duplicate native keys; saved cross-namespace numeric IDs
 /// are checked separately by the shared bounded validation accumulator.
-fn visit_snapshot(
+pub(crate) fn visit_snapshot(
     repository: &Repository,
     revision: ContentId,
     limits: AdapterLimits,

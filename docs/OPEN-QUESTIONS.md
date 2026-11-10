@@ -77,7 +77,7 @@ The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reco
 
 A limited qualified adapter is an acceptable first scope; opaque file preservation is not object-level collaboration. A successful data merge, a shared revision, a consumed discipline model, and an approved delivery remain distinct states.
 
-An initial version-2 raw-record preservation/comparison subset of D-06 is implemented in the [BIMopen adapter](BIMOPEN-ADAPTER.md). The separate [recognized-reference inspector](NATIVE-REFERENCES.md) adds read-only typed-path findings with explicitly incomplete coverage. These subsets do not close permanent identity mapping, qualified dependency/semantic integration, recovered-document materialization, migration pairs or editor qualification.
+An initial version-2 raw-record preservation/comparison subset of D-06 is implemented in the [BIMopen adapter](BIMOPEN-ADAPTER.md). The separate [recognized-reference inspector](NATIVE-REFERENCES.md) adds read-only typed-path findings with explicitly incomplete coverage. These subsets do not close permanent identity mapping, qualified dependency/semantic integration, migration pairs or editor qualification. [Selected-state export](BIMOPEN-ADAPTER.md#export-a-model-state) can materialize native v2 recovery given a complete placement declaration. Host generation of the declaration and qualification against later native codecs remain open.
 
 The BIMopen native format remains evolving. D-06 must qualify versioned codecs, identity-scheme mappings, logical projection/canonicalization and explicit migration pairs; current native table layouts are observations rather than a frozen integration contract. See the [local-first delivery plan](LOCAL-FIRST-DELIVERY.md).
 

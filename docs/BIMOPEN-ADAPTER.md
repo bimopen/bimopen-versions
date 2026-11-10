@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental BIMopen native-record adapter
 
-`gitb-bimopen` is an initial local adapter for preserving and comparing exported BIMopen native version-2 records. It can save those records as unattributed GitB draft revisions, load earlier snapshots, and write a newly materialized native file. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) accepts bounded declared record batches after one complete baseline validation. Its [native comparison/adoption API](NATIVE-COMPARISON.md) stages complete bounded changed records and explicitly advances local in-memory session evidence; file import/export, CLI diff and default integration profile 1 still use complete snapshots. The opt-in [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) reuses a complete validated base and bounded endpoint deltas; each separate CLI command cold-opens the complete base again. The [local integration workflow](LOCAL-INTEGRATION.md) retains three-way record conflicts and explicit choices. Editor integration, qualified semantic integration and a complete collaboration workflow remain unfinished.
+`gitb-bimopen` is an initial local adapter for preserving and comparing exported BIMopen native version-2 records. It can save those records as unattributed GitB draft revisions, load earlier snapshots, and write a newly materialized native file. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) accepts bounded declared record batches after one complete baseline validation. Its [native comparison/adoption API](NATIVE-COMPARISON.md) stages complete bounded changed records and explicitly advances local in-memory session evidence; file import, CLI diff and default integration profile 1 still use complete in-memory snapshots. File export streams validated rows to a staged native database. The opt-in [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) reuses a complete validated base and bounded endpoint deltas; each separate CLI command cold-opens the complete base again. The [local integration workflow](LOCAL-INTEGRATION.md) retains three-way record conflicts and explicit choices. Editor integration, qualified semantic integration and a complete collaboration workflow remain unfinished.
 
 The native format is evolving. This adapter records its versioned projection separately from GitB's general history engine. It does not freeze the native format or establish compatibility with unqualified future versions. See the [local delivery plan](LOCAL-FIRST-DELIVERY.md), [implementation status](IMPLEMENTATION.md), and [open contracts](OPEN-QUESTIONS.md).
 
@@ -14,7 +14,7 @@ Supply a quiescent exported copy. Closing the editor or using a qualified consis
 
 `native::read_exported_copy(path, limits)` opens the copy through redb's read-only backend and reads all records within one pinned transaction. It never opens the native editor's project abstraction, runs migrations, discards the journal, or retries a failed read with writable access. Files needing database repair are refused.
 
-Supported input has exactly seven normal tables, with the current native key/value types:
+Supported input has exactly seven normal tables, with the version-2 native key/value types:
 
 | Namespace | Native key | Retained value |
 |---|---|---|
@@ -91,7 +91,7 @@ gitb bimopen diff project.gitb FIRST_REVISION SECOND_REVISION --state recovered 
 gitb bimopen export project.gitb FIRST_REVISION restored-copy.bimopen
 ```
 
-History is newest-first, with `--start REVISION` for inclusive pagination and `--limit` from 1 to 1,000. Diff defaults to `--state saved`; its sample limit is 0 to 1,000 for each list, where zero requests counts only. Import, diff and export accept `--max-records`, `--max-record-bytes`, `--max-total-bytes`, `--max-key-bytes` and `--max-file-bytes`. Values are integer byte/count limits with the defaults below. Export always includes the journal and does not materialize a recovered-only document.
+History is newest-first, with `--start REVISION` for inclusive pagination and `--limit` from 1 to 1,000. Diff defaults to `--state saved`; its sample limit is 0 to 1,000 for each list, where zero requests counts only. Import, diff and export accept `--max-records`, `--max-record-bytes`, `--max-total-bytes`, `--max-key-bytes` and `--max-file-bytes`. Values are integer byte/count limits with the defaults below. Export defaults to the archive. Select a clean model state explicitly as described below.
 
 ## Comparison and working journal
 
@@ -102,11 +102,60 @@ Two comparisons are reported together:
 - Raw-record differences cover all namespaces, including metadata, header, journal, blobs and families, regardless of the selected element state.
 - Element-envelope differences combine the saved `elements`, `types`, and `views` namespaces by numeric ID. `NativeState::Saved` compares those saved envelopes. `NativeState::Recovered` first overlays journal entries: an empty value deletes that ID, while a nonempty value adds or replaces its envelope.
 
-The state choice changes only the element comparison projection. It does not discard, apply, or rewrite the retained journal, and it is not a complete recovered-document/header materializer. Export always retains the whole raw snapshot, including both header forms and the journal.
+The diff state choice changes the element comparison projection. It leaves the retained model and journal untouched. Export has a separate state choice.
 
 Added, removed and modified elements describe presence and exact envelope bytes. Optional before/after kind strings summarize a supported envelope field. Each preview is limited to 256 UTF-8 bytes at a character boundary; `before_kind_truncated` and `after_kind_truncated` explicitly indicate shortened previews. The archived envelope itself remains complete. Moving an unchanged envelope between element/type/view tables produces raw-record changes without inventing a new element difference. Header-only or resource-only changes remain visible as record differences even when the element count is zero.
 
 Byte equality is not geometric equivalence, and a modified envelope does not identify which property changed. The comparison API does not merge geometry/properties, repair references or infer dependencies. The default [local integration workflow](LOCAL-INTEGRATION.md) provides conservative whole-record alternatives, persistent conflict choices and an explicit unvalidated result. A separate [profile-2 path](INCREMENTAL-INTEGRATION.md) preserves that whole-record boundary while producing plans from complete bounded endpoint deltas after full base validation. It accepts clean saved states only and refuses journals rather than silently materializing a recovered document.
+
+## Export a model state
+
+```sh
+gitb bimopen export project.gitb "$REVISION" archive.bimopen
+gitb bimopen export project.gitb "$REVISION" saved.bimopen --state saved
+gitb bimopen export project.gitb "$REVISION" recovered.bimopen \
+  --state recovered --placements placements.json
+```
+
+- The archive retains all native rows, including the saved header and the working journal.
+- Saved export writes the saved header and element tables and omits the journal rows and journal header.
+- Recovered export uses the journal header when present, removes records marked by empty journal values and writes nonempty journal values to their declared tables. The exported journal is empty.
+
+The native v2 journal encodes element IDs and values but has no
+destination table field. BIMopen owns the placement decision. For a
+revision with nonempty journal rows, pass a version-1 JSON declaration
+from the host. Use the full selected GitB revision ID and exactly one
+entry for every nonempty journal row. IDs are decimal strings. Table
+names are `element`, `type` and `view`. For example, for a revision
+whose only journal upsert is ID 42:
+
+```json
+{
+  "version": 1,
+  "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "placements": [{"id": "42", "table": "view"}]
+}
+```
+
+Omit the declaration for a journal containing only deletions or a
+header change. GitB rejects a stale declaration, duplicate IDs, missing
+destinations and entries that name no upsert. The CLI bounds the
+declaration to 64 MiB. It checks the declaration's coverage and the
+native envelopes, while the caller supplies the placement semantics.
+
+All modes create a new file without replacing an existing path. They
+retain blobs, families and other metadata, including unknown records.
+Resources are retained even if the chosen state no longer uses them.
+Export leaves the stored revision and its journal available. The
+supported layout is native v2. A newer host codec or editor workflow
+requires separate qualification.
+
+Export makes one complete pinned traversal and validates the input
+before publishing a staged database. It avoids building a complete
+map of native payload bytes in process memory. Validation still
+retains a bounded saved-ID set, and recovery also retains the supplied
+placement map and stages the journal in the temporary database. Native
+caches, file buffers and scratch writes contribute separately to resource use.
 
 ## Identity and lineage
 
@@ -132,7 +181,7 @@ Default `AdapterLimits` are:
 
 MiB/GiB use binary units. Callers may provide explicit different limits. Input row counts and raw byte quotas are checked before retaining those rows. The output file-length cap is checked after construction and before publication; it is not a temporary-disk reservation or a cap on bytes allocated during staging.
 
-Native file import/export, full-snapshot comparison and default integration profile 1 materialize complete bounded snapshots and additional projection/comparison structures. They inspect all N records and bytes; changing one element through full-file import still requires complete processing. Native sessions pay full baseline validation at opening, then prepare declared record batches or complete two-way deltas through bounded probes and private inherited evidence. The opt-in [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) reuses one completely validated base for bounded three-way whole-record planning and persistent decisions, without materializing all three endpoint snapshots. Its cold-open helpers and each separate CLI invocation still repeat that complete-base validation. Endpoint/history limits can refuse broad or conservatively unprovable changes; there is no hidden complete-target fallback. These library boundaries do not connect an editor change feed or establish semantic integration. Logical limits do not bound total process RSS, allocator overhead, native caches or elapsed time. Synthetic named measurements remain separate from real model/geometry capacity and production qualification.
+Native file import, full-snapshot comparison and default integration profile 1 materialize complete bounded snapshots and additional projection/comparison structures. Export streams rows. These operations inspect all N records and bytes; changing one element through full-file import still requires complete processing. Native sessions pay full baseline validation at opening, then prepare declared record batches or complete two-way deltas through bounded probes and private inherited evidence. The opt-in [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) reuses one completely validated base for bounded three-way whole-record planning and persistent decisions, without materializing all three endpoint snapshots. Its cold-open helpers and each separate CLI invocation still repeat that complete-base validation. Endpoint/history limits can refuse broad or conservatively unprovable changes; there is no hidden complete-target fallback. These library boundaries do not connect an editor change feed or establish semantic integration. Logical limits do not bound total process RSS, allocator overhead, native caches or elapsed time. Synthetic named measurements remain separate from real model/geometry capacity and production qualification.
 
 ## Qualification status
 

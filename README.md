@@ -18,7 +18,7 @@ When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE
 
 ## Status
 
-GitB is experimental. The current workflow runs from the terminal on exported BIMopen version-2 files. It preserves supported records and resources and writes exports to new files. It does not yet provide a button or colored comparison inside BIMopen.
+GitB is experimental. The current workflow runs from the terminal on exported BIMopen version-2 files. It preserves supported records and resources and can [export the archive, saved state or recovered state](docs/BIMOPEN-ADAPTER.md#export-a-model-state) to a new file. It does not yet provide a button or colored comparison inside BIMopen.
 
 Comparison and conflict resolution operate on records. A conflict-free result still needs model validation: GitB does not yet prove that geometry, dependencies or design rules are correct. Live shared editing, authenticated network synchronization and review workflows remain unfinished. Stable operation across platforms, real large projects and physical power loss still requires qualification.
 
