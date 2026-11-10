@@ -701,7 +701,7 @@ fn resolve_cli(
     };
     let description = repo.describe_workflow_workspace(at, limits, cx)?;
     Ok(resolve(
-        &mut ModelCache::new(repo),
+        repo,
         &description,
         RecordAddressRef {
             namespace: &namespace,
@@ -715,7 +715,7 @@ fn resolve_cli(
 }
 
 pub(crate) fn resolve(
-    models: &mut ModelCache<'_>,
+    repo: &Repository,
     description: &WorkflowWorkspaceDescription,
     address: RecordAddressRef<'_>,
     selection: Selection<'_>,
@@ -723,7 +723,6 @@ pub(crate) fn resolve(
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
 ) -> gitb_core::Result<Receipt> {
-    let repo = models.repo;
     let at = description.inspection.at;
     let choice = workflow::encode(
         Record::Choice(RecordChoice {
@@ -735,12 +734,7 @@ pub(crate) fn resolve(
         }),
         cx,
     )?;
-    if let Some(receipt) = repo.retained_workflow_choice(at, transaction, &choice, limits, cx)? {
-        return Ok(receipt);
-    }
-    let model = models.open(description, cx)?;
-    let plan = model.plan(cx)?;
-    repo.save_workflow_choice(at, transaction, &choice, &plan, limits, cx)
+    repo.save_workflow_point_choice(at, transaction, &choice, limits, cx)
 }
 
 pub(crate) struct Finished {

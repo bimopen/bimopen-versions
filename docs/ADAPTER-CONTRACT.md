@@ -500,6 +500,14 @@ selection remains semantically unvalidated. The writer repeats the exact
 workspace, model, source and other applicable branch guards in the same
 native transaction that stores the choice.
 
+`Repository::save_workflow_point_choice` uses the same request, writer
+and retained receipt. Its fresh admission reads the three exact model
+declarations and the selected address in one pinned snapshot. It checks
+tree paths, BLOB hashes, complete stored addresses and whole-record
+conflict classification. The point check authorizes a workspace choice.
+Candidate preparation and model publication still require the complete
+checked model and complete choice set.
+
 A choice occupies one row keyed by the first 16 bytes of SHA-256 over
 `gitb/workflow-choice-key/v1\0`, context digest, kind byte, the same fixed
 step fields as Choice, and the length-framed namespace and key. The bytes

@@ -325,12 +325,14 @@ baseline. All responses report local draft evidence and
 
 The native verification and planning run synchronously. Preview verifies
 the declarations and affected records in a pinned read and skips identical
-subtrees. The first conflict listing, choice or finalization for a
-selection verifies the three immutable models under the launch baseline
-limits. The owner retains one set of checked endpoint summaries and
-reuses it for the same workspace genesis, context and step. Successive
-conflict pages and choices still audit the requested workspace checkpoint
-and build a bounded delta plan. A different selection, fresh merge, storage read
+subtrees. Saving a choice checks the selected conflict at the three
+immutable endpoints and repeats the reference guards before updating
+the workspace. The first conflict listing or finalization for a selection
+verifies the three immutable models under the launch baseline limits.
+The owner retains one set of checked endpoint summaries and reuses it
+for the same workspace genesis, context and step. Successive conflict
+pages still audit the requested workspace checkpoint and build a
+bounded delta plan. A different selection, fresh merge, storage read
 failure or process restart requires a new model opening. Fresh finalization
 still verifies the selected parent closure and checks the live references
 before the atomic write. The repository maintenance limits separately bound

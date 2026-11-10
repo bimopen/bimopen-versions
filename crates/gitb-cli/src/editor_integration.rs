@@ -189,7 +189,7 @@ impl Integration<'_> {
                 let key = commands::from_hex(&key_hex, cx.limits().max_key_bytes)?;
                 let description = self.describe(workspace, cx)?;
                 let receipt = commands::resolve(
-                    models,
+                    self.repo,
                     &description,
                     RecordAddressRef {
                         namespace: &namespace,

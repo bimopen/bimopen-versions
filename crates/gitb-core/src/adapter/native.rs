@@ -41,7 +41,7 @@ fn check_scope(cx: &OperationContext<'_>, expected: &OperationScope) -> Result<(
 fn add(a: usize, b: usize) -> Result<usize> {
     a.checked_add(b).ok_or(Error::Limit("adapter native bytes"))
 }
-fn envelope_len(namespace: usize, key: usize, value: usize) -> Result<usize> {
+pub(crate) fn envelope_len(namespace: usize, key: usize, value: usize) -> Result<usize> {
     add(30, add(namespace, add(key, value)?)?)
 }
 fn envelope_cap(cx: &OperationContext<'_>) -> Result<usize> {

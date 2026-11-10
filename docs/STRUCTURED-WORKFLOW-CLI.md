@@ -109,7 +109,9 @@ The input ceiling is 1 MiB and the core admits the encoded envelope
 against its writer bounds. An empty file selects a present empty
 record. A new choice or replacement uses a new transaction ID and
 the current checkpoint. Keep its returned checkpoint for the next
-operation.
+operation. Saving a choice verifies its exact conflict at the three
+model endpoints and advances only the workspace. The saved choice
+can be retried with its original predecessor and transaction.
 
 ### Preview the current result
 
@@ -132,9 +134,9 @@ Preview reads the selected checkpoint without writing the model or
 workspace. The result reports `verification_scope: "affected-records"`.
 GitB verifies the workspace and declarations, checks both delta paths,
 and reads all alternatives for affected records. It skips identical
-subtrees. The complete model opening still occurs when listing conflicts,
-recording a choice or finishing. Finishing also prepares the complete
-candidate and checks the live branch and workspace guards. Semantic
+subtrees. Listing conflicts and finishing still open complete models.
+Finishing also prepares the complete candidate and checks the live branch
+and workspace guards. Semantic
 validation remains explicitly absent.
 
 ### Inspect an older workspace

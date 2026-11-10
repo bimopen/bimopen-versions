@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 mod cancel;
 mod candidate;
 mod integration;
+mod model_points;
 mod preview;
 mod replay;
 pub use candidate::{PreparedWorkflowCandidate, WorkflowCandidateLimits};
@@ -185,6 +186,54 @@ impl Repository {
         limits: MaintenanceLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<Receipt> {
+        self.save_workflow_choice_checked(
+            at,
+            transaction,
+            bytes,
+            limits,
+            cx,
+            |_, audit, choice, cx| {
+                check_model(self, audit, model, cx)?;
+                model.check_workflow_choice(choice, cx)
+            },
+        )
+    }
+
+    /// Record one choice after verifying its exact conflict at the three
+    /// immutable endpoints. This writes only the workspace. Publication
+    /// still requires a complete checked model and candidate.
+    pub fn save_workflow_point_choice(
+        &self,
+        at: WorkspaceAt,
+        transaction: TransactionId,
+        bytes: &[u8],
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Receipt> {
+        self.save_workflow_choice_checked(
+            at,
+            transaction,
+            bytes,
+            limits,
+            cx,
+            model_points::check_choice,
+        )
+    }
+
+    fn save_workflow_choice_checked(
+        &self,
+        at: WorkspaceAt,
+        transaction: TransactionId,
+        bytes: &[u8],
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+        check: impl FnOnce(
+            &Store<'_>,
+            &Audit<'_>,
+            RecordChoice<'_>,
+            &mut OperationContext<'_>,
+        ) -> Result<()>,
+    ) -> Result<Receipt> {
         let budget = WriterBudget::new(limits, Instant::now())?;
         let operation = self.audit_workspace(at, limits, cx, &budget, |store, audit, cx| {
             let choice = decode_choice(bytes, cx)?;
@@ -193,8 +242,7 @@ impl Repository {
                 request.release(&budget)?;
                 return Ok(ChoiceOperation::Retained(receipt));
             }
-            check_model(self, &audit, model, cx)?;
-            model.check_workflow_choice(choice, cx)?;
+            check(store, &audit, choice, cx)?;
             budget.reserve(GUARD_SCRATCH)?;
             let guards = active_guards(audit.plan, audit.inspection);
             budget.rows(guards.len() as u64)?;

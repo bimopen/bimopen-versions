@@ -99,7 +99,7 @@ fn genesis_routing_refuses_missing_and_ambiguous_reserved_keys() {
 }
 
 #[test]
-fn sparse_preview_checks_affected_records_and_keeps_full_opening_separate() {
+fn point_operations_keep_the_complete_model_opening_separate() {
     let fixture = Fixture::structured();
     fixture.activate(false);
     let repo = &fixture.repo;
@@ -119,7 +119,12 @@ fn sparse_preview_checks_affected_records_and_keeps_full_opening_separate() {
     repo.create_branch("preview-target", Some(base)).unwrap();
     repo.create_branch("preview-source", Some(base)).unwrap();
     let ours = commit(repo, "preview-target", 61, vec![model_change(6, 1)]);
-    let theirs = commit(repo, "preview-source", 62, vec![model_change(7, 1)]);
+    let theirs = commit(
+        repo,
+        "preview-source",
+        62,
+        vec![model_change(6, 2), model_change(7, 1)],
+    );
     let start = |theirs, workspace, transaction| {
         let bytes = plan_bytes(
             Inputs::Integration(Endpoints { base, ours, theirs }),
@@ -153,6 +158,44 @@ fn sparse_preview_checks_affected_records_and_keeps_full_opening_separate() {
     .unwrap();
     rows.sort_unstable();
     assert_eq!(rows, [vec![6], vec![7]]);
+    let inspected = inspect(repo, first);
+    let choice = |key| {
+        selected(
+            inspected.context,
+            inspected.step,
+            first.checkpoint,
+            key,
+            Selection::Choose(Choice::Theirs),
+        )
+    };
+    assert!(matches!(
+        repo.save_workflow_point_choice(first, id(66), &choice(&7), MaintenanceLimits::default(), &mut cx()),
+        Err(Error::Invalid(message)) if message.contains("exact conflict address")
+    ));
+    assert_eq!(fixture.witness(), witness);
+    let saved = repo
+        .save_workflow_point_choice(
+            first,
+            id(66),
+            &choice(&6),
+            MaintenanceLimits::default(),
+            &mut cx(),
+        )
+        .unwrap();
+    assert_eq!(
+        inspect(
+            repo,
+            WorkspaceAt {
+                checkpoint: saved.revision,
+                ..first
+            }
+        )
+        .choices,
+        1
+    );
+    assert_eq!(repo.head("preview-target").unwrap(), Some(ours));
+    assert_eq!(repo.head("preview-source").unwrap(), Some(theirs));
+    let witness = fixture.witness();
     assert!(
         RecordEditSession::open_merge(
             repo,
@@ -265,6 +308,17 @@ fn saves_replaces_and_verifies_exact_introductions_after_reopen() {
     let (first, second, latest) = model(&fixture, "main", fixture.base, |plan| {
         let first = fixture
             .repo
+            .save_workflow_point_choice(
+                at,
+                id(11),
+                &first_choice,
+                MaintenanceLimits::default(),
+                &mut cx(),
+            )
+            .unwrap();
+        assert!(!first.replayed);
+        let same = fixture
+            .repo
             .save_workflow_choice(
                 at,
                 id(11),
@@ -274,7 +328,8 @@ fn saves_replaces_and_verifies_exact_introductions_after_reopen() {
                 &mut cx(),
             )
             .unwrap();
-        assert!(!first.replayed);
+        assert!(same.replayed);
+        assert_eq!(same.revision, first.revision);
         at.checkpoint = first.revision;
         let second_choice = selected(
             initial.context,

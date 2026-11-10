@@ -7,6 +7,25 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Point-checked workflow choice (2026-11-10)
+
+Two Linux x86-64 debug runs saved the same edited conflict choice
+on separate copies of the 100,000-record structured fixture. Each
+supervised owner had previously previewed the same six affected records.
+The timed request was the first choice and included the pipe round
+trip and durable workspace update. Repository setup and the preceding
+preview requests were outside the timer.
+
+| Choice path | Observed ms |
+|---|---:|
+| Complete endpoint opening and merge plan | 6,895.22 |
+| Exact conflict and declaration reads | 38.83 |
+
+Both runs verified all six predicted BLOB identities against the retained
+final model and checked that the two model branches stayed at the
+original revisions. The observations cover one edited choice in a short
+synthetic history with ordinary filesystem caching.
+
 ## Affected-record workflow preview (2026-11-10)
 
 The Linux x86-64 debug probe repeated the
@@ -23,7 +42,8 @@ without opening complete model snapshots.
 | Repeat preview with the choice retained, median of 10 | 79.55 | 23.90 |
 
 Both runs checked all six predictions against the same retained result.
-The path for saving a choice or finishing still opens complete snapshots.
+Both measured builds opened complete snapshots when saving a choice or
+finishing.
 The two debug runs were sequential with ordinary filesystem caching.
 
 The Linux x86-64 release probe then used

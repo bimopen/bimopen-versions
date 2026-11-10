@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pinned comparison and affected record checks for a diagnostic preview.
 
-use super::*;
+use super::{
+    super::model_points::{ModelNodes, model_roots, point_versions, with_record_address},
+    *,
+};
 use crate::adapter::native::RecordMergeLimits;
 use std::{collections::BTreeMap, mem::size_of};
 
@@ -37,7 +40,8 @@ impl Repository {
             let result = (|| {
                 let affected = affected_rows(store, roots, merge_limits, cx, &mut held)?;
                 for (element, deltas) in affected {
-                    let versions = point_versions(store, roots, element, deltas, cx)?;
+                    let versions = point_versions(store, roots, element, cx)?;
+                    check_point_deltas(versions, deltas)?;
                     let [base, ours, theirs] = versions;
                     with_record_address(store, element, versions, cx, |address, cx| {
                         let row = RecordMergeRowRef {
@@ -70,29 +74,6 @@ impl Repository {
     }
 }
 
-fn model_roots(
-    store: &Store<'_>,
-    audit: &Audit<'_>,
-    cx: &mut OperationContext<'_>,
-) -> Result<[Option<ContentId>; 3]> {
-    let (_, revisions) = model_endpoints(audit.plan, audit.inspection.step)?;
-    let mut models = SelectedModels {
-        table: store.read.open_table(OBJECTS)?,
-        capabilities: audit.capabilities,
-        cx,
-        started: Instant::now(),
-        expected_declaration: audit.plan.context().declaration,
-        verified_manifest: None,
-        audit: Some((store.budget, store.limits.max_object_bytes)),
-    };
-    let mut roots = [None; 3];
-    for (root, revision) in roots.iter_mut().zip(revisions) {
-        *root = models.revision(revision)?.root;
-        models.verify_manifest(*root)?;
-    }
-    Ok(roots)
-}
-
 fn affected_rows(
     store: &Store<'_>,
     roots: [Option<ContentId>; 3],
@@ -101,7 +82,7 @@ fn affected_rows(
     held: &mut usize,
 ) -> Result<BTreeMap<ElementId, EndpointDeltas>> {
     let mut affected = BTreeMap::<_, EndpointDeltas>::new();
-    let mut nodes = PreviewNodes { store, cx };
+    let mut nodes = ModelNodes { store, cx };
     for (side, root) in [roots[1], roots[2]].into_iter().enumerate() {
         tree::visit_changes_preflight(
             &mut nodes,
@@ -149,74 +130,12 @@ fn affected_rows(
     Ok(affected)
 }
 
-fn point_versions(
-    store: &Store<'_>,
-    roots: [Option<ContentId>; 3],
-    element: ElementId,
-    deltas: EndpointDeltas,
-    cx: &mut OperationContext<'_>,
-) -> Result<[Option<ContentId>; 3]> {
-    let mut nodes = PreviewNodes { store, cx };
-    let [base, ours, theirs] = [
-        tree::get(&mut nodes, roots[0], element)?,
-        tree::get(&mut nodes, roots[1], element)?,
-        tree::get(&mut nodes, roots[2], element)?,
-    ];
+fn check_point_deltas(versions: [Option<ContentId>; 3], deltas: EndpointDeltas) -> Result<()> {
+    let [base, ours, theirs] = versions;
     for (observed, actual) in deltas.into_iter().zip([ours, theirs]) {
         if observed.unwrap_or((base, base)) != (base, actual) {
             return Err(corrupt("workflow preview change differs from point record"));
         }
     }
-    Ok([base, ours, theirs])
-}
-
-fn with_record_address(
-    store: &Store<'_>,
-    element: ElementId,
-    versions: [Option<ContentId>; 3],
-    cx: &mut OperationContext<'_>,
-    visit: impl FnOnce(RecordAddressRef<'_>, &mut OperationContext<'_>) -> Result<()>,
-) -> Result<()> {
-    let mut records = [None, None, None];
-    let mut remaining = cx.remaining_input_bytes();
-    for (slot, blob) in records.iter_mut().zip(versions) {
-        if let Some(blob) = blob {
-            let cap = remaining.min(store.draft_limits.max_value_bytes);
-            let value = store.blob(blob, cap)?;
-            cx.charge_work(value.value().len())?;
-            remaining -= value.value().len() - 4;
-            *slot = Some(value);
-        }
-    }
-    let mut address = None;
-    for value in records.iter().flatten() {
-        let decoded = codec::decode_record(element, &value.value()[4..], cx)?;
-        if address.is_some_and(|previous| previous != decoded.address) {
-            return Err(corrupt("workflow preview projected address collision"));
-        }
-        address = Some(decoded.address);
-    }
-    visit(
-        address.ok_or_else(|| corrupt("empty workflow preview record"))?,
-        cx,
-    )
-}
-
-struct PreviewNodes<'store, 'read, 'ctx, 'clock> {
-    store: &'store Store<'read>,
-    cx: &'ctx mut OperationContext<'clock>,
-}
-
-impl tree::Objects for PreviewNodes<'_, '_, '_, '_> {
-    fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
-        self.cx.charge_work(tree::MAX_NODE_BYTES + 1)?;
-        let row = self.store.object(id, tree::MAX_NODE_BYTES)?;
-        let bytes = row.value();
-        self.cx.charge_input(bytes.len())?;
-        Ok(bytes.to_vec())
-    }
-
-    fn put(&mut self, _: &[u8]) -> Result<ContentId> {
-        Err(invalid("workflow preview storage is read-only"))
-    }
+    Ok(())
 }
