@@ -605,7 +605,7 @@ struct PreviewCounts {
 }
 
 pub(crate) fn preview(
-    models: &mut ModelCache<'_>,
+    repo: &Repository,
     description: WorkflowWorkspaceDescription,
     offset: usize,
     limit: u16,
@@ -615,21 +615,12 @@ pub(crate) fn preview(
     if limit > MAX_WORKFLOW_PAGE_ROWS {
         return Err(Error::Limit("workflow preview page size"));
     }
-    let repo = models.repo;
-    let model = models.open(&description, cx)?;
-    let plan = model.plan(cx)?;
-    let total = plan.summary().affected_records;
-    if offset > total {
-        return Err(invalid(
-            "workflow preview offset exceeds the affected record count",
-        ));
-    }
     let mut counts = PreviewCounts::default();
     let mut rows = Vec::new();
     let mut position = 0;
-    repo.visit_workflow_preview(
+    repo.visit_workflow_preview_sparse(
         description.inspection.at,
-        &plan,
+        RecordMergeLimits::default(),
         limits,
         cx,
         |row, selected, cx| {
@@ -675,9 +666,16 @@ pub(crate) fn preview(
             Ok(())
         },
     )?;
+    let total = position;
+    if offset > total {
+        return Err(invalid(
+            "workflow preview offset exceeds the affected record count",
+        ));
+    }
     let end = offset + rows.len();
     Ok(json!({
-        "workflow": status(description), "total_rows": total, "counts": counts,
+        "workflow": status(description), "verification_scope": "affected-records",
+        "total_rows": total, "counts": counts,
         "rows": rows, "offset": offset, "next_offset": (limit != 0 && end < total).then_some(end),
     }))
 }
@@ -867,14 +865,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         } => {
             let repo = Repository::open(&workspace.path)?;
             let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
-            preview(
-                &mut ModelCache::new(&repo),
-                description,
-                offset,
-                limit,
-                limits,
-                &mut cx,
-            )?
+            preview(&repo, description, offset, limit, limits, &mut cx)?
         }
         WorkflowCommand::Resolve {
             workspace,

@@ -11,6 +11,9 @@ use crate::{
     workflow::Selection,
 };
 
+#[path = "preview_sparse.rs"]
+mod sparse;
+
 /// Record-level prediction from immutable endpoints and the selected
 /// workspace's retained decisions. Unresolved rows carry no prediction.
 /// An automatic or explicit decision may select absence.
@@ -46,39 +49,54 @@ impl Repository {
         self.audit_workspace(at, limits, cx, &budget, |store, audit, cx| {
             ensure_active(audit.inspection.state)?;
             check_model(self, &audit, model, cx)?;
-            model.visit(cx, |row, cx| match row.decision {
-                Decision::Selected(value) => {
-                    visit(row, WorkflowPreviewSelection::Automatic(value), cx)
-                }
-                Decision::Conflict(_) => {
-                    with_retained_choice(store, &audit, row.address, cx, |choice, cx| {
-                        let Some(choice) = choice else {
-                            return visit(row, WorkflowPreviewSelection::Unresolved, cx);
-                        };
-                        model.check_workflow_choice(choice, cx)?;
-                        let selected = match choice.selection {
-                            Selection::Choose(choice) => WorkflowPreviewSelection::Chosen {
-                                choice,
-                                value: merge::choose(row.base, row.ours, row.theirs, choice),
-                            },
-                            Selection::Edited(value) => {
-                                let encoded = codec::encode_record(
-                                    RecordRef {
-                                        address: row.address,
-                                        value,
-                                    },
-                                    cx,
-                                )?;
-                                cx.charge_work(encoded.len() + 4)?;
-                                WorkflowPreviewSelection::Edited(crate::draft::blob_id(&encoded))
-                            }
-                        };
-                        visit(row, selected, cx)
-                    })
-                }
+            model.visit(cx, |row, cx| {
+                let selected = preview_selection(store, &audit, row, cx, |choice, cx| {
+                    model.check_workflow_choice(choice, cx)
+                })?;
+                visit(row, selected, cx)
             })
         })?;
         budget.finish()?;
         Ok(())
     }
+}
+
+fn preview_selection(
+    store: &Store<'_>,
+    audit: &Audit<'_>,
+    row: RecordMergeRowRef<'_>,
+    cx: &mut OperationContext<'_>,
+    check: impl FnOnce(RecordChoice<'_>, &mut OperationContext<'_>) -> Result<()>,
+) -> Result<WorkflowPreviewSelection> {
+    if let Decision::Selected(value) = row.decision {
+        return Ok(WorkflowPreviewSelection::Automatic(value));
+    }
+    with_retained_choice(store, audit, row.address, cx, |choice, cx| {
+        let Some(choice) = choice else {
+            return Ok(WorkflowPreviewSelection::Unresolved);
+        };
+        check(choice, cx)?;
+        Ok(match choice.selection {
+            Selection::Choose(choice) => WorkflowPreviewSelection::Chosen {
+                choice,
+                value: merge::choose(row.base, row.ours, row.theirs, choice),
+            },
+            Selection::Edited(value) => {
+                let encoded = codec::encode_record(
+                    RecordRef {
+                        address: row.address,
+                        value,
+                    },
+                    cx,
+                )?;
+                if encoded.len() > store.draft_limits.max_value_bytes
+                    || encoded.len() > store.draft_limits.max_commit_bytes
+                {
+                    return Err(Error::Limit("workflow edited record bytes"));
+                }
+                cx.charge_work(encoded.len() + 4)?;
+                WorkflowPreviewSelection::Edited(crate::draft::blob_id(&encoded))
+            }
+        })
+    })
 }

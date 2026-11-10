@@ -6,7 +6,10 @@ use crate::{
     adapter::{
         RecordAddressRef,
         merge::Choice,
-        native::{NativeRecordSnapshot, RecordEditSession, RecordMergeLimits, RecordMergePlan},
+        native::{
+            NativeRecordSnapshot, RecordEditSession, RecordMergeContext, RecordMergeLimits,
+            RecordMergePlan,
+        },
         session::SessionPendingLimits,
     },
     repository::TRANSACTIONS,
@@ -93,6 +96,104 @@ fn genesis_routing_refuses_missing_and_ambiguous_reserved_keys() {
         repo.workflow_genesis_format(revision),
         Err(Error::Invalid(message)) if message.contains("ambiguous")
     ));
+}
+
+#[test]
+fn sparse_preview_checks_affected_records_and_keeps_full_opening_separate() {
+    let fixture = Fixture::structured();
+    fixture.activate(false);
+    let repo = &fixture.repo;
+    let bad = ElementId::from_bytes([99; 16]);
+    repo.create_branch("preview-base", Some(fixture.base))
+        .unwrap();
+    let base = commit(
+        repo,
+        "preview-base",
+        60,
+        vec![Change {
+            element: bad,
+            expected: None,
+            value: Some(b"invalid generic record".to_vec()),
+        }],
+    );
+    repo.create_branch("preview-target", Some(base)).unwrap();
+    repo.create_branch("preview-source", Some(base)).unwrap();
+    let ours = commit(repo, "preview-target", 61, vec![model_change(6, 1)]);
+    let theirs = commit(repo, "preview-source", 62, vec![model_change(7, 1)]);
+    let start = |theirs, workspace, transaction| {
+        let bytes = plan_bytes(
+            Inputs::Integration(Endpoints { base, ours, theirs }),
+            Roles::Integration {
+                target: "preview-target",
+                source: "preview-source",
+                workspace,
+            },
+            project(),
+            ContentId::hash(&fixture.manifest),
+        );
+        let selected = genesis(&fixture, &bytes, transaction);
+        WorkspaceAt {
+            genesis: selected,
+            checkpoint: selected,
+        }
+    };
+    let first = start(theirs, "preview-workspace", 63);
+    let witness = fixture.witness();
+    let mut rows = Vec::new();
+    repo.visit_workflow_preview_sparse(
+        first,
+        RecordMergeLimits::default(),
+        MaintenanceLimits::default(),
+        &mut cx(),
+        |row, _, _| {
+            rows.push(row.address.key.to_vec());
+            Ok(())
+        },
+    )
+    .unwrap();
+    rows.sort_unstable();
+    assert_eq!(rows, [vec![6], vec![7]]);
+    assert!(
+        RecordEditSession::open_merge(
+            repo,
+            "preview-target".into(),
+            RecordMergeContext {
+                project: project(),
+                declaration: ContentId::hash(&fixture.manifest),
+                base,
+                ours,
+                theirs
+            },
+            SessionPendingLimits::default(),
+            &mut cx(),
+        )
+        .is_err()
+    );
+    assert_eq!(fixture.witness(), witness);
+
+    let theirs = commit(
+        repo,
+        "preview-source",
+        64,
+        vec![Change {
+            element: bad,
+            expected: Some(crate::draft::blob_id(b"invalid generic record")),
+            value: Some(b"different invalid record".to_vec()),
+        }],
+    );
+    let second = start(theirs, "second-preview-workspace", 65);
+    let witness = fixture.witness();
+    assert!(
+        repo.visit_workflow_preview_sparse(
+            second,
+            RecordMergeLimits::default(),
+            MaintenanceLimits::default(),
+            &mut cx(),
+            |_, _, _| Ok(()),
+        )
+        .is_err()
+    );
+    assert_eq!(fixture.witness(), witness);
 }
 
 fn selected(

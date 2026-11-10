@@ -129,9 +129,13 @@ row, the absent predicted identity leaves the outcome open.
 Use `--offset` with the returned `next_offset` and the same checkpoint.
 The limit ranges from 0 through 100. Zero returns counts without rows.
 Preview reads the selected checkpoint without writing the model or
-workspace. Finishing still prepares the complete candidate and checks
-the live branch and workspace guards. Semantic validation remains
-explicitly absent.
+workspace. The result reports `verification_scope: "affected-records"`.
+GitB verifies the workspace and declarations, checks both delta paths,
+and reads all alternatives for affected records. It skips identical
+subtrees. The complete model opening still occurs when listing conflicts,
+recording a choice or finishing. Finishing also prepares the complete
+candidate and checks the live branch and workspace guards. Semantic
+validation remains explicitly absent.
 
 ### Inspect an older workspace
 

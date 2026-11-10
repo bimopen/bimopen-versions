@@ -7,6 +7,45 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Affected-record workflow preview (2026-11-10)
+
+The Linux x86-64 debug probe repeated the
+[100,000-record editor comparison](#structured-editor-preview-2026-11-10)
+using the same six-row fixture and pipe requests. The preview now verifies
+the workspace, declarations, both change traversals and the affected BLOBs
+without opening complete model snapshots.
+
+| Editor request | Complete model opening path ms | Affected-record path ms |
+|---|---:|---:|
+| First preview, before a choice | 6,825.00 | 31.19 |
+| Repeat preview, before a choice, median of 10 | 74.38 | 22.68 |
+| First preview after saving the choice | 78.69 | 24.10 |
+| Repeat preview with the choice retained, median of 10 | 79.55 | 23.90 |
+
+Both runs checked all six predictions against the same retained result.
+The path for saving a choice or finishing still opens complete snapshots.
+The two debug runs were sequential with ordinary filesystem caching.
+
+The Linux x86-64 release probe then used
+`workflow preview` with default limits on the retained resolved
+checkpoint of each [structured workflow fixture](#structured-workflow-cli-integration-2026-11-09).
+Each timer includes starting a separate CLI process, opening the repository
+and decoding the JSON response. The filesystem cache was uncontrolled.
+
+| Model records | First ms | Repeat median ms | Repeat maximum ms |
+|---:|---:|---:|---:|
+| 100,000 | 7.92 | 8.17 | 9.53 |
+| 500,000 | 30.05 | 8.23 | 9.30 |
+| 1,000,000 | 42.40 | 10.17 | 34.59 |
+| 10,000,000 | 15.61 | 10.88 | 15.43 |
+
+Ten repeats per fixture returned identical pages. A separate bounded
+read and independent BLOB hash checked all six predictions against
+each retained final model. The protected witness of every replica
+remained byte-identical. This measures sparse previews of short
+synthetic histories. It excludes geometry, full model opening and
+publication.
+
 ## Structured editor preview (2026-11-10)
 
 A Linux x86-64 debug build used the supervised editor on a local copy

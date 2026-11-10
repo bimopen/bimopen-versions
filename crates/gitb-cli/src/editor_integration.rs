@@ -175,7 +175,7 @@ impl Integration<'_> {
                 limit,
             } => {
                 let description = self.describe(workspace, cx)?;
-                commands::preview(models, description, offset, limit, self.limits, cx)?
+                commands::preview(self.repo, description, offset, limit, self.limits, cx)?
             }
             Request::Resolve {
                 workspace,

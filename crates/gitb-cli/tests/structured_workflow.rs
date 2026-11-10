@@ -392,6 +392,7 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     assert_eq!(entry["namespace_hex"], "656c656d656e7473");
     assert_eq!(entry["choice_recorded"], false);
     let pending = success(&selected(&fixture.path, "preview", genesis, genesis));
+    assert_eq!(pending["verification_scope"], "affected-records");
     assert_eq!(pending["total_rows"], 4);
     assert_eq!(
         pending["counts"],
@@ -642,6 +643,19 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
             &choice_tx,
         ]);
         let chosen = success(&resolve);
+        let predicted = success(&selected(
+            &fixture.path,
+            "preview",
+            genesis,
+            chosen["checkpoint"].as_str().unwrap(),
+        ));
+        assert_eq!(predicted["workflow"]["kind"], "linear-replay");
+        assert_eq!(predicted["workflow"]["step"]["source_index"], index);
+        assert_eq!(predicted["rows"][0]["choice"], take);
+        assert_eq!(
+            predicted["rows"][0]["change"],
+            if index == 0 { "unchanged" } else { "modified" }
+        );
         let mut finish = selected(
             &fixture.path,
             "finish",
