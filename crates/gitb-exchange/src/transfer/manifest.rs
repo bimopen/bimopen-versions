@@ -4,7 +4,8 @@
 use super::{Chunk, ChunkKind, Deadline, Limits, Manifest, Sender, bounded_exchange};
 use crate::{BundleReport, ExchangeLimits, stage_bundle};
 use gitb_core::{
-    ContentId, DeltaExport, Error, MaintenanceLimits, ProjectId, Result, inspect_local_delta,
+    ContentId, DeltaExport, Error, MaintenanceLimits, ProjectId, Result,
+    inspect_draft_backup_header, inspect_local_delta,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +17,8 @@ use std::{
 const MAGIC: &[u8; 8] = b"GBTMAN01";
 const DELTA_MAGIC: &[u8; 8] = b"GBDTMAN1";
 const EVENT_MAGIC: &[u8; 8] = b"GBETMAN1";
+const REPLICA_MAGIC: &[u8; 8] = b"GBRPMAN1";
+pub const REPLICA_BLOCK_BYTES: usize = 1 << 20;
 const HEADER: usize = 106;
 const ROW: usize = 82;
 fn invalid(message: &str) -> Error {
@@ -32,6 +35,7 @@ fn kind_tag(kind: ChunkKind) -> u8 {
         ChunkKind::Transaction => 3,
         ChunkKind::RefEvent => 4,
         ChunkKind::Trailer => 5,
+        ChunkKind::Block => 6,
     }
 }
 fn kind(tag: u8) -> Result<ChunkKind> {
@@ -42,6 +46,7 @@ fn kind(tag: u8) -> Result<ChunkKind> {
         3 => ChunkKind::Transaction,
         4 => ChunkKind::RefEvent,
         5 => ChunkKind::Trailer,
+        6 => ChunkKind::Block,
         _ => return Err(invalid("unsupported chunk kind")),
     })
 }
@@ -50,6 +55,7 @@ enum Payload {
     Archive { backup_profile: u8 },
     Delta,
     Event { thin: bool },
+    Replica,
 }
 impl Payload {
     fn from_profiles(exchange_profile: u8, backup_profile: u8) -> Result<Self> {
@@ -58,6 +64,7 @@ impl Payload {
             (0, 1 | 2) => Ok(Self::Delta),
             (0, 3) => Ok(Self::Event { thin: false }),
             (0, 4) => Ok(Self::Event { thin: true }),
+            (4, 0) => Ok(Self::Replica),
             _ => Err(invalid("unsupported transfer payload profile")),
         }
     }
@@ -67,6 +74,7 @@ impl Payload {
             Self::Archive { .. } => MAGIC,
             Self::Delta => DELTA_MAGIC,
             Self::Event { .. } => EVENT_MAGIC,
+            Self::Replica => REPLICA_MAGIC,
         }
     }
 }
@@ -89,6 +97,22 @@ impl Coverage {
         total_bytes: u64,
         limits: Limits,
     ) -> Result<()> {
+        if matches!(payload, Payload::Replica) {
+            let left = total_bytes
+                .checked_sub(self.end)
+                .ok_or_else(|| invalid("replica block offset"))?;
+            if chunk.kind != ChunkKind::Block
+                || chunk.object.is_some()
+                || chunk.offset != self.end
+                || left == 0
+                || chunk.length != left.min(REPLICA_BLOCK_BYTES as u64)
+                || chunk.length > limits.max_chunk_bytes as u64
+            {
+                return Err(invalid("noncanonical replica block coverage"));
+            }
+            self.end = plus(self.end, chunk.length)?;
+            return Ok(());
+        }
         let tag = kind_tag(chunk.kind);
         if tag < self.last
             || (index == 0) != (chunk.kind == ChunkKind::Prefix)
@@ -153,6 +177,7 @@ impl Coverage {
             (Payload::Archive { .. }, ChunkKind::Prefix) => {}
             (Payload::Archive { .. }, ChunkKind::Trailer) if chunk.length == 64 => {}
             (Payload::Archive { .. }, _) => return Err(invalid("invalid archive transfer frame")),
+            (Payload::Replica, _) => unreachable!("replica block coverage is handled above"),
         }
         self.end = plus(self.end, chunk.length)?;
         if self.end > total_bytes {
@@ -162,8 +187,19 @@ impl Coverage {
         Ok(())
     }
 
-    fn finish(self, count: usize, total_bytes: u64, limits: Limits) -> Result<()> {
-        if count < 2 || self.end != total_bytes {
+    fn finish(
+        self,
+        payload: Payload,
+        count: usize,
+        total_bytes: u64,
+        limits: Limits,
+    ) -> Result<()> {
+        let minimum = if matches!(payload, Payload::Replica) {
+            1
+        } else {
+            2
+        };
+        if count < minimum || self.end != total_bytes {
             return Err(invalid("incomplete transfer coverage"));
         }
         if self.counts[0] > limits.max_objects
@@ -187,6 +223,10 @@ impl Manifest {
         matches!((self.exchange_profile, self.backup_profile), (0, 1 | 2))
     }
 
+    pub fn is_replica(&self) -> bool {
+        (self.exchange_profile, self.backup_profile) == (4, 0)
+    }
+
     pub fn validate(&self, limits: Limits) -> Result<()> {
         self.validated_id(limits, Deadline::new(limits.max_duration))
             .map(|_| ())
@@ -194,8 +234,12 @@ impl Manifest {
     pub(super) fn validated_id(&self, limits: Limits, start: Deadline) -> Result<ContentId> {
         start.check()?;
         let payload = Payload::from_profiles(self.exchange_profile, self.backup_profile)?;
+        if self.is_replica() && self.checksum != self.backup_snapshot {
+            return Err(invalid("replica checksum differs from backup snapshot"));
+        }
+        let minimum = if self.is_replica() { 1 } else { 2 };
         if self.total_bytes > limits.max_bundle_bytes
-            || self.chunks.len() < 2
+            || self.chunks.len() < minimum
             || self.chunks.len() > limits.max_chunks
         {
             return Err(Error::Limit("transfer inventory count or bytes"));
@@ -248,7 +292,7 @@ impl Manifest {
                 limits,
             )?;
         }
-        coverage.finish(self.chunks.len(), self.total_bytes, limits)?;
+        coverage.finish(payload, self.chunks.len(), self.total_bytes, limits)?;
         start.check()?;
         Ok(ContentId::from_bytes(hash.finalize().into()))
     }
@@ -321,7 +365,7 @@ impl Manifest {
             let chunk = decode_row(&mut cursor)?;
             coverage.observe(payload, index, count, &chunk, total_bytes, limits)?;
         }
-        coverage.finish(count, total_bytes, limits)?;
+        coverage.finish(payload, count, total_bytes, limits)?;
         cursor.offset = rows_start;
         let mut chunks = Vec::new();
         chunks
@@ -682,6 +726,110 @@ fn header_preflight(file: &mut File, limits: Limits, start: Deadline) -> Result<
     }
     start.check()
 }
+pub(super) fn replica_native_limits(
+    exchange: ExchangeLimits,
+    limits: Limits,
+    elapsed: std::time::Duration,
+) -> Result<MaintenanceLimits> {
+    let mut native = crate::bundle::remaining_after(exchange, elapsed)?;
+    native.max_duration = native.max_duration.min(limits.max_duration);
+    native.rebase_audit.max_duration = native.rebase_audit.max_duration.min(native.max_duration);
+    native.max_bytes = native
+        .max_bytes
+        .min(limits.max_bundle_bytes)
+        .min(exchange.max_bundle_bytes);
+    native.max_objects = native.max_objects.min(limits.max_objects);
+    native.max_branches = native.max_branches.min(limits.max_branches);
+    native.max_transactions = native.max_transactions.min(limits.max_transactions);
+    Ok(native)
+}
+
+/// Inventory a canonical LocalDraft backup by fixed-size blocks. This
+/// checks the backup checksum; native restore independently verifies rows.
+pub fn build_replica_manifest(
+    backup: &Path,
+    limits: Limits,
+    exchange: ExchangeLimits,
+) -> Result<Manifest> {
+    let start = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
+    let mut file = super::sender::open_regular(backup)?;
+    let total = file.metadata()?.len();
+    let maximum = limits
+        .max_bundle_bytes
+        .min(exchange.max_bundle_bytes)
+        .min(exchange.maintenance.max_bytes);
+    let body = total
+        .checked_sub(32)
+        .filter(|body| *body != 0)
+        .ok_or_else(|| invalid("truncated replica backup"))?;
+    let count = usize::try_from(total.div_ceil(REPLICA_BLOCK_BYTES as u64))
+        .map_err(|_| Error::Limit("replica block count"))?;
+    if total > maximum
+        || count > limits.max_chunks
+        || count
+            .checked_mul(ROW)
+            .and_then(|n| n.checked_add(HEADER))
+            .is_none_or(|bytes| bytes > limits.max_manifest_bytes)
+        || total.min(REPLICA_BLOCK_BYTES as u64) > limits.max_chunk_bytes as u64
+    {
+        return Err(Error::Limit("replica transfer size"));
+    }
+    let mut chunks = Vec::new();
+    chunks
+        .try_reserve_exact(count)
+        .map_err(|_| Error::Limit("replica block inventory allocation"))?;
+    let mut block = vec![0; total.min(REPLICA_BLOCK_BYTES as u64) as usize];
+    file.read_exact(&mut block)?;
+    let header = inspect_draft_backup_header(
+        &mut block.as_slice(),
+        replica_native_limits(exchange, limits, start.elapsed())?,
+    )?;
+    let mut hash = Sha256::new();
+    let mut trailer = [0; 32];
+    let mut offset = 0;
+    while offset < total {
+        start.check()?;
+        let length = (total - offset).min(REPLICA_BLOCK_BYTES as u64);
+        let bytes = &mut block[..length as usize];
+        if offset != 0 {
+            file.read_exact(bytes)?;
+        }
+        let body_length = body.saturating_sub(offset).min(length) as usize;
+        hash.update(&bytes[..body_length]);
+        let tail = &bytes[body_length..];
+        if !tail.is_empty() {
+            let start = (offset + body_length as u64 - body) as usize;
+            trailer[start..start + tail.len()].copy_from_slice(tail);
+        }
+        chunks.push(Chunk {
+            kind: ChunkKind::Block,
+            offset,
+            length,
+            hash: ContentId::hash(bytes),
+            object: None,
+        });
+        offset += length;
+    }
+    let snapshot = ContentId::from_bytes(hash.finalize().into());
+    if file.read(&mut [0])? != 0
+        || file.metadata()?.len() != total
+        || trailer != *snapshot.as_bytes()
+    {
+        return Err(invalid("replica backup checksum mismatch"));
+    }
+    let manifest = Manifest {
+        project: header.project,
+        exchange_profile: 4,
+        backup_profile: 0,
+        checksum: snapshot,
+        backup_snapshot: snapshot,
+        total_bytes: total,
+        chunks,
+    };
+    manifest.validated_id(limits, start)?;
+    Ok(manifest)
+}
+
 pub fn build_manifest(
     bundle: &Path,
     staging: &Path,

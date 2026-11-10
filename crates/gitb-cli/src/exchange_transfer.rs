@@ -6,7 +6,7 @@ use super::{ExchangeBudget, Result, model_scope, staging};
 mod ssh;
 use clap::{Args, Subcommand};
 use gitb_core::{
-    ContentId, DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, Repository, RepositoryProfile,
+    ContentId, DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, ProjectId, Repository, RepositoryProfile,
     TransactionId, revision_graph::GraphLimits,
 };
 use gitb_exchange::{
@@ -32,6 +32,15 @@ pub(crate) enum TransferCommand {
         manifest: PathBuf,
         #[arg(long)]
         staging_directory: Option<PathBuf>,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Inventory a complete LocalDraft backup for verified replica bootstrap.
+    PrepareReplica {
+        backup: PathBuf,
+        manifest: PathBuf,
         #[command(flatten)]
         native: ExchangeBudget,
         #[command(flatten)]
@@ -92,6 +101,53 @@ pub(crate) enum TransferCommand {
         ssh_config: Option<PathBuf>,
         #[arg(long, default_value_t = usize::MAX)]
         max_chunks_per_run: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Serve one published complete checkpoint as a binary SSH subsystem.
+    ServeReplica {
+        backup: PathBuf,
+        manifest: PathBuf,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Create a verified complete replica from a published SSH checkpoint.
+    CloneSsh {
+        host: String,
+        destination: PathBuf,
+        cache: PathBuf,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        expected_snapshot: Option<ContentId>,
+        /// Continue the exact cached transfer identified by this manifest ID.
+        #[arg(long)]
+        resume: Option<ContentId>,
+        #[arg(long, default_value = "gitb-replica")]
+        subsystem: String,
+        #[arg(long)]
+        ssh_config: Option<PathBuf>,
+        /// Keep a partial cache when the limit is below the missing block count.
+        #[arg(long, default_value_t = usize::MAX)]
+        max_chunks_per_run: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Restore a complete cached checkpoint into a new repository offline.
+    RestoreReplica {
+        destination: PathBuf,
+        cache: PathBuf,
+        transfer_id: ContentId,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        expected_snapshot: Option<ContentId>,
         #[command(flatten)]
         native: ExchangeBudget,
         #[command(flatten)]
@@ -509,6 +565,14 @@ fn initialize_cache(path: &Path) -> Result<()> {
         Err(error) => Err(error.into()),
     }
 }
+fn require_new_destination(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err("replica destination already exists".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn page_limit(limit: usize) -> Result<()> {
     if (1..=1000).contains(&limit) {
         Ok(())
@@ -606,6 +670,25 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             remaining(limits, started)?;
             write_new(&manifest, &bytes)?;
             json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
+                "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
+        }
+        TransferCommand::PrepareReplica {
+            backup,
+            manifest,
+            native,
+            transfer,
+        } => {
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let prepared = gitb_exchange::transfer::build_replica_manifest(
+                &backup,
+                remaining(limits, started)?,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            let id = prepared.id(remaining(limits, started)?)?;
+            let bytes = prepared.encode(remaining(limits, started)?)?;
+            write_new(&manifest, &bytes)?;
+            json!({"transfer_id":id,"project":prepared.project,"snapshot":prepared.backup_snapshot,
                 "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
         }
         TransferCommand::PrepareDelta {
@@ -718,6 +801,91 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 started,
             )?;
             serde_json::to_value(report)?
+        }
+        TransferCommand::ServeReplica {
+            backup,
+            manifest,
+            native,
+            transfer,
+        } => {
+            ssh::serve_replica(
+                &backup,
+                &manifest,
+                transfer.limits(native.exchange()),
+                started,
+            )?;
+            Value::Null
+        }
+        TransferCommand::CloneSsh {
+            host,
+            destination,
+            cache,
+            project,
+            expected_snapshot,
+            resume,
+            subsystem,
+            ssh_config,
+            max_chunks_per_run,
+            native,
+            transfer,
+        } => {
+            require_new_destination(&destination)?;
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let download = ssh::fetch_replica(
+                ssh::Endpoint {
+                    host: &host,
+                    subsystem: &subsystem,
+                    config: ssh_config.as_deref(),
+                },
+                &cache,
+                stream::ReplicaRequest {
+                    project,
+                    expected_snapshot,
+                    expected_manifest: resume,
+                },
+                max_chunks_per_run,
+                limits,
+                started,
+            )?;
+            let backup = if download.transport_complete {
+                let mut receiver = Receiver::resume_existing(
+                    &cache,
+                    download.transfer_id,
+                    remaining(limits, started)?,
+                )?;
+                Some(receiver.restore_replica(
+                    &destination,
+                    project,
+                    expected_snapshot,
+                    native_remaining(native, started.elapsed())?,
+                )?)
+            } else {
+                None
+            };
+            json!({"transfer":download,"destination_created":backup.is_some(),"backup":backup})
+        }
+        TransferCommand::RestoreReplica {
+            destination,
+            cache,
+            transfer_id,
+            project,
+            expected_snapshot,
+            native,
+            transfer,
+        } => {
+            require_new_destination(&destination)?;
+            let native = native.exchange();
+            let limits = transfer.limits(native);
+            let mut receiver =
+                Receiver::resume_existing(&cache, transfer_id, remaining(limits, started)?)?;
+            let backup = receiver.restore_replica(
+                &destination,
+                project,
+                expected_snapshot,
+                native_remaining(native, started.elapsed())?,
+            )?;
+            json!({"transfer_id":transfer_id,"destination_created":true,"backup":backup})
         }
         TransferCommand::ServeDelta {
             source,

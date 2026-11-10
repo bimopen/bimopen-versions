@@ -386,6 +386,11 @@ impl Receiver {
         if self.manifest.is_event() {
             return Err(invalid("reference event transfer requires event import"));
         }
+        if self.manifest.is_replica() {
+            return Err(invalid(
+                "replica transfer requires restore into a new repository",
+            ));
+        }
         self.owner.deadline.check()?;
         // Native staging requires a real directory, under the caller's trusted
         // private staging policy. It is independent of the cache namespace.
@@ -444,6 +449,50 @@ impl Receiver {
             verification,
             import,
         })
+    }
+
+    /// Restore a complete project checkpoint into a new physical repository.
+    /// The cache's chunk hashes complement the native project and snapshot guards.
+    pub fn restore_replica(
+        &mut self,
+        destination: &Path,
+        project: gitb_core::ProjectId,
+        expected_snapshot: Option<ContentId>,
+        exchange: ExchangeLimits,
+    ) -> Result<gitb_core::BackupReport> {
+        let start = Instant::now();
+        if !self.manifest.is_replica()
+            || self.manifest.project != project
+            || expected_snapshot.is_some_and(|snapshot| snapshot != self.manifest.backup_snapshot)
+        {
+            return Err(invalid(
+                "replica restore requires the declared project and checkpoint",
+            ));
+        }
+        let parent = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        if parent.starts_with(&self.owner.root) {
+            return Err(invalid(
+                "replica destination must be outside the transfer cache",
+            ));
+        }
+        let path = self.reconstruct()?;
+        let native = super::manifest::replica_native_limits(
+            exchange,
+            self.owner.remaining_limits()?,
+            start.elapsed(),
+        )?;
+        let (_repo, report) = Repository::restore_draft_backup(
+            &path,
+            destination,
+            project,
+            self.manifest.backup_snapshot,
+            native,
+        )?;
+        Ok(report)
     }
 
     /// Publish an exact reconstructed delta through the native selected-closure

@@ -7,6 +7,27 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Complete SSH replica after interruption (2026-11-10)
+
+A Linux x86-64 debug build cloned a published LocalDraft checkpoint
+through OpenSSH 10.2p1 and an isolated Paramiko 4.0.0 loopback
+endpoint. The fixture had two branches and an 8 MiB opaque model.
+Its complete backup occupied 8,660,672 bytes in nine blocks.
+
+The first connection was cut after one complete block and one byte
+of the next. The source project advanced before the retry. Clone
+downloaded the eight missing blocks and verified and restored the
+original checkpoint in 6.638 s. Both branch heads matched the
+published checkpoint. After the served files were removed, offline
+restore produced another repository whose exported backup matched
+the original file byte for byte.
+
+This single loopback wall-clock observation includes SSH setup,
+cache validation and writes, assembly and native restore. It
+does not isolate network throughput or qualify large-model WAN
+deployments. The backup file SHA-256 was
+`a90df367fa3e8e863347531ece83163ec51a42f373c59bdd39ffe8c042e3f949`.
+
 ## Negotiated SSH delta after source advance (2026-11-10)
 
 A Linux x86-64 debug build negotiated a delta over OpenSSH

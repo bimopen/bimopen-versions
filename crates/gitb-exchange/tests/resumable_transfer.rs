@@ -1808,3 +1808,167 @@ fn negotiated_delta_resumes_after_branch_advance_and_refuses_other_branches() {
     assert_eq!(result.transfer.received_chunks, manifest.chunks.len() - 1);
     assert_eq!(files(&path), source_before);
 }
+
+#[test]
+fn complete_checkpoint_resumes_and_restores_offline_with_project_guard() {
+    use gitb_exchange::transfer::{
+        REPLICA_BLOCK_BYTES, build_replica_manifest,
+        stream::{Download, ReplicaRequest, serve_replica},
+    };
+    use std::io::Cursor;
+
+    let dir = private_tempdir();
+    let source = Repository::create(dir.path().join("source"), PROJECT).unwrap();
+    let native = ExchangeLimits::default();
+    let limits = Limits::default();
+    source.upgrade_merge_dag(native.maintenance).unwrap();
+    source.upgrade_ref_events(native.maintenance).unwrap();
+    let base = commit(
+        &source,
+        "main",
+        None,
+        1,
+        (1..=4)
+            .map(|n| Change {
+                element: key(n),
+                expected: None,
+                value: Some(vec![n as u8; 600_000]),
+            })
+            .collect(),
+    );
+    source.create_branch("structures", Some(base)).unwrap();
+    let other = commit(
+        &source,
+        "structures",
+        Some(base),
+        2,
+        vec![Change {
+            element: key(7),
+            expected: None,
+            value: Some(value(7)),
+        }],
+    );
+    let archive = dir.path().join("checkpoint");
+    let report = source.export_backup(&archive, native.maintenance).unwrap();
+    let manifest = build_replica_manifest(&archive, limits, native).unwrap();
+    assert!(manifest.is_replica());
+    assert_eq!(manifest.backup_snapshot, report.snapshot);
+    assert_eq!(manifest.chunks.len(), 3);
+    assert_eq!(manifest.chunks[0].length, REPLICA_BLOCK_BYTES as u64);
+    let id = manifest.id(limits).unwrap();
+    let request = ReplicaRequest {
+        project: PROJECT,
+        expected_snapshot: Some(report.snapshot),
+        expected_manifest: Some(id),
+    };
+    let response = |request, indexes: &[u32], output: &mut Vec<u8>| {
+        let mut input = Vec::new();
+        assert!(Download::connect_replica(Cursor::new([]), &mut input, request, limits).is_err());
+        input.extend_from_slice(&(indexes.len() as u16).to_be_bytes());
+        for index in indexes {
+            input.extend_from_slice(&index.to_be_bytes());
+        }
+        input.extend_from_slice(&[0, 0]);
+        serve_replica(
+            Cursor::new(input),
+            output,
+            Sender::open(&archive, manifest.clone(), limits).unwrap(),
+            limits,
+        )
+    };
+    let cache = private_tempdir();
+    let mut wire = Vec::new();
+    let wrong_project = ProjectId::from_bytes([17; 16]);
+    assert!(
+        response(
+            ReplicaRequest {
+                project: wrong_project,
+                ..request
+            },
+            &[],
+            &mut wire
+        )
+        .is_err()
+    );
+    assert!(wire.is_empty());
+    assert!(
+        response(
+            ReplicaRequest {
+                expected_manifest: Some(ContentId::hash(b"wrong")),
+                ..request
+            },
+            &[],
+            &mut wire
+        )
+        .is_err()
+    );
+    assert!(wire.is_empty());
+    response(request, &[0, 1, 2], &mut wire).unwrap();
+    let header_bytes = 4 + manifest.encode(limits).unwrap().len();
+    let cut = header_bytes + REPLICA_BLOCK_BYTES + 1;
+    let download =
+        Download::connect_replica(Cursor::new(&wire[..cut]), Vec::new(), request, limits).unwrap();
+    assert!(download.receive(cache.path(), usize::MAX).is_err());
+    let mut retained = Receiver::open_existing(cache.path(), id, limits).unwrap();
+    assert_eq!(retained.missing().unwrap(), [1, 2]);
+    let destination = dir.path().join("destination");
+    assert!(
+        retained
+            .restore_replica(&destination, PROJECT, None, native)
+            .is_err()
+    );
+    assert!(!destination.exists());
+    drop(retained);
+
+    wire.clear();
+    response(request, &[1, 2], &mut wire).unwrap();
+    let download =
+        Download::connect_replica(Cursor::new(wire), Vec::new(), request, limits).unwrap();
+    assert_eq!(
+        download
+            .receive(cache.path(), usize::MAX)
+            .unwrap()
+            .received_chunks,
+        2
+    );
+
+    // A syntactically valid manifest can still make a false project claim.
+    // The native restore must reject the real archive header before publication.
+    let mut forged = manifest.clone();
+    forged.project = wrong_project;
+    let mut receiver = Receiver::open(cache.path(), forged, limits).unwrap();
+    assert!(
+        receiver
+            .restore_replica(&destination, wrong_project, None, native)
+            .is_err()
+    );
+    assert!(!destination.exists());
+    drop(receiver);
+
+    fs::remove_file(&archive).unwrap();
+    let mut receiver = Receiver::resume_existing(cache.path(), id, limits).unwrap();
+    assert_eq!(
+        receiver
+            .restore_replica(&destination, PROJECT, Some(report.snapshot), native)
+            .unwrap()
+            .snapshot,
+        report.snapshot
+    );
+    assert!(
+        receiver
+            .restore_replica(&destination, PROJECT, None, native)
+            .is_err()
+    );
+    let restored = Repository::open(&destination).unwrap();
+    assert_eq!(restored.head("main").unwrap(), Some(base));
+    assert_eq!(restored.head("structures").unwrap(), Some(other));
+    assert!(restored.supports_ref_events().unwrap());
+    let mut canonical = Vec::new();
+    assert_eq!(
+        restored
+            .write_backup(&mut canonical, native.maintenance)
+            .unwrap()
+            .snapshot,
+        report.snapshot
+    );
+}

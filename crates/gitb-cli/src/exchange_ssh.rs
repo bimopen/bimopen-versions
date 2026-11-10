@@ -36,6 +36,24 @@ pub(super) fn serve(
     })
 }
 
+pub(super) fn serve_replica(
+    backup: &Path,
+    manifest: &Path,
+    limits: Limits,
+    started: Instant,
+) -> Result<()> {
+    with_server(limits, started, |input, output| {
+        let (manifest, _) = manifest_file(manifest, limits, started)?;
+        let sender = Sender::open(backup, manifest, remaining(limits, started)?)?;
+        Ok(stream::serve_replica(
+            input,
+            output,
+            sender,
+            remaining(limits, started)?,
+        )?)
+    })
+}
+
 pub(super) fn serve_delta(
     source: stream::DeltaSource<'_>,
     limits: Limits,
@@ -109,6 +127,22 @@ pub(super) fn fetch(
             expected_manifest,
             remaining(limits, started)?,
         )?;
+        initialize_cache(cache)?;
+        Ok(download.receive(cache, max_chunks)?)
+    })
+}
+
+pub(super) fn fetch_replica(
+    endpoint: Endpoint<'_>,
+    cache: &Path,
+    request: stream::ReplicaRequest,
+    max_chunks: usize,
+    limits: Limits,
+    started: Instant,
+) -> Result<stream::DownloadReport> {
+    with_ssh(endpoint, limits, started, |input, output| {
+        let download =
+            stream::Download::connect_replica(input, output, request, remaining(limits, started)?)?;
         initialize_cache(cache)?;
         Ok(download.receive(cache, max_chunks)?)
     })

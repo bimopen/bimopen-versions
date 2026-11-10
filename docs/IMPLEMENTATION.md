@@ -1187,6 +1187,26 @@ Focused core, exchange, cache and CLI suites passed 53 tests on
 Linux. Strict host lint, Windows GNU and Android ARM64 CLI checks,
 and portable WebAssembly exchange compilation passed.
 
+### Complete replica bootstrap
+
+The [complete checkpoint flow](RESUMABLE-TRANSFER.md#create-a-complete-replica-over-ssh)
+serves an operator-published canonical LocalDraft backup. The inventory
+hashes fixed 1 MiB blocks and validates the backup checksum. A fresh
+recipient pins the project and may pin the checkpoint. Retry also
+pins the exact manifest. Native restore checks the actual project,
+snapshot, archive rows and reference closures before publishing the
+new physical repository. An existing destination is refused. A
+complete cache can be restored offline.
+
+The focused regression exercises interrupted and completed transfers,
+a forged manifest project, multiple branches, preserved DAG and
+reference-event capabilities, and exact backup re-export. The Linux
+OpenSSH loopback probe refuses incorrect host and client keys and a
+wrong checkpoint. It resumes the original checkpoint after the source
+advances and restores after the serving files are removed. See the
+[clone measurement](BENCHMARKS.md#complete-ssh-replica-after-interruption-2026-11-10).
+The focused backup, exchange, cache and CLI suites passed 47 tests.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

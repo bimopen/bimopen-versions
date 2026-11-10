@@ -15,7 +15,10 @@ mod receiver;
 mod sender;
 pub mod stream;
 use gitb_core::{ContentId, ProjectId};
-pub use manifest::{build_delta_manifest, build_event_manifest, build_manifest, read_chunk};
+pub use manifest::{
+    REPLICA_BLOCK_BYTES, build_delta_manifest, build_event_manifest, build_manifest,
+    build_replica_manifest, read_chunk,
+};
 pub use receiver::Receiver;
 pub use sender::Sender;
 use std::time::Duration;
@@ -64,6 +67,7 @@ pub enum ChunkKind {
     Transaction,
     RefEvent,
     Trailer,
+    Block,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chunk {

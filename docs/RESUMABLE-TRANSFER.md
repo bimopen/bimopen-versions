@@ -346,6 +346,96 @@ steps 3 and 4 of the [transfer stream](#transfer-stream-v1).
 The SSH session provides host and account authentication. Native
 project authorship and shared confirmation use separate evidence.
 
+## Create a complete replica over SSH
+
+Publish a canonical LocalDraft backup on the source machine. The
+checkpoint contains every branch and the full retained history of
+that repository. Grant access only to recipients authorized to read
+that complete history. Keep the backup and its manifest unchanged
+while they are available for download.
+
+```sh
+gitb backup SOURCE /srv/gitb/checkpoint.backup
+gitb exchange transfer prepare-replica /srv/gitb/checkpoint.backup /srv/gitb/checkpoint.manifest
+```
+
+Prepare checks the backup header, declared row limits and checksum.
+Configure an SSH subsystem with a fixed pair of read-only files.
+Use a dedicated account and the same host-key and account controls
+as for [prepared artifact transfer](#fetch-a-prepared-artifact-over-ssh).
+
+```sshconfig
+Subsystem gitb-replica /usr/local/bin/gitb exchange transfer serve-replica /srv/gitb/checkpoint.backup /srv/gitb/checkpoint.manifest
+Match User gitb-replica
+    AuthenticationMethods publickey
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    ForceCommand /usr/local/bin/gitb exchange transfer serve-replica /srv/gitb/checkpoint.backup /srv/gitb/checkpoint.manifest
+```
+
+On the receiving machine, configure an OpenSSH host alias for the
+account. Obtain the project ID and, to pin a specific checkpoint,
+the snapshot reported by the backup or prepare command through a
+trusted channel. Without `--expected-snapshot`, the configured
+authenticated endpoint selects the published checkpoint.
+
+```sh
+gitb exchange transfer clone-ssh project-source NEW_REPLICA CACHE \
+  --project "$PROJECT" --expected-snapshot "$SNAPSHOT"
+```
+
+The target path must be new, outside the transfer cache, with an
+existing parent directory. GitB verifies the checkpoint and all
+native history and resources before publishing the new physical
+repository. Clone can return a partial cache when
+`--max-chunks-per-run` limits the request. The result reports
+`destination_created` and, upon successful restore, the verified
+`backup` report.
+
+Use the transfer ID from `result.transfer.transfer_id` or find it
+by `replica_snapshot` in `cache-list CACHE`. Retry with
+`--resume "$TRANSFER_ID"` against the same published checkpoint.
+The source project can advance while the checkpoint files stay
+available. A complete cache also supports offline restoration:
+
+```sh
+gitb exchange transfer restore-replica NEW_REPLICA CACHE "$TRANSFER_ID" \
+  --project "$PROJECT" --expected-snapshot "$SNAPSHOT"
+```
+
+Cache transport and staged restoration require space for the
+retained blocks, assembled archive and native repository. Configure
+the wire, native row, time and cache limits for larger projects.
+The current native restore publication uses a new destination
+directory and reports an uncertain storage outcome if the final
+publication fails after directory creation. Inspect that destination
+before deciding whether to retry under a different path.
+
+This bootstraps LocalDraft history. It establishes a fresh local
+physical replica using the normal storage floor. Project credential
+enrollment and shared confirmation follow separate protocols.
+
+### Replica stream v1
+
+The request contains `GBXREP01`, the 16-byte project ID, and one
+flag byte. Bit 0 indicates a 32-byte expected snapshot. Bit 1
+indicates a 32-byte expected manifest ID. The optional fields follow
+in that order. The server checks the request against its configured
+manifest before sending a length-prefixed manifest. The client
+checks the same fields before opening the cache, then uses steps 3
+and 4 of the [transfer stream](#transfer-stream-v1).
+
+The fixed-block manifest uses `GBRPMAN1` and payload profiles
+`(4, 0)`. It commits the project, the raw backup's canonical
+checksum, total byte length, and ordered 1 MiB blocks. The final
+block may be shorter. The checksum and snapshot fields both carry
+the canonical backup checksum. Block descriptors use tag 6 and no
+object identity. Native object and history limits are independent
+of the number of block descriptors. Restore verifies both the
+cached block bytes and the complete native archive, including the
+project ID read from its actual header.
+
 ## Independent resource limits
 
 Transfer `Limits` intersect the caller's `ExchangeLimits`; they never widen native budgets. All transfer subcommands accept the existing exchange/catalog/maintenance flags and these transfer-specific caps:
@@ -354,7 +444,7 @@ Transfer `Limits` intersect the caller's `ExchangeLimits`; they never widen nati
 |---|---:|---|
 | `--max-transfer-bytes` | 64 MiB | Complete bundle and per-transfer assembly size |
 | `--max-transfer-chunks` | 100,000 | Manifest descriptors |
-| `--max-transfer-chunk-bytes` | 17 MiB | One complete row chunk and its read buffer |
+| `--max-transfer-chunk-bytes` | 17 MiB | One row chunk or replica block and its read buffer |
 | `--max-transfer-manifest-bytes` | 16 MiB | Canonical encoded manifest |
 | `--max-transfer-metadata-bytes` | 1 MiB | Exchange metadata |
 | `--max-transfer-scratch-bytes` | 16 MiB | Native replay and typed-audit scratch ceiling |
@@ -374,7 +464,7 @@ Publication shares the six cumulative typed reference-event audit axes across th
 
 Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
 
-SSH can fetch a fixed prepared artifact or negotiate one model delta against a configured branch. Complete replica bootstrap, project credential enrollment, durable remote acknowledgments, relay deployment and automatic conflict policies remain separate work.
+SSH can bootstrap a complete LocalDraft replica from a published checkpoint, fetch a prepared artifact, or negotiate one model delta against a configured branch. Automatic checkpoint publication, project credential enrollment, durable remote acknowledgments, relay deployment and automatic conflict policies remain separate work.
 
 ## Read-only operational discovery
 

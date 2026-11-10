@@ -31,6 +31,8 @@ pub struct CacheTransfer {
     pub checksum: ContentId,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delta_head: Option<ContentId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replica_snapshot: Option<ContentId>,
     pub total_bytes: u64,
     pub total_chunks: usize,
     pub retained_chunks: usize,
@@ -330,6 +332,7 @@ pub fn list_cache(
             project: manifest.project,
             checksum: manifest.checksum,
             delta_head: manifest.is_delta().then_some(manifest.backup_snapshot),
+            replica_snapshot: manifest.is_replica().then_some(manifest.backup_snapshot),
             total_bytes: manifest.total_bytes,
             total_chunks: manifest.chunks.len(),
             retained_chunks: retained,

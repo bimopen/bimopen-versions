@@ -11,8 +11,10 @@ use std::{
 };
 
 mod delta;
+mod replica;
 pub(super) use delta::check_delta_prefix;
 pub use delta::{DeltaDownload, DeltaDownloadReport, DeltaRequest, DeltaSource, serve_delta};
+pub use replica::{ReplicaRequest, serve_replica};
 
 const REQUEST: [u8; 8] = *b"GBXGET01";
 const COMPLETE: [u8; 8] = *b"GBXDONE1";

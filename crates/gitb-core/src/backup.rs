@@ -35,6 +35,55 @@ pub use event_capsule::{
     RefEventFrame, RefEventFrameKind, RefEventImportReport, inspect_ref_event_artifact,
 };
 
+/// The project identity and row counts declared by a LocalDraft backup header.
+pub struct DraftBackupHeader {
+    pub project: ProjectId,
+    pub objects: u64,
+    pub branches: u64,
+    pub transactions: u64,
+}
+
+/// Inspect a bounded header. The complete backup still needs checksum and
+/// native verification before it can become a repository.
+pub fn inspect_draft_backup_header(
+    input: &mut impl Read,
+    limits: MaintenanceLimits,
+) -> Result<DraftBackupHeader> {
+    let mut decoder = Decoder {
+        inner: input,
+        hash: Sha256::new(),
+        bytes: 0,
+        limits,
+        start: Instant::now(),
+    };
+    let (profile, project, counts) = read_header(&mut decoder)?;
+    require_draft_project(profile, project, project)?;
+    let [objects, branches, transactions] = counts.base;
+    let transactions = transactions
+        .checked_add(counts.ref_events)
+        .ok_or(Error::Limit("backup combined transactions"))?;
+    limits.counts(objects, branches, transactions)?;
+    Ok(DraftBackupHeader {
+        project,
+        objects,
+        branches,
+        transactions,
+    })
+}
+
+fn require_draft_project(
+    profile: crate::schema::Profile,
+    actual: ProjectId,
+    expected: ProjectId,
+) -> Result<()> {
+    if profile.base() != crate::schema::Profile::Draft || actual != expected {
+        return Err(Error::Invalid(
+            "replica bootstrap requires a backup of the declared LocalDraft project".into(),
+        ));
+    }
+    Ok(())
+}
+
 const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
 const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
 const MAGIC_V3: &[u8; 8] = b"GBBACK\x03\0";
@@ -471,8 +520,34 @@ impl Repository {
         expected_snapshot: Option<ContentId>,
         limits: MaintenanceLimits,
     ) -> Result<(Self, BackupReport)> {
-        let source = source.as_ref();
-        let destination = destination.as_ref();
+        Self::restore_backup_checked(
+            source.as_ref(),
+            destination.as_ref(),
+            expected_snapshot,
+            None,
+            limits,
+        )
+    }
+
+    /// Restore a verified LocalDraft checkpoint for an independently selected
+    /// project into a new repository. The project check precedes staging.
+    pub fn restore_draft_backup(
+        source: &Path,
+        destination: &Path,
+        project: ProjectId,
+        snapshot: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<(Self, BackupReport)> {
+        Self::restore_backup_checked(source, destination, Some(snapshot), Some(project), limits)
+    }
+
+    fn restore_backup_checked(
+        source: &Path,
+        destination: &Path,
+        expected_snapshot: Option<ContentId>,
+        expected_project: Option<ProjectId>,
+        limits: MaintenanceLimits,
+    ) -> Result<(Self, BackupReport)> {
         let parent = parent_of(destination);
         let start = Instant::now();
         if destination.try_exists()? {
@@ -500,6 +575,9 @@ impl Repository {
         };
         let (profile, project, counts) = read_header(&mut decoder)?;
         let profile = profile.require_operational()?;
+        if let Some(expected) = expected_project {
+            require_draft_project(profile, project, expected)?;
+        }
         let lifecycle = profile.has_credential_lifecycle();
         let realization = profile.has_realizations();
         let journal = profile.has_journal();
