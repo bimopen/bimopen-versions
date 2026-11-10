@@ -63,21 +63,12 @@ pub(crate) fn branch_name(name: &str) -> Result<()> {
 }
 /// Shared shape admission; this grants no model, storage or writer evidence.
 pub(crate) fn validate_request(request: &CommitRequest, limits: Limits) -> Result<()> {
-    if limits.max_message_bytes > 4096 {
-        return Err(Error::Invalid(
-            "message limit exceeds profile maximum".into(),
-        ));
-    }
-    branch_name(&request.branch)?;
-    if request.changes.is_empty() {
-        return Err(Error::Invalid("empty changeset".into()));
-    }
-    if request.changes.len() > limits.max_changes {
-        return Err(Error::Limit("changes per commit"));
-    }
-    if request.message.len() > limits.max_message_bytes {
-        return Err(Error::Limit("message bytes"));
-    }
+    validate_header(
+        &request.branch,
+        &request.message,
+        request.changes.len(),
+        limits,
+    )?;
     let mut total = 0usize;
     let mut ids = BTreeSet::new();
     for c in &request.changes {
@@ -95,6 +86,30 @@ pub(crate) fn validate_request(request: &CommitRequest, limits: Limits) -> Resul
     }
     if total > limits.max_commit_bytes {
         return Err(Error::Limit("changeset bytes"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_header(
+    branch: &str,
+    message: &str,
+    changes: usize,
+    limits: Limits,
+) -> Result<()> {
+    if limits.max_message_bytes > 4096 {
+        return Err(Error::Invalid(
+            "message limit exceeds profile maximum".into(),
+        ));
+    }
+    branch_name(branch)?;
+    if changes == 0 {
+        return Err(Error::Invalid("empty changeset".into()));
+    }
+    if changes > limits.max_changes {
+        return Err(Error::Limit("changes per commit"));
+    }
+    if message.len() > limits.max_message_bytes {
+        return Err(Error::Limit("message bytes"));
     }
     Ok(())
 }
@@ -125,24 +140,60 @@ pub fn request_bytes(
     limits: Limits,
 ) -> Result<Vec<u8>> {
     validate_request(request, limits)?;
-    let mut b = b"gitb/local-draft-request/v1\0".to_vec();
-    b.extend_from_slice(project.as_bytes());
-    b.extend_from_slice(request.transaction.as_bytes());
-    codec::put_bytes(&mut b, request.branch.as_bytes());
-    codec::put_option(&mut b, request.expected_head);
-    codec::put_bytes(&mut b, request.message.as_bytes());
+    let mut b = request_header(
+        project,
+        request.transaction,
+        &request.branch,
+        request.expected_head,
+        &request.message,
+        request.changes.len(),
+    );
     let mut changes: Vec<_> = request.changes.iter().collect();
     changes.sort_unstable_by_key(|c| c.element);
-    b.extend_from_slice(&(changes.len() as u64).to_be_bytes());
     for change in changes {
-        b.extend_from_slice(change.element.as_bytes());
-        codec::put_option(&mut b, change.expected);
-        b.push(u8::from(change.value.is_some()));
+        change_header(
+            &mut b,
+            change.element,
+            change.expected,
+            change.value.as_ref().map(Vec::len),
+        );
         if let Some(value) = &change.value {
-            codec::put_bytes(&mut b, value);
+            b.extend_from_slice(value);
         }
     }
     Ok(b)
+}
+
+pub(crate) fn request_header(
+    project: ProjectId,
+    transaction: TransactionId,
+    branch: &str,
+    expected_head: Option<ContentId>,
+    message: &str,
+    count: usize,
+) -> Vec<u8> {
+    let mut b = b"gitb/local-draft-request/v1\0".to_vec();
+    b.extend_from_slice(project.as_bytes());
+    b.extend_from_slice(transaction.as_bytes());
+    codec::put_bytes(&mut b, branch.as_bytes());
+    codec::put_option(&mut b, expected_head);
+    codec::put_bytes(&mut b, message.as_bytes());
+    b.extend_from_slice(&(count as u64).to_be_bytes());
+    b
+}
+
+pub(crate) fn change_header(
+    b: &mut Vec<u8>,
+    element: ElementId,
+    expected: Option<ContentId>,
+    value_len: Option<usize>,
+) {
+    b.extend_from_slice(element.as_bytes());
+    codec::put_option(b, expected);
+    b.push(u8::from(value_len.is_some()));
+    if let Some(len) = value_len {
+        b.extend_from_slice(&(len as u64).to_be_bytes());
+    }
 }
 
 /// Identity of a profile-1 opaque element value, including its blob header.

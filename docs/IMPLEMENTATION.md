@@ -481,9 +481,14 @@ Independent literal oracles cover unknown/binary/present-empty structured record
 
 `gitb opaque save` writes a complete first revision or a guarded
 change to the selected prior revision. The default adapter uses
-256 KiB blocks and accepts inputs through 15 MiB. Updates verify
-the prior artifact and send changed chunks to the ordinary
-record-batch writer. Exact retries retain the original receipt.
+256 KiB blocks and accepts local inputs through 256 MiB. The generic
+native staged writer keeps a sorted record index in memory and encoded
+payloads on temporary storage. It streams the canonical draft request
+hash, preserves existing revision identities, and shares writer
+admission, head checks and receipt persistence with the ordinary
+draft path. Updates verify the prior artifact and persist only changed
+records. Exact retries compare the retained revision with the complete
+candidate projection before returning the original receipt.
 `gitb opaque export` verifies the full digest before publishing a
 new output file. `gitb opaque diff` reports both file digests and
 bounded changed-block samples. See [opaque file history](OPAQUE-FILES.md)
@@ -495,6 +500,15 @@ retries and no-overwrite export. A separate 15 MiB local smoke run
 saved and restored the exact bytes, updated one block and verified the
 repository. CLI lint passed on Linux and Windows GNU. Android ARM64
 CLI compilation passed.
+
+The staged writer has separate Linux checks for an exact 16.25 MiB
+save, single-block update, retained retry, diff and restore. The
+small-file history check pins revision IDs from the pre-staging
+writer. The focused native draft tests and strict core and CLI
+lint pass on Linux. The [256 MiB local measurement](BENCHMARKS.md#disk-staged-opaque-file-save-2026-11-10)
+covers save, update, retained retry, diff and exact restore with the
+optimized executable. Windows GNU and Android ARM64 CLI compile checks
+pass. The runtime measurements cover Linux.
 
 ## BIMopen contract views and shared session ownership
 

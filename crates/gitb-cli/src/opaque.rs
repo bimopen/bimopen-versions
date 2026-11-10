@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Local file versioning through the opaque adapter and ordinary draft history.
 
-use crate::adapter_save::Records;
 use clap::{Args, Subcommand};
 use gitb_core::{
     ContentId, Error, Repository, Result as CoreResult, TransactionId,
     adapter::{
         AdapterDeclaration, ByteSink, ByteSource, Clock, FileAdapter, ModelAdapter, NeverCancelled,
         OperationContext, OperationLimits,
-        native::{ImportModel, NativeRecordSnapshot, import_new_model},
+        native::{ImportModel, NativeRecordSnapshot, StagedRecordSave},
         opaque::OpaqueAdapter,
         opaque_diff::{BinaryBlock, BinaryChunkChange, BinaryDiffSink, compare_files},
     },
@@ -17,14 +16,15 @@ use gitb_core::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-// Leave room in the default 16 MiB draft for chunk framing and declarations.
-pub(crate) const MAX_SAVE_BYTES: usize = 15 << 20;
+pub(crate) const MAX_SAVE_BYTES: usize = 256 << 20;
+// Fixed-size opaque block and declaration envelopes fit comfortably here.
+const FRAMING_ALLOWANCE: usize = 1 << 20;
 
 #[derive(Subcommand)]
 pub(crate) enum OpaqueCommand {
@@ -58,6 +58,9 @@ pub(crate) struct SaveArgs {
     /// Exact prior revision for an update. Omit for an empty branch.
     #[arg(long)]
     expected_head: Option<ContentId>,
+    /// Refuse input larger than this many bytes.
+    #[arg(long, default_value_t = MAX_SAVE_BYTES as u64, value_parser = clap::value_parser!(u64).range(..=MAX_SAVE_BYTES as u64))]
+    max_file_bytes: u64,
     #[arg(long, default_value = "Save opaque file")]
     message: String,
 }
@@ -69,10 +72,31 @@ impl Clock for ProcessClock {
     }
 }
 
-struct Input<'a>(&'a [u8]);
-impl ByteSource for Input<'_> {
+struct Input {
+    reader: BufReader<fs::File>,
+    remaining: usize,
+}
+impl ByteSource for Input {
     fn read(&mut self, buffer: &mut [u8], cx: &mut OperationContext<'_>) -> CoreResult<usize> {
-        let count = self.0.read(buffer)?;
+        if self.remaining == 0 {
+            if self.reader.read(&mut [0])? != 0 {
+                return Err(Error::Invalid(
+                    "opaque file input grew while reading".into(),
+                ));
+            }
+            return Ok(0);
+        }
+        let cap = buffer.len().min(self.remaining);
+        if cap == 0 {
+            return Ok(0);
+        }
+        let count = self.reader.read(&mut buffer[..cap])?;
+        if count == 0 {
+            return Err(Error::Invalid(
+                "opaque file input shrank while reading".into(),
+            ));
+        }
+        self.remaining -= count;
         cx.charge_input(count)?;
         Ok(count)
     }
@@ -105,17 +129,30 @@ fn open_opaque<'repo>(
 }
 
 fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) -> Result<Value> {
-    let bytes = crate::input::read_regular(
+    let (file, file_bytes) = crate::input::open_regular(
         &args.input,
-        MAX_SAVE_BYTES,
+        args.max_file_bytes as usize,
         "opaque file",
         "opaque save file bytes",
     )?;
-    let file_bytes = bytes.len();
-    let mut incoming = Records::default();
-    let report = adapter.decompose(&mut Input(&bytes), &mut incoming, cx)?;
-    drop(bytes);
-    let repo = Repository::open(args.path)?;
+    let mut repo = Repository::open(&args.path)?;
+    let mut limits = repo.draft_limits();
+    limits.max_commit_bytes = file_bytes + FRAMING_ALLOWANCE;
+    repo.set_limits(limits)?;
+    let mut incoming = StagedRecordSave::new(
+        &args.path,
+        limits.max_commit_bytes,
+        limits.max_changes - 1,
+        cx,
+    )?;
+    let report = adapter.decompose(
+        &mut Input {
+            reader: BufReader::new(file),
+            remaining: file_bytes,
+        },
+        &mut incoming,
+        cx,
+    )?;
     let receipt = if let Some(base) = args.expected_head {
         let snapshot = open_opaque(&repo, base, adapter, cx)?;
         adapter.recompose(
@@ -126,22 +163,16 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
             },
             cx,
         )?;
-        crate::adapter_save::replace(
-            &snapshot,
-            args.branch,
-            args.transaction,
-            args.message,
-            incoming,
-            cx,
-        )?
-        .ok_or_else(|| Error::Invalid("opaque file matches the selected revision".into()))?
+        incoming
+            .replace(&snapshot, &args.branch, args.transaction, &args.message, cx)?
+            .ok_or_else(|| Error::Invalid("opaque file matches the selected revision".into()))?
     } else {
         let declaration = AdapterDeclaration {
             project: repo.project(),
             lineage: Vec::new(),
             descriptor: adapter.descriptor().clone(),
         };
-        import_new_model(
+        incoming.import(
             &repo,
             &ImportModel {
                 branch: &args.branch,
@@ -149,7 +180,6 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
                 declaration: &declaration,
                 message: &args.message,
             },
-            &incoming,
             cx,
         )?
     };
@@ -216,8 +246,15 @@ impl BinaryDiffSink for Samples {
 
 pub(crate) fn run(command: OpaqueCommand) -> Result<Value> {
     let clock = ProcessClock(Instant::now());
+    // Save, retry and compare verify multiple views of the same projection.
+    // These are cumulative work bounds, not allocation sizes.
+    let projection = MAX_SAVE_BYTES + FRAMING_ALLOWANCE;
     let limits = OperationLimits {
-        max_work: 512 << 20,
+        max_record_bytes: projection * 12,
+        max_input_bytes: projection * 12,
+        max_output_bytes: projection * 12,
+        max_work: projection.saturating_mul(24),
+        max_duration: Duration::from_secs(120),
         ..OperationLimits::default()
     };
     let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;

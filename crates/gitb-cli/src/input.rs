@@ -15,6 +15,25 @@ pub(crate) fn read_regular(
     label: &str,
     size_error: &'static str,
 ) -> Result<Vec<u8>> {
+    let (mut file, count) = open_regular(path, maximum, label, size_error)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(count)
+        .map_err(|_| Error::Limit("regular input allocation"))?;
+    bytes.resize(count, 0);
+    file.read_exact(&mut bytes)?;
+    if file.read(&mut [0u8; 1])? != 0 {
+        return Err(Error::Invalid(format!("{label} input changed while reading")).into());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn open_regular(
+    path: &Path,
+    maximum: usize,
+    label: &str,
+    size_error: &'static str,
+) -> Result<(File, usize)> {
     // Refuse known special files before opening: a FIFO must not block input
     // preparation. A later filesystem replacement is not a freshness guarantee.
     let before = fs::symlink_metadata(path)?;
@@ -26,7 +45,7 @@ pub(crate) fn read_regular(
     if before.len() > maximum as u64 {
         return Err(Error::Limit(size_error).into());
     }
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() != before.len() {
         return Err(Error::Invalid(format!("{label} input changed while opening")).into());
@@ -36,14 +55,5 @@ pub(crate) fn read_regular(
     if count > maximum {
         return Err(Error::Limit(size_error).into());
     }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(count)
-        .map_err(|_| Error::Limit("regular input allocation"))?;
-    bytes.resize(count, 0);
-    file.read_exact(&mut bytes)?;
-    if file.read(&mut [0u8; 1])? != 0 {
-        return Err(Error::Invalid(format!("{label} input changed while reading")).into());
-    }
-    Ok(bytes)
+    Ok((file, count))
 }

@@ -18,6 +18,7 @@ use std::{collections::BTreeMap, mem::size_of};
 mod changes;
 mod multi;
 mod session;
+mod staged;
 pub(crate) use session::RecordMergeResolutionRef;
 pub use session::{
     PreparedRecordBatch, PreparedRecordMergeCandidate, PreparedRecordMergePair, PreparedRecordPair,
@@ -26,6 +27,7 @@ pub use session::{
     RecordMergeResolution, RecordMergeResolutionChoice, RecordMergeRowRef, RecordMergeSummary,
     RecordPairReceipt,
 };
+pub use staged::StagedRecordSave;
 
 fn invalid(message: &'static str) -> Error {
     Error::Invalid(message.into())
@@ -229,9 +231,17 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         }
         Ok(value)
     }
-}
-impl RecordSource for NativeRecordSnapshot<'_> {
-    fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> Result<()> {
+
+    fn visit_encoded(
+        &self,
+        cx: &mut OperationContext<'_>,
+        mut visitor: impl FnMut(
+            ElementId,
+            RecordRef<'_>,
+            &[u8],
+            &mut OperationContext<'_>,
+        ) -> Result<()>,
+    ) -> Result<()> {
         self.ready(cx)?;
         let scope = cx.scope();
         let mut found = false;
@@ -244,7 +254,7 @@ impl RecordSource for NativeRecordSnapshot<'_> {
                 }
                 found = true;
             } else {
-                out.record(codec::decode_record(id, bytes, cx)?, cx)?;
+                visitor(id, codec::decode_record(id, bytes, cx)?, bytes, cx)?;
                 check_scope(cx, &scope)?;
             }
             Ok(())
@@ -255,6 +265,13 @@ impl RecordSource for NativeRecordSnapshot<'_> {
         check_scope(cx, &scope)?;
         self.ready(cx)
     }
+}
+
+impl RecordSource for NativeRecordSnapshot<'_> {
+    fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> Result<()> {
+        self.visit_encoded(cx, |_, record, _, cx| out.record(record, cx))
+    }
+
     fn read(
         &self,
         address: RecordAddressRef<'_>,

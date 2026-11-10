@@ -76,6 +76,11 @@ fn binary_history_supports_retries_exact_restore_and_bounded_differences() {
     ];
     let first = ok(&first_command);
     let initial_revision = first["receipt"]["revision"].as_str().unwrap();
+    // Profile-1 revision IDs produced by the pre-staging writer.
+    assert_eq!(
+        initial_revision,
+        "6b03822e698ae5c6c40211d9977dfb62d98b47514fcaebe4ead99081e26c7f5b"
+    );
     assert_eq!(first["records"], 3);
     assert_eq!(first["semantically_validated"], false);
     assert_eq!(ok(&first_command)["receipt"]["replayed"], true);
@@ -94,7 +99,10 @@ fn binary_history_supports_retries_exact_restore_and_bounded_differences() {
     ];
     let second = ok(&update_command);
     let latest = second["receipt"]["revision"].as_str().unwrap();
-    assert_ne!(latest, initial_revision);
+    assert_eq!(
+        latest,
+        "d6501c282ec1408f12681c69ce796d80ca9af72ea6cd505d4736b0db6845581c"
+    );
     assert_eq!(second["file_bytes"], updated.len());
 
     let diff = ok(&[
@@ -193,10 +201,7 @@ fn size_refusal_preserves_the_empty_branch() {
     let path = directory.path().join("repository");
     drop(Repository::create(&path, ProjectId::from_bytes([9; 16])).unwrap());
     let input = directory.path().join("oversized.bin");
-    fs::File::create(&input)
-        .unwrap()
-        .set_len((15 << 20) + 1)
-        .unwrap();
+    fs::File::create(&input).unwrap().set_len(1025).unwrap();
     refuse(
         &[
             "opaque",
@@ -205,8 +210,46 @@ fn size_refusal_preserves_the_empty_branch() {
             p(&input),
             "--transaction",
             &tx(1),
+            "--max-file-bytes",
+            "1024",
         ],
         "opaque save file bytes",
     );
     assert!(ok(&["head", p(&path)])["head"].is_null());
+}
+
+#[test]
+fn staged_save_updates_and_restores_a_file_beyond_the_legacy_limit() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let directory = tempfile::tempdir().unwrap();
+    let repository = directory.path().join("repository");
+    drop(Repository::create(&repository, ProjectId::from_bytes([10; 16])).unwrap());
+    let input = directory.path().join("large.bin");
+    let output = directory.path().join("restored.bin");
+    let mut file = fs::File::create(&input).unwrap();
+    for block in 0..65u8 {
+        file.write_all(&vec![block; DEFAULT_CHUNK_BYTES]).unwrap();
+    }
+    file.sync_all().unwrap();
+    let save = ["opaque", "save", p(&repository), p(&input), "--transaction"];
+    let first = ok(&[save.as_slice(), &[&tx(1)]].concat());
+    let base = first["receipt"]["revision"].as_str().unwrap();
+    let offset = DEFAULT_CHUNK_BYTES as u64 * 32;
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.write_all(b"one block changed").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let update_tx = tx(2);
+    let update = [save.as_slice(), &[&update_tx, "--expected-head", base]].concat();
+    let second = ok(&update);
+    let head = second["receipt"]["revision"].as_str().unwrap();
+    assert_eq!(second["file_bytes"], 65 * DEFAULT_CHUNK_BYTES);
+    assert_eq!(ok(&update)["receipt"]["replayed"], true);
+    let diff = ok(&["opaque", "diff", p(&repository), base, head]);
+    assert_eq!(diff["changed_blocks"], 1);
+    assert_eq!(diff["blocks"][0]["offset"], offset);
+    ok(&["opaque", "export", p(&repository), head, p(&output)]);
+    assert_eq!(fs::read(output).unwrap(), fs::read(input).unwrap());
 }

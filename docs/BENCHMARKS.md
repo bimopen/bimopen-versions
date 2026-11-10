@@ -7,6 +7,38 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Disk-staged opaque file save (2026-11-10)
+
+A Linux x86-64 release build with Rust 1.99.0 ran five commands
+serially against a fresh local repository on an Intel Core i9-9880H
+host. The input contained 1,024 pseudo-random 256 KiB blocks generated
+with Python `random.Random(0).randbytes`. The update overwrote the first
+16 bytes of block 512. Each row is a single whole-process observation
+from GNU time, including repository open. Save and update also include
+the durable commit. Host load and filesystem caches were uncontrolled.
+
+| Operation on the 256 MiB file | Elapsed s | Peak RSS KiB | User CPU s | System CPU s |
+|---|---:|---:|---:|---:|
+| First save | 18.92 | 544,228 | 15.37 | 1.38 |
+| Update one block | 11.22 | 543,184 | 10.40 | 0.62 |
+| Exact update retry | 15.41 | 542,504 | 14.45 | 0.60 |
+| Compare the two revisions | 16.10 | 542,124 | 15.44 | 0.51 |
+| Restore the updated revision | 6.02 | 541,636 | 5.39 | 0.46 |
+
+The retry returned the update revision, the comparison identified
+exactly one changed block at offset 134,217,728, and the restored
+file matched the updated input byte for byte. Disk staging bounds the
+application's payload buffers. The roughly 529–531 MiB process
+peaks include native storage and file mappings. This single sample
+covers local opaque history on Linux. Transfer, cold-cache performance,
+and peak memory on other platforms need separate measurements.
+
+The measured executable SHA-256 was
+`a85a9bbe548de6088fae900c9f85d841b445f9976dae72540e50d17b84a149de`.
+The original and updated input SHA-256 values were
+`cf5dfe1bad857a672cc75924fb7c101f5797ea83f7e26e84aac68955230c4802` and
+`276ab63aa1655b1409d392dfa78bfeaecb69a715b4a07295044dcb2fee320912`.
+
 ## Selected merge-parent verification scratch (2026-11-10)
 
 The [raw comparison report](benchmarks/selected-merge-parent-verification-scratch-2026-11-10.json)

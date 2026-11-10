@@ -30,9 +30,22 @@ commit. An identical file creates no revision. A new save with a stale
 head fails before publication. To retry after a lost response, pass the
 same file bytes, original expected head, transaction ID and message.
 An exact retry returns the original receipt and preserves any later
-branch head. Each input file may contain up to 15 MiB, including an
-empty file. The command reads a regular file and verifies the complete
-prior artifact before preparing an update.
+branch head.
+
+Each input file may contain up to 256 MiB, including an empty file.
+Use `--max-file-bytes` to set a lower ceiling for a save. GitB reads
+the regular file in blocks, stages encoded records on temporary storage
+inside the repository directory, and verifies the complete prior
+artifact before preparing an update. The input and request payloads are
+streamed. The storage engine still uses memory for caching and writing
+the database. Free disk space must cover the staged projection, stored
+changes, and durability data. A size change detected during reading is refused. Same-length in-place
+edits can produce a mixed read.
+
+The limit applies to local opaque save. Exchange and backup have
+separate bundle and repository limits. Resumable exchange has a 64 MiB
+default transfer budget, adjustable with `--max-transfer-bytes`. A
+larger local save can require a larger transfer budget.
 
 ## Compare and restore
 
