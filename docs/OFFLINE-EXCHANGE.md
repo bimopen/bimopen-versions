@@ -101,10 +101,20 @@ gitb head target-repository --branch "received/closure/$SOURCE_HEAD"
 ```
 
 The pull requires two distinct repositories for the same project.
-The source uses linear or DAG LocalDraft storage without the
-reference-event capability. The target must support the source's
-revision graph. Use full-history exchange for source repositories
-with reference events or for exchanging workspaces and catalogs.
+The source uses LocalDraft storage and the target must support
+its revision graph. For an event-enabled source, add `--model-only`
+to select the model closure explicitly:
+
+```sh
+gitb exchange pull source-repository target-repository \
+  --branch structures --expected-head "$SOURCE_HEAD" --model-only
+```
+
+This checks model transaction identifiers against the event namespaces
+on both replicas, including revisions reached through already shared
+objects. The model transfer and the local branch stay independent.
+Use full-history exchange to preserve reference events, workspaces
+and catalogs together with model history.
 
 The command starts from the selected revision and follows native
 parents, record trees and blobs. It copies missing objects and their
@@ -186,9 +196,13 @@ reachable from the head and absent from the base, ordered by
 content ID. Revision objects carry the transaction ID and request
 digest needed to reconstruct their canonical receipts. The
 difference can be empty. The format covers native model parents,
-record trees and blobs. Use full-history exchange for workspaces,
-catalogs and repositories with source-side reference-event storage.
-The same LocalDraft source and destination rules as local pull apply.
+record trees and blobs. The same LocalDraft source and destination rules
+as local pull apply. For an event-enabled source, add `--model-only`
+to `export-delta` with either `--base` or `--offer`. The exporter checks
+the source's event namespace while verifying the selected model
+closures. Existing delta and resumable manifest encodings are used.
+The artifact represents the selected model difference. Full-history
+exchange preserves workspaces, catalogs and event evidence.
 
 The importer verifies the base independently, stages objects and
 receipts, checks the checksum and verifies the resulting head

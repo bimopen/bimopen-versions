@@ -1026,6 +1026,20 @@ an unchanged destination model head, exact retry, source-head and
 budget refusal, transaction collisions and rollback after a corrupted
 payload reaches the provisional writer.
 
+For an event-enabled source, `exchange pull --model-only` and
+`exchange export-delta --model-only` explicitly select model history.
+Local pull retains the sparse frontier and checks the source event
+namespace during final destination closure verification. Portable export
+checks the namespace in its selected source closures. The existing
+delta and transfer formats apply. A published rebase fixture exercises a
+subsequent model edit, a portable offer, resumable receipt and an
+unchanged destination branch. The same target then imports a
+full-history archive and verifies the retained reference event and
+workspace evidence while keeping both the local and received heads.
+The focused pull, delta, transfer and event lifecycle suites pass 36
+tests on Linux. Strict lint and CLI compile checks for Windows GNU
+and Android ARM64 pass.
+
 ### Portable incremental bundles
 
 `gitb exchange export-delta` and `gitb exchange import-delta`

@@ -4,7 +4,8 @@
 //! A claimed origin is a label, not authenticated user or branch ownership.
 use clap::{Args, Subcommand};
 use gitb_core::{
-    ContentId, DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, NodeId, Repository, TransactionId,
+    ContentId, DeltaBase, DeltaBaseOffer, DeltaExportRequest, MAX_DELTA_BASE_CANDIDATES,
+    ModelTransferScope, NodeId, Repository, TransactionId,
 };
 use gitb_exchange::{CatalogLimits, ExchangeLimits};
 use serde_json::{Value, json};
@@ -35,6 +36,9 @@ pub(crate) enum ExchangeCommand {
         branch: String,
         #[arg(long)]
         expected_head: ContentId,
+        /// Allow event-enabled sources and transfer only the selected model history.
+        #[arg(long)]
+        model_only: bool,
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
@@ -61,6 +65,9 @@ pub(crate) enum ExchangeCommand {
         offer: Option<PathBuf>,
         #[arg(long)]
         expected_head: ContentId,
+        /// Allow event-enabled sources and transfer only the selected model history.
+        #[arg(long)]
+        model_only: bool,
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
@@ -189,6 +196,14 @@ fn staging(parent: Option<PathBuf>) -> Result<tempfile::TempDir> {
     }
     Ok(directory)
 }
+fn model_scope(model_only: bool) -> ModelTransferScope {
+    if model_only {
+        ModelTransferScope::ModelOnly
+    } else {
+        ModelTransferScope::Standard
+    }
+}
+
 pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
     Ok(match command {
         ExchangeCommand::Diff { args } => difference::run(args)?,
@@ -197,6 +212,7 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             target,
             branch,
             expected_head,
+            model_only,
             limits,
         } => {
             if source.canonicalize()? == target.canonicalize()? {
@@ -204,8 +220,18 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             }
             let source = Repository::open(source)?;
             let target = Repository::open(target)?;
-            let pull = target.pull_local_draft(&source, &branch, expected_head, limits.limits())?;
-            json!({"pull": pull, "model_branches_updated": false, "verified_user_identity": false})
+            let pull = target.pull_local_draft_scoped(
+                &source,
+                &branch,
+                expected_head,
+                limits.limits(),
+                model_scope(model_only),
+            )?;
+            let mut result = json!({"pull": pull, "model_branches_updated": false, "verified_user_identity": false});
+            if model_only {
+                result["model_closure_only"] = json!(true);
+            }
+            result
         }
         ExchangeCommand::OfferDelta {
             path,
@@ -228,6 +254,7 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             base,
             offer,
             expected_head,
+            model_only,
             limits,
         } => {
             let parent = output
@@ -253,22 +280,21 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             let repo = Repository::open(path)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             let mut writer = BufWriter::new(temporary.as_file_mut());
-            let limits = limits.limits();
-            let (bundle, base_search) = if let Some(offer) = &offer {
-                let (bundle, search) = repo.export_local_delta_for_offer(
-                    &branch,
-                    offer,
-                    expected_head,
-                    &mut writer,
-                    limits,
-                )?;
-                (bundle, Some(search))
-            } else {
-                let base = base.ok_or("an exact base or a recipient offer is required")?;
-                let bundle =
-                    repo.export_local_delta(&branch, base, expected_head, &mut writer, limits)?;
-                (bundle, None)
+            let base = match (base, offer.as_ref()) {
+                (Some(base), None) => DeltaBase::Explicit(base),
+                (None, Some(offer)) => DeltaBase::Offered(offer),
+                _ => return Err("an exact base or a recipient offer is required".into()),
             };
+            let (bundle, base_search) = repo.export_local_delta_scoped(
+                DeltaExportRequest {
+                    branch: &branch,
+                    base,
+                    expected_head,
+                    scope: model_scope(model_only),
+                },
+                &mut writer,
+                limits.limits(),
+            )?;
             writer.flush()?;
             drop(writer);
             temporary.as_file().sync_all()?;
@@ -281,6 +307,9 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
                 "verified_user_identity": false});
             if let Some(search) = base_search {
                 result["base_search"] = json!(search);
+            }
+            if model_only {
+                result["model_closure_only"] = json!(true);
             }
             result
         }

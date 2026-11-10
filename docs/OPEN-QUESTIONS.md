@@ -95,8 +95,9 @@ transfer the exact native closure difference against an explicit
 base through a file. [Local delta resume](RESUMABLE-TRANSFER.md#resume-a-portable-delta)
 retains exact chunks across processes. A portable revision offer lets
 the sender choose a shared candidate without a network session.
+Event-enabled sources can select model-only exchange explicitly.
 Incremental network negotiation, resumable native transactions and
-reference-event sources remain open.
+incremental transfer of reference-event evidence remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
 

@@ -875,6 +875,143 @@ mod event_fixture {
     }
 }
 
+#[test]
+fn explicit_model_transfer_from_a_published_rebase_preserves_event_scope() {
+    use gitb_core::{DeltaBase, DeltaExportRequest, ModelTransferScope};
+    use gitb_exchange::transfer::build_delta_manifest;
+
+    let mut fixture = event_fixture::published();
+    let source = &fixture.repository;
+    let limits = MaintenanceLimits::default();
+    let scope = ModelTransferScope::ModelOnly;
+    let mut target = Repository::create(
+        fixture.directory.path().join("model-target"),
+        source.project(),
+    )
+    .unwrap();
+    let local = commit(
+        &target,
+        "main",
+        None,
+        500,
+        vec![Change {
+            element: key(500),
+            expected: None,
+            value: Some(b"local work".to_vec()),
+        }],
+    );
+    target.upgrade_merge_dag(limits).unwrap();
+    target.upgrade_ref_events(limits).unwrap();
+
+    assert_eq!(source.verify(limits).unwrap().ref_events, 1);
+    assert!(source.head("archive").unwrap().is_some());
+    assert!(
+        target
+            .pull_local_draft(source, "onto", fixture.boundary, limits)
+            .is_err()
+    );
+    let baseline = target
+        .pull_local_draft_scoped(source, "onto", fixture.boundary, limits, scope)
+        .unwrap();
+    assert_eq!(baseline.verification.ref_events, 0);
+    let head = commit(
+        source,
+        "main",
+        Some(fixture.boundary),
+        501,
+        vec![Change {
+            element: key(501),
+            expected: None,
+            value: Some(b"edit after published rebase".to_vec()),
+        }],
+    );
+    let offer = target
+        .offer_delta_bases(&baseline.received_ref, 1, Default::default())
+        .unwrap();
+    let mut bytes = Vec::new();
+    assert!(
+        source
+            .export_local_delta_for_offer("main", &offer.value, head, &mut bytes, limits)
+            .is_err()
+    );
+    assert!(bytes.is_empty());
+    let (delta, search) = source
+        .export_local_delta_scoped(
+            DeltaExportRequest {
+                branch: "main",
+                base: DeltaBase::Offered(&offer.value),
+                expected_head: head,
+                scope,
+            },
+            &mut bytes,
+            limits,
+        )
+        .unwrap();
+    assert_eq!(delta.selection.base, fixture.boundary);
+    assert_eq!(search.unwrap().revisions, 2);
+    let path = fixture.directory.path().join("model-delta");
+    fs::write(&path, bytes).unwrap();
+    let exchange = ExchangeLimits::default();
+    let (manifest, inspected) = build_delta_manifest(&path, Limits::default(), exchange).unwrap();
+    assert_eq!(inspected.checksum, delta.checksum);
+    let mut receiver = Receiver::open(
+        &cache(fixture.directory.path(), "model-cache"),
+        manifest,
+        Limits::default(),
+    )
+    .unwrap();
+    receive_all(&mut receiver, &path);
+    fs::remove_file(path).unwrap();
+    let received = receiver
+        .publish_delta(&target, delta.checksum, exchange)
+        .unwrap();
+    assert_eq!(target.head(&received.received_ref).unwrap(), Some(head));
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(
+        target.value(head, key(501)).unwrap(),
+        Some(b"edit after published rebase".to_vec())
+    );
+    assert!(target.bounded_revision_envelope(fixture.original).is_err());
+    assert!(
+        target
+            .bounded_revision_envelope(fixture.completion)
+            .is_err()
+    );
+    assert_eq!(target.verify(limits).unwrap().ref_events, 0);
+    assert_eq!(source.verify(limits).unwrap().ref_events, 1);
+    assert_eq!(source.head("archive").unwrap(), Some(fixture.original));
+
+    initialize(&mut fixture.repository, tx(502), exchange).unwrap();
+    initialize(&mut target, tx(503), exchange).unwrap();
+    advertise(&mut fixture.repository, 504);
+    let bundle = fixture.directory.path().join("full-history");
+    let full = export(
+        &mut fixture.repository,
+        &bundle,
+        fixture.directory.path(),
+        exchange,
+    )
+    .unwrap();
+    let request = ImportRequest {
+        transaction: tx(505),
+        expected_catalog_head: catalog_status(&target, exchange).unwrap().head,
+        expected_bundle: Some(full.checksum),
+    };
+    gitb_exchange::import(
+        &mut target,
+        &bundle,
+        fixture.directory.path(),
+        &request,
+        exchange,
+    )
+    .unwrap();
+    assert_eq!(target.verify(limits).unwrap().ref_events, 1);
+    assert!(target.bounded_revision_envelope(fixture.original).is_ok());
+    assert!(target.bounded_revision_envelope(fixture.completion).is_ok());
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(target.head(&received.received_ref).unwrap(), Some(head));
+}
+
 fn audit_counts(report: gitb_core::RebaseAuditReport) -> [u64; 6] {
     [
         report.immutable_fetches,

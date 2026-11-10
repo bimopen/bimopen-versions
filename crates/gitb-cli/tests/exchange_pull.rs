@@ -160,7 +160,7 @@ fn selected_pull_skips_shared_data_and_preserves_all_merge_parents_and_local_hea
 }
 
 #[test]
-fn selected_pull_refuses_transaction_collisions_and_event_sources() {
+fn selected_pull_requires_explicit_scope_and_refuses_transaction_collisions() {
     let directory = tempfile::tempdir().unwrap();
     let source_path = directory.path().join("source");
     let target_path = directory.path().join("target");
@@ -181,12 +181,38 @@ fn selected_pull_refuses_transaction_collisions_and_event_sources() {
     drop(source);
     refusal(
         call(&source_path, &target_path, head, &[]),
-        "without reference-event storage",
+        "select model-only",
+    );
+    let target = Repository::open(&target_path).unwrap();
+    target.upgrade_merge_dag(Default::default()).unwrap();
+    drop(target);
+    let before = fs::read(&witness).unwrap();
+    refusal(
+        call(&source_path, &target_path, head, &["--model-only"]),
+        "transaction",
     );
     let target = Repository::open(&target_path).unwrap();
     assert_eq!(target.head("main").unwrap(), Some(local));
     assert!(target.head(&format!("received/closure/{head}")).is_err());
     assert_eq!(fs::read(&witness).unwrap(), before);
+    drop(target);
+    let source = Repository::open(&source_path).unwrap();
+    source.create_branch("clean", None).unwrap();
+    let clean = commit(&source, "clean", 2, None, vec![row(2, 3)]);
+    drop(source);
+    let copied = result(call(
+        &source_path,
+        &target_path,
+        clean,
+        &["--branch", "clean", "--model-only"],
+    ));
+    assert_eq!(copied["model_closure_only"], true);
+    let target = Repository::open(&target_path).unwrap();
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(
+        target.head(&format!("received/closure/{clean}")).unwrap(),
+        Some(clean)
+    );
 }
 
 #[test]
@@ -554,6 +580,25 @@ fn portable_offer_selects_a_common_merge_parent_after_offline_divergence() {
     assert_eq!(no_change["bundle"]["base"], head.to_string());
     assert_eq!(no_change["bundle"]["objects"], 0);
     assert_eq!(no_change["base_search"]["revisions"], 1);
+
+    let scoped = directory.path().join("scoped");
+    let source = Repository::open(&source_path).unwrap();
+    source
+        .upgrade_ref_events(MaintenanceLimits::default())
+        .unwrap();
+    drop(source);
+    refusal(
+        export(&scoped, head, &["--offer", offered_path]),
+        "select model-only",
+    );
+    assert!(!scoped.exists());
+    let model_only = result(export(
+        &scoped,
+        head,
+        &["--offer", offered_path, "--model-only"],
+    ));
+    assert_eq!(model_only["model_closure_only"], true);
+    assert_eq!(fs::read(&scoped).unwrap(), fs::read(&delta).unwrap());
 
     let checksum = sent["bundle"]["checksum"].as_str().unwrap();
     let imported = result(

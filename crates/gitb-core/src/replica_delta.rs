@@ -3,8 +3,8 @@
 //! Portable delta of one native LocalDraft revision closure against a verified base.
 
 use crate::{
-    ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, RevisionEnvelope,
-    VerificationReport, codec,
+    ContentId, Error, MaintenanceLimits, ModelTransferScope, ProjectId, Repository, Result,
+    RevisionEnvelope, VerificationReport, codec,
     merge_store::{NativeGraph, project},
     native_write::NativeWrite,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
@@ -72,9 +72,19 @@ impl DeltaBaseOffer {
     }
 }
 
-enum Base<'a> {
+/// An exact base or a list of recipient hints for one model delta.
+#[derive(Clone, Copy, Debug)]
+pub enum DeltaBase<'a> {
     Explicit(ContentId),
     Offered(&'a DeltaBaseOffer),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeltaExportRequest<'a> {
+    pub branch: &'a str,
+    pub base: DeltaBase<'a>,
+    pub expected_head: ContentId,
+    pub scope: ModelTransferScope,
 }
 
 fn delta_branch_head<T: ReadableTable<&'static str, &'static [u8]>>(
@@ -379,8 +389,17 @@ impl Repository {
         output: &mut impl Write,
         limits: MaintenanceLimits,
     ) -> Result<DeltaExport> {
-        self.export_local_delta_inner(branch, Base::Explicit(base), expected_head, output, limits)
-            .map(|(bundle, _)| bundle)
+        self.export_local_delta_scoped(
+            DeltaExportRequest {
+                branch,
+                base: DeltaBase::Explicit(base),
+                expected_head,
+                scope: ModelTransferScope::Standard,
+            },
+            output,
+            limits,
+        )
+        .map(|(bundle, _)| bundle)
     }
 
     /// Choose the nearest offered revision reachable from the exact source
@@ -393,10 +412,13 @@ impl Repository {
         output: &mut impl Write,
         limits: MaintenanceLimits,
     ) -> Result<(DeltaExport, GraphReport)> {
-        let (bundle, report) = self.export_local_delta_inner(
-            branch,
-            Base::Offered(offer),
-            expected_head,
+        let (bundle, report) = self.export_local_delta_scoped(
+            DeltaExportRequest {
+                branch,
+                base: DeltaBase::Offered(offer),
+                expected_head,
+                scope: ModelTransferScope::Standard,
+            },
             output,
             limits,
         )?;
@@ -406,30 +428,33 @@ impl Repository {
         ))
     }
 
-    fn export_local_delta_inner(
+    /// Write the selected model delta with explicit source scope. The model
+    /// wire format is shared by all source capabilities. Event evidence
+    /// travels through the separate full-history exchange path.
+    pub fn export_local_delta_scoped(
         &self,
-        branch: &str,
-        base: Base<'_>,
-        expected_head: ContentId,
+        request: DeltaExportRequest<'_>,
         output: &mut impl Write,
         limits: MaintenanceLimits,
     ) -> Result<(DeltaExport, Option<GraphReport>)> {
+        let DeltaExportRequest {
+            branch,
+            base,
+            expected_head,
+            scope,
+        } = request;
         let mut wire = Wire::new(limits);
         branch_name(branch)?;
         let read = self.db.begin_read()?;
         let profile = schema::read_profile(&read)?;
-        if profile.base() != Profile::Draft || profile.has_ref_events() {
-            return Err(Error::Invalid(
-                "delta source requires LocalDraft without reference-event storage".into(),
-            ));
-        }
+        scope.check_source(profile)?;
         if delta_branch_head(&read.open_table(REFS)?, branch)? != Some(expected_head) {
             return Err(Error::HeadChanged);
         }
         project(&read.open_table(META)?, self)?;
         let (base, report) = match base {
-            Base::Explicit(base) => (base, None),
-            Base::Offered(offer) => {
+            DeltaBase::Explicit(base) => (base, None),
+            DeltaBase::Offered(offer) => {
                 let candidates = offer.candidate_set(self.project(), profile.has_dag())?;
                 let mut store = NativeGraph {
                     table: read.open_table(OBJECTS)?,
@@ -463,9 +488,13 @@ impl Repository {
         };
         let tables = || -> Result<_> {
             Ok(IntegrityTables {
+                source_ref_events: None,
                 objects: read.open_table(OBJECTS)?,
                 transactions: read.open_table(TRANSACTIONS)?,
-                ref_events: None,
+                ref_events: profile
+                    .has_ref_events()
+                    .then(|| read.open_table(REF_EVENTS))
+                    .transpose()?,
             })
         };
         let objects = read.open_table(OBJECTS)?;
@@ -595,6 +624,7 @@ impl Repository {
         let start = wire.start;
         let (staged, verification) = verify_selected_tables_then(
             IntegrityTables {
+                source_ref_events: None,
                 objects: read.open_table(OBJECTS)?,
                 transactions: read.open_table(TRANSACTIONS)?,
                 ref_events: profile
@@ -611,6 +641,7 @@ impl Repository {
                 let staged = stage(&tx, profile, &mut wire, input, expected_checksum)?;
                 let verification = verify_selected_tables_then(
                     IntegrityTables {
+                        source_ref_events: None,
                         objects: tx.open_table(OBJECTS)?,
                         transactions: tx.open_table(TRANSACTIONS)?,
                         ref_events: profile

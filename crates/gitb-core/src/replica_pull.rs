@@ -15,6 +15,32 @@ use redb::{Durability, ReadTransaction, ReadableTable};
 use serde::Serialize;
 use std::time::Instant;
 
+/// The explicit scope of a selected model transfer from a local draft.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelTransferScope {
+    #[default]
+    Standard,
+    /// Allow an event-enabled source and select only the model closure.
+    ModelOnly,
+}
+
+impl ModelTransferScope {
+    pub(crate) fn check_source(self, profile: Profile) -> Result<()> {
+        if profile.base() != Profile::Draft {
+            return Err(Error::Invalid(
+                "model exchange source requires LocalDraft storage".into(),
+            ));
+        }
+        if profile.has_ref_events() && self != Self::ModelOnly {
+            return Err(Error::Invalid(
+                "source has reference-event storage; select model-only exchange or use full-history exchange"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct LocalPullReport {
     pub head: ContentId,
@@ -186,6 +212,24 @@ impl Repository {
         expected_head: ContentId,
         limits: MaintenanceLimits,
     ) -> Result<LocalPullReport> {
+        self.pull_local_draft_scoped(
+            source,
+            branch,
+            expected_head,
+            limits,
+            ModelTransferScope::Standard,
+        )
+    }
+
+    /// Receive one selected native model closure with an explicit source scope.
+    pub fn pull_local_draft_scoped(
+        &self,
+        source: &Repository,
+        branch: &str,
+        expected_head: ContentId,
+        limits: MaintenanceLimits,
+        scope: ModelTransferScope,
+    ) -> Result<LocalPullReport> {
         let start = Instant::now();
         limits.deadline(start)?;
         branch_name(branch)?;
@@ -196,11 +240,11 @@ impl Repository {
         }
         let source_read = source.db.begin_read()?;
         let source_profile = schema::read_profile(&source_read)?;
-        if source_profile.base() != Profile::Draft || source_profile.has_ref_events() {
-            return Err(Error::Invalid(
-                "pull source requires LocalDraft without reference-event storage".into(),
-            ));
-        }
+        scope.check_source(source_profile)?;
+        let source_events = source_profile
+            .has_ref_events()
+            .then(|| source_read.open_table(REF_EVENTS))
+            .transpose()?;
         let refs = source_read.open_table(REFS)?;
         let current = refs
             .get(branch)?
@@ -257,6 +301,7 @@ impl Repository {
         .copy(expected_head)?;
         let verification = verify_selected_tables(
             IntegrityTables {
+                source_ref_events: source_events.as_ref(),
                 objects: tx.open_table(OBJECTS)?,
                 transactions: tx.open_table(TRANSACTIONS)?,
                 ref_events: if target_profile.has_ref_events() {
@@ -345,5 +390,53 @@ mod tests {
         );
         assert_eq!(fs::read(witness).unwrap(), before);
         assert_eq!(target.commit(&request).unwrap().revision, head);
+    }
+
+    #[test]
+    fn source_event_namespace_is_checked_past_the_shared_frontier() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = Repository::create(
+            directory.path().join("source"),
+            ProjectId::from_bytes([1; 16]),
+        )
+        .unwrap();
+        let target = Repository::create(directory.path().join("target"), source.project()).unwrap();
+        let transaction = TransactionId::from_bytes([2; 16]);
+        let request = CommitRequest {
+            branch: "main".into(),
+            transaction,
+            expected_head: None,
+            changes: vec![Change {
+                element: ElementId::from_bytes([3; 16]),
+                expected: None,
+                value: Some(vec![4]),
+            }],
+            message: "Shared model frontier".into(),
+        };
+        let head = source.commit(&request).unwrap().revision;
+        assert_eq!(target.commit(&request).unwrap().revision, head);
+        let limits = MaintenanceLimits::default();
+        source.upgrade_merge_dag(limits).unwrap();
+        source.upgrade_ref_events(limits).unwrap();
+        target.upgrade_merge_dag(limits).unwrap();
+        // Model writers cannot create this collision. Inject inconsistent
+        // retained storage and ensure an already-present frontier cannot hide it.
+        let tx = source.db.raw_write_for_test().unwrap();
+        tx.open_table(REF_EVENTS)
+            .unwrap()
+            .insert(transaction.as_bytes().as_slice(), &[0][..])
+            .unwrap();
+        tx.commit().unwrap();
+        let result = target.pull_local_draft_scoped(
+            &source,
+            "main",
+            head,
+            limits,
+            ModelTransferScope::ModelOnly,
+        );
+        assert!(matches!(result, Err(Error::Integrity(message))
+            if message.contains("source revision transaction belongs to a reference event")));
+        assert_eq!(target.head("main").unwrap(), Some(head));
+        assert!(target.head(&format!("received/closure/{head}")).is_err());
     }
 }

@@ -177,12 +177,15 @@ enum Work {
     Enter(ContentId, Option<ExpectedKind>),
     Finish(ContentId, Finish),
 }
+type RefEventIndex = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
+
 struct Inspector<'a, T> {
     objects: T,
     transactions: T,
     // Optional only in declared event formats; selected closures must enforce
     // the same namespace exclusion as complete-snapshot transaction scans.
     ref_events: Option<T>,
+    source_ref_events: Option<&'a RefEventIndex>,
     summaries: redb::Table<'a, &'static [u8], &'static [u8]>,
     // Each active structural object owns a pending Finish item. The existing
     // pending-work limit bounds this set, including for long histories.
@@ -394,6 +397,16 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                                     "revision transaction belongs to a reference event".into(),
                                 ));
                             }
+                            if let Some(events) = self.source_ref_events
+                                && events
+                                    .get(revision.transaction().as_bytes().as_slice())?
+                                    .is_some()
+                            {
+                                return Err(Error::Integrity(
+                                    "source revision transaction belongs to a reference event"
+                                        .into(),
+                                ));
+                            }
                             let receipt = self
                                 .transactions
                                 .get(revision.transaction().as_bytes().as_slice())?
@@ -523,6 +536,7 @@ pub(crate) fn verify_selected_revisions(
     }
     verify_selected_tables(
         IntegrityTables {
+            source_ref_events: None,
             objects: tx.open_table(OBJECTS)?,
             transactions: tx.open_table(TRANSACTIONS)?,
             ref_events: if profile.has_ref_events() {
@@ -539,7 +553,9 @@ pub(crate) fn verify_selected_revisions(
     )
 }
 
-pub(crate) struct IntegrityTables<T> {
+pub(crate) struct IntegrityTables<'a, T> {
+    /// Optional independent source namespace for shared pull frontiers.
+    pub(crate) source_ref_events: Option<&'a RefEventIndex>,
     pub(crate) objects: T,
     pub(crate) transactions: T,
     pub(crate) ref_events: Option<T>,
@@ -548,7 +564,7 @@ pub(crate) struct IntegrityTables<T> {
 /// Verify the same closure over either a pinned read or an atomic writer's
 /// provisional tables. The caller checks project and schema before opening them.
 pub(crate) fn verify_selected_tables<T: ReadableTable<&'static [u8], &'static [u8]>>(
-    tables: IntegrityTables<T>,
+    tables: IntegrityTables<'_, T>,
     project: ProjectId,
     allow_merge: bool,
     revisions: &[ContentId],
@@ -568,7 +584,7 @@ pub(crate) fn verify_selected_tables<T: ReadableTable<&'static [u8], &'static [u
 
 /// Use the completed object set while the selected verification's scratch is pinned.
 pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'static [u8]>, U>(
-    tables: IntegrityTables<T>,
+    tables: IntegrityTables<'_, T>,
     project: ProjectId,
     allow_merge: bool,
     revisions: &[ContentId],
@@ -594,6 +610,7 @@ pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'stat
         objects: tables.objects,
         transactions: tables.transactions,
         ref_events: tables.ref_events,
+        source_ref_events: tables.source_ref_events,
         summaries: scratch_tx.open_table(SUMMARIES)?,
         active: HashSet::new(),
         limits,
@@ -650,6 +667,7 @@ pub(crate) fn verify_snapshot(
     let mut scratch_tx = scratch.begin_write()?;
     scratch_tx.set_durability(Durability::None)?;
     let mut inspector = Inspector {
+        source_ref_events: None,
         objects,
         transactions,
         ref_events: if profile.has_ref_events() {

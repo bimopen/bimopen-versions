@@ -119,6 +119,9 @@ gitb exchange transfer import-delta TARGET CACHE TRANSFER_ID --expected-manifest
 
 The sender can also choose the base from a recipient's
 [revision offer](OFFLINE-EXCHANGE.md#portable-incremental-bundles).
+When exporting a delta from an event-enabled source, select the
+model closure explicitly with `export-delta --model-only`.
+Use an archive transfer to retain event evidence as part of the exchange.
 The output of `prepare-delta` includes the manifest ID, checksum,
 base and head. The same `receive`, `status` and `missing` commands
 operate on both manifest types. After all chunks are retained,
