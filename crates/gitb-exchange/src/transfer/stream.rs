@@ -202,7 +202,7 @@ impl<R: Read, W: Write> Download<R, W> {
     /// The cache root must already exist with the usual private permissions.
     /// Completed chunks survive both protocol errors and lost acknowledgments.
     pub fn receive(self, cache: &Path, max_chunks: usize) -> Result<DownloadReport> {
-        self.receive_seeded(cache, max_chunks, None)
+        self.receive_seeded(cache, max_chunks, None, |_| {})
     }
 
     fn receive_seeded(
@@ -210,6 +210,7 @@ impl<R: Read, W: Write> Download<R, W> {
         cache: &Path,
         max_chunks: usize,
         prefix: Option<&[u8]>,
+        retained: impl FnOnce(ContentId),
     ) -> Result<DownloadReport> {
         let mut receiver = Receiver::open(
             cache,
@@ -221,6 +222,7 @@ impl<R: Read, W: Write> Download<R, W> {
         } else {
             0
         };
+        retained(receiver.id());
         let missing = receiver.missing()?;
         let mut header = [0; 2 + MAX_BATCH * 4];
         let mut payload = Vec::new();

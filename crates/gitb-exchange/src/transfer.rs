@@ -192,7 +192,7 @@ pub(crate) fn quiescent_cache<T>(
     let started = std::time::Instant::now();
     loop {
         match reopen() {
-            Err(gitb_core::Error::Invalid(message)) if message == "transfer cache is busy" => {
+            Err(gitb_core::Error::StorageBusy("transfer cache")) => {
                 assert!(
                     started.elapsed() < Duration::from_secs(2),
                     "quiescent cache reopen remained busy"

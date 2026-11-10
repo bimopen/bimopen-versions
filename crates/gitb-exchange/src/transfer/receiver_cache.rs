@@ -350,7 +350,7 @@ impl CacheOwner {
         }
         match lock.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(invalid("transfer cache is busy")),
+            Err(TryLockError::WouldBlock) => return Err(Error::StorageBusy("transfer cache")),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
         deadline.check()?;

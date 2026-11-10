@@ -1764,7 +1764,13 @@ fn negotiated_delta_resumes_after_branch_advance_and_refuses_other_branches() {
         limits,
     )
     .unwrap();
-    assert!(download.receive(cache.path(), 1).is_err());
+    let mut checkpoint = None;
+    assert!(
+        download
+            .receive_checkpointed(cache.path(), 1, |id| checkpoint = Some(id))
+            .is_err()
+    );
+    assert_eq!(checkpoint, Some(id));
     let receiver = Receiver::open_existing(cache.path(), id, limits).unwrap();
     let selection = receiver.retained_delta_selection().unwrap();
     assert_eq!((selection.base, selection.head), (base, selected));

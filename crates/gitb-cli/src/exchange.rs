@@ -21,13 +21,14 @@ mod transfer;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 
-pub(crate) fn binary_stdout(command: &ExchangeCommand) -> bool {
+pub(crate) fn owns_stdout(command: &ExchangeCommand) -> bool {
     matches!(
         command,
         ExchangeCommand::Transfer {
             command: transfer::TransferCommand::Serve { .. }
                 | transfer::TransferCommand::ServeDelta { .. }
                 | transfer::TransferCommand::ServeReplica { .. }
+                | transfer::TransferCommand::WatchSsh { .. }
         }
     )
 }

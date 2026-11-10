@@ -7,6 +7,27 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## SSH watcher retry and local contention (2026-11-10)
+
+A Linux x86-64 debug build watched a LocalDraft branch through
+OpenSSH and an isolated Paramiko loopback endpoint. The fixture
+started with an 8 MiB opaque model and divergent local work.
+The first two connections closed before SSH negotiation completed.
+A later session was interrupted after one complete payload chunk.
+The source advanced before the next connection.
+
+The watcher resumed the exact cached delta and downloaded eight
+missing payload chunks. A held local repository lock blocked
+import. After lock release, the watcher imported from the
+completed cache without another SSH connection. It then received
+the newer source revision and finished on an idle observation.
+The target's working branch stayed at its independent revision.
+
+Seven passes took 22.663 s, including nine seconds of configured
+delays, injected failures, a source write and native verification.
+The delays were 1, 2, 2, 2, 1 and 1 seconds. This is one fault and
+recovery observation on loopback.
+
 ## SSH branch synchronization with retained bases (2026-11-10)
 
 A Linux x86-64 debug build synchronized a LocalDraft branch through

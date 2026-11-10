@@ -4,6 +4,8 @@
 use super::{ExchangeBudget, Result, model_scope, staging};
 #[path = "exchange_ssh.rs"]
 mod ssh;
+#[path = "exchange_watch.rs"]
+mod watch;
 use clap::{Args, Subcommand};
 use gitb_core::{
     ContentId, DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, ProjectId, Repository, RepositoryProfile,
@@ -179,6 +181,13 @@ pub(crate) enum TransferCommand {
     SyncSsh {
         #[command(flatten)]
         args: DeltaSshArgs,
+    },
+    /// Continuously check a remote branch and retry interrupted transfers.
+    WatchSsh {
+        #[command(flatten)]
+        args: DeltaSshArgs,
+        #[command(flatten)]
+        watch: watch::WatchArgs,
     },
     /// Inspect existing transport state without creating or repairing it.
     Status {
@@ -382,9 +391,11 @@ impl DeltaSshArgs {
         expected_head: Option<ContentId>,
         limits: Limits,
         started: Instant,
+        resume: Option<ContentId>,
+        retained: impl FnOnce(ContentId),
     ) -> Result<stream::DeltaDownloadReport> {
         let target = Repository::open(&self.target)?;
-        let (offer, head) = if let Some(id) = self.resume {
+        let (offer, head) = if let Some(id) = resume {
             let selection = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)?
                 .retained_delta_selection()?;
             let dag = target.supports_merge_dag()?;
@@ -416,19 +427,29 @@ impl DeltaSshArgs {
             &stream::DeltaRequest {
                 offer,
                 head,
-                expected_manifest: self.resume,
+                expected_manifest: resume,
             },
             self.max_chunks_per_run,
             limits,
             started,
+            retained,
         )
     }
 
-    fn sync(&self, limits: Limits, started: Instant) -> Result<ssh::SyncResult> {
-        if self.resume.is_some() {
-            return Ok(ssh::SyncResult::Downloaded(
-                self.fetch(None, limits, started)?,
-            ));
+    fn sync(
+        &self,
+        limits: Limits,
+        started: Instant,
+        resume: &mut Option<ContentId>,
+    ) -> Result<ssh::SyncResult> {
+        if resume.is_some() {
+            return Ok(ssh::SyncResult::Downloaded(self.fetch(
+                None,
+                limits,
+                started,
+                *resume,
+                |id| *resume = Some(id),
+            )?));
         }
         let identity = |target: &Repository| -> Result<_> {
             if target.profile()? != RepositoryProfile::LocalDraft {
@@ -468,7 +489,54 @@ impl DeltaSshArgs {
                 }
                 Ok(Some(offer))
             },
+            |id| *resume = Some(id),
         )
+    }
+
+    fn sync_once(&self, pending: &mut PendingSync) -> Result<Value> {
+        let started = Instant::now();
+        let native = self.native.exchange();
+        let limits = self.transfer.limits(native);
+        if pending.ready.is_none() {
+            match self.sync(limits, started, &mut pending.resume)? {
+                ssh::SyncResult::AlreadyRetained(head) => {
+                    return Ok(
+                        json!({"state":"already_retained","head":head,"received_ref":format!("received/closure/{head}")}),
+                    );
+                }
+                ssh::SyncResult::Downloaded(transfer) if !transfer.transfer.transport_complete => {
+                    return Ok(json!({"state":"partial","transfer":transfer}));
+                }
+                ssh::SyncResult::Downloaded(transfer) => pending.ready = Some(transfer),
+            }
+        }
+        let transfer = pending.ready.as_ref().expect("completed pending transfer");
+        let delta = publish_cached_delta(
+            &self.target,
+            &self.cache,
+            transfer.transfer.transfer_id,
+            transfer.transfer.bundle_checksum,
+            native,
+            limits,
+            started,
+        )?;
+        let transfer = pending.ready.take();
+        pending.resume = None;
+        Ok(json!({"state":"received","transfer":transfer,"delta":delta}))
+    }
+}
+
+struct PendingSync {
+    resume: Option<ContentId>,
+    ready: Option<stream::DeltaDownloadReport>,
+}
+
+impl PendingSync {
+    fn new(resume: Option<ContentId>) -> Self {
+        Self {
+            resume,
+            ready: None,
+        }
     }
 }
 
@@ -1069,31 +1137,18 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             expected_head,
         } => {
             let limits = args.transfer.limits(args.native.exchange());
-            serde_json::to_value(args.fetch(expected_head, limits, started)?)?
+            serde_json::to_value(args.fetch(
+                expected_head,
+                limits,
+                started,
+                args.resume,
+                |_| {},
+            )?)?
         }
-        TransferCommand::SyncSsh { args } => {
-            let native = args.native.exchange();
-            let limits = args.transfer.limits(native);
-            match args.sync(limits, started)? {
-                ssh::SyncResult::AlreadyRetained(head) => {
-                    json!({"state":"already_retained","head":head,"received_ref":format!("received/closure/{head}")})
-                }
-                ssh::SyncResult::Downloaded(transfer) if !transfer.transfer.transport_complete => {
-                    json!({"state":"partial","transfer":transfer})
-                }
-                ssh::SyncResult::Downloaded(transfer) => {
-                    let delta = publish_cached_delta(
-                        &args.target,
-                        &args.cache,
-                        transfer.transfer.transfer_id,
-                        transfer.transfer.bundle_checksum,
-                        native,
-                        limits,
-                        started,
-                    )?;
-                    json!({"state":"received","transfer":transfer,"delta":delta})
-                }
-            }
+        TransferCommand::SyncSsh { args } => args.sync_once(&mut PendingSync::new(args.resume))?,
+        TransferCommand::WatchSsh { args, watch } => {
+            watch::run(&args, watch)?;
+            Value::Null
         }
         TransferCommand::Status {
             cache,

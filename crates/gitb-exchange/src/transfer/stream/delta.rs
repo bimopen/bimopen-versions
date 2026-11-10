@@ -306,11 +306,26 @@ impl<R: Read, W: Write> DeltaDownload<R, W> {
 
     /// Retain the selected prefix before requesting the remaining payload.
     pub fn receive(self, cache: &Path, max_chunks: usize) -> Result<DeltaDownloadReport> {
+        self.receive_checkpointed(cache, max_chunks, |_| {})
+    }
+
+    /// Observe the exact resumable identity after the selected prefix is
+    /// durable and before any other payload is read. The callback is neither
+    /// a native admission nor a report that transport is complete.
+    pub fn receive_checkpointed(
+        self,
+        cache: &Path,
+        max_chunks: usize,
+        retained: impl FnOnce(ContentId),
+    ) -> Result<DeltaDownloadReport> {
         Ok(DeltaDownloadReport {
             selection: self.selection,
-            transfer: self
-                .transfer
-                .receive_seeded(cache, max_chunks, Some(&self.prefix))?,
+            transfer: self.transfer.receive_seeded(
+                cache,
+                max_chunks,
+                Some(&self.prefix),
+                retained,
+            )?,
         })
     }
 }

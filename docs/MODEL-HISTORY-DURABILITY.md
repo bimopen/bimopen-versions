@@ -92,6 +92,10 @@ Read the independent witness before accepting a backend-repaired view. Diagnosti
 
 A completed acknowledged floor paired with its exact preceding database state can be rolled forward only using retained, verified original deltas and matching preimages. This restores historical effects and original revision/signature/transaction bytes; it must not re-sign or re-run a business operation under new assumptions.
 
+Storage diagnostics report `busy` when another process owns the
+database. The owner lock can clear on retry. A pending intention or
+inconsistent durable evidence produces a separate quarantine status.
+
 A merely prepared intention whose database still matches its prior state is different. Automatically applying that intention could bypass current host-policy recovery checks after a competing revocation. The explicit proposed-state workflow checks the independent policy floors and any exact retained host operation before new-replica publication. Incompatible contexts remain quarantined; this does not supply a general administrative fork-resolution procedure.
 
 A database matching the proposed next marker still needs complete snapshot/closure checks. Prepared recovery publishes a separate new replica rather than finalizing the original witness in place. Mixed data, unrelated identities, deeper rollback without contiguous retained evidence, missing/corrupt redo or a missing required witness must fail closed. Never silently rebaseline a guarded database or choose an older witness because it parses successfully.

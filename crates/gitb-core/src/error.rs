@@ -10,6 +10,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("storage error: {0}")]
     Storage(String),
+    #[error("{0} is busy")]
+    StorageBusy(&'static str),
     #[error("storage is quarantined: {0}")]
     StorageQuarantined(String),
     #[error("storage outcome is uncertain: {0}")]
@@ -45,8 +47,17 @@ macro_rules! storage_error {
     )+};
 }
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+impl From<redb::DatabaseError> for Error {
+    fn from(error: redb::DatabaseError) -> Self {
+        match error {
+            redb::DatabaseError::DatabaseAlreadyOpen => Self::StorageBusy("repository"),
+            _ => Self::Storage(error.to_string()),
+        }
+    }
+}
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 storage_error!(
-    redb::DatabaseError,
     redb::TransactionError,
     redb::TableError,
     redb::StorageError,

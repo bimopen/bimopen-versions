@@ -192,6 +192,7 @@ pub(crate) fn error_code(mut error: &(dyn std::error::Error + 'static)) -> Optio
             });
         if let Some(storage) = storage {
             return match storage {
+                gitb_core::Error::StorageBusy(_) => Some("storage_busy"),
                 gitb_core::Error::StorageQuarantined(_) => Some("storage_quarantined"),
                 gitb_core::Error::StorageUncertain(_) => Some("storage_uncertain"),
                 gitb_core::Error::LegacyStorageReadOnly => Some("legacy_storage_read_only"),

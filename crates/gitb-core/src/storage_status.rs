@@ -157,7 +157,7 @@ pub(crate) fn verified_read_snapshot(
 ) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {
     fs::symlink_metadata(path)?;
     open_snapshot(path).map_err(|error| match error {
-        Error::StorageQuarantined(_) => error,
+        Error::StorageQuarantined(_) | Error::StorageBusy(_) => error,
         _ => quarantined(error),
     })
 }
@@ -172,7 +172,11 @@ impl Repository {
         match preflight(path) {
             Ok(check) => check.status(),
             Err(error) => Ok(StorageStatus {
-                state: "quarantined",
+                state: if matches!(error, Error::StorageBusy(_)) {
+                    "busy"
+                } else {
+                    "quarantined"
+                },
                 project: None,
                 profile: None,
                 supports_merge_dag: None,
@@ -194,6 +198,23 @@ mod tests {
 
     fn project() -> ProjectId {
         ProjectId::from_bytes([81; 16])
+    }
+
+    #[test]
+    fn live_owner_is_busy_without_claiming_quarantine() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("repository");
+        let owner = Repository::create(&path, project()).unwrap();
+        assert!(matches!(
+            Repository::open(&path),
+            Err(Error::StorageBusy("repository"))
+        ));
+        assert_eq!(Repository::storage_status(&path).unwrap().state, "busy");
+        drop(owner);
+        assert_eq!(
+            Repository::storage_status(&path).unwrap().state,
+            "completed"
+        );
     }
 
     #[test]

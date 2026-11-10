@@ -1228,6 +1228,29 @@ The focused exchange, cache and CLI suites passed 44 tests. Strict
 host lint, Windows GNU and Android ARM64 CLI checks, and portable
 WebAssembly exchange compilation passed.
 
+### Foreground SSH watch
+
+The [watch command](RESUMABLE-TRANSFER.md#watch-a-remote-branch)
+reuses one verified synchronization pass with a fresh time budget.
+It emits a flushed JSON event for each attempt. SSH pipe failures
+and typed repository or cache contention use capped backoff.
+Once the selected delta prefix is durable, the watcher pins the
+transfer ID before reading more payload. A completed download waits
+for local native import without reopening SSH. Uncertain storage
+stops the watcher for explicit inspection.
+
+The Linux loopback probe covers unavailable connections, interruption
+after a durable checkpoint, exact retry after source advancement,
+local lock contention after a complete download, and final receipt
+of the newer revision. A separate failure checks terminal reporting
+for a missing local target. See the
+[watch measurement](BENCHMARKS.md#ssh-watcher-retry-and-local-contention-2026-11-10).
+The native regression distinguishes a live owner from quarantine
+and confirms the completed storage diagnostic after the owner closes.
+The focused native, exchange, cache and CLI suites passed 63 tests
+on Linux. Strict host lint, Windows GNU and Android ARM64 CLI
+checks, and portable WebAssembly exchange compilation passed.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

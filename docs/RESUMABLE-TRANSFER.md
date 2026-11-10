@@ -393,6 +393,46 @@ Exact retry fetches the pinned historical delta and imports it after
 verification. Run another synchronization to observe a newer source
 tip. A complete cached delta can also use `import-delta` offline.
 
+### Watch a remote branch
+
+Run `watch-ssh` in the foreground to repeat the same verified
+synchronization pass:
+
+```sh
+gitb exchange transfer watch-ssh project-source TARGET CACHE --branch structures
+```
+
+Each pass gets a fresh time budget and releases repository and cache
+ownership between local operations. The watcher emits one flushed
+JSON record per attempt, with `api_version`, `attempt`, `ok`,
+`retry_in_seconds`, and `resume`. Successful records include the
+ordinary synchronization result. Failed records include `error`
+and a code when available. A null retry delay marks the last pass.
+Exit with the foreground interrupt key or set `--attempts` for a
+finite run.
+
+The default successful interval is five seconds. SSH interruption
+and storage contention trigger exponential backoff, capped at
+60 seconds by default. Use `--interval-seconds` and
+`--max-backoff-seconds` to configure both. The default stops at
+eight consecutive retryable failures. `--max-consecutive-failures 0`
+keeps retrying with the same delay cap. An SSH session that closes
+before its protocol response may represent an unavailable server,
+an SSH refusal or an application refusal. The ordinary SSH
+diagnostics remain on standard error. Local integrity and uncertain
+storage errors stop the watcher so the operator can inspect them.
+
+If the delta prefix reached the durable cache, the next attempt
+requests the same manifest and the missing chunks. If a complete
+verified transfer is waiting for a local repository lock, retry
+uses the cache directly. After a process restart, pass
+`--resume "$TRANSFER_ID"` using the last emitted ID or
+`cache-list CACHE`. The watcher preserves working branches and
+retains received references for explicit integration. The normal
+cache quotas still apply. Use the guarded
+[cache lifecycle operations](TRANSFER-CACHE-LIFECYCLE.md) to
+retire completed transport artifacts when needed.
+
 ### Branch synchronization v1
 
 The client sends `GBXSYN01`, its 16-byte project ID, one byte for

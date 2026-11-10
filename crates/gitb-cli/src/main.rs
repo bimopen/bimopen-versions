@@ -458,7 +458,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             "offline_exchange":{"local_draft_only":true,"stable_advertisements":true,"model_head_updates":false,"authenticated_origins":false,"automatic_initialization":false,
                                 "incremental_local_pull":{"selected_native_closure":true,"reference_event_sources":false},
                                 "portable_delta":{"explicit_base":true,"reference_event_sources":false}},
-            "ssh_transfer":{"stream_version":1,"pinned_manifest":true,"resumable":true,"requires_openssh":true,"on_demand_branch_delta":true,"verified_branch_sync":true,"complete_replica_bootstrap":true,"automatic_import":false,"authenticated_origins":false},
+            "ssh_transfer":{"stream_version":1,"pinned_manifest":true,"resumable":true,"requires_openssh":true,"on_demand_branch_delta":true,"verified_branch_sync":true,"foreground_branch_watch":true,"complete_replica_bootstrap":true,"automatic_import":false,"authenticated_origins":false},
             "revert":{"local_draft_only":true,"merge_mainline":true,"semantically_validated":false},
             "review":{"local_draft_proposals":true,"immutable_comments":true,"signed_comments":true,"signed_comment_transfer":true,"close_and_supersede":true,"local_signed_approval_evidence":true,"signed_publication_evidence":true,"approved_publication":false},
             "opaque_files":{"exact_file_bytes":true,"binary_diff":true,"semantic_merge":false,"max_save_file_bytes":opaque::MAX_SAVE_BYTES},
@@ -717,11 +717,11 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::SUCCESS;
         }
     };
-    let binary_stdout =
-        matches!(&cli.command, Command::Exchange { command } if exchange::binary_stdout(command));
+    let owns_stdout =
+        matches!(&cli.command, Command::Exchange { command } if exchange::owns_stdout(command));
     match run(cli) {
         Ok(result) => {
-            if !binary_stdout {
+            if !owns_stdout {
                 println!("{}", json!({"api_version":1,"ok":true,"result":result}));
             }
             std::process::ExitCode::SUCCESS

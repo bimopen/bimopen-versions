@@ -10,7 +10,7 @@ use gitb_exchange::{
     transfer::{Limits, Sender, stream},
 };
 use std::{
-    io::{self, BufReader, BufWriter},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
@@ -155,12 +155,13 @@ pub(super) fn fetch_delta(
     max_chunks: usize,
     limits: Limits,
     started: Instant,
+    retained: impl FnOnce(ContentId),
 ) -> Result<stream::DeltaDownloadReport> {
     with_ssh(endpoint, limits, started, |input, output| {
         let download =
             stream::DeltaDownload::connect(input, output, request, remaining(limits, started)?)?;
         initialize_cache(cache)?;
-        Ok(download.receive(cache, max_chunks)?)
+        Ok(download.receive_checkpointed(cache, max_chunks, retained)?)
     })
 }
 
@@ -183,6 +184,7 @@ pub(super) fn sync_delta(
     limits: Limits,
     started: Instant,
     choose_offer: impl FnOnce(&DeltaBaseOffer) -> Result<Option<DeltaBaseOffer>>,
+    retained: impl FnOnce(ContentId),
 ) -> Result<SyncResult> {
     with_ssh(endpoint, limits, started, |input, output| {
         let sync = stream::DeltaSync::connect(
@@ -200,17 +202,77 @@ pub(super) fn sync_delta(
         };
         let download = sync.download(offer)?;
         initialize_cache(request.cache)?;
-        Ok(SyncResult::Downloaded(
-            download.receive(request.cache, request.max_chunks)?,
-        ))
+        Ok(SyncResult::Downloaded(download.receive_checkpointed(
+            request.cache,
+            request.max_chunks,
+            retained,
+        )?))
     })
+}
+
+#[derive(Debug)]
+struct Interrupted(String);
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(output)
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
+fn ssh_pipe_error(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), Interrupted(error.to_string()))
+}
+
+pub(super) fn is_interruption(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if error.is::<Interrupted>()
+            || error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+                .is_some_and(|cause| cause.is::<Interrupted>())
+        {
+            return true;
+        }
+        let Some(cause) = error.source() else {
+            return false;
+        };
+        error = cause;
+    }
+}
+
+struct SshPipe<T>(T);
+
+impl<T: Read> Read for SshPipe<T> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.read(bytes).map_err(ssh_pipe_error)
+    }
+
+    fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+        self.0.read_exact(bytes).map_err(ssh_pipe_error)
+    }
+}
+
+impl<T: Write> Write for SshPipe<T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes).map_err(ssh_pipe_error)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all(bytes).map_err(ssh_pipe_error)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(ssh_pipe_error)
+    }
 }
 
 fn with_ssh<T>(
     endpoint: Endpoint<'_>,
     limits: Limits,
     started: Instant,
-    operation: impl FnOnce(BufReader<ChildStdout>, BufWriter<ChildStdin>) -> Result<T>,
+    operation: impl FnOnce(SshPipe<BufReader<ChildStdout>>, SshPipe<BufWriter<ChildStdin>>) -> Result<T>,
 ) -> Result<T> {
     if !valid_ssh_name(endpoint.host) || !valid_ssh_name(endpoint.subsystem) {
         return Err(Error::Invalid("expected an SSH host alias and subsystem name".into()).into());
@@ -278,14 +340,14 @@ fn with_ssh<T>(
     thread::scope(|scope| {
         let monitor = scope.spawn(move || wait_ssh(child, waiting, limits, started));
         let result = operation(
-            BufReader::with_capacity(64 * 1024, input),
-            BufWriter::with_capacity(8 * 1024, output),
+            SshPipe(BufReader::with_capacity(64 * 1024, input)),
+            SshPipe(BufWriter::with_capacity(8 * 1024, output)),
         );
         let _ = complete.send(result.is_ok());
         let status = monitor.join().map_err(|_| "SSH process monitor failed")??;
         let report = result?;
         if !status.success() {
-            return Err(format!("SSH transfer subsystem exited with {status}").into());
+            return Err(Interrupted(format!("SSH transfer subsystem exited with {status}")).into());
         }
         Ok(report)
     })
@@ -319,6 +381,6 @@ fn wait_ssh(
     child.wait()?;
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "SSH transfer duration exceeded",
+        Interrupted("SSH transfer duration exceeded".into()),
     ))
 }
