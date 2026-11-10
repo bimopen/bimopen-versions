@@ -6,7 +6,9 @@ use crate::{
     repository::META,
     storage_floor::{Floor, GuardFiles, Witness},
 };
-use redb::{ReadOnlyDatabase, ReadableDatabase, ReadableTableMetadata, TableHandle};
+use redb::{
+    ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTableMetadata, TableHandle,
+};
 use serde::Serialize;
 use std::{fs, path::Path};
 
@@ -71,7 +73,7 @@ fn sidecar_present(path: &Path) -> Result<bool> {
         Err(error) => Err(error.into()),
     }
 }
-fn inspect(path: &Path) -> Result<OpenCheck> {
+fn open_snapshot(path: &Path) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {
     real_directory(path)?;
     let database_path = path.join("repository.redb");
     let metadata = fs::symlink_metadata(&database_path)?;
@@ -132,20 +134,29 @@ fn inspect(path: &Path) -> Result<OpenCheck> {
             .try_into()
             .map_err(|_| quarantined("invalid project identity"))?,
     );
-    Ok(OpenCheck {
+    drop(metadata);
+    let check = OpenCheck {
         project,
         profile,
         supports_merge_dag: native_profile.has_dag(),
         supports_ref_events: native_profile.has_ref_events(),
         floor,
-    })
+    };
+    Ok((database, transaction, check))
 }
 
 /// Missing repository paths remain ordinary I/O errors. Existing incomplete or
 /// damaged repositories are quarantined before opening a repairing backend.
 pub(crate) fn preflight(path: &Path) -> Result<OpenCheck> {
+    let (_database, _transaction, check) = verified_read_snapshot(path)?;
+    Ok(check)
+}
+
+pub(crate) fn verified_read_snapshot(
+    path: &Path,
+) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {
     fs::symlink_metadata(path)?;
-    inspect(path).map_err(|error| match error {
+    open_snapshot(path).map_err(|error| match error {
         Error::StorageQuarantined(_) => error,
         _ => quarantined(error),
     })

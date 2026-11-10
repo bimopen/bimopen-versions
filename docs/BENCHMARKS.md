@@ -7,6 +7,29 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Negotiated SSH delta after source advance (2026-11-10)
+
+A Linux x86-64 debug build negotiated a delta over OpenSSH
+10.2p1 against an isolated Paramiko 4.0.0 loopback endpoint.
+The shared opaque file base contained 32 MiB of deterministic
+pseudorandom data. The source and recipient each changed a byte
+in different blocks. The canonical delta was 263,958 bytes in
+13 chunks and matched the separately exported delta checksum.
+
+The first connection retained two chunks before truncation.
+The source then added another revision. An exact retry regenerated
+the older delta and fetched 11 missing chunks in 5.576 s. A
+subsequent exact retry fetched zero. The recipient imported the
+older revision as a separate reference and exported byte-identical
+data while preserving its own main branch. The endpoint refused
+an exact head from a private branch.
+
+This single local wall-clock observation includes SSH setup,
+closure verification, temporary delta generation, manifest
+construction and cache writes. It does not measure WAN latency
+or isolate network throughput. The exported delta SHA-256 was
+`82d0a950102eaafab52959daa019ba47b34fe99b0f7ac3add47fc9acf03fe6ea`.
+
 ## Resumed SSH delta on loopback (2026-11-10)
 
 A Linux x86-64 debug build using Rust 1.99.0 fetched a prepared

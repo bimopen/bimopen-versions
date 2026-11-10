@@ -382,8 +382,18 @@ pub fn build_delta_manifest(
     limits: Limits,
     exchange: ExchangeLimits,
 ) -> Result<(Manifest, DeltaExport)> {
+    let mut file = super::sender::open_regular(delta)?;
+    delta_manifest_from_file(&mut file, limits, exchange)
+}
+
+pub(super) fn delta_manifest_from_file(
+    file: &mut std::fs::File,
+    limits: Limits,
+    exchange: ExchangeLimits,
+) -> Result<(Manifest, DeltaExport)> {
+    use std::io::{Seek, SeekFrom};
     let deadline = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
-    let file = super::sender::open_regular(delta)?;
+    file.seek(SeekFrom::Start(0))?;
     let total_bytes = file.metadata()?.len();
     let mut wire = delta_wire_limits(exchange, limits)?;
     if total_bytes > wire.max_bytes {

@@ -1683,3 +1683,128 @@ fn transfer_stream_refuses_mismatched_manifest_and_unbounded_or_repeated_request
     assert!(Download::connect(Cursor::new(oversized), Vec::new(), id, limits).is_err());
     assert!(Download::connect(Cursor::new(response), Vec::new(), unexpected, limits).is_err());
 }
+
+#[test]
+fn negotiated_delta_resumes_after_branch_advance_and_refuses_other_branches() {
+    use gitb_core::{DeltaBaseOffer, ModelTransferScope};
+    use gitb_exchange::transfer::stream::{DeltaDownload, DeltaRequest, DeltaSource, serve_delta};
+    use std::io::Cursor;
+
+    let directory = private_tempdir();
+    let path = directory.path().join("source");
+    let source = Repository::create(&path, PROJECT).unwrap();
+    let append = |repo: &Repository, branch: &str, parent, n| {
+        commit(
+            repo,
+            branch,
+            parent,
+            n,
+            vec![Change {
+                element: key(n),
+                expected: None,
+                value: Some(value(n as u8)),
+            }],
+        )
+    };
+    let base = append(&source, "main", None, 1);
+    let selected = append(&source, "main", Some(base), 2);
+    source.create_branch("private", Some(base)).unwrap();
+    let private = append(&source, "private", Some(base), 3);
+    drop(source);
+
+    let limits = Limits::default();
+    let request = |head, expected_manifest, candidates| DeltaRequest {
+        offer: DeltaBaseOffer {
+            version: 1,
+            project: PROJECT,
+            dag: false,
+            candidates,
+        },
+        head,
+        expected_manifest,
+    };
+    let serve = |request: &DeltaRequest, count: usize, bytes: &mut Vec<u8>| {
+        let mut input = Vec::new();
+        // The client writes the exact bounded negotiation before reading its response.
+        assert!(DeltaDownload::connect(Cursor::new([]), &mut input, request, limits).is_err());
+        if count != 0 {
+            input.extend_from_slice(&(count as u16).to_be_bytes());
+            for index in 1..=count {
+                input.extend_from_slice(&(index as u32).to_be_bytes());
+            }
+        }
+        input.extend_from_slice(&[0, 0]);
+        serve_delta(
+            Cursor::new(input),
+            bytes,
+            DeltaSource {
+                path: &path,
+                branch: "main",
+                scope: ModelTransferScope::Standard,
+                staging: Some(directory.path()),
+            },
+            limits,
+            ExchangeLimits::default(),
+        )
+    };
+    let initial = request(None, None, vec![ContentId::hash(b"unrelated offer"), base]);
+    let source_before = files(&path);
+    let mut response = Vec::new();
+    serve(&initial, 1, &mut response).unwrap();
+    assert_eq!(files(&path), source_before);
+    let manifest_end = 4 + u32::from_be_bytes(response[..4].try_into().unwrap()) as usize;
+    let manifest = Manifest::decode(&response[4..manifest_end], limits).unwrap();
+    let id = manifest.id(limits).unwrap();
+    let cache = private_tempdir();
+    let truncated = manifest_end + gitb_core::DELTA_HEADER_BYTES + 1;
+    let download = DeltaDownload::connect(
+        Cursor::new(&response[..truncated]),
+        Vec::new(),
+        &initial,
+        limits,
+    )
+    .unwrap();
+    assert!(download.receive(cache.path(), 1).is_err());
+    let receiver = Receiver::open_existing(cache.path(), id, limits).unwrap();
+    let selection = receiver.retained_delta_selection().unwrap();
+    assert_eq!((selection.base, selection.head), (base, selected));
+    assert_eq!(receiver.missing().unwrap()[0], 1);
+    drop(receiver);
+
+    let source = Repository::open(&path).unwrap();
+    let advanced = append(&source, "main", Some(selected), 4);
+    drop(source);
+    assert_ne!(advanced, selected);
+    let source_before = files(&path);
+    let mut refused = Vec::new();
+    assert!(
+        serve(&request(Some(private), None, vec![base]), 0, &mut refused)
+            .unwrap_err()
+            .to_string()
+            .contains("outside the served branch ancestry")
+    );
+    assert!(refused.is_empty());
+    assert!(
+        serve(
+            &request(Some(selected), Some(advanced), vec![base]),
+            0,
+            &mut refused
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("resume identity")
+    );
+    assert!(refused.is_empty());
+    let resume = request(Some(selected), Some(id), vec![base]);
+    let mut response = Vec::new();
+    serve(&resume, manifest.chunks.len() - 1, &mut response).unwrap();
+    let result = DeltaDownload::connect(Cursor::new(response), Vec::new(), &resume, limits)
+        .unwrap()
+        .receive(cache.path(), usize::MAX)
+        .unwrap();
+    assert_eq!(result.transfer.transfer_id, id);
+    assert!(result.transfer.transport_complete);
+    assert_eq!(result.selection.head, selected);
+    assert_eq!(result.transfer.received_chunks, manifest.chunks.len() - 1);
+    assert_eq!(files(&path), source_before);
+}

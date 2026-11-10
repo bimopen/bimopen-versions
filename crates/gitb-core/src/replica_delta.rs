@@ -12,16 +12,18 @@ use crate::{
     schema::{self, Profile, REF_EVENTS},
     verification::{IntegrityTables, verify_selected_tables_then},
 };
-use redb::{Durability, ReadableTable};
+use redb::{Durability, ReadTransaction, ReadableTable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     io::{Read, Write},
+    path::Path,
     time::Instant,
 };
 
 const MAGIC: &[u8; 8] = b"GBDEL\0\x01\0";
+pub const DELTA_HEADER_BYTES: usize = 89;
 const END: u8 = 0;
 const OBJECT: u8 = 1;
 
@@ -31,6 +33,12 @@ pub struct DeltaSelection {
     pub base: ContentId,
     pub head: ContentId,
     pub dag: bool,
+}
+
+/// Inspect a canonical fixed-size delta header. Object and closure verification
+/// still requires the complete artifact and the recipient's base.
+pub fn inspect_local_delta_header(header: &[u8; DELTA_HEADER_BYTES]) -> Result<DeltaSelection> {
+    Wire::new(MaintenanceLimits::default()).read_selection(&mut header.as_slice())
 }
 
 pub const MAX_DELTA_BASE_CANDIDATES: usize = 256;
@@ -88,6 +96,15 @@ pub struct DeltaExportRequest<'a> {
     pub branch: &'a str,
     pub base: DeltaBase<'a>,
     pub expected_head: ContentId,
+    pub scope: ModelTransferScope,
+}
+
+/// Select a branch tip or a retained ancestor from one read-only snapshot.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadOnlyDeltaRequest<'a> {
+    pub branch: &'a str,
+    pub head: Option<ContentId>,
+    pub offer: &'a DeltaBaseOffer,
     pub scope: ModelTransferScope,
 }
 
@@ -470,25 +487,96 @@ impl Repository {
         output: &mut impl Write,
         limits: MaintenanceLimits,
     ) -> Result<(DeltaExport, Option<GraphReport>)> {
-        let DeltaExportRequest {
-            branch,
-            base,
-            expected_head,
-            scope,
-        } = request;
-        let mut wire = Wire::new(limits);
-        branch_name(branch)?;
+        let wire = Wire::new(limits);
+        branch_name(request.branch)?;
         let read = self.db.begin_read()?;
         let profile = schema::read_profile(&read)?;
-        scope.check_source(profile)?;
-        if delta_branch_head(&read.open_table(REFS)?, branch)? != Some(expected_head) {
+        request.scope.check_source(profile)?;
+        if delta_branch_head(&read.open_table(REFS)?, request.branch)?
+            != Some(request.expected_head)
+        {
             return Err(Error::HeadChanged);
         }
         project(&read.open_table(META)?, self)?;
+        Self::export_pinned_delta(
+            &read,
+            self.project(),
+            profile,
+            request.expected_head,
+            request.base,
+            output,
+            wire,
+        )
+    }
+
+    /// Export from a fixed branch without opening a repairing or mutable backend.
+    /// A requested historical head must be reachable from the pinned branch tip.
+    pub fn export_read_only_delta(
+        path: &Path,
+        request: ReadOnlyDeltaRequest<'_>,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+    ) -> Result<DeltaExport> {
+        let wire = Wire::new(limits);
+        branch_name(request.branch)?;
+        let (_database, read, check) = crate::storage_status::verified_read_snapshot(path)?;
+        if request.offer.project != check.project {
+            return Err(Error::Invalid("delta source project mismatch".into()));
+        }
+        let profile = schema::read_profile(&read)?;
+        request.scope.check_source(profile)?;
+        let tip = delta_branch_head(&read.open_table(REFS)?, request.branch)?
+            .ok_or_else(|| Error::Invalid("cannot export a delta from an empty branch".into()))?;
+        let head = request.head.unwrap_or(tip);
+        if head != tip {
+            let mut graph = NativeGraph {
+                table: read.open_table(OBJECTS)?,
+                dag: profile.has_dag(),
+                started: wire.start,
+            };
+            let mut found = false;
+            walk_ancestor_prefix(
+                &mut graph,
+                check.project,
+                &[tip],
+                search_limits(limits),
+                |id| {
+                    found = id == head;
+                    !found
+                },
+            )?;
+            if !found {
+                return Err(Error::Invalid(
+                    "requested revision is outside the served branch ancestry".into(),
+                ));
+            }
+        }
+        Self::export_pinned_delta(
+            &read,
+            check.project,
+            profile,
+            head,
+            DeltaBase::Offered(request.offer),
+            output,
+            wire,
+        )
+        .map(|(report, _)| report)
+    }
+
+    fn export_pinned_delta(
+        read: &ReadTransaction,
+        project_id: ProjectId,
+        profile: Profile,
+        expected_head: ContentId,
+        base: DeltaBase<'_>,
+        output: &mut impl Write,
+        mut wire: Wire,
+    ) -> Result<(DeltaExport, Option<GraphReport>)> {
+        let limits = wire.limits;
         let (base, report) = match base {
             DeltaBase::Explicit(base) => (base, None),
             DeltaBase::Offered(offer) => {
-                let candidates = offer.candidate_set(self.project(), profile.has_dag())?;
+                let candidates = offer.candidate_set(project_id, profile.has_dag())?;
                 let mut store = NativeGraph {
                     table: read.open_table(OBJECTS)?,
                     dag: profile.has_dag(),
@@ -497,7 +585,7 @@ impl Repository {
                 let mut selected = None;
                 let report = walk_ancestor_prefix(
                     &mut store,
-                    self.project(),
+                    project_id,
                     &[expected_head],
                     search_limits(limits),
                     |id| {
@@ -514,7 +602,7 @@ impl Repository {
             }
         };
         let selection = DeltaSelection {
-            project: self.project(),
+            project: project_id,
             base,
             head: expected_head,
             dag: profile.has_dag(),

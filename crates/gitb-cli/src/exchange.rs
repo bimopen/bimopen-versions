@@ -26,6 +26,7 @@ pub(crate) fn binary_stdout(command: &ExchangeCommand) -> bool {
         command,
         ExchangeCommand::Transfer {
             command: transfer::TransferCommand::Serve { .. }
+                | transfer::TransferCommand::ServeDelta { .. }
         }
     )
 }

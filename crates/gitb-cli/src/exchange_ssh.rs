@@ -5,11 +5,14 @@
 
 use super::{Result, initialize_cache, manifest_file, remaining};
 use gitb_core::{ContentId, Error};
-use gitb_exchange::transfer::{Limits, Sender, stream};
+use gitb_exchange::{
+    ExchangeLimits,
+    transfer::{Limits, Sender, stream},
+};
 use std::{
     io::{self, BufReader, BufWriter},
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -21,6 +24,40 @@ pub(super) fn serve(
     limits: Limits,
     started: Instant,
 ) -> Result<()> {
+    with_server(limits, started, |input, output| {
+        let (manifest, _) = manifest_file(manifest, limits, started)?;
+        let sender = Sender::open(artifact, manifest, remaining(limits, started)?)?;
+        Ok(stream::serve(
+            input,
+            output,
+            sender,
+            remaining(limits, started)?,
+        )?)
+    })
+}
+
+pub(super) fn serve_delta(
+    source: stream::DeltaSource<'_>,
+    limits: Limits,
+    exchange: ExchangeLimits,
+    started: Instant,
+) -> Result<()> {
+    with_server(limits, started, |input, output| {
+        Ok(stream::serve_delta(
+            input,
+            output,
+            source,
+            remaining(limits, started)?,
+            exchange,
+        )?)
+    })
+}
+
+fn with_server(
+    limits: Limits,
+    started: Instant,
+    operation: impl FnOnce(BufReader<io::StdinLock<'_>>, BufWriter<io::StdoutLock<'_>>) -> Result<()>,
+) -> Result<()> {
     // Stdio can block even while the SSH connection itself stays alive.
     // This is a dedicated read-only command, so expiry can exit the process.
     let timeout = remaining(limits, started)?.max_duration;
@@ -31,16 +68,10 @@ pub(super) fn serve(
                 std::process::exit(124);
             }
         });
-        let result = (|| {
-            let (manifest, _) = manifest_file(manifest, limits, started)?;
-            let sender = Sender::open(artifact, manifest, remaining(limits, started)?)?;
-            Ok(stream::serve(
-                BufReader::with_capacity(64 * 1024, io::stdin().lock()),
-                BufWriter::with_capacity(64 * 1024, io::stdout().lock()),
-                sender,
-                remaining(limits, started)?,
-            )?)
-        })();
+        let result = operation(
+            BufReader::with_capacity(64 * 1024, io::stdin().lock()),
+            BufWriter::with_capacity(64 * 1024, io::stdout().lock()),
+        );
         let _ = complete.send(());
         result
     })
@@ -57,21 +88,55 @@ fn valid_ssh_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-pub(super) struct Fetch<'a> {
+pub(super) struct Endpoint<'a> {
     pub host: &'a str,
     pub subsystem: &'a str,
     pub config: Option<&'a Path>,
-    pub cache: &'a Path,
-    pub expected_manifest: ContentId,
-    pub max_chunks: usize,
 }
 
 pub(super) fn fetch(
-    request: Fetch<'_>,
+    endpoint: Endpoint<'_>,
+    cache: &Path,
+    expected_manifest: ContentId,
+    max_chunks: usize,
     limits: Limits,
     started: Instant,
 ) -> Result<stream::DownloadReport> {
-    if !valid_ssh_name(request.host) || !valid_ssh_name(request.subsystem) {
+    with_ssh(endpoint, limits, started, |input, output| {
+        let download = stream::Download::connect(
+            input,
+            output,
+            expected_manifest,
+            remaining(limits, started)?,
+        )?;
+        initialize_cache(cache)?;
+        Ok(download.receive(cache, max_chunks)?)
+    })
+}
+
+pub(super) fn fetch_delta(
+    endpoint: Endpoint<'_>,
+    cache: &Path,
+    request: &stream::DeltaRequest,
+    max_chunks: usize,
+    limits: Limits,
+    started: Instant,
+) -> Result<stream::DeltaDownloadReport> {
+    with_ssh(endpoint, limits, started, |input, output| {
+        let download =
+            stream::DeltaDownload::connect(input, output, request, remaining(limits, started)?)?;
+        initialize_cache(cache)?;
+        Ok(download.receive(cache, max_chunks)?)
+    })
+}
+
+fn with_ssh<T>(
+    endpoint: Endpoint<'_>,
+    limits: Limits,
+    started: Instant,
+    operation: impl FnOnce(BufReader<ChildStdout>, BufWriter<ChildStdin>) -> Result<T>,
+) -> Result<T> {
+    if !valid_ssh_name(endpoint.host) || !valid_ssh_name(endpoint.subsystem) {
         return Err(Error::Invalid("expected an SSH host alias and subsystem name".into()).into());
     }
     let mut command = Command::new("ssh");
@@ -119,14 +184,14 @@ pub(super) fn fetch(
         "-o",
         "ServerAliveCountMax=3",
     ]);
-    if let Some(config) = request.config {
+    if let Some(config) = endpoint.config {
         command.arg("-F").arg(config);
     }
     remaining(limits, started)?;
     let mut child = command
         .arg("--")
-        .arg(request.host)
-        .arg(request.subsystem)
+        .arg(endpoint.host)
+        .arg(endpoint.subsystem)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -136,16 +201,10 @@ pub(super) fn fetch(
     let (complete, waiting) = mpsc::channel();
     thread::scope(|scope| {
         let monitor = scope.spawn(move || wait_ssh(child, waiting, limits, started));
-        let result = (|| -> Result<_> {
-            let download = stream::Download::connect(
-                BufReader::with_capacity(64 * 1024, input),
-                BufWriter::with_capacity(8 * 1024, output),
-                request.expected_manifest,
-                remaining(limits, started)?,
-            )?;
-            initialize_cache(request.cache)?;
-            Ok(download.receive(request.cache, request.max_chunks)?)
-        })();
+        let result = operation(
+            BufReader::with_capacity(64 * 1024, input),
+            BufWriter::with_capacity(8 * 1024, output),
+        );
         let _ = complete.send(result.is_ok());
         let status = monitor.join().map_err(|_| "SSH process monitor failed")??;
         let report = result?;

@@ -1159,6 +1159,34 @@ and truncated payloads. Strict host lint passed. Cross-compilation
 checks passed for the Windows GNU and Android ARM64 CLI and the
 portable WebAssembly exchange library. See the [loopback measurement](BENCHMARKS.md#resumed-ssh-delta-on-loopback-2026-11-10).
 
+### On-demand model delta negotiation
+
+The [SSH branch endpoint](RESUMABLE-TRANSFER.md#negotiate-a-model-delta-over-ssh)
+accepts up to 256 distinct revision hints. It selects a common ancestor
+from a verified snapshot of one configured branch. Historical selection
+checks reachability from that branch's tip in the same snapshot. Export
+uses the existing native closure verifier and canonical delta encoder.
+The bounded temporary artifact outlives the source snapshot and closes
+when the connection ends.
+
+The client checks the committed delta prefix against the request before
+opening its cache. It durably retains that prefix before requesting the
+remaining chunks. Exact retry recovers the chosen head and base from the
+cache and requires the same manifest identity. Import uses the existing
+native verifier and retains a separate received reference. Source
+preparation still verifies the selected closures and regenerates the
+artifact on each connection.
+
+The wire regression covers partial input, exact retry after source
+advance, refusal of a private branch revision and a wrong resume
+identity. It compares source files before and after the read-only
+operation. The OpenSSH loopback probe also exercised incorrect host
+and client keys and imported the exact older delta after source
+advance. See the [negotiated SSH measurement](BENCHMARKS.md#negotiated-ssh-delta-after-source-advance-2026-11-10).
+Focused core, exchange, cache and CLI suites passed 53 tests on
+Linux. Strict host lint, Windows GNU and Android ARM64 CLI checks,
+and portable WebAssembly exchange compilation passed.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

@@ -10,6 +10,10 @@ use std::{
     path::Path,
 };
 
+mod delta;
+pub(super) use delta::check_delta_prefix;
+pub use delta::{DeltaDownload, DeltaDownloadReport, DeltaRequest, DeltaSource, serve_delta};
+
 const REQUEST: [u8; 8] = *b"GBXGET01";
 const COMPLETE: [u8; 8] = *b"GBXDONE1";
 const MAX_BATCH: usize = 1024;
@@ -39,7 +43,7 @@ fn with_remaining(limits: Limits, deadline: Deadline) -> Result<Limits> {
 pub fn serve(
     mut input: impl Read,
     mut output: impl Write,
-    mut sender: Sender,
+    sender: Sender,
     limits: Limits,
 ) -> Result<()> {
     let deadline = Deadline::new(limits.max_duration);
@@ -49,16 +53,46 @@ pub fn serve(
     if sender.id() != ContentId::from_bytes(expected) {
         return Err(invalid("unexpected requested transfer manifest identity"));
     }
-    let encoded = sender
-        .manifest()
-        .encode(with_remaining(limits, deadline)?)?;
+    write_manifest(
+        &mut output,
+        sender.manifest(),
+        with_remaining(limits, deadline)?,
+    )?;
+    output.flush()?;
+    serve_chunks(input, output, sender, deadline)
+}
+
+fn write_manifest(output: &mut impl Write, manifest: &Manifest, limits: Limits) -> Result<()> {
+    let encoded = manifest.encode(limits)?;
     let length =
         u32::try_from(encoded.len()).map_err(|_| Error::Limit("stream transfer manifest bytes"))?;
     output.write_all(&length.to_be_bytes())?;
     output.write_all(&encoded)?;
-    output.flush()?;
-    drop(encoded);
+    Ok(())
+}
 
+fn read_manifest(input: &mut impl Read, limits: Limits, deadline: Deadline) -> Result<Manifest> {
+    let mut length = [0; 4];
+    input.read_exact(&mut length)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length > limits.max_manifest_bytes {
+        return Err(Error::Limit("stream transfer manifest bytes"));
+    }
+    let mut encoded = Vec::new();
+    encoded
+        .try_reserve_exact(length)
+        .map_err(|_| Error::Limit("stream transfer manifest allocation"))?;
+    encoded.resize(length, 0);
+    input.read_exact(&mut encoded)?;
+    Manifest::decode(&encoded, with_remaining(limits, deadline)?)
+}
+
+fn serve_chunks(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut sender: Sender,
+    deadline: Deadline,
+) -> Result<()> {
     let mut previous = None;
     let mut header = [0; 2];
     let mut indexes = [0; MAX_BATCH * 4];
@@ -131,19 +165,7 @@ impl<R: Read, W: Write> Download<R, W> {
         output.write_all(&REQUEST)?;
         output.write_all(expected.as_bytes())?;
         output.flush()?;
-        let mut length = [0; 4];
-        input.read_exact(&mut length)?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length > limits.max_manifest_bytes {
-            return Err(Error::Limit("stream transfer manifest bytes"));
-        }
-        let mut encoded = Vec::new();
-        encoded
-            .try_reserve_exact(length)
-            .map_err(|_| Error::Limit("stream transfer manifest allocation"))?;
-        encoded.resize(length, 0);
-        input.read_exact(&mut encoded)?;
-        let manifest = Manifest::decode(&encoded, with_remaining(limits, deadline)?)?;
+        let manifest = read_manifest(&mut input, limits, deadline)?;
         if manifest.id(with_remaining(limits, deadline)?)? != expected {
             return Err(invalid("unexpected remote transfer manifest identity"));
         }
@@ -159,14 +181,27 @@ impl<R: Read, W: Write> Download<R, W> {
 
     /// The cache root must already exist with the usual private permissions.
     /// Completed chunks survive both protocol errors and lost acknowledgments.
-    pub fn receive(mut self, cache: &Path, max_chunks: usize) -> Result<DownloadReport> {
+    pub fn receive(self, cache: &Path, max_chunks: usize) -> Result<DownloadReport> {
+        self.receive_seeded(cache, max_chunks, None)
+    }
+
+    fn receive_seeded(
+        mut self,
+        cache: &Path,
+        max_chunks: usize,
+        prefix: Option<&[u8]>,
+    ) -> Result<DownloadReport> {
         let mut receiver = Receiver::open(
             cache,
             self.manifest,
             with_remaining(self.limits, self.deadline)?,
         )?;
+        let mut received_chunks = if let Some(prefix) = prefix {
+            usize::from(receiver.receive_chunk(0, prefix)?)
+        } else {
+            0
+        };
         let missing = receiver.missing()?;
-        let mut received_chunks = 0;
         let mut header = [0; 2 + MAX_BATCH * 4];
         let mut payload = Vec::new();
         for batch in missing[..missing.len().min(max_chunks)].chunks(MAX_BATCH) {

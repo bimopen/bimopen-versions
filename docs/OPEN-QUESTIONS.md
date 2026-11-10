@@ -103,9 +103,10 @@ revision offer can omit the union of shared revision closures.
 [Event transport resume](RESUMABLE-TRANSFER.md#resume-a-reference-event)
 retains verified frames across processes for both artifact forms.
 [SSH fetching](RESUMABLE-TRANSFER.md#fetch-a-prepared-artifact-over-ssh)
-authenticates the connection and resumes transfer of a fixed prepared
-artifact. Resumable native transactions, automatic remote negotiation,
-GitB credential enrollment for peers and shared completeness remain open.
+resumes a prepared artifact. [On-demand SSH negotiation](RESUMABLE-TRANSFER.md#negotiate-a-model-delta-over-ssh)
+selects a common base for one configured branch. Complete remote
+replica bootstrap, resumable native transactions, GitB peer enrollment
+and shared completeness remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
 

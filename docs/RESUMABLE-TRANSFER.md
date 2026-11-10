@@ -269,6 +269,83 @@ and the receiving SSH account access. GitB authorship, model
 admission, remote delta negotiation and shared checkpoints follow
 separate contracts.
 
+## Negotiate a model delta over SSH
+
+Configure a subsystem for one source repository and one branch. Use
+the same host-key and account restrictions as for prepared artifacts.
+The SSH account runs only this fixed command and has the native
+access required by the serving replica's protected storage.
+
+```sshconfig
+Subsystem gitb-delta /usr/local/bin/gitb exchange transfer serve-delta /srv/gitb/source --branch structures
+Match User gitb-delta
+    AuthenticationMethods publickey
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    ForceCommand /usr/local/bin/gitb exchange transfer serve-delta /srv/gitb/source --branch structures
+```
+
+The source opens one verified read-only snapshot, selects from the
+configured branch's ancestry, and stages the canonical delta in
+temporary storage. The native read ends before the network sends
+any model chunks. Use a closed or coordinated serving replica when
+the backend requires exclusive ownership for a writer. Set the
+server's `--staging-directory` for the wire artifact and its process
+temporary directory for native verification scratch. Configure time and
+byte limits for the deployment. For a source with reference-event storage, the
+server must select `--model-only` explicitly to share model history.
+
+On the recipient, point GitB at a local replica of the same project
+with at least one shared revision. The command reads local revision
+hints and negotiates a delta for the current served branch tip:
+
+```sh
+gitb exchange transfer fetch-delta-ssh project-source TARGET CACHE --branch structures
+gitb exchange transfer import-delta TARGET CACHE "$TRANSFER_ID" \
+  --expected-manifest "$TRANSFER_ID" --expected-bundle "$BUNDLE_CHECKSUM"
+```
+
+The fetch report includes `selection`, `transfer_id` and
+`bundle_checksum`. Use `--expected-head` to pin a known tip or ancestor.
+Repeat `--branch` to offer additional local ancestry. If the source
+finds no offered ancestor, expand the offer or obtain a verified
+complete replica first.
+
+After an interruption, `cache-list CACHE` can locate the transfer by
+its `delta_head`. Use the returned `id` to request exact resumption:
+
+```sh
+gitb exchange transfer fetch-delta-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
+```
+
+The cached header retains the chosen base and head. The source
+regenerates that exact delta even after the branch advances, provided
+the selected head remains reachable and the canonical format still
+matches. The recipient requests the missing chunks. If a disconnect
+occurs before any header was retained, start negotiation again.
+`--max-chunks-per-run` limits requested payload chunks, while the
+header is retained separately. Native closure verification and
+creation of the received reference occur during explicit import.
+
+### Delta negotiation v1
+
+The request starts with `GBXDEL01`, the 16-byte project ID and a
+one-byte flag field. Bits 0, 1 and 2 indicate recipient DAG capability,
+a 32-byte expected head and a 32-byte exact manifest ID respectively.
+The optional fields follow in that order. A `u16` count from 1
+through 256 precedes that many distinct 32-byte revision hints.
+Exact resumption requires an expected head and a single base hint.
+The server's configuration supplies the repository, branch and scope.
+
+The source sends the existing length-prefixed manifest followed by
+the 89-byte canonical delta header. The client verifies the header
+against the committed prefix hash, project, DAG capability, head
+and offered base before opening its cache. Both sides then use
+steps 3 and 4 of the [transfer stream](#transfer-stream-v1).
+The SSH session provides host and account authentication. Native
+project authorship and shared confirmation use separate evidence.
+
 ## Independent resource limits
 
 Transfer `Limits` intersect the caller's `ExchangeLimits`; they never widen native budgets. All transfer subcommands accept the existing exchange/catalog/maintenance flags and these transfer-specific caps:
@@ -295,9 +372,9 @@ Publication shares the six cumulative typed reference-event audit axes across th
 
 ## Explicit boundaries
 
-Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Automatic network negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
+Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
 
-The SSH stream fetches a fixed prepared artifact. Dynamic repository selection, automated remote delta negotiation, project credential enrollment, durable remote acknowledgments, a relay service and automatic conflict policies remain separate work.
+SSH can fetch a fixed prepared artifact or negotiate one model delta against a configured branch. Complete replica bootstrap, project credential enrollment, durable remote acknowledgments, relay deployment and automatic conflict policies remain separate work.
 
 ## Read-only operational discovery
 

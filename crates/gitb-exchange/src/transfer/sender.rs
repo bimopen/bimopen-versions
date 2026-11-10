@@ -39,10 +39,12 @@ pub(super) fn open_regular(path: &Path) -> Result<File> {
 }
 impl Sender {
     pub fn open(bundle: &Path, manifest: Manifest, limits: Limits) -> Result<Self> {
+        Self::from_file(open_regular(bundle)?, manifest, limits)
+    }
+    pub(super) fn from_file(file: File, manifest: Manifest, limits: Limits) -> Result<Self> {
         let deadline = Deadline::new(limits.max_duration);
         let id = manifest.validated_id(limits, deadline)?;
-        let file = open_regular(bundle)?;
-        if file.metadata()?.len() != manifest.total_bytes {
+        if !file.metadata()?.is_file() || file.metadata()?.len() != manifest.total_bytes {
             return Err(Error::Integrity("transfer source length changed".into()));
         }
         deadline.check()?;

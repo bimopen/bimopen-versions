@@ -161,6 +161,22 @@ impl Receiver {
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
+    /// Read the committed local delta selection for an exact transfer retry.
+    pub fn retained_delta_selection(&self) -> Result<gitb_core::DeltaSelection> {
+        if !self.manifest.is_delta() {
+            return Err(invalid("expected a retained delta transfer"));
+        }
+        let bytes = cache::read_bounded(
+            &self.chunk_path(0)?,
+            gitb_core::DELTA_HEADER_BYTES,
+            self.owner.deadline,
+        )?;
+        let prefix = bytes
+            .try_into()
+            .map_err(|_| invalid("invalid retained delta prefix length"))?;
+        super::stream::check_delta_prefix(&self.manifest, &prefix)
+    }
+
     pub fn id(&self) -> ContentId {
         self.id
     }

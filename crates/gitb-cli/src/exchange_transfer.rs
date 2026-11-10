@@ -1,16 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit local artifact transfer. Content identities do not authenticate peers.
-use super::{ExchangeBudget, Result, staging};
+use super::{ExchangeBudget, Result, model_scope, staging};
 #[path = "exchange_ssh.rs"]
 mod ssh;
 use clap::{Args, Subcommand};
-use gitb_core::{ContentId, Repository, TransactionId};
+use gitb_core::{
+    ContentId, DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES, Repository, RepositoryProfile,
+    TransactionId, revision_graph::GraphLimits,
+};
 use gitb_exchange::{
     ExchangeLimits,
     transfer::{
         DiscoveryLimits, Limits, MaintenanceAction, MaintenanceLimits, MaintenanceRequest,
-        Manifest, Receiver, Sender, list_cache, maintenance, maintenance_status,
+        Manifest, Receiver, Sender, list_cache, maintenance, maintenance_status, stream,
     },
 };
 use serde_json::{Value, json};
@@ -87,6 +90,48 @@ pub(crate) enum TransferCommand {
         /// Use an explicit local OpenSSH client configuration file.
         #[arg(long)]
         ssh_config: Option<PathBuf>,
+        #[arg(long, default_value_t = usize::MAX)]
+        max_chunks_per_run: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Serve deltas negotiated from one configured branch through SSH.
+    ServeDelta {
+        source: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long)]
+        model_only: bool,
+        #[arg(long)]
+        staging_directory: Option<PathBuf>,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Negotiate and fetch a model delta using the receiving replica's history.
+    FetchDeltaSsh {
+        host: String,
+        target: PathBuf,
+        cache: PathBuf,
+        /// Pin the remote head. By default use the served branch tip.
+        #[arg(long)]
+        expected_head: Option<ContentId>,
+        /// Regenerate the exact transfer retained in the cache.
+        #[arg(long, conflicts_with_all = ["expected_head", "branch", "offer_limit"])]
+        resume: Option<ContentId>,
+        /// Offer a local branch head and its ancestry. May be repeated.
+        #[arg(long, default_value = "main")]
+        branch: Vec<String>,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=MAX_DELTA_BASE_CANDIDATES as i64))]
+        offer_limit: u16,
+        #[arg(long, default_value = "gitb-delta")]
+        subsystem: String,
+        #[arg(long)]
+        ssh_config: Option<PathBuf>,
+        /// Limit payload chunks in this run. The delta header is always retained.
         #[arg(long, default_value_t = usize::MAX)]
         max_chunks_per_run: usize,
         #[command(flatten)]
@@ -455,7 +500,11 @@ fn initialize_cache(path: &Path) -> Result<()> {
         builder.mode(0o700);
     }
     match builder.create(path) {
-        Ok(()) => sync_parent(path.parent().unwrap_or(Path::new("."))),
+        Ok(()) => sync_parent(
+            path.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error.into()),
     }
@@ -657,15 +706,107 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             transfer,
         } => {
             let report = ssh::fetch(
-                ssh::Fetch {
+                ssh::Endpoint {
                     host: &host,
                     subsystem: &subsystem,
                     config: ssh_config.as_deref(),
-                    cache: &cache,
-                    expected_manifest,
-                    max_chunks: max_chunks_per_run,
                 },
+                &cache,
+                expected_manifest,
+                max_chunks_per_run,
                 transfer.limits(native.exchange()),
+                started,
+            )?;
+            serde_json::to_value(report)?
+        }
+        TransferCommand::ServeDelta {
+            source,
+            branch,
+            model_only,
+            staging_directory,
+            native,
+            transfer,
+        } => {
+            let exchange = native.exchange();
+            ssh::serve_delta(
+                stream::DeltaSource {
+                    path: &source,
+                    branch: &branch,
+                    scope: model_scope(model_only),
+                    staging: staging_directory.as_deref(),
+                },
+                transfer.limits(exchange),
+                exchange,
+                started,
+            )?;
+            Value::Null
+        }
+        TransferCommand::FetchDeltaSsh {
+            host,
+            target,
+            cache,
+            expected_head,
+            resume,
+            branch,
+            offer_limit,
+            subsystem,
+            ssh_config,
+            max_chunks_per_run,
+            native,
+            transfer,
+        } => {
+            let limits = transfer.limits(native.exchange());
+            let target = Repository::open(target)?;
+            let (offer, head) = if let Some(id) = resume {
+                let selection = Receiver::open_existing(&cache, id, remaining(limits, started)?)?
+                    .retained_delta_selection()?;
+                let dag = target.supports_merge_dag()?;
+                if target.profile()? != RepositoryProfile::LocalDraft
+                    || target.project() != selection.project
+                    || selection.dag && !dag
+                {
+                    return Err(
+                        "resume target requires the matching project and LocalDraft capability"
+                            .into(),
+                    );
+                }
+                target.bounded_revision_envelope(selection.base)?;
+                (
+                    DeltaBaseOffer {
+                        version: 1,
+                        project: selection.project,
+                        dag,
+                        candidates: vec![selection.base],
+                    },
+                    Some(selection.head),
+                )
+            } else {
+                let branches = branch.iter().map(String::as_str).collect::<Vec<_>>();
+                let offer = target.offer_delta_bases_for_branches(
+                    &branches,
+                    usize::from(offer_limit),
+                    GraphLimits {
+                        max_duration: remaining(limits, started)?.max_duration,
+                        ..GraphLimits::default()
+                    },
+                )?;
+                (offer.value, expected_head)
+            };
+            drop(target);
+            let report = ssh::fetch_delta(
+                ssh::Endpoint {
+                    host: &host,
+                    subsystem: &subsystem,
+                    config: ssh_config.as_deref(),
+                },
+                &cache,
+                &stream::DeltaRequest {
+                    offer,
+                    head,
+                    expected_manifest: resume,
+                },
+                max_chunks_per_run,
+                limits,
                 started,
             )?;
             serde_json::to_value(report)?
