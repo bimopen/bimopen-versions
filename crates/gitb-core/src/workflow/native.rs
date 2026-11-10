@@ -22,8 +22,9 @@ mod genesis;
 mod workspace;
 pub use workspace::{
     PreparedWorkflowCandidate, WorkflowCandidateLimits, WorkflowGenesisFormat,
-    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowReplayPublicationReceipt,
-    WorkflowReplayReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkspaceAt,
+    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
+    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowWorkspaceDescription,
+    WorkflowWorkspaceInspection, WorkspaceAt,
 };
 
 pub(crate) use workspace::verify_workflow_reference_event;

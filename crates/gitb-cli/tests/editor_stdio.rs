@@ -824,6 +824,19 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
         })));
         assert_eq!(counted["integration"]["unresolved_conflicts"], unresolved);
     }
+    let preview = editor.ok(integration(json!({
+        "action":"preview","workspace":workspace,"offset":0,"limit":100
+    })));
+    assert_eq!(preview["edit_session_closed"], false);
+    let preview = &preview["integration"];
+    assert_eq!(preview["counts"]["unresolved"], 0);
+    assert!(
+        preview["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["choice"] == "edited" && row["after"].is_string() })
+    );
     let finish = json!({
         "action":"finish","workspace":workspace,"model_transaction":TransactionId::from_bytes([20;16]),
         "workspace_transaction":TransactionId::from_bytes([21;16]),"message":"Integrate received model",

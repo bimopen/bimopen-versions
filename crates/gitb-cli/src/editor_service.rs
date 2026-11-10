@@ -782,6 +782,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "edit_branch":branch, "branch_create":args.allow_branch_create,"shared_admission":false,
             "delta_intake":delta_intake,
             "structured_integration":structured_integration,
+            "integration_preview":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
                       "value_page_rows":MAX_VALUE_PAGE_ROWS,"value_page_bytes":VALUE_BYTES,
                       "compare_changes":comparison::SYNC_ROWS,"history_page_rows":history::PAGE_ROWS,

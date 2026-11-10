@@ -305,12 +305,20 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     let ours = fixture.edit(
         "main",
         2,
-        &[(b"\x80\xff", b"ours"), (b"other", b"ours other")],
+        &[
+            (b"\x80\xff", b"ours"),
+            (b"other", b"ours other"),
+            (b"ours only", b"keep"),
+        ],
     );
     let theirs = fixture.edit(
         "topic",
         3,
-        &[(b"\x80\xff", b"theirs"), (b"other", b"theirs other")],
+        &[
+            (b"\x80\xff", b"theirs"),
+            (b"other", b"theirs other"),
+            (b"incoming", b"new"),
+        ],
     );
     let operation = WorkflowOperationId::from_bytes([11; 16]);
     let workspace = format!("workflow/integration/{operation}");
@@ -383,6 +391,21 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
         .unwrap();
     assert_eq!(entry["namespace_hex"], "656c656d656e7473");
     assert_eq!(entry["choice_recorded"], false);
+    let pending = success(&selected(&fixture.path, "preview", genesis, genesis));
+    assert_eq!(pending["total_rows"], 4);
+    assert_eq!(
+        pending["counts"],
+        serde_json::json!({
+            "added": 1, "modified": 0, "removed": 0, "unchanged": 1, "unresolved": 2,
+        })
+    );
+    let mut page_args = selected(&fixture.path, "preview", genesis, genesis);
+    page_args.extend(["--limit", "1"]);
+    let page = success(&page_args);
+    assert_eq!(page["rows"][0], pending["rows"][0]);
+    assert_eq!(page["next_offset"], 1);
+    page_args.extend(["--offset", "1"]);
+    assert_eq!(success(&page_args)["rows"][0], pending["rows"][1]);
 
     let mut resolve = selected(&fixture.path, "resolve", genesis, genesis);
     let first_tx = tx(11).to_string();
@@ -437,6 +460,20 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     ]);
     let second = success(&resolve);
     let checkpoint = second["checkpoint"].as_str().unwrap();
+    let predicted = success(&selected(&fixture.path, "preview", genesis, checkpoint));
+    assert_eq!(
+        predicted["counts"],
+        serde_json::json!({
+            "added": 1, "modified": 2, "removed": 0, "unchanged": 1, "unresolved": 0,
+        })
+    );
+    assert!(
+        predicted["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["choice"] == "edited")
+    );
 
     let mut finish = selected(&fixture.path, "finish", genesis, checkpoint);
     let model_tx = tx(20).to_string();
@@ -474,6 +511,15 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     assert_eq!(value(&repo, revision, b"\x80\xff"), b"theirs");
     assert_eq!(value(&repo, revision, b"other"), b"");
     assert_eq!(value(&repo, revision, b"base"), b"unchanged");
+    for row in predicted["rows"].as_array().unwrap() {
+        let id = serde_json::from_value(row["element"].clone()).unwrap();
+        let blob = repo
+            .value_bounded(revision, id, 1024)
+            .unwrap()
+            .as_deref()
+            .map(Repository::blob_id);
+        assert_eq!(row["after"], serde_json::json!(blob));
+    }
     drop(repo);
 
     let later = fixture.edit("main", 22, &[(b"later", b"keep")]);

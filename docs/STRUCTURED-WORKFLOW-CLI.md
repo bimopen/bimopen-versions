@@ -111,6 +111,28 @@ record. A new choice or replacement uses a new transaction ID and
 the current checkpoint. Keep its returned checkpoint for the next
 operation.
 
+### Preview the current result
+
+```sh
+gitb workflow preview project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" --limit 20
+```
+
+Preview works on an active Integration or LinearReplay step. Counts
+cover every affected record and distinguish additions, modifications,
+removals, unchanged records and unresolved conflicts relative to the
+working side of that step. Each page shows the original alternatives,
+the projected result BLOB identity and whether the outcome is automatic,
+resolved by a retained choice or unresolved. An edited choice can
+predict a BLOB identity before that BLOB is stored. For an unresolved
+row, the absent predicted identity leaves the outcome open.
+
+Use `--offset` with the returned `next_offset` and the same checkpoint.
+The limit ranges from 0 through 100. Zero returns counts without rows.
+Preview reads the selected checkpoint without writing the model or
+workspace. Finishing still prepares the complete candidate and checks
+the live branch and workspace guards. Semantic validation remains
+explicitly absent.
+
 ### Inspect an older workspace
 
 The same `workflow status` command can inspect retained BIMopen

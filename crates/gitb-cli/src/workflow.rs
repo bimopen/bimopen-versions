@@ -26,9 +26,10 @@ use gitb_core::{
     workflow::{
         self, Context, Inputs, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState,
         Roles, Selection, State, Step, WorkflowCandidateLimits, WorkflowIntegrationLimits,
-        WorkflowWorkspaceDescription, WorkspaceAt,
+        WorkflowPreviewSelection, WorkflowWorkspaceDescription, WorkspaceAt,
     },
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -40,7 +41,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const CONTEXT_BYTES: usize = 1024;
 const INPUTS_BYTES: usize = 160 << 10;
 pub(crate) const EDITED_BYTES: usize = 1 << 20;
-const MAX_CONFLICT_SAMPLES: u16 = 100;
+const MAX_WORKFLOW_PAGE_ROWS: u16 = 100;
 
 #[derive(Args)]
 pub(crate) struct WorkflowLimits {
@@ -183,7 +184,16 @@ pub(crate) enum WorkflowCommand {
     Conflicts {
         #[command(flatten)]
         workspace: WorkspaceArgs,
-        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_CONFLICT_SAMPLES)))]
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_WORKFLOW_PAGE_ROWS)))]
+        limit: u16,
+    },
+    /// Preview automatic changes and the effects of retained decisions.
+    Preview {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_WORKFLOW_PAGE_ROWS)))]
         limit: u16,
     },
     /// Record one whole-record choice for the selected checkpoint.
@@ -235,6 +245,7 @@ impl WorkflowCommand {
             Self::StartReplay { selection } => &selection.limits,
             Self::Status { workspace } => &workspace.limits,
             Self::Conflicts { workspace, .. }
+            | Self::Preview { workspace, .. }
             | Self::Resolve { workspace, .. }
             | Self::Finish { workspace, .. }
             | Self::Publish { workspace, .. }
@@ -528,7 +539,7 @@ pub(crate) fn conflicts(
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
 ) -> gitb_core::Result<Value> {
-    if limit > MAX_CONFLICT_SAMPLES {
+    if limit > MAX_WORKFLOW_PAGE_ROWS {
         return Err(Error::Limit("workflow conflict page size"));
     }
     let repo = models.repo;
@@ -552,11 +563,7 @@ pub(crate) fn conflicts(
             let Decision::Conflict(conflict) = row.decision else {
                 unreachable!("filtered conflicts");
             };
-            let kind = match conflict {
-                Conflict::ConcurrentAdd => "concurrent-add",
-                Conflict::EditDelete => "edit-delete",
-                Conflict::EditEdit => "edit-edit",
-            };
+            let kind = conflict_name(conflict);
             cx.charge_output(2 * (row.address.namespace.len() + row.address.key.len()) + 512)?;
             let mut sample = json!({
                 "namespace_hex": hex(row.address.namespace), "key_hex": hex(row.address.key),
@@ -578,6 +585,101 @@ pub(crate) fn conflicts(
         result["next_offset"] = json!((limit != 0 && end < total).then_some(end));
     }
     Ok(result)
+}
+
+fn conflict_name(conflict: Conflict) -> &'static str {
+    match conflict {
+        Conflict::ConcurrentAdd => "concurrent-add",
+        Conflict::EditDelete => "edit-delete",
+        Conflict::EditEdit => "edit-edit",
+    }
+}
+
+#[derive(Default, Serialize)]
+struct PreviewCounts {
+    added: usize,
+    modified: usize,
+    removed: usize,
+    unchanged: usize,
+    unresolved: usize,
+}
+
+pub(crate) fn preview(
+    models: &mut ModelCache<'_>,
+    description: WorkflowWorkspaceDescription,
+    offset: usize,
+    limit: u16,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> gitb_core::Result<Value> {
+    if limit > MAX_WORKFLOW_PAGE_ROWS {
+        return Err(Error::Limit("workflow preview page size"));
+    }
+    let repo = models.repo;
+    let model = models.open(&description, cx)?;
+    let plan = model.plan(cx)?;
+    let total = plan.summary().affected_records;
+    if offset > total {
+        return Err(invalid(
+            "workflow preview offset exceeds the affected record count",
+        ));
+    }
+    let mut counts = PreviewCounts::default();
+    let mut rows = Vec::new();
+    let mut position = 0;
+    repo.visit_workflow_preview(
+        description.inspection.at,
+        &plan,
+        limits,
+        cx,
+        |row, selected, cx| {
+            let (selection, choice, after) = match selected {
+                WorkflowPreviewSelection::Automatic(value) => ("automatic", None, Some(value)),
+                WorkflowPreviewSelection::Unresolved => ("unresolved", None, None),
+                WorkflowPreviewSelection::Chosen { choice, value } => {
+                    let name = match choice {
+                        Choice::Base => "base",
+                        Choice::Ours => "ours",
+                        Choice::Theirs => "theirs",
+                        Choice::Delete => "delete",
+                    };
+                    ("resolved", Some(name), Some(value))
+                }
+                WorkflowPreviewSelection::Edited(value) => {
+                    ("resolved", Some("edited"), Some(Some(value)))
+                }
+            };
+            let (change, count) = match (row.ours, after) {
+                (_, None) => ("unresolved", &mut counts.unresolved),
+                (before, Some(after)) if before == after => ("unchanged", &mut counts.unchanged),
+                (None, Some(Some(_))) => ("added", &mut counts.added),
+                (Some(_), Some(None)) => ("removed", &mut counts.removed),
+                (_, Some(_)) => ("modified", &mut counts.modified),
+            };
+            *count += 1;
+            position += 1;
+            if position <= offset || rows.len() == usize::from(limit) {
+                return Ok(());
+            }
+            let conflict = match row.decision {
+                Decision::Conflict(conflict) => Some(conflict_name(conflict)),
+                Decision::Selected(_) => None,
+            };
+            cx.charge_output(2 * (row.address.namespace.len() + row.address.key.len()) + 768)?;
+            rows.push(json!({
+                "element": codec::record_id(row.address, cx)?,
+                "namespace_hex": hex(row.address.namespace), "key_hex": hex(row.address.key),
+                "base": row.base, "ours": row.ours, "theirs": row.theirs, "after": after.flatten(),
+                "selection": selection, "choice": choice, "change": change, "conflict": conflict,
+            }));
+            Ok(())
+        },
+    )?;
+    let end = offset + rows.len();
+    Ok(json!({
+        "workflow": status(description), "total_rows": total, "counts": counts,
+        "rows": rows, "offset": offset, "next_offset": (limit != 0 && end < total).then_some(end),
+    }))
 }
 
 fn resolve_cli(
@@ -754,6 +856,22 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
                 description,
                 limit,
                 None,
+                limits,
+                &mut cx,
+            )?
+        }
+        WorkflowCommand::Preview {
+            workspace,
+            offset,
+            limit,
+        } => {
+            let repo = Repository::open(&workspace.path)?;
+            let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
+            preview(
+                &mut ModelCache::new(&repo),
+                description,
+                offset,
+                limit,
                 limits,
                 &mut cx,
             )?

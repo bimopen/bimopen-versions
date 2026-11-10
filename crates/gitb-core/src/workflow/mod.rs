@@ -18,8 +18,8 @@ pub use lifecycle::{
 pub use native::{
     PreparedWorkflowCandidate, PreparedWorkflowStart, WorkflowCandidateLimits,
     WorkflowGenesisFormat, WorkflowIntegrationLimits, WorkflowIntegrationReceipt,
-    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowWorkspaceDescription,
-    WorkflowWorkspaceInspection, WorkspaceAt,
+    WorkflowPreviewSelection, WorkflowReplayPublicationReceipt, WorkflowReplayReceipt,
+    WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkspaceAt,
 };
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

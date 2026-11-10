@@ -36,7 +36,7 @@ standard error should drain it independently.
 
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 (the physical replica ID), `edit_branch`, `branch_create`, `delta_intake`,
-`structured_integration`, `limits`, and
+`structured_integration`, `integration_preview`, `limits`, and
 `shared_admission: false`. Compare both project and replica to the expected
 identity when reconnecting after an interrupted edit. Clients can ignore
 additional greeting fields.
@@ -289,6 +289,7 @@ response contains `result.integration` and `result.edit_session_closed`.
 | `start` | `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact working and received revisions, and create the workspace under `workflow/editor/OPERATION`. |
 | `status` | `workspace` | Inspect the exact active or terminal checkpoint, its endpoints and choices. |
 | `conflicts` | `workspace`, `offset`, `limit` | Count conflicts and list up to 100 in projected record order. |
+| `preview` | `workspace`, `offset`, `limit` | Count and page the predicted record effects, including automatic changes, retained choices and unresolved conflicts. |
 | `resolve` | `workspace`, `namespace_hex`, `key_hex`, `choice`, `transaction` | Retain one explicit whole-record choice and advance the workspace checkpoint. |
 | `finish` | `workspace`, `model_transaction`, `workspace_transaction`, `message`, `allow_unvalidated` | Atomically write the merge revision with both parents and finalize the workspace. |
 | `cancel` | `workspace`, `transaction` | Close the workspace and retain the choices and both model branches. |
@@ -307,6 +308,12 @@ Use each conflict's `element` and the endpoint revisions to call
 `ours`, `theirs`, `delete` or `edited`. The edited choice also has a
 `value` byte array, up to 1 MiB. An empty edited value is a present record.
 
+If the greeting advertises `integration_preview`, use the same paging
+convention for the [workflow preview](STRUCTURED-WORKFLOW-CLI.md#preview-the-current-result).
+Each row includes the projected element ID and the before and predicted
+record identities. Preview leaves the prepared edit and working revision
+in place.
+
 Finish requires `allow_unvalidated: true` and an empty prepared edit slot.
 Review and resolution can proceed with a prepared local edit. The existing
 workspace guards check the exact model and workspace heads at finalization.
@@ -320,7 +327,7 @@ The native verification and planning run synchronously. The first model
 request for a selection verifies the three immutable models under the launch
 baseline limits. The owner retains one set of checked endpoint summaries and
 reuses it for the same workspace genesis, context and step. Successive
-conflict pages and choices still audit the requested workspace checkpoint and
+preview pages, conflict pages and choices still audit the requested workspace checkpoint and
 build a bounded delta plan. A different selection, fresh merge, storage read
 failure or process restart requires a new model opening. Fresh finalization
 still verifies the selected parent closure and checks the live references

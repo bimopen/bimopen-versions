@@ -22,9 +22,11 @@ use sha2::{Digest, Sha256};
 mod cancel;
 mod candidate;
 mod integration;
+mod preview;
 mod replay;
 pub use candidate::{PreparedWorkflowCandidate, WorkflowCandidateLimits};
 pub use integration::{WorkflowIntegrationLimits, WorkflowIntegrationReceipt};
+pub use preview::WorkflowPreviewSelection;
 pub(crate) use replay::verify_workflow_reference_event;
 pub use replay::{WorkflowReplayPublicationReceipt, WorkflowReplayReceipt};
 
@@ -163,21 +165,9 @@ impl Repository {
                 if !matches!(row.decision, crate::adapter::merge::Decision::Conflict(_)) {
                     return Ok(());
                 }
-                let step = audit.inspection.step;
-                let context = audit.inspection.context;
-                let key = choice_key(context, step, row.address, cx)?;
-                let retained = store.lookup(audit.root, key)?;
-                if let Some(id) = retained {
-                    let value = store.blob(id, cx.remaining_input_bytes())?;
-                    let choice = decode_choice(&value.value()[4..], cx)?;
-                    if choice.context != context
-                        || choice.step != step
-                        || choice.address != row.address
-                    {
-                        return Err(corrupt("workflow conflict choice differs from its address"));
-                    }
-                }
-                visit(row, retained.is_some(), cx)
+                with_retained_choice(store, &audit, row.address, cx, |choice, cx| {
+                    visit(row, choice.is_some(), cx)
+                })
             })
         })?;
         budget.finish()?;
@@ -319,6 +309,27 @@ impl Repository {
         };
         audit_workspace_at(&store, at, false, cx, consume)
     }
+}
+
+fn with_retained_choice<T>(
+    store: &Store<'_>,
+    audit: &Audit<'_>,
+    address: RecordAddressRef<'_>,
+    cx: &mut OperationContext<'_>,
+    read: impl FnOnce(Option<RecordChoice<'_>>, &mut OperationContext<'_>) -> Result<T>,
+) -> Result<T> {
+    let step = audit.inspection.step;
+    let context = audit.inspection.context;
+    let key = choice_key(context, step, address, cx)?;
+    let Some(id) = store.lookup(audit.root, key)? else {
+        return read(None, cx);
+    };
+    let value = store.blob(id, cx.remaining_input_bytes())?;
+    let choice = decode_choice(&value.value()[4..], cx)?;
+    if choice.context != context || choice.step != step || choice.address != address {
+        return Err(corrupt("workflow conflict choice differs from its address"));
+    }
+    read(Some(choice), cx)
 }
 
 fn audit_workspace_at<T>(

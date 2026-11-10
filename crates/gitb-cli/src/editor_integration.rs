@@ -29,6 +29,11 @@ pub(super) enum Request {
         offset: usize,
         limit: u16,
     },
+    Preview {
+        workspace: Workspace,
+        offset: usize,
+        limit: u16,
+    },
     Resolve {
         workspace: Workspace,
         namespace_hex: String,
@@ -163,6 +168,14 @@ impl Integration<'_> {
             } => {
                 let description = self.describe(workspace, cx)?;
                 commands::conflicts(models, description, limit, Some(offset), self.limits, cx)?
+            }
+            Request::Preview {
+                workspace,
+                offset,
+                limit,
+            } => {
+                let description = self.describe(workspace, cx)?;
+                commands::preview(models, description, offset, limit, self.limits, cx)?
             }
             Request::Resolve {
                 workspace,

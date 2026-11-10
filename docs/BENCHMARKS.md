@@ -7,6 +7,32 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Structured editor preview (2026-11-10)
+
+A Linux x86-64 debug build used the supervised editor on a local copy
+of the 100,000-record structured integration fixture. The exact
+endpoints produced six affected rows and one conflict. The first
+preview included opening and verifying all three selected models.
+Subsequent previews reused that opening while auditing the requested
+workspace and rebuilding its bounded record plan. The timers include
+the pipe round trip and exclude repository startup, fixture setup and
+the separate request that saved the edited conflict choice.
+
+| Request | Samples | Observed or median ms | Maximum repeat ms |
+|---|---:|---:|---:|
+| First preview, before a choice | 1 | 6,825.00 | — |
+| Repeat preview, before a choice | 10 | 74.38 | 77.17 |
+| First preview after saving the choice | 1 | 78.69 | — |
+| Repeat preview with the choice retained | 10 | 79.55 | 86.41 |
+
+The resolved preview predicted one addition, three modifications, one
+removal and one unchanged row. An independent hash of each returned
+record in the retained fixture result matched every predicted BLOB
+identity, including the edited choice and the absent row. Both model
+branch tips and the protected witness stayed identical during previews.
+The run measures a sparse synthetic plan in debug mode without adapter
+semantics or geometry.
+
 ## Selected editor record pages (2026-11-10)
 
 A Linux x86-64 release build read a fixed selection of 256 scattered IDs
