@@ -8,6 +8,53 @@ The native format is evolving. This adapter records its versioned projection sep
 
 The explicitly selected [DAG integration workflow](MERGE-DAG.md) adds workspace profile 3 and real model parent edges after a native repository capability upgrade. It keeps the same native codec-2/projection-1 records and bounded complete-base/endpoint-validation boundary. [Clean native-record rebase](NATIVE-REBASE.md) is available separately; native format conversion, qualified semantic integration and editor delivery remain unfinished. `bimopen history --dag` traverses all parents under graph limits; default linear history refuses merge revisions rather than hiding edges.
 
+## Native 2027 archive
+
+The 2027 layout has its own archival descriptor under the generic
+adapter contract. Use it to retain and reconstruct a quiescent file
+such as a project, template or component.
+
+```sh
+gitb bimopen archive import project.gitb model.bpr --transaction "$TRANSACTION"
+gitb bimopen archive import project.gitb updated.bpr \
+  --expected-head "$PREVIOUS" --transaction "$NEXT_TRANSACTION"
+gitb bimopen history project.gitb
+gitb bimopen archive export project.gitb "$REVISION" restored.bpr
+```
+
+The first import requires an empty branch. Each update uses the exact
+predecessor and writes only changed projected records. An exact retry
+returns the original receipt. An unchanged input creates no receipt.
+Source files open read-only. Export stages and publishes a new path
+without replacing an existing file.
+
+The descriptor uses table name and native key as record addresses.
+Text keys retain their UTF-8 bytes, numeric keys use eight bytes
+in big-endian order, and binary keys retain their exact bytes. All
+values are opaque, including framed records, unknown fields, journal
+rows and external reference metadata. A small table inventory record
+preserves the presence of empty optional tables. The archive stores
+the projected records without a duplicate native container. Unknown
+table layouts and different native format versions fail explicitly.
+External reference rows retain paths and metadata. Their target files
+must be managed separately.
+
+The archive declares representation-only identities and no reference
+coverage. Structured integration requires an adapter with qualified
+element identity, host-generated dependencies and placement rules.
+Deriving an identifier from project ID and a replica-local sequential
+number cannot establish a unique birth when disconnected replicas
+allocate the same number. A host-provided birth identity is required
+before the GUID projection can support such merges. Existing v2
+projection and history commands retain their historical encoding.
+
+Initial capture and full-file updates traverse complete native rows.
+Updates stage a bounded map and compare it with the complete retained
+predecessor. Export streams the verified projection into a staged
+database. Record and table structure are checked. Frame interpretation,
+editor behavior, semantic validation and large-model qualification are
+separate work.
+
 ## Input and preservation boundary
 
 Supply a quiescent exported copy. Closing the editor or using a qualified consistent export is necessary; copying a file while another process changes it does not establish a valid snapshot. Keep the original separately.

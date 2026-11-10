@@ -1026,6 +1026,16 @@ other resources and metadata and publishes only a new path. See
 Host placement generation, editor consumption, new native codecs and
 large-model runtime qualification for this path remain open.
 
+### Native 2027 record archive
+
+The 2027 archive uses the generic declaration, immutable history and
+guarded replacement writer. It preserves raw table addresses and values
+and the presence of empty optional tables. It streams export into a
+staged file and declares representation-only identities. This supports
+archival versioning and exchange of the newer layout. Host-qualified
+GUID identity, native validation and structured integration for that
+layout remain separate. See [native 2027 archive](BIMOPEN-ADAPTER.md#native-2027-archive).
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

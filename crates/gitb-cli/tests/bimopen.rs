@@ -447,3 +447,231 @@ fn export_saved_and_recovered_materialize_exact_selected_rows() {
     assert_eq!(std::fs::read(source).unwrap(), source_bytes);
     assert_eq!(std::fs::read(witness).unwrap(), before);
 }
+
+#[test]
+fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
+    use redb::{Database, ReadOnlyDatabase, ReadableDatabase, TableDefinition, TableHandle};
+    const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+    const ELEMENTS: TableDefinition<u64, &[u8]> = TableDefinition::new("elements");
+    const TYPES: TableDefinition<u64, &[u8]> = TableDefinition::new("types");
+    const VIEWS: TableDefinition<u64, &[u8]> = TableDefinition::new("views");
+    const CACHE: TableDefinition<u64, &[u8]> = TableDefinition::new("geometry_cache");
+    const BLOBS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("blobs");
+    const REFERENCES: TableDefinition<&str, &[u8]> = TableDefinition::new("references");
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let old_file = temp.path().join("old.bpr");
+    let new_file = temp.path().join("new.bpr");
+    for (source, payload, cache) in [
+        (&old_file, b"first".as_slice(), true),
+        (&new_file, b"second".as_slice(), false),
+    ] {
+        let db = Database::create(source).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut meta = tx.open_table(META).unwrap();
+            meta.insert("format", b"bimopen".as_slice()).unwrap();
+            meta.insert("format_version", 2027_u32.to_le_bytes().as_slice())
+                .unwrap();
+            meta.insert("header", b"opaque-header".as_slice()).unwrap();
+            meta.insert("unknown_metadata", b"opaque-extra".as_slice())
+                .unwrap();
+            tx.open_table(ELEMENTS)
+                .unwrap()
+                .insert(HIGH, payload)
+                .unwrap();
+            tx.open_table(TYPES).unwrap();
+            tx.open_table(VIEWS).unwrap();
+            tx.open_table(BLOBS)
+                .unwrap()
+                .insert(b"binary\0key".as_slice(), b"blob\0bytes".as_slice())
+                .unwrap();
+            tx.open_table(REFERENCES)
+                .unwrap()
+                .insert("assets/missing.link", b"retained link".as_slice())
+                .unwrap();
+            if cache {
+                tx.open_table(CACHE).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let original = std::fs::read(&old_file).unwrap();
+    ok(&["init", path(&repo), "--project", PROJECT]);
+    let first = ok(&[
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&old_file),
+        "--transaction",
+        "11111111111111111111111111111111",
+    ]);
+    let first_id = first["revision"].as_str().unwrap();
+    let update = [
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&new_file),
+        "--transaction",
+        "22222222222222222222222222222222",
+        "--expected-head",
+        first_id,
+    ];
+    let next = ok(&update);
+    let next_id = next["revision"].as_str().unwrap();
+    assert_ne!(next_id, first_id);
+    assert_eq!(ok(&update)["receipt"]["replayed"], true);
+    let unchanged = ok(&[
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&new_file),
+        "--transaction",
+        "33333333333333333333333333333333",
+        "--expected-head",
+        next_id,
+    ]);
+    assert_eq!(unchanged["unchanged"], true);
+    fail(
+        &[
+            "bimopen",
+            "archive",
+            "import",
+            path(&repo),
+            path(&old_file),
+            "--transaction",
+            "33333333333333333333333333333333",
+            "--expected-head",
+            first_id,
+        ],
+        "head changed",
+    );
+
+    for (id, payload, cache) in [
+        (first_id, b"first".as_slice(), true),
+        (next_id, b"second".as_slice(), false),
+    ] {
+        let destination = temp.path().join(id);
+        let export = [
+            "bimopen",
+            "archive",
+            "export",
+            path(&repo),
+            id,
+            path(&destination),
+        ];
+        assert_eq!(ok(&export)["rows"], 7);
+        fail(&export, "exist");
+        let restored = ReadOnlyDatabase::open(&destination).unwrap();
+        let tx = restored.begin_read().unwrap();
+        assert_eq!(
+            tx.list_tables()
+                .unwrap()
+                .any(|table| table.name() == "geometry_cache"),
+            cache
+        );
+        assert_eq!(tx.list_tables().unwrap().count(), if cache { 7 } else { 6 });
+        assert_eq!(
+            tx.open_table(META)
+                .unwrap()
+                .get("unknown_metadata")
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"opaque-extra"
+        );
+        assert_eq!(
+            tx.open_table(ELEMENTS)
+                .unwrap()
+                .get(HIGH)
+                .unwrap()
+                .unwrap()
+                .value(),
+            payload
+        );
+        assert_eq!(
+            tx.open_table(BLOBS)
+                .unwrap()
+                .get(b"binary\0key".as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"blob\0bytes"
+        );
+        assert_eq!(
+            tx.open_table(REFERENCES)
+                .unwrap()
+                .get("assets/missing.link")
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"retained link"
+        );
+        drop(tx);
+        drop(restored);
+        use gitb_bimopen::native::archive2027::{ArchiveAdapter, ArchiveSource};
+        use gitb_core::adapter::{
+            Clock, IdentityKind, ModelAdapter, NeverCancelled, OperationContext, RecordAddressRef,
+            RecordRef, ReferenceCoverage,
+            conformance::{CheckResult, Fixture, RecordExpectation, check_source_case},
+        };
+        struct ZeroClock;
+        impl Clock for ZeroClock {
+            fn now(&self) -> std::time::Duration {
+                std::time::Duration::ZERO
+            }
+        }
+        let native = ArchiveSource::open(&destination, AdapterLimits::default()).unwrap();
+        let adapter = ArchiveAdapter::default();
+        let inventory = [if cache { 0x12 } else { 0x10 }, 0x1f];
+        let id_bytes = HIGH.to_be_bytes();
+        let version = 2027_u32.to_le_bytes();
+        let rows = [
+            (
+                "blobs",
+                b"binary\0key".as_slice(),
+                b"blob\0bytes".as_slice(),
+            ),
+            ("elements", id_bytes.as_slice(), payload),
+            ("gitb.table-inventory", b"".as_slice(), inventory.as_slice()),
+            ("meta", b"format".as_slice(), b"bimopen".as_slice()),
+            ("meta", b"format_version".as_slice(), version.as_slice()),
+            ("meta", b"header".as_slice(), b"opaque-header".as_slice()),
+            (
+                "meta",
+                b"unknown_metadata".as_slice(),
+                b"opaque-extra".as_slice(),
+            ),
+            (
+                "references",
+                b"assets/missing.link".as_slice(),
+                b"retained link".as_slice(),
+            ),
+        ];
+        let expected = rows.map(|(namespace, key, value)| RecordExpectation {
+            record: RecordRef {
+                address: RecordAddressRef {
+                    namespace: namespace.as_bytes(),
+                    key,
+                },
+                value,
+            },
+            identity: IdentityKind::RepresentationOnly,
+            reference_coverage: ReferenceCoverage::NotInspected,
+            references: &[],
+        });
+        let fixture = Fixture {
+            descriptor: adapter.descriptor(),
+            records: &expected,
+        };
+        let mut cx =
+            OperationContext::new(Default::default(), &ZeroClock, &NeverCancelled).unwrap();
+        let conformance = check_source_case(&adapter, &native, &fixture, &mut cx).unwrap();
+        assert_eq!(conformance.repeated_import, CheckResult::Passed);
+        assert_eq!(conformance.identities, CheckResult::Passed);
+    }
+    assert_eq!(std::fs::read(&old_file).unwrap(), original);
+}

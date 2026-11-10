@@ -15,6 +15,7 @@ use redb::{
 use std::fs::File;
 use std::path::Path;
 
+pub mod archive2027;
 mod export;
 pub use export::{
     ExportMode, ExportReport, NativeRecordCounts, RecoveryPlacement, RecoveryPlacementPlan,

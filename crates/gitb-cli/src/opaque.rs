@@ -2,24 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Local file versioning through the opaque adapter and ordinary draft history.
 
+use crate::adapter_save::Records;
 use clap::{Args, Subcommand};
 use gitb_core::{
     ContentId, Error, Repository, Result as CoreResult, TransactionId,
     adapter::{
         AdapterDeclaration, ByteSink, ByteSource, Clock, FileAdapter, ModelAdapter, NeverCancelled,
-        OperationContext, OperationLimits, RecordAddress, RecordAddressRef, RecordBatch,
-        RecordChange, RecordRef, RecordSink, RecordSource, codec,
-        native::{ImportModel, NativeRecordSnapshot, commit_record_batch, import_new_model},
+        OperationContext, OperationLimits,
+        native::{ImportModel, NativeRecordSnapshot, import_new_model},
         opaque::OpaqueAdapter,
         opaque_diff::{BinaryBlock, BinaryChunkChange, BinaryDiffSink, compare_files},
     },
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
-    mem::size_of,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -93,83 +91,6 @@ impl<W: Write> ByteSink for Output<W> {
     }
 }
 
-fn own(address: RecordAddressRef<'_>, cx: &mut OperationContext<'_>) -> CoreResult<RecordAddress> {
-    cx.reserve_staging(address.namespace.len() + address.key.len() + size_of::<RecordAddress>())?;
-    Ok(RecordAddress {
-        namespace: address.namespace.into(),
-        key: address.key.into(),
-    })
-}
-
-#[derive(Default)]
-struct Records(BTreeMap<RecordAddress, Vec<u8>>);
-impl RecordSink for Records {
-    fn record(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> CoreResult<()> {
-        cx.reserve_staging(record.value.len() + size_of::<Vec<u8>>() + 64)?;
-        let address = own(record.address, cx)?;
-        if self.0.insert(address, record.value.to_vec()).is_some() {
-            return Err(Error::Integrity("duplicate opaque record address".into()));
-        }
-        Ok(())
-    }
-}
-impl RecordSource for Records {
-    fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> CoreResult<()> {
-        for (address, value) in &self.0 {
-            cx.charge_work(1)?;
-            cx.charge_input(value.len())?;
-            out.record(
-                RecordRef {
-                    address: address.as_ref(),
-                    value,
-                },
-                cx,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn read(
-        &self,
-        address: RecordAddressRef<'_>,
-        out: &mut dyn RecordSink,
-        cx: &mut OperationContext<'_>,
-    ) -> CoreResult<bool> {
-        for (stored, value) in &self.0 {
-            cx.charge_work(1)?;
-            if stored.as_ref() == address {
-                cx.charge_input(value.len())?;
-                out.record(RecordRef { address, value }, cx)?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-}
-
-struct Changes<'a> {
-    incoming: &'a mut Records,
-    changes: Vec<RecordChange>,
-}
-impl RecordSink for Changes<'_> {
-    fn record(&mut self, old: RecordRef<'_>, cx: &mut OperationContext<'_>) -> CoreResult<()> {
-        let address = own(old.address, cx)?;
-        let value = self.incoming.0.remove(&address);
-        cx.charge_work(old.value.len())?;
-        if value.as_deref() == Some(old.value) {
-            return Ok(());
-        }
-        let envelope = codec::encode_record(old, cx)?;
-        cx.charge_work(envelope.len())?;
-        self.changes.push(RecordChange {
-            address,
-            expected_blob: Some(Repository::blob_id(&envelope)),
-            value,
-        });
-        Ok(())
-    }
-}
-
 fn open_opaque<'repo>(
     repository: &'repo Repository,
     revision: ContentId,
@@ -205,33 +126,15 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
             },
             cx,
         )?;
-        let mut changes = Changes {
-            incoming: &mut incoming,
-            changes: Vec::new(),
-        };
-        snapshot.visit(&mut changes, cx)?;
-        let mut changes = changes.changes;
-        changes.extend(incoming.0.into_iter().map(|(address, value)| RecordChange {
-            address,
-            expected_blob: None,
-            value: Some(value),
-        }));
-        if changes.is_empty() {
-            return Err(Error::Invalid("opaque file matches the selected revision".into()).into());
-        }
-        commit_record_batch(
+        crate::adapter_save::replace(
             &snapshot,
-            &RecordBatch {
-                project: repo.project(),
-                branch: args.branch,
-                base,
-                declaration: snapshot.declaration_id(),
-                transaction: args.transaction,
-                changes,
-                message: args.message,
-            },
+            args.branch,
+            args.transaction,
+            args.message,
+            incoming,
             cx,
         )?
+        .ok_or_else(|| Error::Invalid("opaque file matches the selected revision".into()))?
     } else {
         let declaration = AdapterDeclaration {
             project: repo.project(),
