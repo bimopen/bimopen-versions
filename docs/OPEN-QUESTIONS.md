@@ -54,7 +54,7 @@ The current account store serializes short local operations globally. It relies 
 | D-02 | Cross-file persistence and recovery | Write ordering, acknowledgement levels, resource durability, root/materialization recovery, crash evidence. |
 | D-03 | Synchronization and completeness | Wire messages, bounded transfer, dependency closure, idempotency, restart/resume, verified completion criteria. |
 | D-04 | Consensus and control plane | Selected library, membership transitions, policy ordering, admission receipts, and linkage to durable blob quorums. |
-| D-05 | Library, CLI, service | The [supervised local owner](EDITOR-STDIO.md) covers one pipe connection, bounded requests, exact local receipt recovery, explicit detached intake and guarded local integration. Multi-client authentication/delegation, automatic watcher intake, background native work and cancellation remain open. |
+| D-05 | Library, CLI, service | The [supervised local owner](EDITOR-STDIO.md) covers one pipe connection, bounded requests, exact local receipt recovery, explicit detached intake, guarded local integration and a cancellable comparison worker. Multi-client authentication/delegation, automatic watcher intake and broader background native work remain open. |
 | D-06 | Initial adapter profiles | Supported entities and versions, identity mapping, unknown-data preservation, merge limits, round-trip qualification. |
 | D-07 | Semantic merge and coordination | Ordered aggregates, types, hosts, units, coordinate systems, discipline references, validation rules. |
 | D-08 | Daily workflows | Drafts, staging, revert, workspaces, interrupted operations, review state, property history, recovery. |

@@ -4,9 +4,11 @@
 
 An editor can launch `gitb serve-stdio` once for a protected LocalDraft
 repository. The child holds the repository lock until it exits and serves
-requests sequentially. Repeated reads reuse the open repository. After one
-complete edit baseline scan, subsequent batches check and update only the
-affected records and tree paths through the native adapter session.
+requests sequentially. One background worker can compare retained revisions
+while the child continues serving requests. Repeated reads reuse the open
+repository. After one complete edit baseline scan, subsequent batches check
+and update only the affected records and tree paths through the native
+adapter session.
 
 ```sh
 gitb serve-stdio PROJECT_DIRECTORY --project PROJECT_ID --edit-branch main
@@ -79,6 +81,42 @@ payloads. The value limit is 1 MiB. A comparison can report up to 4,096 changes
 within a budget of 100,000 node reads, 16 MiB of encoded node reads, 2,048
 pending tasks and 400,000 work units. A limit failure returns an error with no
 partial result. Use the native library for larger comparisons.
+
+### Compare in the background
+
+Send `compare_start` with exact `before` and `after` revision IDs.
+The greeting advertises this operation through `compare_job_changes`
+and `compare_job_page_rows` in `limits`.
+The reply includes `job`, `before`, `after` and `state`. The job
+ID is the start request ID. The local comparison worker uses a pinned
+read of those revisions while the owner continues processing editor
+requests and accepting guarded local saves.
+
+Use `compare_poll` with `job`, `offset` and `limit` from 1 through
+1,024. Start at offset zero. A `ready` result contains `page` with
+`report`, `total_changes`, `offset`, `next_offset` and `changes`.
+Use the same job and its continuation until `next_offset` is null.
+Each page has the same element and BLOB identity schema as `compare`.
+
+While the job runs, polling reports `running` without a page.
+`compare_cancel` with the job ID requests cooperative cancellation
+and reports `cancelling` until the worker stops. The terminal state
+is `cancelled` if the worker observes cancellation or completes
+successfully after the cancellation was accepted. Any partial result
+is discarded. A cancel received after completion reports the already
+terminal state.
+Ordinary worker errors report `failed` with a bounded `failure`
+object containing `code` and `error`. Storage integrity failures
+use the existing terminal error rules.
+
+The owner holds one job or completed result at a time. Use
+`compare_discard` with the job ID after `ready`, `cancelled` or
+`failed` to release it. Closing the session cancels and joins the
+worker. The comparison allows up to 100,000 changed rows, one million
+node reads, 128 MiB of encoded node data, four million work units,
+and 30 seconds or the lower configured native duration. An exhausted
+budget returns failure with no partial page. Results remain local
+read-only observations for the selected revisions.
 
 ### List and create branches
 
@@ -328,10 +366,9 @@ work (`--baseline-work`, two billion units) and duration
 (`--baseline-seconds`, 30 seconds). Per-request edits and reconstruction of
 the original batch during receipt lookup use separate native adapter budgets.
 The one prepared slot has a 16 MiB logical retained-buffer limit. These limits
-exclude native cache memory. Protocol requests run
-synchronously and a disconnected pipe does not cancel an already accepted
-commit. Keep the editor's UI responsive by driving the pipe from a background
-task.
+exclude native cache memory. Edit and other mutation requests run
+synchronously. An accepted commit continues if the pipe disconnects.
+Keep the editor's UI responsive by driving the pipe from a background task.
 
 The receipt records a local unattributed draft. Host semantic validation,
 user signatures, multi-client authentication, automatic watcher delegation and shared

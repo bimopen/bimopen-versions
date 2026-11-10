@@ -16,7 +16,7 @@ use std::{
     io::{Read, Write},
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct TestClock;
@@ -224,6 +224,121 @@ fn batch(base: Value, declaration: &Value, key: &[u8], transaction: u8) -> Value
         "transaction":TransactionId::from_bytes([transaction;16]), "message":"Save editor batch",
         "changes":[{"namespace":b"elements","key":key,"expected_blob":null,"value":[7, 8]}]
     })
+}
+
+#[test]
+fn background_compare_pages_large_results_and_keeps_the_working_branch_writable() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.create_branch("comparison", Some(fixture.base))
+        .unwrap();
+    let mut cx = context();
+    let mut changes: Vec<_> = (0_u32..8192)
+        .map(|key| {
+            let key = key.to_be_bytes();
+            let address = address(&key);
+            let element = codec::record_id(address, &mut cx).unwrap();
+            let value = codec::encode_record(
+                RecordRef {
+                    address,
+                    value: &key,
+                },
+                &mut cx,
+            )
+            .unwrap();
+            Change {
+                element,
+                expected: None,
+                value: Some(value),
+            }
+        })
+        .collect();
+    changes.sort_unstable_by_key(|change| change.element);
+    let expected: Vec<_> = changes.iter().map(|change| json!({
+        "element":change.element,"before":null,"after":Repository::blob_id(change.value.as_deref().unwrap())
+    })).collect();
+    let after = repo
+        .commit(&CommitRequest {
+            branch: "comparison".into(),
+            expected_head: Some(fixture.base),
+            transaction: TransactionId::from_bytes([2; 16]),
+            changes,
+            message: "Create large comparison fixture".into(),
+        })
+        .unwrap()
+        .revision;
+    drop(repo);
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    editor.refuse(
+        json!({"op":"compare","before":fixture.base,"after":after}),
+        "limit",
+    );
+    let start = json!({"op":"compare_start","before":fixture.base,"after":after});
+    let started = editor.ok(start.clone());
+    let job = &started["job"];
+    assert_eq!(started["state"], "running");
+    assert_eq!(started["before"], json!(fixture.base));
+    assert_eq!(started["after"], json!(after));
+    editor.refuse(start.clone(), "invalid");
+    let opened = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let draft = batch(
+        json!(fixture.base),
+        &opened["session"]["declaration"],
+        b"local",
+        3,
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":draft}))["token"].clone();
+    let local = editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+    let wait = |editor: &mut Editor, job: &Value| {
+        let started = Instant::now();
+        loop {
+            let state = editor.ok(json!({"op":"compare_poll","job":job,"offset":0,"limit":1024}));
+            if state["state"] != "running" && state["state"] != "cancelling" {
+                return state;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{state}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let mut page = wait(&mut editor, job);
+    assert_eq!(page["state"], "ready", "{page}");
+    let mut changes = Vec::new();
+    loop {
+        assert_eq!(page["page"]["total_changes"], 8192);
+        changes.extend(page["page"]["changes"].as_array().unwrap().iter().cloned());
+        let next = &page["page"]["next_offset"];
+        if next.is_null() {
+            break;
+        }
+        page = editor.ok(json!({"op":"compare_poll","job":job,"offset":next,"limit":1024}));
+    }
+    assert_eq!(changes, expected);
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        local
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"comparison"}))["head"],
+        json!(after)
+    );
+    editor.ok(json!({"op":"compare_discard","job":job}));
+    editor.refuse(
+        json!({"op":"compare_poll","job":job,"offset":0,"limit":1}),
+        "invalid",
+    );
+
+    let failed = editor.ok(json!({
+        "op":"compare_start","before":fixture.base,"after":ContentId::hash(b"unknown")
+    }));
+    let failed_job = &failed["job"];
+    let failed = wait(&mut editor, failed_job);
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["failure"]["code"], "missing_object");
+    assert!(failed["page"].is_null());
+    editor.ok(json!({"op":"compare_discard","job":failed_job}));
+    editor.ok(start);
+    editor.shutdown();
 }
 
 #[test]

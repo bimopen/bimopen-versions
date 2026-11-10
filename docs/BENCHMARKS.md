@@ -7,6 +7,29 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Background editor comparison (2026-11-10)
+
+One Linux x86-64 release run compared two exact retained revisions.
+The comparison branch added 80,000 synthetic records over eight saves.
+Timers include the pipe round trip and exclude fixture creation and
+repository opening. The ready time includes polling for the first
+page, with a 1 ms sleep between polls.
+
+| Request or observation | Samples | Observed or median ms | p95 ms |
+|---|---:|---:|---:|
+| Start accepted | 1 | 0.225 | — |
+| Start through first ready page | 1 | 356.88 | — |
+| Read a branch head between running polls | 230 | 0.243 | 0.300 |
+| Durably create a branch between running polls | 1 | 8.19 | — |
+| Cancel accepted in a second comparison | 1 | 0.203 | — |
+| Cancel acknowledgement through observed stop | 1 | 0.184 | — |
+
+The comparison read 80,026 nodes and 6,881,404 encoded node bytes.
+An independent oracle checked all 80,000 rows and their BLOB identities
+across the returned pages. The cancelled job returned no page, and
+branch heads matched the expected revisions. The run covers local
+record comparison without geometry, on one Linux host.
+
 ## Editor record history (2026-11-10)
 
 A Linux x86-64 debug build traced one projected record on two local

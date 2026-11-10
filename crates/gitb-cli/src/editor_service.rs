@@ -3,6 +3,8 @@
 //! One supervised editor connection with one native repository owner.
 #[path = "editor_branches.rs"]
 mod branches;
+#[path = "editor_compare.rs"]
+mod comparison;
 #[path = "editor_history.rs"]
 mod history;
 #[path = "editor_integration.rs"]
@@ -24,7 +26,6 @@ use gitb_core::{
     },
     record_history::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN},
     revision_graph::GraphLimits,
-    tree::{ChangeLimits, ChangeReport},
 };
 use gitb_exchange::{ExchangeLimits, transfer::Limits};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -32,6 +33,7 @@ use serde_json::json;
 use std::{
     io::{self, IsTerminal, Read, Write},
     path::PathBuf,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -40,13 +42,6 @@ const FRAME_BYTES: usize = 8 << 20;
 const VALUE_BYTES: usize = 1 << 20;
 const PENDING_BYTES: usize = 16 << 20;
 const BASELINE_WORK: usize = 2_000_000_000;
-const COMPARISON: ChangeLimits = ChangeLimits {
-    max_node_reads: 100_000,
-    max_read_bytes: 16 << 20,
-    max_changes: 4096,
-    max_pending_work: 2048,
-    max_work: 400_000,
-};
 
 #[derive(Args)]
 pub(crate) struct ServiceArgs {
@@ -126,6 +121,21 @@ enum Request {
         before: ContentId,
         after: ContentId,
     },
+    CompareStart {
+        before: ContentId,
+        after: ContentId,
+    },
+    ComparePoll {
+        job: u64,
+        offset: usize,
+        limit: u16,
+    },
+    CompareCancel {
+        job: u64,
+    },
+    CompareDiscard {
+        job: u64,
+    },
     OfferDelta {
         branches: Vec<String>,
         limit: usize,
@@ -192,12 +202,6 @@ fn explicit_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 }
 
 #[derive(Serialize)]
-struct Change {
-    element: ElementId,
-    before: Option<ContentId>,
-    after: Option<ContentId>,
-}
-#[derive(Serialize)]
 struct EditState {
     revision: ContentId,
     declaration: ContentId,
@@ -242,8 +246,12 @@ enum Reply {
         value: Option<Vec<u8>>,
     },
     Comparison {
-        report: ChangeReport,
-        changes: Vec<Change>,
+        #[serde(flatten)]
+        comparison: comparison::Comparison,
+    },
+    CompareJob {
+        #[serde(flatten)]
+        job: comparison::Info,
     },
     Offer {
         offer: DeltaBaseOffer,
@@ -290,6 +298,7 @@ struct Service<'repo> {
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
     history: history::History,
+    comparisons: comparison::Jobs,
     integration_models: crate::workflow::ModelCache<'repo>,
     revert_plan: Option<PreparedLocalRevert<'repo>>,
     session: Option<RecordEditSession<'repo>>,
@@ -394,6 +403,7 @@ impl<'repo> Service<'repo> {
 
     fn request(&mut self, id: u64, request: Request) -> Result<Reply> {
         self.repo.check_storage_health()?;
+        self.comparisons.refresh()?;
         let clock = ProcessClock(Instant::now());
         match request {
             Request::Head { branch } => Ok(Reply::Head {
@@ -429,22 +439,26 @@ impl<'repo> Service<'repo> {
             Request::ReadValue { revision, element } => Ok(Reply::Value {
                 value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
             }),
-            Request::Compare { before, after } => {
-                let mut changes = Vec::new();
-                let report = self.repo.visit_changes(
+            Request::Compare { before, after } => Ok(Reply::Comparison {
+                comparison: comparison::synchronous(self.repo, before, after)?,
+            }),
+            Request::CompareStart { before, after } => Ok(Reply::CompareJob {
+                job: self.comparisons.start(
+                    id,
                     before,
                     after,
-                    COMPARISON,
-                    |element, before, after| {
-                        changes.push(Change {
-                            element,
-                            before,
-                            after,
-                        });
-                        Ok(())
-                    },
-                )?;
-                Ok(Reply::Comparison { report, changes })
+                    self.maintenance.max_duration.min(Duration::from_secs(30)),
+                )?,
+            }),
+            Request::ComparePoll { job, offset, limit } => Ok(Reply::CompareJob {
+                job: self.comparisons.poll(job, offset, limit)?,
+            }),
+            Request::CompareCancel { job } => Ok(Reply::CompareJob {
+                job: self.comparisons.cancel(job)?,
+            }),
+            Request::CompareDiscard { job } => {
+                self.comparisons.discard(job)?;
+                Ok(Reply::Done {})
             }
             Request::OfferDelta { branches, limit } => {
                 let branches = branches.iter().map(String::as_str).collect::<Vec<_>>();
@@ -696,6 +710,13 @@ fn error_code(error: &Error) -> &'static str {
     }
 }
 
+fn terminal_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::StorageQuarantined(_) | Error::StorageUncertain(_) | Error::Integrity(_)
+    )
+}
+
 pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (input, output) = (io::stdin(), io::stdout());
     if input.is_terminal() || output.is_terminal() {
@@ -735,37 +756,48 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     };
     let delta_intake = intake.is_some();
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
-    let mut service = Service {
-        repo: &repo,
-        edit_branch: branch,
-        allow_branch_create: args.allow_branch_create,
-        intake,
-        maintenance: native.maintenance,
-        baseline_limits,
-        history: history::History::default(),
-        integration_models: crate::workflow::ModelCache::new(&repo),
-        revert_plan: None,
-        session: None,
-        pending: None,
-    };
-    let (mut input, mut output) = (input.lock(), output.lock());
-    write_frame(
-        &mut output,
-        &json!({
+    let ready = json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "branch_create":args.allow_branch_create,"shared_admission":false,
             "delta_intake":delta_intake,
             "structured_integration":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
-                      "compare_changes":COMPARISON.max_changes,"history_page_rows":history::PAGE_ROWS,
+                      "compare_changes":comparison::SYNC_ROWS,"history_page_rows":history::PAGE_ROWS,
+                      "compare_job_changes":comparison::MAX_CHANGES,
+                      "compare_job_page_rows":comparison::PAGE_ROWS,
                       "record_history_page_rows":MAX_RECORD_HISTORY_ROWS,
                       "record_history_scan_revisions":MAX_RECORD_HISTORY_SCAN,
                       "branch_page_rows":MAX_BRANCH_PAGE_ROWS,"pending_bytes":PENDING_BYTES,
                       "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
-        }),
-    )?;
+    });
+    thread::scope(|scope| {
+        let service = Service {
+            repo: &repo,
+            edit_branch: branch,
+            allow_branch_create: args.allow_branch_create,
+            intake,
+            maintenance: native.maintenance,
+            baseline_limits,
+            history: history::History::default(),
+            comparisons: comparison::Jobs::open(scope, &repo)?,
+            integration_models: crate::workflow::ModelCache::new(&repo),
+            revert_plan: None,
+            session: None,
+            pending: None,
+        };
+        serve(service, input.lock(), output.lock(), ready)
+    })
+}
+
+fn serve(
+    mut service: Service<'_>,
+    mut input: impl Read,
+    mut output: impl Write,
+    ready: serde_json::Value,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    write_frame(&mut output, &ready)?;
     let mut last_id = 0;
     while let Some(Envelope {
         version,
@@ -791,10 +823,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                 },
             )?,
             Err(error) => {
-                let fatal = matches!(
-                    error,
-                    Error::StorageQuarantined(_) | Error::StorageUncertain(_) | Error::Integrity(_)
-                );
+                let fatal = terminal_error(&error);
                 let message: String = error.to_string().chars().take(1024).collect();
                 write_frame(
                     &mut output,
