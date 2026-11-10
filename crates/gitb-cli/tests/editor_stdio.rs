@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use gitb_core::{
-    ContentId, ElementId, Error, ProjectId, Repository, Result, TransactionId,
+    Change, CommitRequest, ContentId, ElementId, Error, ProjectId, Repository, Result,
+    TransactionId,
     adapter::{
         AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
         OperationContext, OperationLimits, ReconstructionKind, RecordAddressRef, RecordRef,
@@ -11,6 +12,7 @@ use gitb_core::{
 };
 use serde_json::{Value, json};
 use std::{
+    fs::{self, File},
     io::{Read, Write},
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
@@ -68,7 +70,15 @@ struct Fixture {
 }
 impl Fixture {
     fn new(incremental: bool) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let mut builder = builder;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir().unwrap();
         let path = directory.path().join("model");
         let project = ProjectId::from_bytes([41; 16]);
         let repository = Repository::create(&path, project).unwrap();
@@ -214,6 +224,148 @@ fn batch(base: Value, declaration: &Value, key: &[u8], transaction: u8) -> Value
         "transaction":TransactionId::from_bytes([transaction;16]), "message":"Save editor batch",
         "changes":[{"namespace":b"elements","key":key,"expected_blob":null,"value":[7, 8]}]
     })
+}
+
+fn transfer(args: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_gitb"))
+        .args(["exchange", "transfer"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+#[test]
+fn receive_a_delta_while_a_local_edit_is_prepared() {
+    let fixture = Fixture::new(true);
+    let source = Fixture::new(true);
+    assert_eq!(source.base, fixture.base);
+    let repo = Repository::open(&source.path).unwrap();
+    let remote_address = address(b"remote");
+    let remote_element = codec::record_id(remote_address, &mut context()).unwrap();
+    let remote_value = codec::encode_record(
+        RecordRef {
+            address: remote_address,
+            value: b"received",
+        },
+        &mut context(),
+    )
+    .unwrap();
+    let remote = repo
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            expected_head: Some(source.base),
+            transaction: TransactionId::from_bytes([4; 16]),
+            changes: vec![Change {
+                element: remote_element,
+                expected: None,
+                value: Some(remote_value.clone()),
+            }],
+            message: "Remote draft".into(),
+        })
+        .unwrap()
+        .revision;
+    let directory = fixture._directory.path();
+    let artifact = directory.join("artifact");
+    let manifest = directory.join("manifest");
+    let cache = directory.join("cache");
+    repo.export_local_delta(
+        "main",
+        source.base,
+        remote,
+        &mut File::create(&artifact).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let artifact = artifact.to_str().unwrap();
+    let manifest = manifest.to_str().unwrap();
+    let cache = cache.to_str().unwrap();
+    let prepared = transfer(&["prepare-delta", artifact, manifest]);
+    let id = prepared["transfer_id"].as_str().unwrap();
+    let checksum = prepared["bundle_checksum"].as_str().unwrap();
+    let import = json!({"op":"import_delta","transfer":id,"checksum":checksum});
+
+    let mut editor = Editor::start(
+        &fixture,
+        &["--edit-branch", "main", "--receive-cache", cache],
+    );
+    let offer = editor.ok(json!({"op":"offer_delta","branches":["main"],"limit":16}));
+    assert_eq!(offer["offer"]["project"], json!(fixture.project));
+    assert_eq!(offer["offer"]["candidates"], json!([fixture.base]));
+    let state = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let local = batch(
+        json!(fixture.base),
+        &state["session"]["declaration"],
+        b"local",
+        2,
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":local}))["token"].clone();
+    let receive = [
+        "receive",
+        cache,
+        artifact,
+        manifest,
+        "--expected-manifest",
+        id,
+    ];
+    transfer(&[receive.as_slice(), &["--max-chunks-per-run", "1"]].concat());
+    editor.refuse(import.clone(), "invalid");
+    let alias = format!("received/closure/{remote}");
+    editor.refuse(json!({"op":"head","branch":alias}), "missing_branch");
+
+    transfer(&receive);
+    let mut wrong = import.clone();
+    wrong["checksum"] = json!(ContentId::hash(b"different artifact"));
+    editor.refuse(wrong, "invalid");
+    let chunk = fs::read_dir(std::path::Path::new(cache).join("chunks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = fs::read(&chunk).unwrap();
+    let mut damaged = bytes.clone();
+    damaged[0] ^= 1;
+    fs::write(&chunk, damaged).unwrap();
+    editor.refuse(import.clone(), "invalid");
+    fs::write(&chunk, bytes).unwrap();
+    let delta = editor.ok(import.clone())["delta"].clone();
+    assert_eq!(delta["head"], json!(remote));
+    assert_eq!(delta["received_ref"], alias);
+    assert_eq!(delta["ref_created"], true);
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":alias}))["head"],
+        json!(remote)
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"read_value","revision":remote,"element":remote_element}))["value"],
+        json!(remote_value)
+    );
+    let local_revision =
+        editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+    assert_ne!(local_revision, json!(remote));
+    let replay = editor.ok(import);
+    assert_eq!(replay["delta"]["ref_created"], false);
+    assert_eq!(replay["delta"]["objects_inserted"], 0);
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        local_revision
+    );
+    let offer = editor.ok(json!({"op":"offer_delta","branches":["main",alias],"limit":16}));
+    assert_eq!(
+        offer["offer"]["candidates"],
+        json!([local_revision, remote, fixture.base])
+    );
+    editor.shutdown();
 }
 
 #[test]

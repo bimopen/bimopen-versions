@@ -34,7 +34,8 @@ pub struct DeltaRequest {
 }
 
 impl DeltaRequest {
-    fn check(&self) -> Result<()> {
+    /// Check request shape before opening a connection or reading a payload.
+    pub fn validate(&self) -> Result<()> {
         if self.offer.version != 1
             || !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&self.offer.candidates.len())
             || self.expected_manifest.is_some()
@@ -72,12 +73,12 @@ impl DeltaRequest {
             head,
             expected_manifest,
         };
-        request.check()?;
+        request.validate()?;
         Ok(request)
     }
 
     fn write(&self, output: &mut impl Write) -> Result<()> {
-        self.check()?;
+        self.validate()?;
         let dag_flag = if self.offer.dag { DAG } else { 0 };
         let head_flag = if self.head.is_some() { HEAD } else { 0 };
         let pin_flag = if self.expected_manifest.is_some() {

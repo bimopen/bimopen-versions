@@ -7,7 +7,7 @@ pub(super) mod cache;
 use super::{Deadline, Limits, Manifest, TransferImportReport};
 use crate::{BundleReport, ExchangeLimits, ImportRequest};
 use cache::{CacheOwner, directory, open_file, regular, sync_directory};
-use gitb_core::{ContentId, DeltaImport, Error, Repository, Result};
+use gitb_core::{ContentId, DeltaImport, Error, MaintenanceLimits, ProjectId, Repository, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -23,6 +23,14 @@ pub struct Receiver {
     manifest: Manifest,
     id: ContentId,
 }
+
+/// Separate artifact rejection from a failure returned by the native owner.
+#[derive(Debug)]
+pub enum DeltaPublishError {
+    Artifact(Error),
+    Native(Error),
+}
+
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
@@ -505,6 +513,39 @@ impl Receiver {
         expected_checksum: ContentId,
         exchange: ExchangeLimits,
     ) -> Result<DeltaImport> {
+        self.publish_delta_classified(target, expected_checksum, exchange)
+            .map_err(|failure| match failure {
+                DeltaPublishError::Artifact(error) | DeltaPublishError::Native(error) => error,
+            })
+    }
+
+    /// Verify and publish a delta while identifying whether failure occurred
+    /// before the repository was asked to admit the artifact.
+    pub fn publish_delta_classified(
+        &mut self,
+        target: &Repository,
+        expected_checksum: ContentId,
+        exchange: ExchangeLimits,
+    ) -> std::result::Result<DeltaImport, DeltaPublishError> {
+        let (file, maintenance, wire) = self
+            .checked_delta_input(target.project(), expected_checksum, exchange)
+            .map_err(DeltaPublishError::Artifact)?;
+        target
+            .import_local_delta_with_wire_limits(
+                &mut BufReader::new(file),
+                Some(expected_checksum),
+                maintenance,
+                wire,
+            )
+            .map_err(DeltaPublishError::Native)
+    }
+
+    fn checked_delta_input(
+        &mut self,
+        project: ProjectId,
+        expected_checksum: ContentId,
+        exchange: ExchangeLimits,
+    ) -> Result<(fs::File, MaintenanceLimits, MaintenanceLimits)> {
         let started = Instant::now();
         self.owner.deadline.check()?;
         if !self.manifest.is_delta() || self.manifest.checksum != expected_checksum {
@@ -512,7 +553,7 @@ impl Receiver {
                 "delta publication requires an exact delta manifest checksum",
             ));
         }
-        if self.manifest.project != target.project() {
+        if self.manifest.project != project {
             return Err(invalid("delta transfer project mismatch"));
         }
         let path = self.reconstruct()?;
@@ -541,12 +582,7 @@ impl Receiver {
         maintenance.max_scratch_bytes = maintenance
             .max_scratch_bytes
             .min(transfer.max_scratch_bytes as u64);
-        target.import_local_delta_with_wire_limits(
-            &mut BufReader::new(file),
-            Some(expected_checksum),
-            maintenance,
-            wire,
-        )
+        Ok((file, maintenance, wire))
     }
 
     /// Verify a completed event transfer and atomically retain the selected

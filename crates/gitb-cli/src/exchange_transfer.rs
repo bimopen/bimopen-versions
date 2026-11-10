@@ -14,8 +14,9 @@ use gitb_core::{
 use gitb_exchange::{
     ExchangeLimits,
     transfer::{
-        DiscoveryLimits, Limits, MaintenanceAction, MaintenanceLimits, MaintenanceRequest,
-        Manifest, Receiver, Sender, list_cache, maintenance, maintenance_status, stream,
+        DeltaPublishError, DiscoveryLimits, Limits, MaintenanceAction, MaintenanceLimits,
+        MaintenanceRequest, Manifest, Receiver, Sender, list_cache, maintenance,
+        maintenance_status, stream,
     },
 };
 use serde_json::{Value, json};
@@ -177,6 +178,11 @@ pub(crate) enum TransferCommand {
         #[arg(long, conflicts_with = "resume")]
         expected_head: Option<ContentId>,
     },
+    /// Negotiate and fetch using an offer file without opening the receiving repository.
+    FetchOfferedDeltaSsh {
+        #[command(flatten)]
+        args: OfferedDeltaSshArgs,
+    },
     /// Check one remote branch and retain its verified update for integration.
     SyncSsh {
         #[command(flatten)]
@@ -330,6 +336,75 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct OfferedDeltaSshArgs {
+    host: String,
+    offer: PathBuf,
+    cache: PathBuf,
+    /// Regenerate the exact partial transfer using the original offer.
+    #[arg(long)]
+    resume: Option<ContentId>,
+    /// Pin the remote head. A resume must match this head if it is supplied.
+    #[arg(long)]
+    expected_head: Option<ContentId>,
+    #[arg(long, default_value = "gitb-delta")]
+    subsystem: String,
+    #[arg(long)]
+    ssh_config: Option<PathBuf>,
+    /// Limit payload chunks in this run. The delta header is always retained.
+    #[arg(long, default_value_t = usize::MAX)]
+    max_chunks_per_run: usize,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
+}
+impl OfferedDeltaSshArgs {
+    fn fetch(&self, started: Instant) -> Result<stream::DeltaDownloadReport> {
+        let limits = self.transfer.limits(self.native.exchange());
+        let mut request = stream::DeltaRequest {
+            offer: super::read_delta_offer(&self.offer)?,
+            head: self.expected_head,
+            expected_manifest: None,
+        };
+        request.validate()?;
+        if let Some(id) = self.resume {
+            let selection = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)?
+                .retained_delta_selection()?;
+            if selection.project != request.offer.project
+                || (selection.dag && !request.offer.dag)
+                || !request.offer.candidates.contains(&selection.base)
+                || self
+                    .expected_head
+                    .is_some_and(|head| head != selection.head)
+            {
+                return Err(
+                    "retained delta selection does not match the offer and head pin".into(),
+                );
+            }
+            request.offer.candidates = vec![selection.base];
+            request.head = Some(selection.head);
+            request.expected_manifest = Some(id);
+        }
+        ssh::fetch_delta(
+            ssh::DeltaLink {
+                endpoint: ssh::Endpoint {
+                    host: &self.host,
+                    subsystem: &self.subsystem,
+                    config: self.ssh_config.as_deref(),
+                },
+                reuse: &mut ssh::Reuse::new(1),
+            },
+            &self.cache,
+            &request,
+            self.max_chunks_per_run,
+            limits,
+            started,
+            |_| {},
+        )
+    }
 }
 
 #[derive(Args)]
@@ -655,7 +730,7 @@ pub(crate) struct TransferBudget {
     max_transfer_sessions: usize,
 }
 impl TransferBudget {
-    fn limits(&self, native: ExchangeLimits) -> Limits {
+    pub(crate) fn limits(&self, native: ExchangeLimits) -> Limits {
         Limits {
             max_bundle_bytes: self.max_transfer_bytes.min(native.max_bundle_bytes),
             max_chunks: self.max_transfer_chunks,
@@ -684,12 +759,12 @@ impl TransferBudget {
         }
     }
 }
-fn remaining(limits: Limits, started: Instant) -> Result<Limits> {
+fn remaining(limits: Limits, started: Instant) -> gitb_core::Result<Limits> {
     let max_duration = limits
         .max_duration
         .checked_sub(started.elapsed())
         .filter(|d| !d.is_zero())
-        .ok_or("transfer duration exceeded")?;
+        .ok_or(gitb_core::Error::Limit("transfer duration"))?;
     Ok(Limits {
         max_duration,
         ..limits
@@ -697,13 +772,16 @@ fn remaining(limits: Limits, started: Instant) -> Result<Limits> {
 }
 // Native phase clocks inherit CLI setup time, including the independent typed
 // deadline, which can be stricter than the transfer owner's generic deadline.
-fn native_remaining(mut native: ExchangeLimits, elapsed: Duration) -> Result<ExchangeLimits> {
+fn native_remaining(
+    mut native: ExchangeLimits,
+    elapsed: Duration,
+) -> gitb_core::Result<ExchangeLimits> {
     native.maintenance.max_duration = native
         .maintenance
         .max_duration
         .checked_sub(elapsed)
         .filter(|duration| !duration.is_zero())
-        .ok_or("exchange duration exceeded")?;
+        .ok_or(gitb_core::Error::Limit("exchange duration"))?;
     native.maintenance.rebase_audit.max_duration = native
         .maintenance
         .rebase_audit
@@ -868,16 +946,61 @@ fn publish_cached_delta(
     limits: Limits,
     started: Instant,
 ) -> Result<gitb_core::DeltaImport> {
-    let mut receiver = Receiver::resume_existing(cache, transfer_id, remaining(limits, started)?)?;
-    if receiver.manifest().checksum != checksum {
-        return Err("unexpected transfer bundle identity".into());
-    }
+    let mut receiver = open_cached_delta(cache, transfer_id, checksum, limits, started)?;
     let target = Repository::open(target)?;
     Ok(receiver.publish_delta(
         &target,
         checksum,
         native_remaining(native, started.elapsed())?,
     )?)
+}
+
+pub(crate) fn receive_cached_delta(
+    target: &Repository,
+    cache: &Path,
+    transfer_id: ContentId,
+    checksum: ContentId,
+    native: ExchangeLimits,
+    limits: Limits,
+    started: Instant,
+) -> gitb_core::Result<gitb_core::DeltaImport> {
+    let mut receiver =
+        open_cached_delta(cache, transfer_id, checksum, limits, started).map_err(cache_error)?;
+    receiver
+        .publish_delta_classified(
+            target,
+            checksum,
+            native_remaining(native, started.elapsed())?,
+        )
+        .map_err(|failure| match failure {
+            DeltaPublishError::Artifact(error) => cache_error(error),
+            DeltaPublishError::Native(error) => error,
+        })
+}
+
+fn cache_error(error: gitb_core::Error) -> gitb_core::Error {
+    match error {
+        gitb_core::Error::Integrity(detail) => {
+            gitb_core::Error::Invalid(format!("cached delta integrity: {detail}"))
+        }
+        error => error,
+    }
+}
+
+fn open_cached_delta(
+    cache: &Path,
+    transfer_id: ContentId,
+    checksum: ContentId,
+    limits: Limits,
+    started: Instant,
+) -> gitb_core::Result<Receiver> {
+    let receiver = Receiver::resume_existing(cache, transfer_id, remaining(limits, started)?)?;
+    if receiver.manifest().checksum != checksum {
+        return Err(gitb_core::Error::Invalid(
+            "unexpected transfer bundle identity".into(),
+        ));
+    }
+    Ok(receiver)
 }
 
 pub(super) fn run(command: TransferCommand) -> Result<Value> {
@@ -1174,6 +1297,9 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 |_| {},
                 &mut ssh::Reuse::new(1),
             )?)?
+        }
+        TransferCommand::FetchOfferedDeltaSsh { args } => {
+            serde_json::to_value(args.fetch(started)?)?
         }
         TransferCommand::SyncSsh { args } => serde_json::to_value(
             args.sync_once(&mut PendingSync::new(args.resume), &mut ssh::Reuse::new(1))?,

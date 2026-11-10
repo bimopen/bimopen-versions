@@ -7,6 +7,23 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Detached SSH transfer and editor intake (2026-11-10)
+
+A Linux x86-64 debug build used OpenSSH over loopback. The replicas
+shared a 32 MiB opaque baseline and each had an independent one-byte edit.
+The remote delta occupied 263,958 bytes in 13 chunks. After an injected
+disconnect left two chunks in the cache, the source advanced again.
+The detached transfer resumed the original manifest and fetched the
+remaining 11 chunks in 4.575 seconds. The editor answered a branch
+query while the download was running.
+
+Native intake through the open editor process took 3.770 seconds.
+The received revision exported to the exact source bytes, the working
+branch retained its independent edit, and import replay inserted no
+objects. This single observation separates transport from native
+verification. Throughput and editor latency on large models, WAN
+links and other platforms require separate qualification.
+
 ## Persistent editor branch reads (2026-11-10)
 
 One Linux x86-64 debug build read the head of the same empty protected

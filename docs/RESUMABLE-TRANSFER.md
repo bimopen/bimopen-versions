@@ -328,6 +328,22 @@ occurs before any header was retained, start negotiation again.
 header is retained separately. Native closure verification and
 creation of the received reference occur during explicit import.
 
+### Fetch from an offer file
+
+When another local process owns the receiving repository, pass the
+portable JSON offer from that process to the transport command.
+
+```sh
+gitb exchange transfer fetch-offered-delta-ssh project-source OFFER.json CACHE
+```
+
+Use the same SSH configuration and cache budgets as for
+`fetch-delta-ssh`. The command uses the offer and cache independently
+of the receiving repository. It
+supports a pinned `--expected-head` and exact `--resume` with the
+original offer. The owning process can verify and import the
+completed cache entry. See the [editor intake sequence](EDITOR-STDIO.md#receive-remote-history-during-an-edit).
+
 ### Delta negotiation v1
 
 The request starts with `GBXDEL01`, the 16-byte project ID and a

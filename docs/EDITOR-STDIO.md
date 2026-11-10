@@ -13,9 +13,10 @@ gitb serve-stdio PROJECT_DIRECTORY --project PROJECT_ID --edit-branch main
 ```
 
 The parent starts the executable with piped standard input and output and
-supplies the expected project ID from its own configuration. It can omit
-`--edit-branch` for a read session. Only that existing branch accepts editor
-batches. The `received`, `exchange`, `review`, `workflow`, and `rebase` branch
+supplies the expected project ID from its own configuration. The command
+allows read requests by default. `--edit-branch` enables editor batches on
+one existing branch and `--receive-cache` independently enables delta intake.
+The `received`, `exchange`, `review`, `workflow`, and `rebase` branch
 namespaces are reserved. The command uses inherited streams and the local
 account's repository permissions. Keep both pipes private to the supervising
 process. There is no socket or listener. Other commands that need an open
@@ -31,9 +32,10 @@ request and read a response before sending the next. A parent that captures
 standard error should drain it independently.
 
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
-(the physical replica ID), `edit_branch`, `limits`, and
+(the physical replica ID), `edit_branch`, `delta_intake`, `limits`, and
 `shared_admission: false`. Compare both project and replica to the expected
-identity when reconnecting after an interrupted edit.
+identity when reconnecting after an interrupted edit. Clients can ignore
+additional greeting fields.
 
 ```json
 {"version":1,"id":1,"request":{"op":"head","branch":"main"}}
@@ -72,6 +74,52 @@ payloads. The value limit is 1 MiB. A comparison can report up to 4,096 changes
 within a budget of 100,000 node reads, 16 MiB of encoded node reads, 2,048
 pending tasks and 400,000 work units. A limit failure returns an error with no
 partial result. Use the native library for larger comparisons.
+
+## Receive remote history during an edit
+
+Start the editor process with `--receive-cache CACHE` to allow delta
+intake from one private cache outside the repository. The cache may be created
+later by the transfer process. Without that flag, `delta_intake` is false and
+the editor process refuses `import_delta`.
+
+1. Request `{"op":"offer_delta","branches":["main"],"limit":64}` and
+   save the `result.offer` object by itself as JSON. The offer contains a
+   bounded list of revision IDs derived from the named branches and their
+   history. A previously received reference can be included alongside the
+   working branch to offer a newer common base. At most 256 candidates and
+   256 branch names are allowed. An offer contains hints and cannot prove
+   that a revision is available or grant access to the project.
+2. Run the following command as a separate process against the configured
+   SSH subsystem. It reads the offer file and writes cache chunks while the
+   editor continues to own and use the repository.
+
+   ```sh
+   gitb exchange transfer fetch-offered-delta-ssh HOST OFFER.json CACHE
+   ```
+
+   An interrupted transfer can be resumed with `--resume MANIFEST_ID` using
+   the original offer. The retained base, project and optional
+   `--expected-head` must match the cached selection. The original manifest
+   remains pinned even if the remote branch advances.
+3. Once `transport_complete` is true, send `import_delta` with `transfer`
+   from the download's `transfer_id` and `checksum` from
+   `bundle_checksum`. The response's `delta` contains the exact received
+   revision, `received_ref`, verification report and insertion counts.
+   Repeating the same import retains the same reference. A complete
+   transfer must pass native closure verification against a retained local
+   base before it can be used by the editor.
+
+The import runs synchronously under the editor's native owner and uses
+its configured transfer and maintenance limits. These limits are listed
+under **Remote intake limits** in the command help. Transport time stays
+outside the editor connection. A busy or incomplete cache is retryable.
+Damage detected during cache verification is reported as an input error and
+the edit session stays open. Native storage or integrity failures still use
+the terminal error rules. A successful import only retains
+`received/closure/HEAD`. The working branch and any prepared edit stay in
+place, and integration requires a separate action. An SSH connection verifies
+the configured transport peer. The retained model revision is a local draft
+with no claim of user attribution or shared admission.
 
 ## Save and recover
 
@@ -121,7 +169,7 @@ commit. Keep the editor's UI responsive by driving the pipe from a background
 task.
 
 The receipt records a local unattributed draft. Host semantic validation,
-user signatures, multi-client authentication, watcher delegation and shared
+user signatures, multi-client authentication, automatic watcher delegation and shared
 admission are separate contracts. The child currently requires an already
 initialized generic incremental projection. The native editor change feed
 and its user interface are still pending.

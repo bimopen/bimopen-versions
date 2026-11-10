@@ -18,6 +18,7 @@ use std::{
 mod difference;
 #[path = "exchange_transfer.rs"]
 mod transfer;
+pub(crate) use transfer::{TransferBudget, receive_cached_delta};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 
@@ -220,7 +221,7 @@ pub(crate) struct ExchangeBudget {
     max_metadata_bytes: usize,
 }
 impl ExchangeBudget {
-    fn exchange(&self) -> ExchangeLimits {
+    pub(crate) fn exchange(&self) -> ExchangeLimits {
         ExchangeLimits {
             catalog: CatalogLimits {
                 max_advertisements: self.max_advertisements,

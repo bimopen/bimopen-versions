@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One supervised editor connection with one native repository owner.
+use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
 use clap::Args;
 use gitb_core::{
-    ContentId, ElementId, Error, ProjectId, Receipt, Repository, RepositoryProfile, Result,
-    TransactionId,
+    ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, ProjectId, Receipt, Repository,
+    RepositoryProfile, Result, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
@@ -14,8 +15,10 @@ use gitb_core::{
         },
         session::SessionPendingLimits,
     },
+    revision_graph::GraphLimits,
     tree::{ChangeLimits, ChangeReport},
 };
+use gitb_exchange::{ExchangeLimits, transfer::Limits};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::{
@@ -46,6 +49,13 @@ pub(crate) struct ServiceArgs {
     /// Authorize record batches on this one existing working branch.
     #[arg(long)]
     edit_branch: Option<String>,
+    /// Enable verified delta intake from this one private transfer cache.
+    #[arg(long)]
+    receive_cache: Option<PathBuf>,
+    #[command(flatten, next_help_heading = "Remote intake limits")]
+    native: ExchangeBudget,
+    #[command(flatten, next_help_heading = "Remote intake limits")]
+    transfer: TransferBudget,
     /// Maximum records verified while opening an edit or recovering a receipt.
     #[arg(long, default_value_t = OperationLimits::default().max_records)]
     baseline_records: usize,
@@ -84,6 +94,14 @@ enum Request {
     Compare {
         before: ContentId,
         after: ContentId,
+    },
+    OfferDelta {
+        branches: Vec<String>,
+        limit: usize,
+    },
+    ImportDelta {
+        transfer: ContentId,
+        checksum: ContentId,
     },
     OpenEdit {
         revision: ContentId,
@@ -170,6 +188,12 @@ enum Reply {
         report: ChangeReport,
         changes: Vec<Change>,
     },
+    Offer {
+        offer: DeltaBaseOffer,
+    },
+    Imported {
+        delta: Box<DeltaImport>,
+    },
     Opened {
         session: EditState,
     },
@@ -191,9 +215,41 @@ enum Reply {
 struct Service<'repo> {
     repo: &'repo Repository,
     edit_branch: Option<&'repo str>,
+    intake: Option<Intake>,
     baseline_limits: OperationLimits,
     session: Option<RecordEditSession<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
+}
+
+struct Intake {
+    repo_path: PathBuf,
+    cache: PathBuf,
+    native: ExchangeLimits,
+    transfer: Limits,
+}
+impl Intake {
+    fn import(
+        &self,
+        repo: &Repository,
+        transfer: ContentId,
+        checksum: ContentId,
+    ) -> Result<DeltaImport> {
+        let started = Instant::now();
+        let cache = self.cache.canonicalize()?;
+        if cache.starts_with(&self.repo_path) || self.repo_path.starts_with(&cache) {
+            return Err(invalid("transfer cache and repository must be separate"));
+        }
+        // Retain the original cache path so the receiver can check for aliases.
+        receive_cached_delta(
+            repo,
+            &self.cache,
+            transfer,
+            checksum,
+            self.native,
+            self.transfer,
+            started,
+        )
+    }
 }
 
 struct ProcessClock(Instant);
@@ -272,6 +328,27 @@ impl<'repo> Service<'repo> {
                     },
                 )?;
                 Ok(Reply::Comparison { report, changes })
+            }
+            Request::OfferDelta { branches, limit } => {
+                let branches = branches.iter().map(String::as_str).collect::<Vec<_>>();
+                let result = self.repo.offer_delta_bases_for_branches(
+                    &branches,
+                    limit,
+                    GraphLimits::default(),
+                )?;
+                Ok(Reply::Offer {
+                    offer: result.value,
+                })
+            }
+            Request::ImportDelta { transfer, checksum } => {
+                let intake = self
+                    .intake
+                    .as_ref()
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                let delta = intake.import(self.repo, transfer, checksum)?;
+                Ok(Reply::Imported {
+                    delta: Box::new(delta),
+                })
             }
             Request::OpenEdit { revision } => {
                 if self.session.is_some() {
@@ -452,7 +529,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     }) {
         return Err(invalid("editor edit branch uses a reserved namespace").into());
     }
-    let repo = Repository::open(args.path)?;
+    let repo = Repository::open(&args.path)?;
     if repo.project() != args.project || repo.profile()? != RepositoryProfile::LocalDraft {
         return Err(invalid("expected project with the LocalDraft profile").into());
     }
@@ -469,9 +546,22 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         max_duration: Duration::from_secs(args.baseline_seconds),
         ..OperationLimits::default()
     };
+    let intake = if let Some(cache) = args.receive_cache {
+        let native = args.native.exchange();
+        Some(Intake {
+            repo_path: args.path.canonicalize()?,
+            cache,
+            native,
+            transfer: args.transfer.limits(native),
+        })
+    } else {
+        None
+    };
+    let delta_intake = intake.is_some();
     let mut service = Service {
         repo: &repo,
         edit_branch: branch,
+        intake,
         baseline_limits,
         session: None,
         pending: None,
@@ -482,6 +572,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         &json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "shared_admission":false,
+            "delta_intake":delta_intake,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
                       "compare_changes":COMPARISON.max_changes,"pending_bytes":PENDING_BYTES,
                       "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,
