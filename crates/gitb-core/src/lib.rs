@@ -150,6 +150,8 @@ pub use policy_write::PreparedPolicyWrite;
 pub use realization_data::BranchBinding;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub mod record_history;
 pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use repository::{

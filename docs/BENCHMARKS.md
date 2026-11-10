@@ -7,6 +7,35 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Editor record history (2026-11-10)
+
+A Linux x86-64 debug build traced one projected record on two local
+fixtures. The linear fixture added one independent record in each
+of 512 revisions. The wide case used the retained integration fixture
+with 10 million synthetic records and four reachable revisions.
+Each row below includes one first request after the ready frame and
+twenty repeat requests with the graph order already selected.
+
+| Fixture | Revisions scanned | Changed rows | Tree steps | Node reads | First ms | Repeat median ms | Repeat p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Linear, 512 revisions | 512 | 1 | 2,315 | 512 | 43.59 | 22.52 | 25.41 |
+| Wide, 10 million records | 4 | 4 | 108 | 108 | 13.24 | 3.41 | 3.60 |
+
+Exact point reads outside the timers verified every returned identity
+and parent classification. The protected witnesses remained identical.
+The wide result exercises point lookup in a large model with a short
+history. The linear result exercises unchanged history scanning in a
+small model. Both measurements exclude repository opening.
+
+The wide case was also measured using the Linux release build after
+the debug run, with filesystem caches left warm. The process reached
+its ready frame in 4.48 ms. The first query took 1.09 ms and twenty
+repeats took 0.38 ms median and 0.49 ms p95. The complete parsed result
+matched the debug run. During the earlier debug open, the process was
+still reading the large database after 118 seconds. redb traverses
+allocated pages for its debug allocator checks during writable open.
+Controlled cold startup timings require separate measurements.
+
 ## Editor revision compensation (2026-11-10)
 
 A Linux x86-64 debug build selected revision 128 for compensation

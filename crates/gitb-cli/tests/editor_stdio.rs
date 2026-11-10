@@ -290,6 +290,33 @@ fn editor_revert_preserves_later_edits_and_recovers_exact_receipts() {
     );
     editor.ok(json!({"op":"open_edit","revision":compensated}));
     let latest = save(&mut editor, compensated.clone(), b"latest", 6);
+    let page = |editor: &mut Editor, offset: u16, scan_limit: u16| {
+        editor.ok(json!({
+            "op":"record_history","tip":latest,"element":removed,
+            "offset":offset,"scan_limit":scan_limit,"limit":1
+        }))["record_history"]
+            .clone()
+    };
+    let empty = page(&mut editor, 0, 1);
+    assert_eq!(empty["scanned"], 1);
+    assert_eq!(empty["next_offset"], 1);
+    assert_eq!(empty["rows"], json!([]));
+    let deletion = page(&mut editor, 1, 4);
+    assert_eq!(deletion["scanned"], 1);
+    assert_eq!(deletion["next_offset"], 2);
+    assert_eq!(deletion["rows"][0]["revision"], compensated);
+    assert!(deletion["rows"][0]["value"].is_null());
+    assert_eq!(deletion["rows"][0]["edges"][0]["parent"], later);
+    assert_eq!(deletion["rows"][0]["edges"][0]["change"], "removed");
+    let addition = page(&mut editor, 2, 3);
+    assert_eq!(addition["scanned"], 2);
+    assert_eq!(addition["next_offset"], 4);
+    assert_eq!(addition["rows"][0]["revision"], first);
+    assert_eq!(addition["rows"][0]["edges"][0]["change"], "added");
+    assert!(page(&mut editor, 4, 1)["next_offset"].is_null());
+    editor.refuse(json!({
+        "op":"record_history","tip":latest,"element":removed,"offset":0,"scan_limit":1025,"limit":1
+    }), "limit");
     let replayed = editor.ok(apply.clone());
     assert_eq!(replayed["edit_session_closed"], false);
     assert_eq!(replayed["receipt"]["revision"], compensated);
@@ -586,6 +613,20 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
     assert_eq!(finalized["edit_session_closed"], true);
     assert_eq!(finalized["integration"]["semantically_validated"], false);
     let merged = &finalized["integration"]["model_receipt"]["revision"];
+    let record_history = editor.ok(json!({
+        "op":"record_history","tip":merged,"element":choices[0]["element"],
+        "offset":0,"scan_limit":1,"limit":1
+    }));
+    let row = &record_history["record_history"]["rows"][0];
+    assert_eq!(row["revision"], *merged);
+    assert_eq!(row["value"], choices[0]["theirs"]);
+    assert_eq!(
+        row["edges"],
+        json!([
+            {"parent":ours,"before":choices[0]["ours"],"change":"modified"},
+            {"parent":theirs,"before":choices[0]["theirs"],"change":"unchanged"}
+        ])
+    );
     let history_request = json!({"op":"history","tip":merged,"offset":0,"limit":1});
     let first = editor.ok(history_request.clone());
     assert_eq!(first["history"]["total_revisions"], 4);

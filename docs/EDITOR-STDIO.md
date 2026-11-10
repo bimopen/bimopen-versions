@@ -67,6 +67,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | `head` | `branch` | `head`, null if the existing branch is empty. |
 | `branches` | `after`, `limit` | A live page of branch names, heads and kinds. |
 | `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
+| `record_history` | `tip`, `element`, `offset`, `scan_limit`, `limit` | A `record_history` page of changes to one exact record identity. |
 | `read_value` | `revision`, `element` | `value`, the exact stored record bytes as an array, or null if absent. |
 | `compare` | `before`, `after` | `report` and an ordered `changes` array with `element`, `before` and `after` blob IDs. |
 
@@ -127,6 +128,35 @@ the selected tip and verifies the metadata for each returned page in one
 native read. This is revision metadata evidence for a LocalDraft repository.
 Full model closure, semantic validity and user attribution use separate
 verification.
+
+### Trace changes to one record
+
+Use the same immutable tip and revision order as `history`, and
+provide the record's `element` ID. Begin at offset zero. Set
+`scan_limit` between 1 and 1,024 revisions and `limit` between 1
+and 128 changed rows. Continue with `next_offset` even when the
+current page's `rows` array is empty. A null continuation marks the
+end of the selected graph.
+
+Each changed row contains the exact `revision`, resulting `value`
+BLOB identity, and ordered `edges`. An edge has its `parent`,
+`before` BLOB identity and `change` classification. The classifications
+are `added`, `modified`, `removed` and `unchanged`. A root revision is
+compared with the empty model using a null parent. A merge contributes
+a row when the value differs from at least one parent. Its row includes
+every parent, including a parent from which the value was inherited.
+A null value identifies an absent record.
+
+The owner reuses the verified topological order. Each page checks the
+selected revision envelopes and their needed parents in one pinned
+native read. It resolves record identities through bounded tree paths
+and reuses up to 4,096 checked nodes within the page. It reports
+`scanned`, `revision_reads`, `node_reads` and `tree_steps`. A page allows
+up to one million tree steps and 30 seconds of cooperative scan time.
+To see the actual bytes, call `read_value` with the revision and element.
+These observations follow exact projected IDs and BLOB identities.
+Property-level lineage across adapter or identity changes remains a
+separate contract.
 
 ## Receive remote history during an edit
 

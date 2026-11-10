@@ -22,6 +22,7 @@ use gitb_core::{
         },
         session::SessionPendingLimits,
     },
+    record_history::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN},
     revision_graph::GraphLimits,
     tree::{ChangeLimits, ChangeReport},
 };
@@ -108,6 +109,13 @@ enum Request {
     History {
         tip: ContentId,
         offset: usize,
+        limit: u16,
+    },
+    RecordHistory {
+        tip: ContentId,
+        element: ElementId,
+        offset: usize,
+        scan_limit: u16,
         limit: u16,
     },
     ReadValue {
@@ -226,6 +234,9 @@ enum Reply {
     },
     History {
         history: history::Page,
+    },
+    RecordHistory {
+        record_history: history::RecordPage,
     },
     Value {
         value: Option<Vec<u8>>,
@@ -403,6 +414,17 @@ impl<'repo> Service<'repo> {
             }
             Request::History { tip, offset, limit } => Ok(Reply::History {
                 history: self.history.page(self.repo, tip, offset, limit)?,
+            }),
+            Request::RecordHistory {
+                tip,
+                element,
+                offset,
+                scan_limit,
+                limit,
+            } => Ok(Reply::RecordHistory {
+                record_history: self
+                    .history
+                    .record_page(self.repo, tip, element, offset, scan_limit, limit)?,
             }),
             Request::ReadValue { revision, element } => Ok(Reply::Value {
                 value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
@@ -736,6 +758,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "structured_integration":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
                       "compare_changes":COMPARISON.max_changes,"history_page_rows":history::PAGE_ROWS,
+                      "record_history_page_rows":MAX_RECORD_HISTORY_ROWS,
+                      "record_history_scan_revisions":MAX_RECORD_HISTORY_SCAN,
                       "branch_page_rows":MAX_BRANCH_PAGE_ROWS,"pending_bytes":PENDING_BYTES,
                       "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
