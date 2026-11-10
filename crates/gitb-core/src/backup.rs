@@ -29,6 +29,9 @@ use std::{
     time::Instant,
 };
 
+mod event_capsule;
+pub use event_capsule::{RefEventCapsuleReport, RefEventImportReport};
+
 const MAGIC: &[u8; 8] = b"GBBACK\x01\0";
 const MAGIC_V2: &[u8; 8] = b"GBBACK\x02\0";
 const MAGIC_V3: &[u8; 8] = b"GBBACK\x03\0";

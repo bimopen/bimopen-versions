@@ -81,6 +81,30 @@ pub(crate) enum ExchangeCommand {
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
+    /// Export one retained reference event and its immutable dependencies.
+    ExportEvent {
+        path: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[arg(long)]
+        staging_directory: Option<PathBuf>,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+    /// Verify and retain one reference event capsule without moving branches.
+    ImportEvent {
+        path: PathBuf,
+        capsule: PathBuf,
+        #[arg(long)]
+        expected_snapshot: ContentId,
+        #[arg(long)]
+        expected_event: ContentId,
+        #[arg(long)]
+        staging_directory: Option<PathBuf>,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
     /// Resume bounded transfers of exported history without following model heads.
     Transfer {
         #[command(subcommand)]
@@ -336,6 +360,42 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             let bundle =
                 repo.import_local_delta(&mut BufReader::new(file), expected_checksum, limits)?;
             json!({"bundle": bundle, "model_branches_updated": false, "verified_user_identity": false})
+        }
+        ExchangeCommand::ExportEvent {
+            path,
+            output,
+            transaction,
+            staging_directory,
+            limits,
+        } => {
+            let repository = Repository::open(path)?;
+            let staging = staging(staging_directory)?;
+            let capsule = repository.export_ref_event_capsule(
+                &output,
+                staging.path(),
+                transaction,
+                limits.limits(),
+            )?;
+            json!({"capsule": capsule, "model_branches_updated": false, "verified_user_identity": false})
+        }
+        ExchangeCommand::ImportEvent {
+            path,
+            capsule,
+            expected_snapshot,
+            expected_event,
+            staging_directory,
+            limits,
+        } => {
+            let repository = Repository::open(path)?;
+            let staging = staging(staging_directory)?;
+            let received = repository.import_ref_event_capsule(
+                &capsule,
+                staging.path(),
+                expected_snapshot,
+                expected_event,
+                limits.limits(),
+            )?;
+            json!({"received": received, "model_branches_updated": false, "verified_user_identity": false})
         }
         ExchangeCommand::Transfer { command } => transfer::run(command)?,
         ExchangeCommand::Init {

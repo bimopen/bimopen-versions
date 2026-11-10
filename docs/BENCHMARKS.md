@@ -7,6 +7,35 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Selected reference-event capsule (2026-11-10)
+
+A Linux x86-64 release probe with Rust 1.99.0 used the legacy
+published-rebase fixture on an Intel Core i9-9880H. The source also
+held an unrelated branch with 128 distinct 256 KiB values, totaling
+32 MiB. The recipient had the event's model boundary. Each duration
+is one local wall-clock observation measured after setup.
+
+| Operation | Elapsed ms | Artifact bytes |
+|---|---:|---:|
+| Export and verify the event capsule | 42.932 | 6,355 |
+| Export the complete native backup | 359.384 | 33,583,468 |
+| Verify and import the event capsule | 39.775 | 6,355 |
+| Repeat the exact capsule import | 32.246 | 6,355 |
+
+The capsule contains 30 objects and six model receipts. The initial
+import inserted 27 objects. The target verified the event and its
+workspace completion, preserved its branch and excluded the unrelated
+revision. The retry inserted no objects or receipts. The backup
+contains 290 objects and represents the entire source. The size and
+time differences reflect those scopes. The measurements cover a
+single event with a small dependency closure, with uncontrolled
+filesystem caches and host load.
+
+The probe executable SHA-256 was
+`6735198dc6f12aee4863489fa033b12a95d9b28f1554f8e51d10a3f41d443ec6`.
+The capsule checksum was
+`63ba834fae5a69b4761e890b9ea743e61302f09419ccb93d157fee3a9ade6077`.
+
 ## Portable delta base offer (2026-11-10)
 
 Two Linux x86-64 release builds used Rust 1.99.0 and the

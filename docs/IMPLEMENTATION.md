@@ -1056,6 +1056,30 @@ present, and unchanged local heads and retry. See
 [portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles)
 for the format and supported scope.
 
+### Selected reference-event evidence
+
+The [event capsule commands](OFFLINE-EXCHANGE.md#transfer-a-retained-reference-event)
+reuse the v6 backup encoder and verifier with exactly one event and
+zero named branches. Export walks the event roots and orders only
+their object and receipt rows. Private restore verifies publication
+correspondence for both legacy and structured rebase workspaces.
+Import verifies the exact selected set before staging a native union
+of missing rows. Its writer touches no branch table. Collision
+checks cover both the incoming event and its model transactions.
+An existing identical event requires all dependencies already present
+for a no-write retry.
+
+The focused tests cover a partly shared replica, a local transaction
+collision, a valid recomputed archive with an unrelated object, exact
+event and snapshot checks, and CLI import of a structured rebase event.
+The focused workflow, exchange and event lifecycle suites pass 33
+tests on Linux. Strict lint and Windows GNU and Android ARM64 CLI
+compile checks pass. The packet includes the selected closure even when the recipient
+already has some of it. Verification is proportional to the packet
+and its graph checks, with ordinary native open and durability costs.
+The [selected event measurement](BENCHMARKS.md#selected-reference-event-capsule-2026-11-10)
+records artifact size and local export and import time.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

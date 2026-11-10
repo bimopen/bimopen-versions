@@ -1012,6 +1012,154 @@ fn explicit_model_transfer_from_a_published_rebase_preserves_event_scope() {
     assert_eq!(target.head(&received.received_ref).unwrap(), Some(head));
 }
 
+#[test]
+fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
+    use gitb_core::{Error, ModelTransferScope};
+
+    let fixture = event_fixture::published();
+    let source = &fixture.repository;
+    let staging = fixture.directory.path();
+    let limits = MaintenanceLimits::default();
+    source.create_branch("unrelated", None).unwrap();
+    let unrelated = commit(
+        source,
+        "unrelated",
+        None,
+        511,
+        vec![Change {
+            element: key(511),
+            expected: None,
+            value: Some(vec![19; 256 << 10]),
+        }],
+    );
+    let path = staging.join("event.gbback");
+    let transaction = fixture.event.request.transaction;
+    let capsule = source
+        .export_ref_event_capsule(&path, staging, transaction, limits)
+        .unwrap();
+    let mut full_bytes = Vec::new();
+    let full = source.write_backup(&mut full_bytes, limits).unwrap();
+    assert!(capsule.bytes + (256 << 10) < full.bytes);
+    let repeated = staging.join("event-again.gbback");
+    let same = source
+        .export_ref_event_capsule(&repeated, staging, transaction, limits)
+        .unwrap();
+    assert_eq!(same.snapshot, capsule.snapshot);
+    assert_eq!(fs::read(&repeated).unwrap(), fs::read(&path).unwrap());
+    assert!(
+        source
+            .export_ref_event_capsule(&path, staging, transaction, limits)
+            .is_err()
+    );
+
+    let target_path = staging.join("selected-target");
+    let target = Repository::create(&target_path, source.project()).unwrap();
+    let local = commit(
+        &target,
+        "main",
+        None,
+        512,
+        vec![Change {
+            element: key(512),
+            expected: None,
+            value: Some(b"Independent local change".to_vec()),
+        }],
+    );
+    target.upgrade_merge_dag(limits).unwrap();
+    target.upgrade_ref_events(limits).unwrap();
+    target
+        .pull_local_draft_scoped(
+            source,
+            "onto",
+            fixture.boundary,
+            limits,
+            ModelTransferScope::ModelOnly,
+        )
+        .unwrap();
+    let witness = target_path.join(".gitb-storage/witness.json");
+    let before = fs::read(&witness).unwrap();
+    let bad = ContentId::hash(b"wrong expected identity");
+    assert!(
+        target
+            .import_ref_event_capsule(&path, staging, bad, capsule.event, limits)
+            .is_err()
+    );
+    assert!(
+        target
+            .import_ref_event_capsule(&path, staging, capsule.snapshot, bad, limits)
+            .is_err()
+    );
+    assert_eq!(fs::read(&witness).unwrap(), before);
+    // Remove every branch from a valid full v6 archive and rehash it.
+    // The unrelated object is still valid but is outside this event's closure.
+    assert_eq!(&full_bytes[..9], b"GBBACK\x06\0\x01");
+    let number = |offset: usize| -> usize {
+        u64::from_be_bytes(full_bytes[offset..offset + 8].try_into().unwrap()) as usize
+    };
+    let mut offset = 57;
+    for _ in 0..number(25) {
+        offset += 40 + number(offset + 32);
+    }
+    let refs_start = offset;
+    for _ in 0..number(33) {
+        offset += 8 + number(offset);
+        offset += if full_bytes[offset] == 0 { 1 } else { 33 };
+    }
+    full_bytes.drain(refs_start..offset);
+    full_bytes[33..41].fill(0);
+    full_bytes.truncate(full_bytes.len() - 32);
+    let unrelated_snapshot = ContentId::hash(&full_bytes);
+    full_bytes.extend_from_slice(unrelated_snapshot.as_bytes());
+    let expanded = staging.join("expanded.gbback");
+    fs::write(&expanded, full_bytes).unwrap();
+    assert!(matches!(
+        target.import_ref_event_capsule(&expanded, staging, unrelated_snapshot, capsule.event, limits),
+        Err(Error::Integrity(message)) if message.contains("unrelated immutable rows")
+    ));
+    assert_eq!(fs::read(&witness).unwrap(), before);
+    let imported = target
+        .import_ref_event_capsule(&path, staging, capsule.snapshot, capsule.event, limits)
+        .unwrap();
+    assert!(!imported.replayed);
+    assert!(imported.objects_inserted > 0 && imported.objects_inserted < capsule.objects);
+    assert_eq!(target.verify(limits).unwrap().ref_events, 1);
+    assert!(target.bounded_revision_envelope(unrelated).is_err());
+    assert!(target.bounded_revision_envelope(fixture.completion).is_ok());
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert!(target.head("archive").is_err());
+    let after = fs::read(&witness).unwrap();
+    let retry = target
+        .import_ref_event_capsule(&path, staging, capsule.snapshot, capsule.event, limits)
+        .unwrap();
+    assert!(retry.replayed);
+    assert_eq!((retry.objects_inserted, retry.receipts_inserted), (0, 0));
+    assert_eq!(fs::read(&witness).unwrap(), after);
+
+    let other = Repository::create(staging.join("collision"), source.project()).unwrap();
+    let collided = other
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            transaction,
+            expected_head: None,
+            changes: vec![Change {
+                element: key(513),
+                expected: None,
+                value: Some(vec![1]),
+            }],
+            message: "Use the incoming event transaction for a local model".into(),
+        })
+        .unwrap()
+        .revision;
+    other.upgrade_merge_dag(limits).unwrap();
+    other.upgrade_ref_events(limits).unwrap();
+    assert!(matches!(
+        other.import_ref_event_capsule(&path, staging, capsule.snapshot, capsule.event, limits),
+        Err(Error::TransactionReused)
+    ));
+    assert_eq!(other.head("main").unwrap(), Some(collided));
+    assert!(other.bounded_revision_envelope(fixture.completion).is_err());
+}
+
 fn audit_counts(report: gitb_core::RebaseAuditReport) -> [u64; 6] {
     [
         report.immutable_fetches,

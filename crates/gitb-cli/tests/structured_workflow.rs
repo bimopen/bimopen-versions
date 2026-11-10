@@ -536,6 +536,50 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
             .ref_events,
         1
     );
+    drop(repo);
+    let capsule_path = fixture.dir.path().join("publication.gbback");
+    let received_path = fixture.dir.path().join("received");
+    let receiver = Repository::create(&received_path, fixture.project).unwrap();
+    receiver.upgrade_merge_dag(Default::default()).unwrap();
+    receiver.upgrade_ref_events(Default::default()).unwrap();
+    drop(receiver);
+
+    let exported = success(&[
+        "exchange",
+        "export-event",
+        p(&fixture.path),
+        p(&capsule_path),
+        "--transaction",
+        &event_tx,
+    ]);
+    let capsule = &exported["capsule"];
+    let args = [
+        "exchange",
+        "import-event",
+        p(&received_path),
+        p(&capsule_path),
+        "--expected-snapshot",
+        capsule["snapshot"].as_str().unwrap(),
+        "--expected-event",
+        capsule["event"].as_str().unwrap(),
+    ];
+    let imported = success(&args);
+    assert_eq!(imported["model_branches_updated"], false);
+    assert_eq!(imported["received"]["replayed"], false);
+    let retry = success(&args);
+    assert_eq!(retry["received"]["replayed"], true);
+    assert_eq!(retry["received"]["objects_inserted"], 0);
+    let receiver = Repository::open(&received_path).unwrap();
+    assert_eq!(receiver.head("main").unwrap(), None);
+    assert!(receiver.head("topic").is_err());
+    assert_eq!(value(&receiver, mapped, b"k"), b"updated");
+    assert_eq!(
+        receiver
+            .verify(MaintenanceLimits::default())
+            .unwrap()
+            .ref_events,
+        1
+    );
 }
 
 #[test]

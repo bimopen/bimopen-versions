@@ -233,6 +233,43 @@ to each closure and to the artifact. A single cooperative
 deadline covers the operation. Large-model and removable-filesystem
 performance for this path is unmeasured.
 
+## Transfer a retained reference event
+
+Use a capsule to carry the evidence for one published rebase to another
+event-enabled LocalDraft replica of the same project. The source needs
+the retained event transaction used to publish the rebase.
+
+```sh
+gitb exchange export-event source-repository publication.gbback \
+  --transaction "$EVENT_TRANSACTION"
+gitb exchange import-event target-repository publication.gbback \
+  --expected-snapshot "$CAPSULE_SNAPSHOT" --expected-event "$EVENT_ID"
+```
+
+Export prints the exact capsule checksum and event ID. Obtain those
+identities through a trusted channel. The file uses backup version 6
+with one event and zero named branches. It includes the complete
+immutable closure of the event's original, mapped and workspace
+checkpoints, other guarded revisions, and their receipts. The source
+verifies the exact capsule with the existing typed publication checks
+before publishing it as a new file.
+
+Import verifies the pinned checksum and event ID in private staging
+before taking the destination writer lock. It refuses a packet with
+objects or receipts outside the selected closure. It checks for
+conflicting model and event transactions and compares already retained
+bytes. A single atomic write retains the missing dependencies and event.
+The target keeps its local branches, including any divergent work.
+An exact retry verifies the dependencies already retained and leaves
+the durable checkpoint in place.
+
+The capsule carries complete selected dependencies, including objects
+the recipient may already have. Unrelated branches and their objects
+stay out of the file. Use full-history exchange when the recipient
+needs all branch observations and publication evidence. The event's
+correspondence and content checksum are separate from author identity.
+
+
 ## Opaque content and evolving native codecs
 
 Exchange treats model and workflow payloads as opaque immutable bytes. It performs core storage/history validation, not native BIM/CAD schema migration, geometry checks, reference repair or adapter normalization. The evolving `.bimopen` codec remains separately versioned in `gitb-bimopen`. The current adapter rejects unsupported native versions/layouts and preserves unknown supported fields; exchanging retained bytes does not expand that adapter's supported versions or qualify their native export.

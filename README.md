@@ -14,7 +14,7 @@ GitB began as a collaboration and version-control system for BIMopen. It is writ
 
 The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. Interrupted transfers can resume from verified chunks. [Undo a local revision](docs/LOCAL-FIRST-DELIVERY.md#undo-a-revision) with a new commit that preserves later work.
 
-When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE.md#incremental-local-pull) copies the missing data for one revision. To carry the changes to another computer, create a [portable bundle](docs/OFFLINE-EXCHANGE.md#portable-incremental-bundles) against a revision both participants already have. A recipient can send a small offer file to help GitB find that revision.
+When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE.md#incremental-local-pull) copies the missing data for one revision. To carry the changes to another computer, create a [portable bundle](docs/OFFLINE-EXCHANGE.md#portable-incremental-bundles) against a revision both participants already have. A recipient can send a small offer file to help GitB find that revision. A [reference-event capsule](docs/OFFLINE-EXCHANGE.md#transfer-a-retained-reference-event) carries the evidence of a published rebase without moving the recipient's branches.
 
 ## Status
 
