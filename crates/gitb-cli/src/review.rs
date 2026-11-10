@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use gitb_core::{
     ContentId, Repository, TransactionId,
-    review::{Anchor, Proposal},
+    review::{Anchor, Proposal, ReplacementRequest},
     revision_graph::GraphLimits,
 };
 use serde_json::{Value, json};
@@ -17,22 +17,36 @@ pub(crate) enum ReviewCommand {
     Open {
         path: PathBuf,
         #[arg(long)]
-        source_branch: String,
+        transaction: TransactionId,
+        #[command(flatten)]
+        proposal: ProposalArgs,
+    },
+    /// Close an exact local review head while preserving its history.
+    Close {
+        path: PathBuf,
+        review: TransactionId,
         #[arg(long)]
-        source: ContentId,
-        #[arg(long, default_value = "main")]
-        destination_branch: String,
-        #[arg(long)]
-        destination: ContentId,
-        #[arg(long)]
-        base: ContentId,
-        #[arg(long)]
-        candidate: Option<ContentId>,
-        /// Opening transaction ID, also used to identify the review.
+        expected_head: ContentId,
         #[arg(long)]
         transaction: TransactionId,
         #[arg(long)]
-        title: String,
+        reason: String,
+    },
+    /// Atomically open a fresh proposal and supersede the exact prior review head.
+    Supersede {
+        path: PathBuf,
+        review: TransactionId,
+        #[arg(long)]
+        expected_head: ContentId,
+        #[arg(long)]
+        transaction: TransactionId,
+        /// Opening transaction ID and identifier of the replacement review.
+        #[arg(long)]
+        replacement: TransactionId,
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        proposal: ProposalArgs,
     },
     /// Add an unattributed comment at an exact review head.
     Comment {
@@ -60,34 +74,83 @@ pub(crate) enum ReviewCommand {
     },
 }
 
+#[derive(Args)]
+pub(crate) struct ProposalArgs {
+    #[arg(long)]
+    source_branch: String,
+    #[arg(long)]
+    source: ContentId,
+    #[arg(long, default_value = "main")]
+    destination_branch: String,
+    #[arg(long)]
+    destination: ContentId,
+    #[arg(long)]
+    base: ContentId,
+    #[arg(long)]
+    candidate: Option<ContentId>,
+    #[arg(long)]
+    title: String,
+}
+
+impl From<ProposalArgs> for Proposal {
+    fn from(args: ProposalArgs) -> Self {
+        Self {
+            source_branch: args.source_branch,
+            source: args.source,
+            destination_branch: args.destination_branch,
+            destination: args.destination,
+            base: args.base,
+            candidate: args.candidate,
+            title: args.title,
+        }
+    }
+}
+
 pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
     let result = match command {
         ReviewCommand::Open {
             path,
-            source_branch,
-            source,
-            destination_branch,
-            destination,
-            base,
-            candidate,
             transaction,
-            title,
+            proposal,
         } => {
             let repo = Repository::open(path)?;
-            let receipt = repo.open_local_review(
-                transaction,
-                Proposal {
-                    source_branch,
-                    source,
-                    destination_branch,
-                    destination,
-                    base,
-                    candidate,
-                    title,
+            let receipt =
+                repo.open_local_review(transaction, proposal.into(), GraphLimits::default())?;
+            json!({"review": transaction, "receipt": receipt})
+        }
+        ReviewCommand::Close {
+            path,
+            review,
+            expected_head,
+            transaction,
+            reason,
+        } => {
+            let repo = Repository::open(path)?;
+            let receipt = repo.close_local_review(review, expected_head, transaction, reason)?;
+            json!({"review": review, "receipt": receipt})
+        }
+        ReviewCommand::Supersede {
+            path,
+            review,
+            expected_head,
+            transaction,
+            replacement,
+            proposal,
+            reason,
+        } => {
+            let repo = Repository::open(path)?;
+            let receipts = repo.replace_local_review(
+                &ReplacementRequest {
+                    review,
+                    expected_head,
+                    transaction,
+                    replacement,
+                    proposal: proposal.into(),
+                    reason,
                 },
                 GraphLimits::default(),
             )?;
-            json!({"review": transaction, "receipt": receipt})
+            json!({"review": review, "receipts": receipts})
         }
         ReviewCommand::Comment {
             path,

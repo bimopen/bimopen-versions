@@ -1052,13 +1052,16 @@ destination and common base, with an optional existing candidate.
 The atomic opening creates a dedicated review ref only if the
 model heads match. Comments use ordinary guarded linear writes
 and bind their original anchor to the opening proposal. The
-versioned typed payload is encoded as canonical UTF-8 JSON after
-the `gitb/local-review-event/v1` domain prefix and NUL. The native
+typed payload uses canonical UTF-8 JSON after a domain prefix and NUL.
+The `gitb/local-review-event/v1` prefix continues to encode initial
+openings and comments. The `v2` prefix adds terminal and replacement
+opening events without rewriting v1 history. The native
 revision graph retains the complete event sequence, so later model
 edits and backup/restore preserve the original discussion.
 See [start a local review](LOCAL-FIRST-DELIVERY.md#start-a-local-review).
-Signed approval, authorization, supersession and shared intake
-remain separate contracts.
+Local close and atomic supersession retain both receipts, branch
+guards and reciprocal links. Signed approval, authorization and
+shared intake remain separate contracts.
 
 ## Remaining implementation sequence
 

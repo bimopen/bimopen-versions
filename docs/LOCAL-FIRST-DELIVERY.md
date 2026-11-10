@@ -42,7 +42,7 @@ The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conf
 | Rebase | Experimental guarded LinearSource engine/CLI plus clean native-record replay, retained choices including adapter-2 edited values, genuine empty-result skips, cancellation and atomic reference publication | Qualified native semantics/identity, preserve-merges, signed reapplication and editor workflow |
 | Compensating undo | [Preview and revert a local model revision](#undo-a-revision) with a new commit and exact record preconditions | Adapter validation, persistent conflict resolution and signed compensation |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
-| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Verified authorship, approval, supersession and shared admission |
+| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Verified authorship, approval and shared admission |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
 Identity/dependency semantics and incremental editor operation are the next product priorities alongside the remaining recovery administration and durability qualification. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
@@ -184,6 +184,28 @@ and camera formats are host declarations. The original anchor stays
 available after subsequent edits or deletion. History shows the
 observed branch heads and whether they still match the proposal. An
 advanced branch leaves the proposal and discussion intact.
+
+Close an exact open review head to end discussion, or supersede it with
+a new proposal for the same source and destination branch names. Supply
+the current model heads and a changed revision context for a replacement.
+
+```sh
+gitb review close repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --transaction "$CLOSE_ID" --reason "Withdrawn"
+gitb review supersede repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+  --transaction "$SUPERSEDE_ID" --replacement "$NEW_REVIEW_ID" \
+  --source-branch structures --source "$NEW_SOURCE" \
+  --destination-branch main --destination "$NEW_DESTINATION" --base "$NEW_BASE" \
+  --title "Review revised design" --reason "Updated the model"
+```
+
+These are alternative actions on an open proposal. Supersession writes
+the terminal event and the replacement opening in one transaction. If
+either proposal or model heads differ, the transaction aborts. The
+response includes both receipts. Retry with the original expected head,
+two IDs and proposal contents to recover both receipts. History reports
+`open`, `closed` or `superseded` and verifies the reciprocal links.
+Discussion already recorded on the previous proposal remains there.
 
 The review is an unattributed LocalDraft on a dedicated
 `review/<id>` ref. Opening checks the model heads in the writer.

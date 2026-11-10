@@ -67,7 +67,7 @@ The experimental [offline exchange](OFFLINE-EXCHANGE.md) implements full local-d
 
 The [local review draft](LOCAL-FIRST-DELIVERY.md#start-a-local-review)
 retains exact proposal context and immutable comment anchors. It
-implements a local subset of D-08. Review lifecycle and transport,
+implements a local subset of D-08. Shared review lifecycle and transport,
 host anchor interpretation, authenticated discussions and exact
 approved publication remain open.
 

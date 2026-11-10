@@ -6,6 +6,7 @@ use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, ProjectId, Receipt, RecordReadLimits,
     Repository, Result, TransactionId, draft,
     merge_store::{self, NativeGraph},
+    native_write::NativeWrite,
     record_read::BoundedReadObjects,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, read_head},
     revision_graph::{self, GraphLimits},
@@ -16,7 +17,11 @@ use redb::{Durability, ReadableTable};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
-const PREFIX: &[u8] = b"gitb/local-review-event/v1\0";
+mod lifecycle;
+pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
+
+const PREFIX_V1: &[u8] = b"gitb/local-review-event/v1\0";
+const PREFIX_V2: &[u8] = b"gitb/local-review-event/v2\0";
 const EVENT: ElementId = ElementId::from_bytes(*b"GitBReviewEvent1");
 const MAX_EVENT: usize = 96 << 10;
 const MAX_PAGE: usize = 100;
@@ -129,6 +134,29 @@ impl Anchor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRef {
+    pub review: TransactionId,
+    pub opening: ContentId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousReview {
+    pub review: TransactionId,
+    pub opening: ContentId,
+    pub head: ContentId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Open,
+    Closed,
+    Superseded,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -138,11 +166,33 @@ impl Anchor {
 )]
 pub enum Event {
     Open(Proposal),
+    OpenReplacement {
+        proposal: Proposal,
+        previous: PreviousReview,
+    },
     Comment {
         opening: ContentId,
         anchor: Anchor,
         text: String,
     },
+    Close {
+        opening: ContentId,
+        reason: String,
+    },
+    Supersede {
+        opening: ContentId,
+        replacement: ReviewRef,
+        reason: String,
+    },
+}
+impl Event {
+    fn status(&self) -> Status {
+        match self {
+            Self::Open(_) | Self::OpenReplacement { .. } | Self::Comment { .. } => Status::Open,
+            Self::Close { .. } => Status::Closed,
+            Self::Supersede { .. } => Status::Superseded,
+        }
+    }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,11 +203,25 @@ struct Stored {
 }
 impl Stored {
     fn encode(&self) -> Result<Vec<u8>> {
-        match &self.event {
-            Event::Open(proposal) => proposal.validate()?,
-            Event::Comment { text: body, .. } => text(body, 8192)?,
-        }
-        let mut bytes = PREFIX.to_vec();
+        let prefix = match &self.event {
+            Event::Open(proposal) => {
+                proposal.validate()?;
+                PREFIX_V1
+            }
+            Event::Comment { text: body, .. } => {
+                text(body, 8192)?;
+                PREFIX_V1
+            }
+            Event::OpenReplacement { proposal, .. } => {
+                proposal.validate()?;
+                PREFIX_V2
+            }
+            Event::Close { reason, .. } | Event::Supersede { reason, .. } => {
+                text(reason, 1024)?;
+                PREFIX_V2
+            }
+        };
+        let mut bytes = prefix.to_vec();
         serde_json::to_writer(&mut bytes, self).map_err(|_| invalid("review event encoding"))?;
         if bytes.len() > MAX_EVENT {
             return Err(Error::Limit("review event bytes"));
@@ -167,7 +231,8 @@ impl Stored {
 
     fn decode(bytes: &[u8]) -> Result<Self> {
         let body = bytes
-            .strip_prefix(PREFIX)
+            .strip_prefix(PREFIX_V1)
+            .or_else(|| bytes.strip_prefix(PREFIX_V2))
             .ok_or_else(|| invalid("unknown review event version"))?;
         let event: Self =
             serde_json::from_slice(body).map_err(|_| invalid("invalid review event"))?;
@@ -187,8 +252,10 @@ pub struct HistoryItem {
 impl HistoryItem {
     fn opening(&self) -> ContentId {
         match self.event {
-            Event::Open(_) => self.revision,
-            Event::Comment { opening, .. } => opening,
+            Event::Open(_) | Event::OpenReplacement { .. } => self.revision,
+            Event::Comment { opening, .. }
+            | Event::Close { opening, .. }
+            | Event::Supersede { opening, .. } => opening,
         }
     }
 }
@@ -198,6 +265,9 @@ pub struct HistoryPage {
     pub head: ContentId,
     pub opening: ContentId,
     pub proposal: Proposal,
+    pub status: Status,
+    pub replaces: Option<PreviousReview>,
+    pub replacement: Option<ReviewRef>,
     pub observed_source: Option<ContentId>,
     pub observed_destination: Option<ContentId>,
     pub heads_match_proposal: bool,
@@ -218,6 +288,9 @@ fn request(
 ) -> Result<CommitRequest> {
     let message = match &event {
         Event::Open(_) => "Open local review",
+        Event::OpenReplacement { .. } => "Open replacement review",
+        Event::Close { .. } => "Close local review",
+        Event::Supersede { .. } => "Supersede local review",
         Event::Comment { .. } => "Add local review comment",
     };
     Ok(CommitRequest {
@@ -238,6 +311,32 @@ fn request(
         }],
         message: message.into(),
     })
+}
+
+fn stage_open_ref(tx: &NativeWrite, request: &CommitRequest, proposal: &Proposal) -> Result<()> {
+    let retained = tx
+        .open_table(TRANSACTIONS)?
+        .get(request.transaction.as_bytes().as_slice())?
+        .is_some();
+    if !retained {
+        let mut refs = tx.open_table(REFS)?;
+        if refs.get(request.branch.as_str())?.is_some() {
+            return Err(Error::BranchExists(request.branch.clone()));
+        }
+        for (name, expected) in [
+            (proposal.source_branch.as_str(), proposal.source),
+            (proposal.destination_branch.as_str(), proposal.destination),
+        ] {
+            let current = refs
+                .get(name)?
+                .ok_or_else(|| Error::BranchMissing(name.into()))?;
+            if read_head(current.value())? != Some(expected) {
+                return Err(Error::HeadChanged);
+            }
+        }
+        refs.insert(request.branch.as_str(), &[][..])?;
+    }
+    Ok(())
 }
 
 impl Repository {
@@ -263,42 +362,7 @@ impl Repository {
             }
             return Ok(receipt);
         }
-        {
-            let start = Instant::now();
-            let read = self.db.begin_read()?;
-            let profile = schema::read_profile(&read)?;
-            merge_store::project(&read.open_table(META)?, self)?;
-            let mut graph = NativeGraph {
-                table: read.open_table(OBJECTS)?,
-                dag: profile.has_dag(),
-                started: start,
-            };
-            if !revision_graph::is_common_ancestor(
-                &mut graph,
-                self.project(),
-                proposal.base,
-                [proposal.source, proposal.destination],
-                limits,
-            )? {
-                return Err(invalid(
-                    "review base is not an ancestor of both model revisions",
-                ));
-            }
-            if let Some(candidate) = proposal.candidate
-                && !revision_graph::is_ancestor(
-                    &mut graph,
-                    self.project(),
-                    proposal.destination,
-                    candidate,
-                    limits,
-                )?
-                .value
-            {
-                return Err(invalid(
-                    "review candidate does not descend from the destination",
-                ));
-            }
-        }
+        self.check_review_graph(&proposal, limits)?;
         let digest = ContentId::hash(&draft::request_bytes(
             self.project(),
             &request,
@@ -309,34 +373,51 @@ impl Repository {
         if schema::write_profile(&tx)?.base() != Profile::Draft {
             return Err(invalid("review requires the LocalDraft profile"));
         }
-        let retained = tx
-            .open_table(TRANSACTIONS)?
-            .get(review.as_bytes().as_slice())?
-            .is_some();
-        if !retained {
-            let mut refs = tx.open_table(REFS)?;
-            if refs.get(request.branch.as_str())?.is_some() {
-                return Err(Error::BranchExists(request.branch));
-            }
-            for (name, expected) in [
-                (proposal.source_branch.as_str(), proposal.source),
-                (proposal.destination_branch.as_str(), proposal.destination),
-            ] {
-                let current = refs
-                    .get(name)?
-                    .ok_or_else(|| Error::BranchMissing(name.into()))?;
-                if read_head(current.value())? != Some(expected) {
-                    return Err(Error::HeadChanged);
-                }
-            }
-            refs.insert(request.branch.as_str(), &[][..])?;
-        }
+        stage_open_ref(&tx, &request, &proposal)?;
         let receipt =
             self.draft_in_transaction(&tx, &request, digest, &mut tree::EditBudget::default())?;
         if !receipt.replayed {
             tx.commit()?;
         }
         Ok(receipt)
+    }
+
+    fn check_review_graph(&self, proposal: &Proposal, limits: GraphLimits) -> Result<()> {
+        let start = Instant::now();
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        merge_store::project(&read.open_table(META)?, self)?;
+        let mut graph = NativeGraph {
+            table: read.open_table(OBJECTS)?,
+            dag: profile.has_dag(),
+            started: start,
+        };
+        if !revision_graph::is_common_ancestor(
+            &mut graph,
+            self.project(),
+            proposal.base,
+            [proposal.source, proposal.destination],
+            limits,
+        )? {
+            return Err(invalid(
+                "review base is not an ancestor of both model revisions",
+            ));
+        }
+        if let Some(candidate) = proposal.candidate
+            && !revision_graph::is_ancestor(
+                &mut graph,
+                self.project(),
+                proposal.destination,
+                candidate,
+                limits,
+            )?
+            .value
+        {
+            return Err(invalid(
+                "review candidate does not descend from the destination",
+            ));
+        }
+        Ok(())
     }
 
     fn review_event(
@@ -371,8 +452,10 @@ impl Repository {
         let (event, blob) = event.ok_or_else(|| invalid("missing review event"))?;
         let parent = envelope.first_parent();
         match &event {
-            Event::Open(_) if parent.is_none() && envelope.transaction() == review => {}
-            Event::Comment { .. } if parent.is_some() => {}
+            Event::Open(_) | Event::OpenReplacement { .. }
+                if parent.is_none() && envelope.transaction() == review => {}
+            Event::Comment { .. } | Event::Close { .. } | Event::Supersede { .. }
+                if parent.is_some() => {}
             _ => return Err(invalid("invalid review event position")),
         }
         Ok((
@@ -385,15 +468,39 @@ impl Repository {
         ))
     }
 
-    fn review_proposal(&self, review: TransactionId, opening: ContentId) -> Result<Proposal> {
+    fn review_proposal(
+        &self,
+        review: TransactionId,
+        opening: ContentId,
+    ) -> Result<(Proposal, Option<PreviousReview>)> {
         let (item, _) = self.review_event(review, opening)?;
-        let Event::Open(proposal) = item.event else {
-            return Err(invalid("missing review opening proposal"));
+        let (proposal, previous) = match item.event {
+            Event::Open(proposal) => (proposal, None),
+            Event::OpenReplacement { proposal, previous } => (proposal, Some(previous)),
+            _ => return Err(invalid("missing review opening proposal")),
         };
         for revision in proposal.revisions() {
             self.bounded_revision_envelope(revision)?;
         }
-        Ok(proposal)
+        Ok((proposal, previous))
+    }
+
+    fn review_append_base(
+        &self,
+        review: TransactionId,
+        head: ContentId,
+    ) -> Result<(ContentId, ContentId, Proposal)> {
+        let (tip, blob) = self.review_event(review, head)?;
+        if tip.event.status() != Status::Open {
+            return Err(invalid("review is already closed or superseded"));
+        }
+        let opening = tip.opening();
+        let (proposal, replaces) = self.review_proposal(review, opening)?;
+        self.check_review_links(review, opening, &tip, replaces)?;
+        if let Event::Comment { anchor, .. } = &tip.event {
+            anchor.validate(&proposal)?;
+        }
+        Ok((opening, blob, proposal))
     }
 
     /// Append an immutable comment to an exact review head. Anchors stay bound
@@ -406,12 +513,7 @@ impl Repository {
         anchor: Anchor,
         body: String,
     ) -> Result<Receipt> {
-        let (previous, before) = self.review_event(review, expected_head)?;
-        let opening = previous.opening();
-        let proposal = self.review_proposal(review, opening)?;
-        if let Event::Comment { anchor, .. } = &previous.event {
-            anchor.validate(&proposal)?;
-        }
+        let (opening, before, proposal) = self.review_append_base(review, expected_head)?;
         if let Some((revision, element)) = anchor.validate(&proposal)? {
             let root = self.bounded_revision_envelope(revision)?.root();
             let read = self.db.begin_read()?;
@@ -453,8 +555,11 @@ impl Repository {
         let head = self
             .head(&branch(review))?
             .ok_or_else(|| invalid("empty review branch"))?;
-        let opening = self.review_event(review, head)?.0.opening();
-        let proposal = self.review_proposal(review, opening)?;
+        let (tip, _) = self.review_event(review, head)?;
+        let opening = tip.opening();
+        let (proposal, replaces) = self.review_proposal(review, opening)?;
+        let replacement = self.check_review_links(review, opening, &tip, replaces)?;
+        let status = tip.event.status();
         let mut next = start.or(Some(head));
         let mut events = Vec::new();
         for _ in 0..limit {
@@ -486,6 +591,9 @@ impl Repository {
             head,
             opening,
             proposal,
+            status,
+            replaces,
+            replacement,
             observed_source,
             observed_destination,
             heads_match_proposal,

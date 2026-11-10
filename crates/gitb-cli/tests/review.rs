@@ -218,3 +218,224 @@ fn local_review_pins_model_context_and_retains_comments_after_later_edits() {
     assert_eq!(after["local_review"]["proposal"], page["proposal"]);
     assert_eq!(after["local_review"]["head"], comment_head);
 }
+
+#[test]
+fn replacement_is_atomic_and_both_terminal_states_keep_their_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("model");
+    let repo = Repository::create(&path, ProjectId::from_bytes([13; 16])).unwrap();
+    let base = commit(&repo, "main", None, 1, 1, None, Some(b"base"));
+    repo.create_branch("feature", Some(base)).unwrap();
+    let source = commit(
+        &repo,
+        "feature",
+        Some(base),
+        2,
+        1,
+        Some(b"base"),
+        Some(b"first"),
+    );
+    drop(repo);
+
+    let review = tx(3).to_string();
+    let comment_tx = tx(4).to_string();
+    let replacement = tx(6).to_string();
+    let supersede_tx = tx(7).to_string();
+    let close_tx = tx(8).to_string();
+    let base_id = base.to_string();
+    let opened = success(&[
+        "review",
+        "open",
+        p(&path),
+        "--transaction",
+        &review,
+        "--source-branch",
+        "feature",
+        "--source",
+        &source.to_string(),
+        "--destination",
+        &base_id,
+        "--base",
+        &base_id,
+        "--title",
+        "Original proposal",
+    ]);
+    let opening = opened["local_review"]["receipt"]["revision"]
+        .as_str()
+        .unwrap();
+    let comment = success(&[
+        "review",
+        "comment",
+        p(&path),
+        &review,
+        "--expected-head",
+        opening,
+        "--transaction",
+        &comment_tx,
+        "--text",
+        "Original comment",
+    ]);
+    let old_tip = comment["local_review"]["receipt"]["revision"]
+        .as_str()
+        .unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let revised = commit(
+        &repo,
+        "feature",
+        Some(source),
+        5,
+        1,
+        Some(b"first"),
+        Some(b"second"),
+    );
+    drop(repo);
+    let revised_id = revised.to_string();
+    let supersede = [
+        "review",
+        "supersede",
+        p(&path),
+        &review,
+        "--expected-head",
+        old_tip,
+        "--transaction",
+        &supersede_tx,
+        "--replacement",
+        &replacement,
+        "--reason",
+        "Updated model",
+        "--source-branch",
+        "feature",
+        "--source",
+        &revised_id,
+        "--destination",
+        &base_id,
+        "--base",
+        &base_id,
+        "--title",
+        "Replacement proposal",
+    ];
+    let witness = path.join(".gitb-storage/witness.json");
+    let before = fs::read(&witness).unwrap();
+    let mut stale = supersede;
+    stale[5] = opening;
+    refuse(&stale, "head changed");
+    let mut collision = supersede;
+    collision[7] = &comment_tx;
+    refuse(&collision, "transaction identifier was reused");
+    refuse(
+        &["review", "history", p(&path), &replacement],
+        "branch does not exist",
+    );
+    assert_eq!(fs::read(&witness).unwrap(), before);
+
+    let linked = success(&supersede);
+    let receipts = &linked["local_review"]["receipts"];
+    let old_terminal = receipts["superseded"]["revision"].as_str().unwrap();
+    let replacement_opening = receipts["replacement"]["revision"].as_str().unwrap();
+    assert_eq!(receipts["superseded"]["replayed"], false);
+    assert_eq!(receipts["replacement"]["replayed"], false);
+    let history =
+        |review: &str| success(&["review", "history", p(&path), review])["local_review"].clone();
+    let old = history(&review);
+    assert_eq!(old["status"], "superseded");
+    assert_eq!(
+        old["replacement"],
+        json!({"review":replacement,"opening":replacement_opening})
+    );
+    assert_eq!(
+        old["events"][1]["event"]["data"]["text"],
+        "Original comment"
+    );
+    let new = history(&replacement);
+    assert_eq!(new["status"], "open");
+    assert_eq!(
+        new["replaces"],
+        json!({"review":review,"opening":opening,"head":old_tip})
+    );
+    assert_eq!(new["proposal"]["source"], revised_id);
+    refuse(
+        &[
+            "review",
+            "comment",
+            p(&path),
+            &review,
+            "--expected-head",
+            old_terminal,
+            "--transaction",
+            &close_tx,
+            "--text",
+            "Late comment",
+        ],
+        "closed or superseded",
+    );
+
+    let close = [
+        "review",
+        "close",
+        p(&path),
+        &replacement,
+        "--expected-head",
+        replacement_opening,
+        "--transaction",
+        &close_tx,
+        "--reason",
+        "Withdrawn",
+    ];
+    let closed = success(&close);
+    let terminal = closed["local_review"]["receipt"]["revision"]
+        .as_str()
+        .unwrap();
+    assert_eq!(history(&replacement)["status"], "closed");
+    refuse(
+        &[
+            "review",
+            "comment",
+            p(&path),
+            &replacement,
+            "--expected-head",
+            terminal,
+            "--transaction",
+            &tx(9).to_string(),
+            "--text",
+            "Late comment",
+        ],
+        "closed or superseded",
+    );
+
+    let repo = Repository::open(&path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(base));
+    assert_eq!(repo.head("feature").unwrap(), Some(revised));
+    commit(
+        &repo,
+        "feature",
+        Some(revised),
+        10,
+        1,
+        Some(b"second"),
+        Some(b"later"),
+    );
+    drop(repo);
+    let after = fs::read(&witness).unwrap();
+    let retry = success(&supersede);
+    assert_eq!(
+        retry["local_review"]["receipts"]["superseded"]["replayed"],
+        true
+    );
+    assert_eq!(
+        retry["local_review"]["receipts"]["replacement"]["replayed"],
+        true
+    );
+    assert_eq!(success(&close)["local_review"]["receipt"]["replayed"], true);
+    assert_eq!(fs::read(&witness).unwrap(), after);
+
+    let backup = temp.path().join("backup");
+    let restored = temp.path().join("restored");
+    success(&["backup", p(&path), p(&backup)]);
+    success(&["restore", p(&backup), p(&restored)]);
+    for (id, status) in [(&review, "superseded"), (&replacement, "closed")] {
+        let original = history(id);
+        let recovered = success(&["review", "history", p(&restored), id]);
+        assert_eq!(recovered["local_review"], original);
+        assert_eq!(original["status"], status);
+    }
+}
