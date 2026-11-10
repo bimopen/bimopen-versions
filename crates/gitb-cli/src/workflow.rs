@@ -6,7 +6,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, MergeParentLimits, Receipt, Repository, TransactionId,
     adapter::{
-        Clock, NeverCancelled, OperationContext, OperationLimits, RecordAddressRef,
+        Clock, NeverCancelled, OperationContext, OperationLimits, RecordAddressRef, codec,
         merge::{Choice, Conflict, Decision},
         native::{
             NativeRecordSnapshot, RecordEditSession, RecordMergeContext, RecordMergeLimits,
@@ -31,7 +31,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const CONTEXT_BYTES: usize = 1024;
 const INPUTS_BYTES: usize = 160 << 10;
-const EDITED_BYTES: usize = 1 << 20;
+pub(crate) const EDITED_BYTES: usize = 1 << 20;
 const MAX_CONFLICT_SAMPLES: u16 = 100;
 
 #[derive(Args)]
@@ -238,31 +238,31 @@ fn read(path: &Path, maximum: usize) -> Result<Vec<u8>> {
     crate::input::read_regular(path, maximum, "workflow", "workflow input bytes")
 }
 
-fn graph_limits(limits: MaintenanceLimits) -> GraphLimits {
+pub(crate) fn graph_limits(limits: MaintenanceLimits) -> GraphLimits {
     GraphLimits {
         max_duration: GraphLimits::default().max_duration.min(limits.max_duration),
         ..GraphLimits::default()
     }
 }
 
-fn start(
+pub(crate) fn start(
     repo: &Repository,
     context: &[u8],
     inputs: &[u8],
     transaction: TransactionId,
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
-) -> Result<Receipt> {
+) -> gitb_core::Result<Receipt> {
     if let Some(receipt) = repo.retained_workflow_start(context, inputs, transaction, limits, cx)? {
         return Ok(receipt);
     }
     match repo.prepare_workflow_start(context, inputs, graph_limits(limits), cx) {
-        Ok(prepared) => Ok(repo.start_workflow(&prepared, transaction, limits, cx)?),
+        Ok(prepared) => repo.start_workflow(&prepared, transaction, limits, cx),
         // A competing start may have occupied the workspace after the miss.
         Err(Error::HeadChanged) => repo
             .retained_workflow_start(context, inputs, transaction, limits, cx)?
-            .ok_or_else(|| Error::HeadChanged.into()),
-        Err(error) => Err(error.into()),
+            .ok_or(Error::HeadChanged),
+        Err(error) => Err(error),
     }
 }
 
@@ -277,12 +277,12 @@ impl<'a> Model<'a> {
         repo: &'a Repository,
         description: &WorkflowWorkspaceDescription,
         cx: &mut OperationContext<'_>,
-    ) -> Result<Self> {
+    ) -> gitb_core::Result<Self> {
         let inspection = description.inspection;
         match inspection.state {
             State::Integration(state) if state.phase == IntegrationPhase::Active => {}
             State::LinearReplay(state) if state.phase == ReplayPhase::Active => {}
-            _ => return Err(invalid("workflow checkpoint has no active record step").into()),
+            _ => return Err(invalid("workflow checkpoint has no active record step")),
         }
         let [base, ours, incoming] = match inspection.step {
             Step::Integration(e) => [e.base, e.ours, e.theirs],
@@ -313,10 +313,9 @@ impl<'a> Model<'a> {
         })
     }
 
-    fn plan(&self, cx: &mut OperationContext<'_>) -> Result<RecordMergePlan<'_, 'a>> {
-        Ok(self
-            .session
-            .plan_merge(&self.base, &self.incoming, RecordMergeLimits::default(), cx)?)
+    fn plan(&self, cx: &mut OperationContext<'_>) -> gitb_core::Result<RecordMergePlan<'_, 'a>> {
+        self.session
+            .plan_merge(&self.base, &self.incoming, RecordMergeLimits::default(), cx)
     }
 }
 
@@ -330,7 +329,7 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-fn from_hex(text: &str, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn from_hex(text: &str, limit: usize) -> gitb_core::Result<Vec<u8>> {
     fn digit(byte: u8) -> gitb_core::Result<u8> {
         match byte {
             b'0'..=b'9' => Ok(byte - b'0'),
@@ -340,10 +339,12 @@ fn from_hex(text: &str, limit: usize) -> Result<Vec<u8>> {
         }
     }
     if !text.len().is_multiple_of(2) {
-        return Err(invalid("workflow address requires pairs of hexadecimal digits").into());
+        return Err(invalid(
+            "workflow address requires pairs of hexadecimal digits",
+        ));
     }
     if text.len() / 2 > limit {
-        return Err(Error::Limit("workflow address bytes").into());
+        return Err(Error::Limit("workflow address bytes"));
     }
     let (pairs, _) = text.as_bytes().as_chunks::<2>();
     pairs
@@ -375,7 +376,7 @@ fn replay_state(state: ReplayState) -> Value {
            "mapped_tip": state.mapped_tip, "mapping_digest": state.mapping_digest})
 }
 
-fn status(description: WorkflowWorkspaceDescription) -> Value {
+pub(crate) fn status(description: WorkflowWorkspaceDescription) -> Value {
     let report = description.inspection;
     let (kind, state) = match report.state {
         State::Integration(state) => {
@@ -421,47 +422,66 @@ fn status(description: WorkflowWorkspaceDescription) -> Value {
            "workspace_branch": description.workspace_branch, "model_branch": description.model_branch})
 }
 
-fn conflicts(
+pub(crate) fn conflicts(
     repo: &Repository,
-    at: WorkspaceAt,
+    description: WorkflowWorkspaceDescription,
     limit: u16,
+    offset: Option<usize>,
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
-) -> Result<Value> {
-    let description = repo.describe_workflow_workspace(at, limits, cx)?;
+) -> gitb_core::Result<Value> {
+    if limit > MAX_CONFLICT_SAMPLES {
+        return Err(Error::Limit("workflow conflict page size"));
+    }
     let model = Model::open(repo, &description, cx)?;
     let plan = model.plan(cx)?;
     let mut samples = Vec::new();
     let mut unresolved = 0;
-    repo.visit_workflow_conflicts(at, &plan, limits, cx, |row, retained, cx| {
-        unresolved += usize::from(!retained);
-        if samples.len() == usize::from(limit) {
-            return Ok(());
-        }
-        let Decision::Conflict(conflict) = row.decision else {
-            unreachable!("filtered conflicts");
-        };
-        let kind = match conflict {
-            Conflict::ConcurrentAdd => "concurrent-add",
-            Conflict::EditDelete => "edit-delete",
-            Conflict::EditEdit => "edit-edit",
-        };
-        cx.charge_output(2 * (row.address.namespace.len() + row.address.key.len()) + 512)?;
-        samples.push(json!({
-            "namespace_hex": hex(row.address.namespace), "key_hex": hex(row.address.key),
-            "conflict": kind, "choice_recorded": retained,
-            "base": row.base, "ours": row.ours, "theirs": row.theirs,
-        }));
-        Ok(())
-    })?;
+    let mut position = 0;
+    let start = offset.unwrap_or_default();
+    repo.visit_workflow_conflicts(
+        description.inspection.at,
+        &plan,
+        limits,
+        cx,
+        |row, retained, cx| {
+            unresolved += usize::from(!retained);
+            position += 1;
+            if position <= start || samples.len() == usize::from(limit) {
+                return Ok(());
+            }
+            let Decision::Conflict(conflict) = row.decision else {
+                unreachable!("filtered conflicts");
+            };
+            let kind = match conflict {
+                Conflict::ConcurrentAdd => "concurrent-add",
+                Conflict::EditDelete => "edit-delete",
+                Conflict::EditEdit => "edit-edit",
+            };
+            cx.charge_output(2 * (row.address.namespace.len() + row.address.key.len()) + 512)?;
+            let mut sample = json!({
+                "namespace_hex": hex(row.address.namespace), "key_hex": hex(row.address.key),
+                "conflict": kind, "choice_recorded": retained,
+                "base": row.base, "ours": row.ours, "theirs": row.theirs,
+            });
+            if offset.is_some() {
+                sample["element"] = json!(codec::record_id(row.address, cx)?);
+            }
+            samples.push(sample);
+            Ok(())
+        },
+    )?;
     let total = plan.summary().conflicts;
-    Ok(
-        json!({"workflow": status(description), "total_conflicts": total, "unresolved_conflicts": unresolved,
-              "truncated": total > samples.len(), "conflicts": samples}),
-    )
+    let end = start.saturating_add(samples.len());
+    let mut result = json!({"workflow": status(description), "total_conflicts": total,
+        "unresolved_conflicts": unresolved, "truncated": end < total, "conflicts": samples});
+    if offset.is_some() {
+        result["next_offset"] = json!((limit != 0 && end < total).then_some(end));
+    }
+    Ok(result)
 }
 
-fn resolve(
+fn resolve_cli(
     repo: &Repository,
     at: WorkspaceAt,
     resolution: Resolution,
@@ -481,40 +501,64 @@ fn resolve(
         _ => return Err(invalid("select one workflow resolution").into()),
     };
     let description = repo.describe_workflow_workspace(at, limits, cx)?;
+    Ok(resolve(
+        repo,
+        &description,
+        RecordAddressRef {
+            namespace: &namespace,
+            key: &key,
+        },
+        selection,
+        resolution.transaction,
+        limits,
+        cx,
+    )?)
+}
+
+pub(crate) fn resolve(
+    repo: &Repository,
+    description: &WorkflowWorkspaceDescription,
+    address: RecordAddressRef<'_>,
+    selection: Selection<'_>,
+    transaction: TransactionId,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> gitb_core::Result<Receipt> {
+    let at = description.inspection.at;
     let choice = workflow::encode(
         Record::Choice(RecordChoice {
             context: description.inspection.context,
             step: description.inspection.step,
             introduction_predecessor: at.checkpoint,
-            address: RecordAddressRef {
-                namespace: &namespace,
-                key: &key,
-            },
+            address,
             selection,
         }),
         cx,
     )?;
-    if let Some(receipt) =
-        repo.retained_workflow_choice(at, resolution.transaction, &choice, limits, cx)?
-    {
+    if let Some(receipt) = repo.retained_workflow_choice(at, transaction, &choice, limits, cx)? {
         return Ok(receipt);
     }
-    let model = Model::open(repo, &description, cx)?;
+    let model = Model::open(repo, description, cx)?;
     let plan = model.plan(cx)?;
-    Ok(repo.save_workflow_choice(at, resolution.transaction, &choice, &plan, limits, cx)?)
+    repo.save_workflow_choice(at, transaction, &choice, &plan, limits, cx)
 }
 
-fn finish(
+pub(crate) struct Finished {
+    pub(crate) result: Value,
+    pub(crate) model_changed: bool,
+}
+
+pub(crate) fn finish(
     repo: &Repository,
-    at: WorkspaceAt,
+    description: &WorkflowWorkspaceDescription,
     transactions: (TransactionId, TransactionId),
     message: &str,
     allow_unvalidated: bool,
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
-) -> Result<Value> {
-    let description = repo.describe_workflow_workspace(at, limits, cx)?;
-    let mut model = Model::open(repo, &description, cx)?;
+) -> gitb_core::Result<Finished> {
+    let at = description.inspection.at;
+    let mut model = Model::open(repo, description, cx)?;
     let plan = model.plan(cx)?;
     let prepared = repo.prepare_workflow_candidate(
         at,
@@ -544,10 +588,11 @@ fn finish(
                 },
                 cx,
             )?;
-            Ok(
-                json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
+            Ok(Finished {
+                model_changed: !receipt.model.replayed,
+                result: json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
                       "outcome": "finalized", "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
-            )
+            })
         }
         State::LinearReplay(_) => {
             let receipt = model.session.advance_workflow_replay(
@@ -562,11 +607,12 @@ fn finish(
             } else {
                 "skipped"
             };
-            Ok(
-                json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
+            Ok(Finished {
+                model_changed: receipt.model.as_ref().is_some_and(|model| !model.replayed),
+                result: json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
                       "outcome": outcome, "state": replay_state(receipt.state),
                       "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
-            )
+            })
         }
     }
 }
@@ -576,7 +622,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
     let clock = ProcessClock(Instant::now());
     let mut cx =
         OperationContext::new(command.limits().operation(limits), &clock, &NeverCancelled)?;
-    let mut result = match command {
+    let result = match command {
         WorkflowCommand::Start {
             path,
             context,
@@ -596,14 +642,15 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         }
         WorkflowCommand::Conflicts { workspace, limit } => {
             let repo = Repository::open(&workspace.path)?;
-            conflicts(&repo, workspace.at(), limit, limits, &mut cx)?
+            let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
+            conflicts(&repo, description, limit, None, limits, &mut cx)?
         }
         WorkflowCommand::Resolve {
             workspace,
             resolution,
         } => {
             let repo = Repository::open(&workspace.path)?;
-            let receipt = resolve(&repo, workspace.at(), resolution, limits, &mut cx)?;
+            let receipt = resolve_cli(&repo, workspace.at(), resolution, limits, &mut cx)?;
             json!({"genesis": workspace.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
         WorkflowCommand::Finish {
@@ -614,15 +661,17 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             allow_unvalidated,
         } => {
             let repo = Repository::open(&workspace.path)?;
+            let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
             finish(
                 &repo,
-                workspace.at(),
+                &description,
                 (model_transaction, workspace_transaction),
                 &message,
                 allow_unvalidated,
                 limits,
                 &mut cx,
             )?
+            .result
         }
         WorkflowCommand::Publish {
             workspace,
@@ -651,9 +700,13 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             json!({"genesis": workspace.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
     };
+    Ok(report(result))
+}
+
+pub(crate) fn report(mut result: Value) -> Value {
     result["schema_version"] = json!(workflow::SCHEMA_VERSION);
     result["semantically_validated"] = json!(false);
     result["verified_user_identity"] = json!(false);
     result["shared_admission"] = json!(false);
-    Ok(result)
+    result
 }

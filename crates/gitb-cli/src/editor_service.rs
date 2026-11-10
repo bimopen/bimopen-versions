@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One supervised editor connection with one native repository owner.
+#[path = "editor_integration.rs"]
+mod integration;
 use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
 use clap::Args;
 use gitb_core::{
-    ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, ProjectId, Receipt, Repository,
-    RepositoryProfile, Result, TransactionId,
+    ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MaintenanceLimits, ProjectId,
+    Receipt, Repository, RepositoryProfile, Result, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
@@ -52,7 +54,7 @@ pub(crate) struct ServiceArgs {
     /// Enable verified delta intake from this one private transfer cache.
     #[arg(long)]
     receive_cache: Option<PathBuf>,
-    #[command(flatten, next_help_heading = "Remote intake limits")]
+    #[command(flatten, next_help_heading = "Repository maintenance limits")]
     native: ExchangeBudget,
     #[command(flatten, next_help_heading = "Remote intake limits")]
     transfer: TransferBudget,
@@ -102,6 +104,9 @@ enum Request {
     ImportDelta {
         transfer: ContentId,
         checksum: ContentId,
+    },
+    Integration {
+        command: integration::Request,
     },
     OpenEdit {
         revision: ContentId,
@@ -194,6 +199,10 @@ enum Reply {
     Imported {
         delta: Box<DeltaImport>,
     },
+    Integration {
+        integration: serde_json::Value,
+        edit_session_closed: bool,
+    },
     Opened {
         session: EditState,
     },
@@ -216,6 +225,7 @@ struct Service<'repo> {
     repo: &'repo Repository,
     edit_branch: Option<&'repo str>,
     intake: Option<Intake>,
+    maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
     session: Option<RecordEditSession<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
@@ -348,6 +358,23 @@ impl<'repo> Service<'repo> {
                 let delta = intake.import(self.repo, transfer, checksum)?;
                 Ok(Reply::Imported {
                     delta: Box::new(delta),
+                })
+            }
+            Request::Integration { command } => {
+                let mut limits = self.baseline_limits;
+                limits.max_duration = limits.max_duration.min(self.maintenance.max_duration);
+                let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
+                let response = integration::Integration {
+                    repo: self.repo,
+                    branch: self.branch()?,
+                    limits: self.maintenance,
+                    has_prepared_edit: self.pending.is_some(),
+                }
+                .run(command, &mut cx)?;
+                let edit_session_closed = response.model_changed && self.session.take().is_some();
+                Ok(Reply::Integration {
+                    integration: response.result,
+                    edit_session_closed,
                 })
             }
             Request::OpenEdit { revision } => {
@@ -546,8 +573,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         max_duration: Duration::from_secs(args.baseline_seconds),
         ..OperationLimits::default()
     };
+    let native = args.native.exchange();
     let intake = if let Some(cache) = args.receive_cache {
-        let native = args.native.exchange();
         Some(Intake {
             repo_path: args.path.canonicalize()?,
             cache,
@@ -558,10 +585,12 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         None
     };
     let delta_intake = intake.is_some();
+    let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
     let mut service = Service {
         repo: &repo,
         edit_branch: branch,
         intake,
+        maintenance: native.maintenance,
         baseline_limits,
         session: None,
         pending: None,
@@ -573,6 +602,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "shared_admission":false,
             "delta_intake":delta_intake,
+            "structured_integration":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
                       "compare_changes":COMPARISON.max_changes,"pending_bytes":PENDING_BYTES,
                       "baseline_records":args.baseline_records,"baseline_bytes":args.baseline_bytes,

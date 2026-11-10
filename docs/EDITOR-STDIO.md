@@ -32,7 +32,8 @@ request and read a response before sending the next. A parent that captures
 standard error should drain it independently.
 
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
-(the physical replica ID), `edit_branch`, `delta_intake`, `limits`, and
+(the physical replica ID), `edit_branch`, `delta_intake`,
+`structured_integration`, `limits`, and
 `shared_admission: false`. Compare both project and replica to the expected
 identity when reconnecting after an interrupted edit. Clients can ignore
 additional greeting fields.
@@ -110,8 +111,9 @@ the editor process refuses `import_delta`.
    base before it can be used by the editor.
 
 The import runs synchronously under the editor's native owner and uses
-its configured transfer and maintenance limits. These limits are listed
-under **Remote intake limits** in the command help. Transport time stays
+its configured transfer and maintenance limits. These are listed under
+**Remote intake limits** and **Repository maintenance limits** in the
+command help. Transport time stays
 outside the editor connection. A busy or incomplete cache is retryable.
 Damage detected during cache verification is reported as an input error and
 the edit session stays open. Native storage or integrity failures still use
@@ -120,6 +122,55 @@ the terminal error rules. A successful import only retains
 place, and integration requires a separate action. An SSH connection verifies
 the configured transport peer. The retained model revision is a local draft
 with no claim of user attribution or shared admission.
+
+## Integrate a received revision
+
+The greeting advertises `structured_integration` when the repository has
+explicit local merge DAG capability and the process has an `--edit-branch`.
+Integration uses the same persistent workspace and guarded writer as the
+[structured workflow commands](STRUCTURED-WORKFLOW-CLI.md). The selected
+revisions must share an identity-bearing structured adapter declaration.
+
+Send an `integration` request with a nested `command` object. Each
+response contains `result.integration` and `result.edit_session_closed`.
+
+| `command.action` | Additional command fields | Effect |
+| --- | --- | --- |
+| `start` | `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact working and received revisions, and create the workspace under `workflow/editor/OPERATION`. |
+| `status` | `workspace` | Inspect the exact active or terminal checkpoint, its endpoints and choices. |
+| `conflicts` | `workspace`, `offset`, `limit` | Count conflicts and list up to 100 in projected record order. |
+| `resolve` | `workspace`, `namespace_hex`, `key_hex`, `choice`, `transaction` | Retain one explicit whole-record choice and advance the workspace checkpoint. |
+| `finish` | `workspace`, `model_transaction`, `workspace_transaction`, `message`, `allow_unvalidated` | Atomically write the merge revision with both parents and finalize the workspace. |
+| `cancel` | `workspace`, `transaction` | Close the workspace and retain the choices and both model branches. |
+
+`operation` is a fresh 32-digit lowercase hexadecimal workflow ID.
+The source is the exact `received/closure/THEIRS` reference. A missing or
+ambiguous common base requires a separate explicit workflow decision.
+The `workspace` object carries `genesis` and `checkpoint` from the
+previous successful response. Keep the original predecessor and request
+inputs for exact retry after an interrupted response.
+
+Start conflict paging at offset zero and reuse `next_offset` on the
+same checkpoint until it is null. A limit of zero requests counts only.
+Use each conflict's `element` and the endpoint revisions to call
+`read_value`. The choice object has a `take` field with one of `base`,
+`ours`, `theirs`, `delete` or `edited`. The edited choice also has a
+`value` byte array, up to 1 MiB. An empty edited value is a present record.
+
+Finish requires `allow_unvalidated: true` and an empty prepared edit slot.
+Review and resolution can proceed with a prepared local edit. The existing
+workspace guards check the exact model and workspace heads at finalization.
+A fresh successful merge closes any open incremental edit baseline. The
+host can load the merged revision and call `open_edit` at that head.
+An exact retained retry preserves the current branch and any newer edit
+baseline. All responses report local draft evidence and
+`semantically_validated: false`.
+
+The native verification and planning run synchronously. Each conflict page,
+new choice and finish can reopen and verify the three selected immutable
+models. The launch baseline limits also bound the adapter work per
+integration request, cumulatively across the selected models. The repository
+maintenance limits separately bound native audits and finalization.
 
 ## Save and recover
 

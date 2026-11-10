@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use gitb_core::{
     Change, CommitRequest, ContentId, ElementId, Error, ProjectId, Repository, Result,
-    TransactionId,
+    TransactionId, WorkflowOperationId,
     adapter::{
         AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
         OperationContext, OperationLimits, ReconstructionKind, RecordAddressRef, RecordRef,
@@ -238,6 +238,208 @@ fn transfer(args: &[&str]) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+fn integration(command: Value) -> Value {
+    json!({"op":"integration","command":command})
+}
+
+fn conflicting_edit(repo: &Repository, base: ContentId, mark: u8) -> ContentId {
+    let changes = [b"base".as_slice(), b"new"].map(|key| {
+        let address = address(key);
+        let element = codec::record_id(address, &mut context()).unwrap();
+        let expected = repo
+            .value_bounded(base, element, 1024)
+            .unwrap()
+            .as_deref()
+            .map(Repository::blob_id);
+        let value = codec::encode_record(
+            RecordRef {
+                address,
+                value: &[mark],
+            },
+            &mut context(),
+        )
+        .unwrap();
+        Change {
+            element,
+            expected,
+            value: Some(value),
+        }
+    });
+    repo.commit(&CommitRequest {
+        branch: "main".into(),
+        expected_head: Some(base),
+        transaction: TransactionId::from_bytes([mark; 16]),
+        changes: changes.into(),
+        message: "Create conflicting model records".into(),
+    })
+    .unwrap()
+    .revision
+}
+
+#[test]
+fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session() {
+    let fixture = Fixture::new(true);
+    let source = Fixture::new(true);
+    assert_eq!(source.base, fixture.base);
+    let remote = Repository::open(&source.path).unwrap();
+    let theirs = conflicting_edit(&remote, source.base, 3);
+    let mut bytes = Vec::new();
+    let exported = remote
+        .export_local_delta("main", source.base, theirs, &mut bytes, Default::default())
+        .unwrap();
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    let ours = conflicting_edit(&repo, fixture.base, 2);
+    repo.create_branch("other", Some(ours)).unwrap();
+    let received = repo
+        .import_local_delta(
+            &mut bytes.as_slice(),
+            Some(exported.checksum),
+            Default::default(),
+        )
+        .unwrap();
+    drop(repo);
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let state = editor.ok(json!({"op":"open_edit","revision":ours}));
+    let pending_batch = batch(json!(ours), &state["session"]["declaration"], b"local", 4);
+    let token = editor.ok(json!({"op":"prepare_edit","batch":pending_batch}))["token"].clone();
+    let start = json!({
+        "action":"start","operation":WorkflowOperationId::from_bytes([1;16]),
+        "ours":ours,"theirs":theirs,"transaction":TransactionId::from_bytes([10;16])
+    });
+    let started = editor.ok(integration(start.clone()))["integration"].clone();
+    assert_eq!(started["base"], json!(fixture.base));
+    let genesis = &started["genesis"];
+    let mut workspace = json!({"genesis":genesis,"checkpoint":genesis});
+    let replayed = editor.ok(integration(start));
+    assert_eq!(
+        replayed["integration"]["workspace_receipt"]["replayed"],
+        true
+    );
+    assert_eq!(replayed["integration"]["genesis"], *genesis);
+    assert_eq!(
+        editor.ok(integration(
+            json!({"action":"status","workspace":workspace})
+        ))["integration"]["state"]["phase"],
+        "active"
+    );
+    let mut choices = Vec::new();
+    for offset in 0..2 {
+        let page = editor.ok(integration(json!({
+            "action":"conflicts","workspace":workspace,"offset":offset,"limit":1
+        })))["integration"]
+            .clone();
+        assert_eq!(page["total_conflicts"], 2);
+        assert_eq!(page["unresolved_conflicts"], 2);
+        assert_eq!(
+            page["next_offset"],
+            if offset == 0 { json!(1) } else { Value::Null }
+        );
+        let row = &page["conflicts"][0];
+        let value =
+            editor.ok(json!({"op":"read_value","revision":theirs,"element":row["element"]}));
+        assert!(value["value"].is_array());
+        choices.push(row.clone());
+    }
+    assert_ne!(choices[0]["element"], choices[1]["element"]);
+    for (index, row) in choices.iter().enumerate() {
+        let choice = if index == 0 {
+            json!({"take":"theirs"})
+        } else {
+            json!({"take":"edited","value":[]})
+        };
+        let selected = editor.ok(integration(json!({
+            "action":"resolve","workspace":workspace,"namespace_hex":row["namespace_hex"],
+            "key_hex":row["key_hex"],"choice":choice,"transaction":TransactionId::from_bytes([11+index as u8;16])
+        })));
+        workspace["checkpoint"] = selected["integration"]["checkpoint"].clone();
+    }
+    let finish = json!({
+        "action":"finish","workspace":workspace,"model_transaction":TransactionId::from_bytes([20;16]),
+        "workspace_transaction":TransactionId::from_bytes([21;16]),"message":"Integrate received model",
+        "allow_unvalidated":true
+    });
+    editor.refuse(integration(finish.clone()), "invalid");
+    editor.ok(json!({"op":"discard_edit","token":token}));
+    let mut unconfirmed = finish.clone();
+    unconfirmed["allow_unvalidated"] = json!(false);
+    editor.refuse(integration(unconfirmed), "invalid");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(ours)
+    );
+    let finalized = editor.ok(integration(finish.clone()));
+    assert_eq!(finalized["edit_session_closed"], true);
+    assert_eq!(finalized["integration"]["semantically_validated"], false);
+    let merged = &finalized["integration"]["model_receipt"]["revision"];
+    let value =
+        editor.ok(json!({"op":"read_value","revision":merged,"element":choices[1]["element"]}));
+    let value: Vec<u8> = serde_json::from_value(value["value"].clone()).unwrap();
+    let element: ElementId = serde_json::from_value(choices[1]["element"].clone()).unwrap();
+    assert!(
+        codec::decode_record(element, &value, &mut context())
+            .unwrap()
+            .value
+            .is_empty()
+    );
+    let opened = editor.ok(json!({"op":"open_edit","revision":merged}));
+    let later_batch = batch(
+        merged.clone(),
+        &opened["session"]["declaration"],
+        b"later",
+        5,
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":later_batch}))["token"].clone();
+    let latest =
+        editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+    editor.ok(json!({"op":"discard_edit","token":token}));
+    let replayed = editor.ok(integration(finish));
+    assert_eq!(replayed["edit_session_closed"], false);
+    assert_eq!(replayed["integration"]["model_receipt"]["replayed"], true);
+    assert_eq!(
+        replayed["integration"]["model_receipt"]["revision"],
+        *merged
+    );
+    let cancelled = editor.ok(integration(json!({
+        "action":"start","operation":WorkflowOperationId::from_bytes([2;16]),
+        "ours":latest,"theirs":theirs,"transaction":TransactionId::from_bytes([22;16])
+    })));
+    let cancelled_genesis = &cancelled["integration"]["genesis"];
+    let cancelled = editor.ok(integration(json!({
+        "action":"cancel","workspace":{"genesis":cancelled_genesis,"checkpoint":cancelled_genesis},
+        "transaction":TransactionId::from_bytes([23;16])
+    })));
+    let status = editor.ok(integration(json!({
+        "action":"status","workspace":{
+            "genesis":cancelled_genesis,"checkpoint":cancelled["integration"]["checkpoint"]
+        }
+    })));
+    assert_eq!(status["integration"]["state"]["phase"], "cancelled");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        latest
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":received.received_ref}))["head"],
+        json!(theirs)
+    );
+    editor.shutdown();
+
+    let mut other = Editor::start(&fixture, &["--edit-branch", "other"]);
+    other.refuse(
+        integration(json!({"action":"status","workspace":workspace})),
+        "invalid",
+    );
+    other.shutdown();
+    let repo = Repository::open(&fixture.path).unwrap();
+    let merged: ContentId = serde_json::from_value(merged.clone()).unwrap();
+    assert_eq!(
+        repo.bounded_revision_envelope(merged).unwrap().parents(),
+        &[ours, theirs]
+    );
 }
 
 #[test]

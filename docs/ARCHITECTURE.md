@@ -77,7 +77,9 @@ LocalDraft owner for a parent process through inherited pipes. It reuses the
 native repository lock and serves bounded reads, comparisons, incremental
 record batches and exact receipt recovery. It can export a revision offer
 to a separate SSH transfer process and admit its completed delta while
-keeping the working branch and edit session in place. Authenticated
+keeping the working branch and edit session in place. Explicit editor
+integration uses the same persistent workflow as the CLI and closes an
+outdated edit baseline only after fresh finalization. Authenticated
 multi-client delegation and asynchronous native jobs remain target behavior.
 
 Exactly one embedded owner or local service owns repository mutation at a time. CLI invocations delegate through authenticated local IPC while that owner is active. When no owner is running, a standalone CLI may acquire the repository lock, complete recovery, perform its operation, and release ownership. Two independent processes must not mutate a redb-backed repository concurrently by assuming the database solves ownership and cross-file consistency.

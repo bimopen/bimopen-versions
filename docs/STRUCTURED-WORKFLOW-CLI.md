@@ -9,6 +9,11 @@ through the [adapter contract](ADAPTER-CONTRACT.md). The existing
 `bimopen import` command continues to create its legacy projection, with
 the corresponding `bimopen integrate` and `bimopen rebase` commands.
 
+The [supervised editor protocol](EDITOR-STDIO.md#integrate-a-received-revision)
+uses the same Integration workspace when the editor already owns the
+repository. It takes the received revision and computes the unique common
+merge base for the selected working revision.
+
 ## Start a workspace
 
 The host encodes the plan's Inputs and Context using

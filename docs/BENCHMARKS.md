@@ -7,6 +7,30 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Structured integration through the editor (2026-11-10)
+
+A Linux x86-64 debug build ran one integration over a copy of the
+100,000-record synthetic fixture from the [CLI series](#structured-workflow-cli-integration-2026-11-09).
+The two selected parents were already retained. A single persistent
+editor process performed each request serially. Timings include the
+pipe round trip and exclude fixture copying, reference setup and
+process startup.
+
+| Request | Wall time s |
+|---|---:|
+| Start and retain the workspace | 14.214 |
+| List conflicts | 6.798 |
+| Record an edited choice | 6.855 |
+| Finalize | 21.225 |
+| Retry the same finalization | 6.873 |
+
+The fresh merge had the same model content as the previously verified
+fixture result. The selected received reference and the exact retained
+receipt remained available. The timings are single debug observations.
+Repeated model opening remains part of conflict paging, choice and
+finalization. Release editor latency and larger fixtures need separate
+measurements.
+
 ## Detached SSH transfer and editor intake (2026-11-10)
 
 A Linux x86-64 debug build used OpenSSH over loopback. The replicas
