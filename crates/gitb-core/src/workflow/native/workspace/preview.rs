@@ -11,9 +11,6 @@ use crate::{
     workflow::Selection,
 };
 
-#[path = "preview_sparse.rs"]
-mod sparse;
-
 /// Record-level prediction from immutable endpoints and the selected
 /// workspace's retained decisions. Unresolved rows carry no prediction.
 /// An automatic or explicit decision may select absence.
@@ -29,6 +26,34 @@ pub enum WorkflowPreviewSelection {
 }
 
 impl Repository {
+    /// Inspect an active checkpoint and its affected records in one pinned
+    /// read. This verifies the workspace, each model declaration and the
+    /// observed records. Equal interiors are skipped. The output does not
+    /// prove model closure and cannot prepare a writer.
+    pub fn visit_workflow_preview_sparse(
+        &self,
+        at: WorkspaceAt,
+        merge_limits: RecordMergeLimits,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+        mut visit: impl FnMut(
+            RecordMergeRowRef<'_>,
+            WorkflowPreviewSelection,
+            &mut OperationContext<'_>,
+        ) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_affected_workflow_records(
+            at,
+            merge_limits,
+            limits,
+            cx,
+            |store, audit, row, cx| {
+                let selected = preview_selection(store, audit, row, cx, |_, _| Ok(()))?;
+                visit(row, selected, cx)
+            },
+        )
+    }
+
     /// Visit the affected rows in projected-ID order, including unresolved
     /// conflicts and automatic or explicit selections that keep ours.
     /// Reported BLOB identities may include edited records not yet stored.

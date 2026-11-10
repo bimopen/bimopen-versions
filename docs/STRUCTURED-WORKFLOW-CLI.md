@@ -95,7 +95,10 @@ Conflicts reports exact counts and bounded samples in projected record
 order, with `choice_recorded` for each sample. `--limit` accepts 0–100
 and defaults to 20. A limit of zero returns counts only. Copy the
 namespace and key as hexadecimal from the result. The alternatives
-name stored record commitments when present.
+name stored record commitments when present. Use `--offset 0` to
+include projected element IDs and `next_offset` for paging. Continue
+on the same checkpoint until the offset is null. Conflict listing
+reports `verification_scope: "affected-records"`.
 
 ```sh
 gitb workflow resolve project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
@@ -134,10 +137,10 @@ Preview reads the selected checkpoint without writing the model or
 workspace. The result reports `verification_scope: "affected-records"`.
 GitB verifies the workspace and declarations, checks both delta paths,
 and reads all alternatives for affected records. It skips identical
-subtrees. Listing conflicts and finishing still open complete models.
-Finishing also prepares the complete candidate and checks the live branch
-and workspace guards. Semantic
-validation remains explicitly absent.
+subtrees. Conflict listing uses the same checked affected-record walk.
+Finishing opens complete models, prepares the complete candidate and
+checks the live branch and workspace guards. Semantic validation remains
+explicitly absent.
 
 ### Inspect an older workspace
 
@@ -203,12 +206,12 @@ later heads. The JSON results describe local draft outcomes and report
 `shared_admission: false`.
 
 Each command has an independent bounded native audit and cumulative
-adapter context. Conflicts, new choices and finish verify the three
-selected immutable models in one pinned read. A bounded cache reuses
-verified shared subtrees within that read and charges each model's
-logical records and bytes. Fresh model completion still verifies its
-complete model closure. Use `--help` for limits. Separate invocations
-re-audit the selected workspace prefix. The [pre-optimization synthetic Integration benchmark](BENCHMARKS.md#structured-workflow-cli-integration-2026-11-09)
+adapter context. Finalization verifies the three selected immutable
+models in one pinned read. A bounded cache reuses verified shared
+subtrees within that read and charges each model's logical records and
+bytes. Fresh model completion still verifies its complete model closure.
+Use `--help` for limits. Separate invocations re-audit the selected
+workspace prefix. The [pre-optimization synthetic Integration benchmark](BENCHMARKS.md#structured-workflow-cli-integration-2026-11-09)
 records single observations from 100k to 10M records with explicit limits.
 The baseline default conflict listing reached its work ceiling at
 each measured size. In the later

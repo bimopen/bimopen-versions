@@ -382,7 +382,24 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     let listed = success(&selected(&fixture.path, "conflicts", genesis, genesis));
     assert_eq!(listed["total_conflicts"], 2);
     assert_eq!(listed["unresolved_conflicts"], 2);
+    assert_eq!(listed["verification_scope"], "affected-records");
     assert_eq!(listed["workflow"]["model_branch"], "main");
+    let mut page = selected(&fixture.path, "conflicts", genesis, genesis);
+    page.extend(["--limit", "1", "--offset", "0"]);
+    let first_page = success(&page);
+    assert_eq!(first_page["next_offset"], 1);
+    assert_eq!(
+        first_page["conflicts"][0]["key_hex"],
+        listed["conflicts"][0]["key_hex"]
+    );
+    assert!(first_page["conflicts"][0]["element"].is_string());
+    *page.last_mut().unwrap() = "1";
+    let second_page = success(&page);
+    assert!(second_page["next_offset"].is_null());
+    assert_eq!(
+        second_page["conflicts"][0]["key_hex"],
+        listed["conflicts"][1]["key_hex"]
+    );
     let entry = listed["conflicts"]
         .as_array()
         .unwrap()

@@ -167,7 +167,7 @@ impl Integration<'_> {
                 limit,
             } => {
                 let description = self.describe(workspace, cx)?;
-                commands::conflicts(models, description, limit, Some(offset), self.limits, cx)?
+                commands::conflicts(self.repo, description, limit, Some(offset), self.limits, cx)?
             }
             Request::Preview {
                 workspace,

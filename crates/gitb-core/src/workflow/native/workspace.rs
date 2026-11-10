@@ -8,7 +8,7 @@ use crate::{
     WriteStats,
     adapter::{
         RecordAddressRef,
-        native::{RecordMergeContext, RecordMergePlan, RecordMergeRowRef},
+        native::{RecordMergeContext, RecordMergeLimits, RecordMergePlan, RecordMergeRowRef},
     },
     rebase_store::{check_guards, check_ref_table, stage_workspace, verify_workspace_update},
     rebase_writer_limits::{WriterBudget, request_encoder_scratch},
@@ -19,6 +19,7 @@ use crate::{
 use redb::{AccessGuard, Durability};
 use sha2::{Digest, Sha256};
 
+mod affected_records;
 mod cancel;
 mod candidate;
 mod integration;
@@ -163,16 +164,31 @@ impl Repository {
             ensure_active(audit.inspection.state)?;
             check_model(self, &audit, model, cx)?;
             model.visit(cx, |row, cx| {
-                if !matches!(row.decision, crate::adapter::merge::Decision::Conflict(_)) {
-                    return Ok(());
-                }
-                with_retained_choice(store, &audit, row.address, cx, |choice, cx| {
-                    visit(row, choice.is_some(), cx)
-                })
+                visit_retained_conflict(store, &audit, row, cx, &mut visit)
             })
         })?;
         budget.finish()?;
         Ok(())
+    }
+
+    /// List conflicts and retained choice presence after checking both deltas,
+    /// the endpoint declarations and affected records. Identical subtrees
+    /// are skipped. Rows are diagnostic and provisional until success.
+    pub fn visit_workflow_conflicts_sparse(
+        &self,
+        at: WorkspaceAt,
+        merge_limits: RecordMergeLimits,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+        mut visit: impl FnMut(RecordMergeRowRef<'_>, bool, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_affected_workflow_records(
+            at,
+            merge_limits,
+            limits,
+            cx,
+            |store, audit, row, cx| visit_retained_conflict(store, audit, row, cx, &mut visit),
+        )
     }
 
     /// Record a checked conflict decision. Exact retained success precedes live
@@ -357,6 +373,21 @@ impl Repository {
         };
         audit_workspace_at(&store, at, false, cx, consume)
     }
+}
+
+fn visit_retained_conflict(
+    store: &Store<'_>,
+    audit: &Audit<'_>,
+    row: RecordMergeRowRef<'_>,
+    cx: &mut OperationContext<'_>,
+    visit: impl FnOnce(RecordMergeRowRef<'_>, bool, &mut OperationContext<'_>) -> Result<()>,
+) -> Result<()> {
+    if !matches!(row.decision, crate::adapter::merge::Decision::Conflict(_)) {
+        return Ok(());
+    }
+    with_retained_choice(store, audit, row.address, cx, |choice, cx| {
+        visit(row, choice.is_some(), cx)
+    })
 }
 
 fn with_retained_choice<T>(

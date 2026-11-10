@@ -8,7 +8,7 @@ use crate::{
         merge::Choice,
         native::{
             NativeRecordSnapshot, RecordEditSession, RecordMergeContext, RecordMergeLimits,
-            RecordMergePlan,
+            RecordMergePlan, RecordMergeRowRef,
         },
         session::SessionPendingLimits,
     },
@@ -331,6 +331,41 @@ fn saves_replaces_and_verifies_exact_introductions_after_reopen() {
         assert!(same.replayed);
         assert_eq!(same.revision, first.revision);
         at.checkpoint = first.revision;
+        let mut complete = Vec::new();
+        let mut sparse = Vec::new();
+        let collect = |rows: &mut Vec<_>, row: RecordMergeRowRef<'_>, retained| {
+            rows.push((
+                row.address.key.to_vec(),
+                row.base,
+                row.ours,
+                row.theirs,
+                row.decision,
+                retained,
+            ));
+            Ok(())
+        };
+        fixture
+            .repo
+            .visit_workflow_conflicts(
+                at,
+                plan,
+                MaintenanceLimits::default(),
+                &mut cx(),
+                |row, retained, _| collect(&mut complete, row, retained),
+            )
+            .unwrap();
+        fixture
+            .repo
+            .visit_workflow_conflicts_sparse(
+                at,
+                RecordMergeLimits::default(),
+                MaintenanceLimits::default(),
+                &mut cx(),
+                |row, retained, _| collect(&mut sparse, row, retained),
+            )
+            .unwrap();
+        assert_eq!(sparse, complete);
+        assert_eq!(sparse.iter().filter(|row| row.5).count(), 1);
         let second_choice = selected(
             initial.context,
             initial.step,

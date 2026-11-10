@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Pinned comparison and affected record checks for a diagnostic preview.
+//! Pinned comparison and affected record checks for workflow diagnostics.
 
 use super::{
-    super::model_points::{ModelNodes, model_roots, point_versions, with_record_address},
+    model_points::{ModelNodes, model_roots, point_versions, with_record_address},
     *,
 };
-use crate::adapter::native::RecordMergeLimits;
+use crate::adapter::{codec, merge, native::RecordMergeLimits};
 use std::{collections::BTreeMap, mem::size_of};
 
 type Delta = (Option<ContentId>, Option<ContentId>);
@@ -15,19 +15,17 @@ type EndpointDeltas = [Option<Delta>; 2];
 const AFFECTED_ROW_BYTES: usize = size_of::<(ElementId, EndpointDeltas)>() + 128;
 
 impl Repository {
-    /// Inspect an active checkpoint and its affected records in one pinned
-    /// read. This verifies the workspace, each model declaration and the
-    /// observed records. Equal interiors are skipped. The output does not
-    /// prove model closure and cannot prepare a writer.
-    pub fn visit_workflow_preview_sparse(
+    /// Inspect an active checkpoint and its affected records in one pinned read.
+    pub(super) fn visit_affected_workflow_records(
         &self,
         at: WorkspaceAt,
         merge_limits: RecordMergeLimits,
         limits: MaintenanceLimits,
         cx: &mut OperationContext<'_>,
         mut visit: impl FnMut(
+            &Store<'_>,
+            &Audit<'_>,
             RecordMergeRowRef<'_>,
-            WorkflowPreviewSelection,
             &mut OperationContext<'_>,
         ) -> Result<()>,
     ) -> Result<()> {
@@ -51,11 +49,10 @@ impl Repository {
                             theirs,
                             decision: merge::classify(base, ours, theirs),
                         };
-                        let selected = preview_selection(store, &audit, row, cx, |_, _| Ok(()))?;
-                        visit(row, selected, cx)
+                        visit(store, &audit, row, cx)
                     })?;
                     if !cx.same_scope(&scope) {
-                        return Err(invalid("workflow preview callback replaced its context"));
+                        return Err(invalid("workflow diagnostic callback replaced its context"));
                     }
                     cx.check()?;
                 }
@@ -64,7 +61,7 @@ impl Repository {
             let release = if cx.same_scope(&scope) {
                 cx.release_staging(held)
             } else {
-                Err(invalid("workflow preview callback replaced its context"))
+                Err(invalid("workflow diagnostic callback replaced its context"))
             };
             result?;
             release
@@ -101,7 +98,7 @@ fn affected_rows(
                     let height = affected.len().max(1).ilog2() as usize + 1;
                     nodes.cx.charge_work(64 * height)?;
                     if element == codec::manifest_id() {
-                        return Err(corrupt("workflow preview declaration changed"));
+                        return Err(corrupt("workflow diagnostic declaration changed"));
                     }
                     let count = affected.len();
                     let deltas = match affected.entry(element) {
@@ -109,10 +106,10 @@ fn affected_rows(
                         std::collections::btree_map::Entry::Vacant(entry) => {
                             let next = held
                                 .checked_add(AFFECTED_ROW_BYTES)
-                                .ok_or(Error::Limit("workflow preview affected bytes"))?;
+                                .ok_or(Error::Limit("workflow diagnostic affected bytes"))?;
                             if count >= limits.max_affected_records || next > limits.max_plan_bytes
                             {
-                                return Err(Error::Limit("workflow preview affected records"));
+                                return Err(Error::Limit("workflow diagnostic affected records"));
                             }
                             nodes.cx.reserve_staging(AFFECTED_ROW_BYTES)?;
                             *held = next;
@@ -120,7 +117,7 @@ fn affected_rows(
                         }
                     };
                     if deltas[side].replace((before, after)).is_some() {
-                        return Err(corrupt("duplicate workflow preview change"));
+                        return Err(corrupt("duplicate workflow diagnostic change"));
                     }
                 }
                 Ok(())
@@ -134,7 +131,9 @@ fn check_point_deltas(versions: [Option<ContentId>; 3], deltas: EndpointDeltas) 
     let [base, ours, theirs] = versions;
     for (observed, actual) in deltas.into_iter().zip([ours, theirs]) {
         if observed.unwrap_or((base, base)) != (base, actual) {
-            return Err(corrupt("workflow preview change differs from point record"));
+            return Err(corrupt(
+                "workflow diagnostic change differs from point record",
+            ));
         }
     }
     Ok(())

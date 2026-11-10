@@ -184,6 +184,9 @@ pub(crate) enum WorkflowCommand {
     Conflicts {
         #[command(flatten)]
         workspace: WorkspaceArgs,
+        /// Start at a retained conflict offset and include page continuation.
+        #[arg(long)]
+        offset: Option<usize>,
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_WORKFLOW_PAGE_ROWS)))]
         limit: u16,
     },
@@ -532,7 +535,7 @@ pub(crate) fn status(description: WorkflowWorkspaceDescription) -> Value {
 }
 
 pub(crate) fn conflicts(
-    models: &mut ModelCache<'_>,
+    repo: &Repository,
     description: WorkflowWorkspaceDescription,
     limit: u16,
     offset: Option<usize>,
@@ -542,16 +545,13 @@ pub(crate) fn conflicts(
     if limit > MAX_WORKFLOW_PAGE_ROWS {
         return Err(Error::Limit("workflow conflict page size"));
     }
-    let repo = models.repo;
-    let model = models.open(&description, cx)?;
-    let plan = model.plan(cx)?;
     let mut samples = Vec::new();
     let mut unresolved = 0;
     let mut position = 0;
     let start = offset.unwrap_or_default();
-    repo.visit_workflow_conflicts(
+    repo.visit_workflow_conflicts_sparse(
         description.inspection.at,
-        &plan,
+        RecordMergeLimits::default(),
         limits,
         cx,
         |row, retained, cx| {
@@ -577,9 +577,9 @@ pub(crate) fn conflicts(
             Ok(())
         },
     )?;
-    let total = plan.summary().conflicts;
+    let total = position;
     let end = start.saturating_add(samples.len());
-    let mut result = json!({"workflow": status(description), "total_conflicts": total,
+    let mut result = json!({"workflow": status(description), "verification_scope": "affected-records", "total_conflicts": total,
         "unresolved_conflicts": unresolved, "truncated": end < total, "conflicts": samples});
     if offset.is_some() {
         result["next_offset"] = json!((limit != 0 && end < total).then_some(end));
@@ -840,17 +840,14 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         WorkflowCommand::Status { workspace } => {
             return workspace.inspect(limits, &mut cx);
         }
-        WorkflowCommand::Conflicts { workspace, limit } => {
+        WorkflowCommand::Conflicts {
+            workspace,
+            offset,
+            limit,
+        } => {
             let repo = Repository::open(&workspace.path)?;
             let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
-            conflicts(
-                &mut ModelCache::new(&repo),
-                description,
-                limit,
-                None,
-                limits,
-                &mut cx,
-            )?
+            conflicts(&repo, description, limit, offset, limits, &mut cx)?
         }
         WorkflowCommand::Preview {
             workspace,

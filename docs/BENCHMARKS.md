@@ -7,6 +7,38 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Affected-record conflict listing (2026-11-10)
+
+Two Linux x86-64 debug runs requested the first editor conflict page
+on copies of the same 100,000-record structured fixture. The timer
+includes the pipe round trip and excludes setup and workspace start.
+The fixture has six affected records and one unresolved conflict.
+The complete model opening took 6,800.26 ms for that request. The
+affected-record walk took 28.00 ms. Both runs checked the conflict
+count and later verified the resolved preview against the same
+retained result.
+
+The Linux x86-64 release probe then opened separate CLI processes
+against the original and resolved checkpoints of the
+[structured fixtures](#structured-workflow-cli-integration-2026-11-09).
+Each timer includes startup, repository opening and decoding one
+conflict page. Each fixture has one conflict among six affected records.
+
+| Model records | First unresolved ms | First resolved ms | Resolved repeat median ms | Resolved repeat maximum ms |
+|---:|---:|---:|---:|---:|
+| 100,000 | 8.28 | 8.11 | 8.29 | 9.38 |
+| 500,000 | 8.49 | 9.41 | 8.58 | 9.74 |
+| 1,000,000 | 10.22 | 11.02 | 11.11 | 12.07 |
+| 10,000,000 | 11.29 | 10.72 | 10.81 | 11.49 |
+
+Ten repeats at each resolved checkpoint returned identical pages.
+The conflict matched the original full-opening report, with
+`choice_recorded` updated at the resolved checkpoint. An independent
+hash of each alternative read at its exact endpoint matched the page.
+The protected witness remained byte-identical at every size.
+These observations cover a sparse conflict set and short synthetic
+histories with uncontrolled filesystem caching.
+
 ## Point-checked workflow choice (2026-11-10)
 
 Two Linux x86-64 debug runs saved the same edited conflict choice

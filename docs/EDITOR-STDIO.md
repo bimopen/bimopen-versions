@@ -288,7 +288,7 @@ response contains `result.integration` and `result.edit_session_closed`.
 | --- | --- | --- |
 | `start` | `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact working and received revisions, and create the workspace under `workflow/editor/OPERATION`. |
 | `status` | `workspace` | Inspect the exact active or terminal checkpoint, its endpoints and choices. |
-| `conflicts` | `workspace`, `offset`, `limit` | Count conflicts and list up to 100 in projected record order. |
+| `conflicts` | `workspace`, `offset`, `limit` | Count conflicts and list up to 100 in projected record order using the verified affected records. |
 | `preview` | `workspace`, `offset`, `limit` | Count and page the predicted record effects, including automatic changes, retained choices and unresolved conflicts. |
 | `resolve` | `workspace`, `namespace_hex`, `key_hex`, `choice`, `transaction` | Retain one explicit whole-record choice and advance the workspace checkpoint. |
 | `finish` | `workspace`, `model_transaction`, `workspace_transaction`, `message`, `allow_unvalidated` | Atomically write the merge revision with both parents and finalize the workspace. |
@@ -323,16 +323,15 @@ An exact retained retry preserves the current branch and any newer edit
 baseline. All responses report local draft evidence and
 `semantically_validated: false`.
 
-The native verification and planning run synchronously. Preview verifies
-the declarations and affected records in a pinned read and skips identical
-subtrees. Saving a choice checks the selected conflict at the three
-immutable endpoints and repeats the reference guards before updating
-the workspace. The first conflict listing or finalization for a selection
-verifies the three immutable models under the launch baseline limits.
-The owner retains one set of checked endpoint summaries and reuses it
-for the same workspace genesis, context and step. Successive conflict
-pages still audit the requested workspace checkpoint and build a
-bounded delta plan. A different selection, fresh merge, storage read
+The native verification and planning run synchronously. Preview and
+conflict listing verify the declarations and affected records in a
+pinned read and skip identical subtrees. Both report
+`verification_scope: "affected-records"`. Saving a choice checks the
+selected conflict at the three immutable endpoints and repeats the
+reference guards before updating the workspace. Finalization verifies the
+three immutable models under the launch baseline limits. The owner can
+reuse checked endpoint summaries for the same workspace genesis, context
+and step. A different selection, fresh merge, storage read
 failure or process restart requires a new model opening. Fresh finalization
 still verifies the selected parent closure and checks the live references
 before the atomic write. The repository maintenance limits separately bound
