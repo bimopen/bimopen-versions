@@ -16,7 +16,7 @@ use gitb_core::{
     },
     review::{
         ApprovalReceipt, ApprovalRequest, CommentEvidence, PublicationEvidence, PublicationRequest,
-        SignedCommentReceipt, SignedCommentRequest,
+        SignedCommentExport, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
     },
 };
 use serde::Serialize;
@@ -505,15 +505,37 @@ pub fn add_signed_review_comment(
     remembered: Option<ContentId>,
     request: &SignedCommentRequest,
 ) -> Result<SignedCommentReceipt> {
+    write_signed_comment(store, repo, anchor, remembered, |floor| {
+        repo.add_signed_review_comment(anchor, floor, request)
+    })
+}
+
+pub fn import_signed_review_comment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    packet: &SignedCommentPacket,
+) -> Result<SignedCommentReceipt> {
+    write_signed_comment(store, repo, anchor, remembered, |floor| {
+        repo.import_signed_review_comment(anchor, floor, packet)
+    })
+}
+
+fn write_signed_comment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    apply: impl FnOnce(Option<ContentId>) -> gitb_core::Result<SignedCommentReceipt>,
+) -> Result<SignedCommentReceipt> {
     let guard = store.guard()?;
     let pin = observe(&guard, repo, anchor, remembered)?;
-    let receipt = repo
-        .add_signed_review_comment(anchor, Some(pin.checkpoint().head), request)
-        .map_err(|error| {
-            let mut error = CoordinatedError::from(error);
-            error.repository_write = RepositoryWriteStatus::Uncertain;
-            error
-        })?;
+    let receipt = apply(Some(pin.checkpoint().head)).map_err(|error| {
+        let mut error = CoordinatedError::from(error);
+        error.repository_write = RepositoryWriteStatus::Uncertain;
+        error
+    })?;
     observe(&guard, repo, anchor, None).map_err(|mut error| {
         error.repository_write = RepositoryWriteStatus::ReturnedSuccess;
         error.retained_result = serde_json::to_value(&receipt).ok();
@@ -530,9 +552,20 @@ pub fn inspect_signed_review_comment(
     review: TransactionId,
     revision: ContentId,
 ) -> Result<CommentEvidence> {
+    Ok(export_signed_review_comment(store, repo, anchor, remembered, review, revision)?.evidence)
+}
+
+pub fn export_signed_review_comment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    review: TransactionId,
+    revision: ContentId,
+) -> Result<SignedCommentExport> {
     let guard = store.guard()?;
     let pin = observe(&guard, repo, anchor, remembered)?;
-    Ok(repo.inspect_signed_review_comment(anchor, Some(pin.checkpoint().head), review, revision)?)
+    Ok(repo.export_signed_review_comment(anchor, Some(pin.checkpoint().head), review, revision)?)
 }
 
 pub fn evaluate_review_publication(

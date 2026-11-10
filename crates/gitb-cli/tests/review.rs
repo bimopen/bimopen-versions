@@ -928,7 +928,8 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         let record = policy.create_control(change, &mut root, digest).unwrap();
         repo.append_control(&anchor, policy.head(), record.clone())
             .unwrap();
-        policy.apply(record).unwrap();
+        policy.apply(record.clone()).unwrap();
+        record
     };
     apply(
         &repo,
@@ -1047,6 +1048,15 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     refuse(&changed, "does not match its exact text");
     assert_eq!(fs::read(&witness).unwrap(), before);
 
+    let base_backup = temp.path().join("before-comment");
+    let replica = temp.path().join("replica");
+    let late_replica = temp.path().join("late-replica");
+    let recipient_trust = temp.path().join("recipient-trust");
+    common::pin(&recipient_trust, std::slice::from_ref(&anchor));
+    success(&["backup", p(&path), p(&base_backup)]);
+    success(&["restore", p(&base_backup), p(&replica)]);
+    success(&["restore", p(&base_backup), p(&late_replica)]);
+
     let saved = success(&add);
     assert_eq!(saved["verified_user_identity"], true);
     assert_eq!(saved["local_review"]["replayed"], false);
@@ -1069,6 +1079,53 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     .concat();
     assert_eq!(success(&inspect)["local_review"], *evidence);
 
+    let packet = temp.path().join("comment-packet.json");
+    let export = [
+        [
+            "review",
+            "export-comment",
+            p(&path),
+            &review,
+            revision,
+            p(&packet),
+        ]
+        .as_slice(),
+        trust_args.as_slice(),
+    ]
+    .concat();
+    assert_eq!(success(&export)["local_review"], *evidence);
+    refuse(&export, "already exists");
+    let mut recipient_args = trust_args;
+    *recipient_args.last_mut().unwrap() = p(&recipient_trust);
+    let import = [
+        ["review", "import-comment", p(&replica), p(&packet)].as_slice(),
+        recipient_args.as_slice(),
+    ]
+    .concat();
+    let replica_witness = replica.join(".gitb-storage/witness.json");
+    let before_import = fs::read(&replica_witness).unwrap();
+    let mut forged: Value = serde_json::from_slice(&fs::read(&packet).unwrap()).unwrap();
+    forged["revision"] = json!(ContentId::hash(b"Wrong comment revision"));
+    let forged_file = temp.path().join("forged-packet.json");
+    fs::write(&forged_file, forged.to_string()).unwrap();
+    let mut forged_import = import.clone();
+    forged_import[3] = p(&forged_file);
+    refuse(
+        &forged_import,
+        "revision differs from reconstructed revision",
+    );
+    assert_eq!(fs::read(&replica_witness).unwrap(), before_import);
+
+    let imported = success(&import);
+    assert_eq!(imported["importer_attribution"], "unattributed-local");
+    assert_eq!(imported["local_review"]["evidence"], *evidence);
+    assert_eq!(imported["local_review"]["replayed"], false);
+    let after_import = fs::read(&replica_witness).unwrap();
+    assert_eq!(success(&import)["local_review"]["replayed"], true);
+    assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
+    let remote_history = success(&["review", "history", p(&replica), &review]);
+    assert_eq!(remote_history, history);
+
     let next_tx = tx(5).to_string();
     let next_action = ActionId::from_bytes([52; 16]).to_string();
     let mut next_prepare = prepare;
@@ -1086,7 +1143,8 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     assert_eq!(repo.head("main").unwrap(), Some(base));
     assert_eq!(repo.head("feature").unwrap(), Some(source));
     assert_eq!(repo.retained_action(domain, action).unwrap().action, signed);
-    apply(&repo, &mut policy, ControlChange::Revoke { credential });
+    let prior_policy = policy.head();
+    let revoke = apply(&repo, &mut policy, ControlChange::Revoke { credential });
     drop(repo);
     let after_revoke = fs::read(&witness).unwrap();
     refuse(&next_add, "comment policy head changed");
@@ -1100,6 +1158,18 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         "denied"
     );
     assert_eq!(fs::read(&witness).unwrap(), after_revoke);
+
+    let late = Repository::open(&late_replica).unwrap();
+    assert_eq!(late.head("main").unwrap(), Some(base));
+    assert_eq!(late.head("feature").unwrap(), Some(source));
+    late.append_control(&anchor, prior_policy, revoke).unwrap();
+    drop(late);
+    let late_witness = late_replica.join(".gitb-storage/witness.json");
+    let before_late_import = fs::read(&late_witness).unwrap();
+    let mut late_import = import;
+    late_import[2] = p(&late_replica);
+    refuse(&late_import, "comment policy head changed");
+    assert_eq!(fs::read(&late_witness).unwrap(), before_late_import);
 
     let backup = temp.path().join("backup");
     let restored = temp.path().join("restored");

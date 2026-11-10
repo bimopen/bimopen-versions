@@ -42,7 +42,7 @@ The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conf
 | Rebase | Experimental guarded LinearSource engine/CLI plus clean native-record replay, retained choices including adapter-2 edited values, genuine empty-result skips, cancellation and atomic reference publication | Qualified native semantics/identity, preserve-merges, signed reapplication and editor workflow |
 | Compensating undo | [Preview and revert a local model revision](#undo-a-revision) with a new commit and exact record preconditions | Adapter validation, persistent conflict resolution and signed compensation |
 | Model-history durability and recovery | Experimental independent floors, completed reconstruction and confirmed policy-coordinated proposed-state recovery implemented | Incompatible-policy administration, verified checkpoint coverage and long-history/filesystem/platform/power-loss qualification |
-| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Signed comments and approval evidence are available; shared review and protected publication remain open |
+| Local review proposals and comments | [Open and inspect a proposal](#start-a-local-review) at exact model revisions with retained comment anchors | Signed comments, offline comment packets and approval evidence are available; shared review and protected publication remain open |
 | Network collaboration and shared review | Not implemented | LAN/external transport, complete replica synchronization, proposals, review and shared admission |
 
 Identity/dependency semantics and incremental editor operation are the next product priorities alongside the remaining recovery administration and durability qualification. The existing authentication interfaces support later verified workflows; unsigned local drafts and claimed exchange origins do not acquire those guarantees automatically. Consensus is a separate unfinished foundation, not evidence that network review or collaboration is delivered.
@@ -253,6 +253,38 @@ evidence identifiers. Use `inspect-comment` to verify historical
 authorship against the independently trusted policy. Later revocation
 blocks fresh comments and preserves prior authorship. Exact retries
 return the existing revision and report current eligibility separately.
+
+### Transfer a signed comment offline
+
+Use two complete local replicas of the same project that already
+share the review opening, original parent event, review branch
+identity and applicable authority history. Each replica independently
+pins the project authority in its account trust store.
+
+```sh
+gitb review export-comment sender.gitb "$REVIEW_ID" "$COMMENT_REVISION" comment.json \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
+  --trust-store sender-trust
+gitb review import-comment recipient.gitb comment.json \
+  --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
+  --trust-store recipient-trust
+```
+
+The version-1 JSON packet carries the original revision ID, parent,
+transaction, text, anchor, signed policy and envelope. Its size limit
+is 256 KiB. Export verifies historical authorship and creates a new
+path. Import verifies the signature and known policy, reconstructs the
+original revision ID and publishes the comment and envelope atomically.
+It leaves the model branches intact. Exact retries return the original
+revision.
+
+For a first import, the recipient must still be at the expected review
+head and policy. Divergence, missing predecessors or a later known
+policy prevent fresh activation. A packet from an older policy remains
+historical evidence. The importer has no verified attribution and
+the original author's signed identity remains intact. General signed
+replica synchronization, importer audit and conflict handling remain
+separate work.
 
 ### Retain a signed approval
 

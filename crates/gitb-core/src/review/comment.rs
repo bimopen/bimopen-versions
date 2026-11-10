@@ -14,7 +14,8 @@ use crate::{
     realization_store::{BRANCH_IDENTITIES, REALIZATION_TX},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedCommentInput {
     pub review: TransactionId,
     pub expected_head: ContentId,
@@ -23,11 +24,29 @@ pub struct SignedCommentInput {
     pub text: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedCommentRequest {
     pub input: SignedCommentInput,
     pub expected_policy: ContentId,
     pub action: SignedAction,
+}
+
+pub const MAX_SIGNED_COMMENT_PACKET_BYTES: usize = 256 << 10;
+const PACKET_VERSION: u16 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedCommentPacket {
+    pub version: u16,
+    pub revision: ContentId,
+    pub request: SignedCommentRequest,
+}
+
+#[derive(Debug)]
+pub struct SignedCommentExport {
+    pub packet: SignedCommentPacket,
+    pub evidence: CommentEvidence,
 }
 
 #[derive(Debug, Serialize)]
@@ -216,6 +235,35 @@ impl Repository {
         remembered: Option<ContentId>,
         submitted: &SignedCommentRequest,
     ) -> Result<SignedCommentReceipt> {
+        self.append_signed_review_comment(anchor, remembered, submitted, None)
+    }
+
+    /// Receive a signed comment at its exact original parent and policy.
+    /// A different reconstructed revision aborts before retaining any writes.
+    pub fn import_signed_review_comment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+    ) -> Result<SignedCommentReceipt> {
+        if packet.version != PACKET_VERSION {
+            return Err(invalid("unsupported signed comment packet version"));
+        }
+        self.append_signed_review_comment(
+            anchor,
+            remembered,
+            &packet.request,
+            Some(packet.revision),
+        )
+    }
+
+    fn append_signed_review_comment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        submitted: &SignedCommentRequest,
+        expected_revision: Option<ContentId>,
+    ) -> Result<SignedCommentReceipt> {
         let input = &submitted.input;
         let action = &submitted.action;
         let applied = submitted.expected_policy;
@@ -246,6 +294,11 @@ impl Repository {
         }
         let receipt =
             self.draft_in_transaction(&tx, &change, fingerprint, &mut tree::EditBudget::default())?;
+        if expected_revision.is_some_and(|expected| expected != receipt.revision) {
+            return Err(Error::Integrity(
+                "signed comment packet revision differs from reconstructed revision".into(),
+            ));
+        }
         let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
         if receipt.replayed {
             recorded(&mut authority, &tx, action, applied)?;
@@ -288,6 +341,19 @@ impl Repository {
         review: TransactionId,
         revision: ContentId,
     ) -> Result<CommentEvidence> {
+        self.export_signed_review_comment(anchor, remembered, review, revision)
+            .map(|export| export.evidence)
+    }
+
+    /// Export the exact retained comment and its historically verified envelope.
+    /// The recipient supplies its own trust root and preexisting review history.
+    pub fn export_signed_review_comment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        review: TransactionId,
+        revision: ContentId,
+    ) -> Result<SignedCommentExport> {
         let (item, _) = self.review_event(review, revision)?;
         let Event::SignedComment {
             opening,
@@ -373,7 +439,18 @@ impl Repository {
             decision,
         );
         authority.finish();
-        Ok(evidence)
+        Ok(SignedCommentExport {
+            packet: SignedCommentPacket {
+                version: PACKET_VERSION,
+                revision,
+                request: SignedCommentRequest {
+                    input,
+                    expected_policy: applied_policy,
+                    action: retained.action,
+                },
+            },
+            evidence,
+        })
     }
 }
 

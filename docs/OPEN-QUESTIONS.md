@@ -70,7 +70,11 @@ retains exact proposal context and immutable comment anchors. It
 implements a local subset of D-08. Shared review lifecycle and transport,
 host anchor interpretation, cross-replica discussion and exact
 approved publication remain open. Local signed comments retain their
-envelopes and original authorship through revocation and restore. Signed local review evidence can be
+envelopes and original authorship through revocation and restore.
+[Offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-signed-comment-offline)
+can replay an exact comment on a compatible signed replica. Divergent
+discussion intake, importer audit and general signed-profile
+synchronization remain open. Signed local review evidence can be
 retained at the presented policy after native closure verification.
 External validation, profile transition ergonomics and protected
 publication remain separate.

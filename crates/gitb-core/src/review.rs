@@ -25,8 +25,8 @@ pub use approval::{ApprovalPreparation, ApprovalReceipt, ApprovalRequest, Approv
 pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
 
 pub use comment::{
-    CommentEvidence, CommentPreparation, SignedCommentInput, SignedCommentReceipt,
-    SignedCommentRequest,
+    CommentEvidence, CommentPreparation, MAX_SIGNED_COMMENT_PACKET_BYTES, SignedCommentExport,
+    SignedCommentInput, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
 };
 pub use publication::{PublicationEvidence, PublicationRequest, VerifiedReviewApproval};
 

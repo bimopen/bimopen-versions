@@ -318,12 +318,12 @@ fn read_handle(path: &Path) -> Result<PendingCredential> {
     handle.pending.validate()?;
     Ok(handle.pending)
 }
-struct PublicOutput {
+pub(crate) struct PublicOutput {
     path: PathBuf,
     temporary: tempfile::NamedTempFile,
 }
 impl PublicOutput {
-    fn new(path: PathBuf) -> Result<Self> {
+    pub(crate) fn new(path: PathBuf) -> Result<Self> {
         match std::fs::symlink_metadata(&path) {
             Ok(_) => return Err("public output already exists; no overwrite performed".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -345,10 +345,14 @@ impl PublicOutput {
         }
         Ok(Self { path, temporary })
     }
-    fn publish<T: Serialize>(mut self, value: &T) -> Result<()> {
+    fn publish<T: Serialize>(self, value: &T) -> Result<()> {
+        self.publish_bounded(value, MAX_PUBLIC_BYTES)
+    }
+
+    pub(crate) fn publish_bounded<T: Serialize>(mut self, value: &T, max_bytes: u64) -> Result<()> {
         let bytes = serde_json::to_vec(value)?;
-        if bytes.len() as u64 > MAX_PUBLIC_BYTES {
-            return Err("public credential output exceeds its byte limit".into());
+        if bytes.len() as u64 > max_bytes {
+            return Err("public output exceeds its byte limit".into());
         }
         self.temporary.write_all(&bytes)?;
         self.temporary.flush()?;

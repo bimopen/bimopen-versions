@@ -1102,6 +1102,14 @@ policy while reporting current eligibility separately. v1 and v2 events
 retain their existing formats. See
 [sign a comment](LOCAL-FIRST-DELIVERY.md#sign-a-comment-and-verify-its-author).
 
+The signed-comment packet uses the original signed append path with an
+extra revision-ID equality check inside the native transaction. It
+carries typed text, anchor, parent, transaction and signature, and
+requires independently trusted authority evidence at the receiving
+replica. The CLI stages new files and refuses replacement. Transfer
+handles one exact comment against an existing review prefix and
+known policy. See [offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-signed-comment-offline).
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

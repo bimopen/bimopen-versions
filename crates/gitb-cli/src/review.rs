@@ -9,8 +9,9 @@ use gitb_core::{
         policy::Subject,
     },
     review::{
-        Anchor, ApprovalRequest, ApprovalSelection, Proposal, PublicationEvidence,
-        PublicationRequest, ReplacementRequest, SignedCommentInput, SignedCommentRequest,
+        Anchor, ApprovalRequest, ApprovalSelection, MAX_SIGNED_COMMENT_PACKET_BYTES, Proposal,
+        PublicationEvidence, PublicationRequest, ReplacementRequest, SignedCommentInput,
+        SignedCommentPacket, SignedCommentRequest,
     },
     revision_graph::GraphLimits,
 };
@@ -101,6 +102,26 @@ pub(crate) enum ReviewCommand {
         path: PathBuf,
         review: TransactionId,
         revision: ContentId,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+    },
+    /// Export a historically verified signed comment to a new transfer file.
+    ExportComment {
+        path: PathBuf,
+        review: TransactionId,
+        revision: ContentId,
+        output: PathBuf,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+    },
+    /// Receive an exact signed comment on a replica with the original parent.
+    ImportComment {
+        path: PathBuf,
+        packet: PathBuf,
         #[command(flatten)]
         authority: crate::AuthorityArgs,
         #[arg(long)]
@@ -456,6 +477,58 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             return Ok(
                 json!({"local_review":evidence,"verified_user_identity":true,"shared_admission":false}),
             );
+        }
+        ReviewCommand::ExportComment {
+            path,
+            review,
+            revision,
+            output,
+            authority,
+            remembered_policy,
+        } => {
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let export = gitb_trust::repository::export_signed_review_comment(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                review,
+                revision,
+            )?;
+            crate::credentials::PublicOutput::new(output)?
+                .publish_bounded(&export.packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            return Ok(json!({
+                "local_review":export.evidence,"packet_version":export.packet.version,
+                "verified_user_identity":true,"shared_admission":false
+            }));
+        }
+        ReviewCommand::ImportComment {
+            path,
+            packet,
+            authority,
+            remembered_policy,
+        } => {
+            let bytes = crate::input::read_regular(
+                &packet,
+                MAX_SIGNED_COMMENT_PACKET_BYTES,
+                "signed comment packet",
+                "signed comment packet bytes",
+            )?;
+            let packet: SignedCommentPacket = serde_json::from_slice(&bytes)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let receipt = gitb_trust::repository::import_signed_review_comment(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                &packet,
+            )?;
+            return Ok(json!({
+                "local_review":receipt,"verified_user_identity":true,
+                "importer_attribution":"unattributed-local","shared_admission":false
+            }));
         }
         ReviewCommand::PrepareApproval {
             path,
