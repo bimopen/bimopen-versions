@@ -177,12 +177,12 @@ enum Work {
     Enter(ContentId, Option<ExpectedKind>),
     Finish(ContentId, Finish),
 }
-struct Inspector<'a> {
-    objects: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
-    transactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+struct Inspector<'a, T> {
+    objects: T,
+    transactions: T,
     // Optional only in declared event formats; selected closures must enforce
     // the same namespace exclusion as complete-snapshot transaction scans.
-    ref_events: Option<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
+    ref_events: Option<T>,
     summaries: redb::Table<'a, &'static [u8], &'static [u8]>,
     // Each active structural object owns a pending Finish item. The existing
     // pending-work limit bounds this set, including for long histories.
@@ -193,7 +193,7 @@ struct Inspector<'a> {
     allow_merge: bool,
     selected: bool,
 }
-impl Inspector<'_> {
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
     fn cached(&self, id: ContentId) -> Result<Option<Summary>> {
         self.summaries
             .get(id.as_bytes().as_slice())?
@@ -276,11 +276,11 @@ impl Inspector<'_> {
                     if self.active.contains(&id) {
                         return Err(Error::Integrity("cyclic object dependency".into()));
                     }
-                    let bytes = self
+                    let row = self
                         .objects
                         .get(id.as_bytes().as_slice())?
                         .ok_or(Error::Missing(id))?;
-                    let bytes = bytes.value();
+                    let bytes = row.value();
                     if bytes.len() as u64 > self.limits.max_object_bytes {
                         return Err(Error::Limit("inspection object bytes"));
                     }
@@ -330,11 +330,13 @@ impl Inspector<'_> {
                     }
                     match kind {
                         codec::BLOB => {
+                            drop(row);
                             self.report.blobs += 1;
                             self.save(id, Summary::simple(codec::BLOB))?;
                         }
                         codec::NODE => {
                             let node = Node::decode(bytes)?;
+                            drop(row);
                             self.report.nodes += 1;
                             let (value, left, right) = (node.value, node.left, node.right);
                             self.reserve_work(
@@ -359,6 +361,7 @@ impl Inspector<'_> {
                         }
                         codec::REVISION | codec::MERGE_REVISION => {
                             let revision = RevisionEnvelope::decode(bytes)?;
+                            drop(row);
                             self.report.revisions += 1;
                             if revision.is_merge() {
                                 self.report.merge_revisions += 1;
@@ -405,6 +408,7 @@ impl Inspector<'_> {
                                     "revision and transaction receipt disagree".into(),
                                 ));
                             }
+                            drop(receipt);
                             self.reserve_work(
                                 work.len(),
                                 1 + usize::from(revision.root().is_some())
@@ -509,13 +513,6 @@ pub(crate) fn verify_selected_revisions(
     start: Instant,
 ) -> Result<VerificationReport> {
     limits.deadline(start)?;
-    if revisions.is_empty() {
-        return Err(Error::Invalid("empty selected revision closure".into()));
-    }
-    if revisions.len() > limits.max_pending_work || revisions.len() as u64 > limits.max_transactions
-    {
-        return Err(Error::Limit("selected revision count"));
-    }
     let profile = crate::schema::read_profile(tx)?;
     if tx
         .open_table(META)?
@@ -524,6 +521,48 @@ pub(crate) fn verify_selected_revisions(
     {
         return Err(Error::Integrity("selected closure project mismatch".into()));
     }
+    verify_selected_tables(
+        IntegrityTables {
+            objects: tx.open_table(OBJECTS)?,
+            transactions: tx.open_table(TRANSACTIONS)?,
+            ref_events: if profile.has_ref_events() {
+                Some(tx.open_table(crate::schema::REF_EVENTS)?)
+            } else {
+                None
+            },
+        },
+        project,
+        profile.has_dag(),
+        revisions,
+        limits,
+        start,
+    )
+}
+
+pub(crate) struct IntegrityTables<T> {
+    pub(crate) objects: T,
+    pub(crate) transactions: T,
+    pub(crate) ref_events: Option<T>,
+}
+
+/// Verify the same closure over either a pinned read or an atomic writer's
+/// provisional tables. The caller checks project and schema before opening them.
+pub(crate) fn verify_selected_tables<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    tables: IntegrityTables<T>,
+    project: ProjectId,
+    allow_merge: bool,
+    revisions: &[ContentId],
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<VerificationReport> {
+    limits.deadline(start)?;
+    if revisions.is_empty() {
+        return Err(Error::Invalid("empty selected revision closure".into()));
+    }
+    if revisions.len() > limits.max_pending_work || revisions.len() as u64 > limits.max_transactions
+    {
+        return Err(Error::Limit("selected revision count"));
+    }
     let file = tempfile::tempfile()?;
     let scratch = Database::builder()
         .set_cache_size(16 * 1024 * 1024)
@@ -531,19 +570,15 @@ pub(crate) fn verify_selected_revisions(
     let mut scratch_tx = scratch.begin_write()?;
     scratch_tx.set_durability(Durability::None)?;
     let mut inspector = Inspector {
-        objects: tx.open_table(OBJECTS)?,
-        transactions: tx.open_table(TRANSACTIONS)?,
-        ref_events: if profile.has_ref_events() {
-            Some(tx.open_table(crate::schema::REF_EVENTS)?)
-        } else {
-            None
-        },
+        objects: tables.objects,
+        transactions: tables.transactions,
+        ref_events: tables.ref_events,
         summaries: scratch_tx.open_table(SUMMARIES)?,
         active: HashSet::new(),
         limits,
         start,
         report: empty_report(project, 0, 0),
-        allow_merge: profile.has_dag(),
+        allow_merge,
         selected: true,
     };
     for revision in revisions {

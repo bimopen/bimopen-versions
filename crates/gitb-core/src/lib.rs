@@ -91,6 +91,8 @@ pub use replica_inventory::{
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod replica_intake;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod replica_pull;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod repository;
 pub mod revision;
 pub mod revision_graph;
@@ -154,3 +156,5 @@ pub use verification::{MaintenanceLimits, VerificationReport};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_intake::{IncomingRef, IntakeReport};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use replica_pull::LocalPullReport;

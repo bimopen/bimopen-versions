@@ -967,6 +967,22 @@ measured 468.038 and 488.091 seconds for the
 baseline and compact verifier, respectively. Each comparison uses
 one serial observation per build and size with uncontrolled host load.
 
+### Incremental local replica pull
+
+`gitb exchange pull` receives one exact source branch head. It
+walks missing native objects and their receipts, compares shared
+object bytes, and verifies the resulting selected closure with the
+existing integrity walker over the provisional writer tables.
+Objects, receipts and `received/closure/<revision>` publish in one
+native transaction. An exact repeat for the selected source head
+avoids a second durable write. See [incremental local pull](OFFLINE-EXCHANGE.md#incremental-local-pull)
+for profile and dependency boundaries.
+
+The pull tests exercise shared-subtree reuse, ordered merge parents,
+an unchanged destination model head, exact retry, source-head and
+budget refusal, transaction collisions and rollback after a corrupted
+payload reaches the provisional writer.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

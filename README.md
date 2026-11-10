@@ -14,6 +14,8 @@ GitB began as a collaboration and version-control system for BIMopen. It is writ
 
 The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. Interrupted archive transfers can resume from verified chunks.
 
+When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE.md#incremental-local-pull) receives one selected revision by copying its missing native dependencies.
+
 ## Status
 
 GitB is experimental. The current workflow runs from the terminal on exported BIMopen version-2 files. It preserves supported records and resources and writes exports to new files. It does not yet provide a button or colored comparison inside BIMopen.

@@ -87,6 +87,46 @@ Catalog validation checks canonical typed rows and bounded append-only transitio
 
 [Native storage recovery](MODEL-HISTORY-DURABILITY.md) is separate from exchange. Completed-history reconstruction and explicitly confirmed Prepared proposed-state recovery publish a new protected replica without rewriting the source. Prepared recovery through the CLI requires an existing independent host store even for local drafts; it respects known roots, policy floors and exact already-retained host operations, and refuses incompatible policy rather than clearing a barrier. The policy/root store is separate from the model/history floor. Neither layer authenticates an advertisement, selects a shared latest model head or authorizes automatic integration.
 
+## Incremental local pull
+
+Use `gitb exchange pull` when both repository directories are
+accessible locally and you want to receive the history of one model
+branch. Read the source branch head, then pass that exact revision.
+
+```sh
+gitb head source-repository --branch structures
+gitb exchange pull source-repository target-repository \
+  --branch structures --expected-head "$SOURCE_HEAD"
+gitb head target-repository --branch "received/closure/$SOURCE_HEAD"
+```
+
+The pull requires two distinct repositories for the same project.
+The source uses linear or DAG LocalDraft storage without the
+reference-event capability. The target must support the source's
+revision graph. Use full-history exchange for source repositories
+with reference events or for exchanging workspaces and catalogs.
+
+The command starts from the selected revision and follows native
+parents, record trees and blobs. It copies missing objects and their
+revision receipts. At an object already present, the walk compares
+the bytes and lets the destination verify the shared closure. Links
+encoded inside application payloads belong to their separate
+protocols. The destination checks the complete selected native
+closure, including every merge parent and receipt, in the same
+transaction that publishes the received reference.
+
+The received reference is bound to the revision ID. Existing local
+model branches stay at their previous heads. A repeat with the same
+source head and received revision copies zero objects and retains
+the existing reference. A stale source head, mismatched receipt,
+occupied received reference or exceeded limit aborts the pull.
+The result includes counts for source probes, copied objects and
+verified destination objects. The destination still scans the
+complete selected closure. The object and byte limits bound the
+source traversal and destination verification separately. One
+deadline covers the operation. This is local, unattributed
+exchange through repository directories.
+
 ## Opaque content and evolving native codecs
 
 Exchange treats model and workflow payloads as opaque immutable bytes. It performs core storage/history validation, not native BIM/CAD schema migration, geometry checks, reference repair or adapter normalization. The evolving `.bimopen` codec remains separately versioned in `gitb-bimopen`. The current adapter rejects unsupported native versions/layouts and preserves unknown supported fields; exchanging retained bytes does not expand that adapter's supported versions or qualify their native export.

@@ -20,6 +20,17 @@ pub(crate) enum ExchangeCommand {
         #[command(flatten)]
         args: difference::DifferenceArgs,
     },
+    /// Receive one verified local revision by copying its missing dependencies.
+    Pull {
+        source: PathBuf,
+        target: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long)]
+        expected_head: ContentId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
     /// Resume bounded transfers of exported history without following model heads.
     Transfer {
         #[command(subcommand)]
@@ -138,6 +149,21 @@ fn staging(parent: Option<PathBuf>) -> Result<tempfile::TempDir> {
 pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
     Ok(match command {
         ExchangeCommand::Diff { args } => difference::run(args)?,
+        ExchangeCommand::Pull {
+            source,
+            target,
+            branch,
+            expected_head,
+            limits,
+        } => {
+            if source.canonicalize()? == target.canonicalize()? {
+                return Err("pull requires distinct repository directories".into());
+            }
+            let source = Repository::open(source)?;
+            let target = Repository::open(target)?;
+            let pull = target.pull_local_draft(&source, &branch, expected_head, limits.limits())?;
+            json!({"pull": pull, "model_branches_updated": false, "verified_user_identity": false})
+        }
         ExchangeCommand::Transfer { command } => transfer::run(command)?,
         ExchangeCommand::Init {
             path,
