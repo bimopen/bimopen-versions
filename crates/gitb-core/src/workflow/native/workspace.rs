@@ -38,6 +38,13 @@ pub struct WorkspaceAt {
     pub checkpoint: ContentId,
 }
 
+/// The on-disk record family selected at an exact workflow genesis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowGenesisFormat {
+    Structured,
+    LegacyReplay,
+}
+
 /// Observations of the exact selected workspace, independent of live heads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkflowWorkspaceInspection {
@@ -75,6 +82,33 @@ struct Store<'a> {
 }
 
 impl Repository {
+    /// Route a genesis to its original typed reader using reserved record
+    /// keys. This checks at most two bounded tree paths in one pinned read.
+    /// The selected reader must still verify the complete typed history.
+    pub fn workflow_genesis_format(&self, genesis: ContentId) -> Result<WorkflowGenesisFormat> {
+        let tx = self.db.begin_read()?;
+        let profile = schema::read_profile(&tx)?;
+        crate::merge_store::project(&tx.open_table(META)?, self)?;
+        let table = tx.open_table(OBJECTS)?;
+        let revision = crate::merge_store::envelope(&table, genesis, profile.has_dag())?;
+        if revision.project() != self.project() {
+            return Err(corrupt("foreign workflow genesis"));
+        }
+        let mut store = crate::record_read::BoundedReadObjects {
+            table,
+            max_value_bytes: 0,
+        };
+        let root = revision.root();
+        let structured = tree::get(&mut store, root, genesis::workspace_key(b"context"))?.is_some();
+        let legacy = tree::get(&mut store, root, crate::rebase_data::plan_key())?.is_some();
+        match (structured, legacy) {
+            (true, false) => Ok(WorkflowGenesisFormat::Structured),
+            (false, true) => Ok(WorkflowGenesisFormat::LegacyReplay),
+            (true, true) => Err(invalid("ambiguous workflow genesis format")),
+            (false, false) => Err(invalid("unknown workflow genesis format")),
+        }
+    }
+
     /// Verify the guarded genesis and supported workflow transitions from one
     /// pinned read. Historical checkpoints may be inspected after ref movement.
     pub fn inspect_workflow_workspace(

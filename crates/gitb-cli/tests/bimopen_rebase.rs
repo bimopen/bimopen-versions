@@ -301,6 +301,27 @@ fn inspect_decide_apply_and_old_retries_preserve_later_candidate_head() {
         import(&mut repo, &current, "candidate", Some(model), 40)
     };
     let before_retry = f.unchanged();
+    let historical = |checkpoint: ContentId| {
+        success(&[
+            "workflow",
+            "status",
+            path(&f.repository),
+            "--genesis",
+            &f.genesis.to_string(),
+            "--checkpoint",
+            &checkpoint.to_string(),
+        ])
+    };
+    let active = historical(chosen);
+    assert_eq!(active["history_profile"], 1);
+    assert_eq!(active["kind"], "linear-replay");
+    assert_eq!(active["step"]["original_revision"], json!(f.original));
+    assert_eq!(active["step"]["mapped_parent"], json!(f.onto));
+    assert_eq!(active["retained_choices"], 1);
+    let ready = historical(checkpoint);
+    assert_eq!(ready["state"]["phase"], "ready");
+    assert_eq!(ready["state"]["mapped_tip"], json!(model));
+    assert!(ready["retained_choices"].is_null());
     let old_decision = f.decide(f.genesis, &choices, 20);
     assert_eq!(old_decision["checkpoint"], decision["checkpoint"]);
     assert_eq!(old_decision["receipt"]["replayed"], true);

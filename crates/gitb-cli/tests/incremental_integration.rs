@@ -266,6 +266,19 @@ fn cli_profile_two_choices_finalize_export_and_exact_historical_retries() {
     ]);
     assert_eq!(finalized["validation"], "native-envelope-only");
     assert_eq!(finalized["integration"]["semantically_validated"], false);
+    let selected = ok(&[
+        "workflow",
+        "status",
+        p(&fixture.repo),
+        "--workspace-branch",
+        "review",
+        "--checkpoint",
+        &head,
+    ]);
+    assert_eq!(selected["history_profile"], 2);
+    assert_eq!(selected["retained_choices"], 2);
+    assert_eq!(selected["state"]["phase"], "active");
+    assert_eq!(selected["checkpoint"], head);
     let revision = finalized["integration"]["target"]["revision"]
         .as_str()
         .unwrap();

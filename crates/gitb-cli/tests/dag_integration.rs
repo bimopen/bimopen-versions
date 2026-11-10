@@ -206,6 +206,20 @@ fn explicit_profile_three_retains_both_parents_and_dag_history_is_not_first_pare
         .as_str()
         .unwrap();
     assert_eq!(result["integration_profile"], 3);
+    let historical = ok(&[
+        "workflow",
+        "status",
+        p(&fixture.path),
+        "--workspace-branch",
+        "integration/dag",
+        "--checkpoint",
+        result["integration"]["workspace"]["revision"]
+            .as_str()
+            .unwrap(),
+    ]);
+    assert_eq!(historical["history_profile"], 3);
+    assert_eq!(historical["state"]["completion"]["result"], model);
+    assert!(historical["state"]["completion"]["candidate_request"].is_string());
     let graph = ok(&["bimopen", "history", p(&fixture.path), "--dag"]);
     assert_eq!(graph["resumable"], false);
     assert_eq!(graph["complete_graph_revision_count"], 4);

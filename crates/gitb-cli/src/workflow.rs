@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit W-01 CLI for contract-managed models and exact local draft receipts.
 
+#[path = "workflow_history.rs"]
+mod history;
+
 use clap::{Args, Subcommand, ValueEnum};
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, MergeParentLimits, Receipt, Repository, TransactionId,
@@ -159,7 +162,7 @@ pub(crate) enum WorkflowCommand {
     /// Inspect an exact retained checkpoint, including terminal states.
     Status {
         #[command(flatten)]
-        workspace: WorkspaceArgs,
+        workspace: history::StatusArgs,
     },
     /// List a bounded sample of exact conflict addresses and retained choices.
     Conflicts {
@@ -213,8 +216,8 @@ impl WorkflowCommand {
     fn limits(&self) -> &WorkflowLimits {
         match self {
             Self::Start { limits, .. } => limits,
-            Self::Status { workspace }
-            | Self::Conflicts { workspace, .. }
+            Self::Status { workspace } => &workspace.limits,
+            Self::Conflicts { workspace, .. }
             | Self::Resolve { workspace, .. }
             | Self::Finish { workspace, .. }
             | Self::Publish { workspace, .. }
@@ -684,8 +687,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             json!({"genesis": receipt.revision, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
         WorkflowCommand::Status { workspace } => {
-            let repo = Repository::open(&workspace.path)?;
-            status(repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?)
+            return workspace.inspect(limits, &mut cx);
         }
         WorkflowCommand::Conflicts { workspace, limit } => {
             let repo = Repository::open(&workspace.path)?;
@@ -759,6 +761,10 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
 
 pub(crate) fn report(mut result: Value) -> Value {
     result["schema_version"] = json!(workflow::SCHEMA_VERSION);
+    local_observation(result)
+}
+
+fn local_observation(mut result: Value) -> Value {
     result["semantically_validated"] = json!(false);
     result["verified_user_identity"] = json!(false);
     result["shared_admission"] = json!(false);

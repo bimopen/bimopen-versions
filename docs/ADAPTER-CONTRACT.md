@@ -222,6 +222,15 @@ Applying choices still requires reconstruction and validation of the
 native candidate. CLI selection, stored formats and writers keep their
 existing behavior.
 
+The [common status command](STRUCTURED-WORKFLOW-CLI.md#inspect-an-older-workspace)
+now exposes these original readers alongside structured status. It
+selects a genesis-based reader using the committed reserved keys, then
+audits the selected workspace with that reader. Legacy integration uses
+its original workspace name and an exact checkpoint. The result keeps
+the native plan and completion domains explicit. This read path leaves
+the choice, finalization, replay and publication handlers tied to their
+original persisted formats.
+
 Consolidation proposal, before removing anything:
 
 1. Freeze the contract and its declaration rules; add core conformance and the opaque adapter.

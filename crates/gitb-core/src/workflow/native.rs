@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 mod genesis;
 mod workspace;
 pub use workspace::{
-    PreparedWorkflowCandidate, WorkflowCandidateLimits, WorkflowIntegrationLimits,
-    WorkflowIntegrationReceipt, WorkflowReplayPublicationReceipt, WorkflowReplayReceipt,
-    WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkspaceAt,
+    PreparedWorkflowCandidate, WorkflowCandidateLimits, WorkflowGenesisFormat,
+    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowReplayPublicationReceipt,
+    WorkflowReplayReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkspaceAt,
 };
 
 pub(crate) use workspace::verify_workflow_reference_event;

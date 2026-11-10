@@ -61,6 +61,38 @@ record. A new choice or replacement uses a new transaction ID and
 the current checkpoint. Keep its returned checkpoint for the next
 operation.
 
+### Inspect an older workspace
+
+The same `workflow status` command can inspect retained BIMopen
+integration profiles 1–4 and native replay profiles 1–2.
+
+```sh
+gitb workflow status project --workspace-branch "$ORIGINAL_WORKSPACE" \
+  --checkpoint "$CHECKPOINT"
+gitb workflow status project --genesis "$REPLAY_GENESIS" --checkpoint "$CHECKPOINT"
+```
+
+Supply the original workspace name for legacy integration because its
+reader verifies that binding. For a genesis-based lookup, GitB checks
+the two reserved format keys in the exact genesis and dispatches to the
+corresponding typed reader. Missing or competing format keys are refused.
+The native reader selects its integration or replay profile from the
+committed records. The selected checkpoint can precede the current
+workspace head.
+
+The result shares the operation kind, phase, workspace branch and
+checkpoint fields with structured status. Legacy results identify
+`history_format` and `history_profile`, and expose the original native
+plan commitment and completion details. They omit the structured
+schema version and declaration. A legacy replay's active step reports
+its current choice count and, when present, the decision's original
+introduction predecessor. Terminal replay steps return a null current
+choice count. Edited payloads stay out of the status response.
+
+Status uses the existing typed readers and their audit limits. Legacy
+integration limits are listed under `workflow status --help`. The
+original commands still handle legacy writes and payload inspection.
+
 ## Finish, publish or cancel
 
 ```sh

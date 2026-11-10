@@ -385,6 +385,20 @@ fn edited_integration_redacts_inspection_reports_impact_and_exports_exact_dag_re
     );
     let result = ok(&request);
     let model = cid(&result["integration"]["target"]["revision"]);
+    let historical = ok(&args(&[
+        "workflow",
+        "status",
+        path(&f.repository),
+        "--workspace-branch",
+        "edited-workspace",
+        "--checkpoint",
+        &head.to_string(),
+    ]));
+    assert_eq!(historical["history_profile"], 4);
+    assert_eq!(historical["state"]["phase"], "active");
+    assert_eq!(historical["retained_choices"], 1);
+    assert_eq!(historical["semantically_validated"], false);
+    assert!(historical.get("resolutions").is_none());
     let repo = Repository::open(&f.repository).unwrap();
     assert_eq!(
         repo.bounded_revision_envelope(model).unwrap().parents(),
@@ -579,6 +593,23 @@ fn adapter_two_owned_choices_are_redacted_and_apply_a_real_edited_change() {
     );
     drop(repo);
     let before = f.unchanged();
+    let historical = ok(&args(&[
+        "workflow",
+        "status",
+        path(&f.repository),
+        "--genesis",
+        &g.to_string(),
+        "--checkpoint",
+        &checkpoint.to_string(),
+    ]));
+    assert_eq!(historical["history_format"], "bimopen-replay");
+    assert_eq!(historical["history_profile"], 2);
+    assert_eq!(
+        historical["current_decision"]["introduction_predecessor"],
+        json!(g)
+    );
+    assert_eq!(historical["retained_choices"], 1);
+    assert!(historical["current_decision"].get("payload").is_none());
     assert_eq!(ok(&decide)["checkpoint"], decision["checkpoint"]);
     assert_eq!(ok(&apply)["replay"]["model"]["revision"], json!(model));
     assert_eq!(f.unchanged(), before);

@@ -228,6 +228,32 @@ fn persistent_workspace_choices_change_target_only_after_explicit_finalization()
         let revision = finalized["integration"]["target"]["revision"]
             .as_str()
             .unwrap();
+        let historical = |checkpoint| {
+            ok(&[
+                "workflow",
+                "status",
+                p(&f.repo),
+                "--workspace-branch",
+                "review",
+                "--checkpoint",
+                checkpoint,
+            ])
+        };
+        let active = historical(initial);
+        assert_eq!(active["history_profile"], 1);
+        assert_eq!(active["kind"], "integration");
+        assert_eq!(active["state"]["phase"], "active");
+        assert_eq!(active["retained_choices"], 0);
+        assert_eq!(active["checkpoint"], initial);
+        assert!(active.get("declaration").is_none());
+        let done = historical(
+            finalized["integration"]["workspace"]["revision"]
+                .as_str()
+                .unwrap(),
+        );
+        assert_eq!(done["state"]["phase"], "finalized");
+        assert_eq!(done["state"]["completion"]["result"], revision);
+        assert_eq!(done["retained_choices"], 1);
         assert_eq!(ok(&["head", p(&f.repo)])["head"], revision);
         let output = f._temp.path().join("candidate");
         ok(&["bimopen", "export", p(&f.repo), revision, p(&output)]);

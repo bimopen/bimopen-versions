@@ -317,6 +317,12 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     let genesis = started["genesis"].as_str().unwrap();
     assert_eq!(started["schema_version"], 1);
     assert_eq!(started["semantically_validated"], false);
+    let observed = success(&selected(&fixture.path, "status", genesis, genesis));
+    assert_eq!(observed["schema_version"], 1);
+    assert_eq!(observed["genesis"], genesis);
+    assert_eq!(observed["kind"], "integration");
+    assert_eq!(observed["state"]["phase"], "active");
+    assert!(observed.get("history_format").is_none());
     assert_eq!(fixture.start(&files)["workspace_receipt"]["replayed"], true);
     let listed = success(&selected(&fixture.path, "conflicts", genesis, genesis));
     assert_eq!(listed["total_conflicts"], 2);

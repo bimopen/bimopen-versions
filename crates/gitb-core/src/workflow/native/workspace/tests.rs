@@ -58,6 +58,43 @@ fn cx() -> OperationContext<'static> {
     context(OperationLimits::default())
 }
 
+#[test]
+fn genesis_routing_refuses_missing_and_ambiguous_reserved_keys() {
+    let fixture = Fixture::structured();
+    let repo = &fixture.repo;
+    assert!(matches!(
+        repo.workflow_genesis_format(repo.head("main").unwrap().unwrap()),
+        Err(Error::Invalid(message)) if message.contains("unknown")
+    ));
+    repo.create_branch("ambiguous", None).unwrap();
+    let mut changes = [
+        genesis::workspace_key(b"context"),
+        crate::rebase_data::plan_key(),
+    ]
+    .into_iter()
+    .map(|element| Change {
+        element,
+        expected: None,
+        value: Some(Vec::new()),
+    })
+    .collect::<Vec<_>>();
+    changes.sort_unstable_by_key(|change| change.element);
+    let revision = repo
+        .commit(&CommitRequest {
+            branch: "ambiguous".into(),
+            expected_head: None,
+            transaction: id(99),
+            changes,
+            message: "Conflicting history format keys".into(),
+        })
+        .unwrap()
+        .revision;
+    assert!(matches!(
+        repo.workflow_genesis_format(revision),
+        Err(Error::Invalid(message)) if message.contains("ambiguous")
+    ));
+}
+
 fn selected(
     ctx: ContentId,
     step: Step,
