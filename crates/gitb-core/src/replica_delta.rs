@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Portable delta of one native LocalDraft revision closure against a verified base.
+
+use crate::{
+    ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result, RevisionEnvelope,
+    VerificationReport, codec,
+    native_write::NativeWrite,
+    repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
+    schema::{self, Profile, REF_EVENTS},
+    verification::{IntegrityTables, verify_selected_tables_then},
+};
+use redb::{Durability, ReadableTable};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    time::Instant,
+};
+
+const MAGIC: &[u8; 8] = b"GBDEL\0\x01\0";
+const END: u8 = 0;
+const OBJECT: u8 = 1;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DeltaSelection {
+    pub project: ProjectId,
+    pub base: ContentId,
+    pub head: ContentId,
+    pub dag: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeltaExport {
+    #[serde(flatten)]
+    pub selection: DeltaSelection,
+    pub checksum: ContentId,
+    pub bundle_bytes: u64,
+    pub objects: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeltaImport {
+    #[serde(flatten)]
+    pub selection: DeltaSelection,
+    pub checksum: ContentId,
+    pub bundle_bytes: u64,
+    pub objects: u64,
+    pub objects_inserted: u64,
+    pub receipts_inserted: u64,
+    pub received_ref: String,
+    pub ref_created: bool,
+    pub verification: VerificationReport,
+}
+
+struct Wire {
+    limits: MaintenanceLimits,
+    start: Instant,
+    hash: Sha256,
+    bytes: u64,
+}
+
+impl Wire {
+    fn new(limits: MaintenanceLimits) -> Self {
+        Self {
+            limits,
+            start: Instant::now(),
+            hash: Sha256::new(),
+            bytes: 0,
+        }
+    }
+
+    fn charge(&mut self, bytes: u64) -> Result<()> {
+        self.limits.deadline(self.start)?;
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .ok_or(Error::Limit("delta bundle bytes"))?;
+        if self.bytes > self.limits.max_bytes {
+            return Err(Error::Limit("delta bundle bytes"));
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, output: &mut impl Write, bytes: &[u8]) -> Result<()> {
+        self.charge(bytes.len() as u64)?;
+        output.write_all(bytes)?;
+        self.hash.update(bytes);
+        Ok(())
+    }
+
+    fn read<const N: usize>(&mut self, input: &mut impl Read) -> Result<[u8; N]> {
+        let mut bytes = [0; N];
+        self.read_into(input, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_into(&mut self, input: &mut impl Read, bytes: &mut [u8]) -> Result<()> {
+        self.charge(bytes.len() as u64)?;
+        input.read_exact(bytes)?;
+        self.hash.update(bytes);
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<ContentId> {
+        self.charge(32)?;
+        Ok(ContentId::from_bytes(
+            std::mem::take(&mut self.hash).finalize().into(),
+        ))
+    }
+
+    fn write_selection(
+        &mut self,
+        output: &mut impl Write,
+        selection: DeltaSelection,
+    ) -> Result<()> {
+        self.write(output, MAGIC)?;
+        self.write(output, selection.project.as_bytes())?;
+        self.write(output, &[u8::from(selection.dag)])?;
+        self.write(output, selection.base.as_bytes())?;
+        self.write(output, selection.head.as_bytes())
+    }
+
+    fn read_selection(&mut self, input: &mut impl Read) -> Result<DeltaSelection> {
+        if &self.read::<8>(input)? != MAGIC {
+            return Err(Error::Invalid("unsupported delta bundle version".into()));
+        }
+        let project = ProjectId::from_bytes(self.read(input)?);
+        let dag = match self.read(input)? {
+            [0] => false,
+            [1] => true,
+            _ => {
+                return Err(Error::Invalid(
+                    "unknown delta bundle graph capability".into(),
+                ));
+            }
+        };
+        let base = ContentId::from_bytes(self.read(input)?);
+        let head = ContentId::from_bytes(self.read(input)?);
+        Ok(DeltaSelection {
+            project,
+            base,
+            head,
+            dag,
+        })
+    }
+
+    fn read_object(&mut self, input: &mut impl Read, buffer: &mut Vec<u8>) -> Result<()> {
+        let size = u64::from_be_bytes(self.read(input)?);
+        if size > self.limits.max_object_bytes || size > self.limits.max_bytes - self.bytes {
+            return Err(Error::Limit("delta object bytes"));
+        }
+        let size = usize::try_from(size).map_err(|_| Error::Limit("delta object size"))?;
+        buffer.clear();
+        buffer
+            .try_reserve(size)
+            .map_err(|_| Error::Limit("delta object allocation"))?;
+        buffer.resize(size, 0);
+        self.read_into(input, buffer)
+    }
+}
+
+fn visit_difference(
+    base: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    head: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    limits: MaintenanceLimits,
+    start: Instant,
+    mut visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<u64> {
+    let mut count = 0;
+    let mut baseline = base.iter()?;
+    let mut candidate = baseline.next().transpose()?;
+    for row in head.iter()? {
+        limits.deadline(start)?;
+        let (key, _) = row?;
+        let key = key.value();
+        while candidate
+            .as_ref()
+            .is_some_and(|(base, _)| base.value() < key)
+        {
+            limits.deadline(start)?;
+            candidate = baseline.next().transpose()?;
+        }
+        if candidate
+            .as_ref()
+            .is_none_or(|(base, _)| base.value() != key)
+        {
+            visit(key)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+impl Repository {
+    /// Write a canonical bundle containing the selected head closure minus the
+    /// base closure. The caller must discard incomplete output on failure.
+    pub fn export_local_delta(
+        &self,
+        branch: &str,
+        base: ContentId,
+        expected_head: ContentId,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+    ) -> Result<DeltaExport> {
+        let mut wire = Wire::new(limits);
+        branch_name(branch)?;
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        if profile.base() != Profile::Draft || profile.has_ref_events() {
+            return Err(Error::Invalid(
+                "delta source requires LocalDraft without reference-event storage".into(),
+            ));
+        }
+        let refs = read.open_table(REFS)?;
+        let head = refs
+            .get(branch)?
+            .ok_or_else(|| Error::BranchMissing(branch.into()))?;
+        if read_head(head.value())? != Some(expected_head) {
+            return Err(Error::HeadChanged);
+        }
+        let selection = DeltaSelection {
+            project: self.project(),
+            base,
+            head: expected_head,
+            dag: profile.has_dag(),
+        };
+        if read
+            .open_table(META)?
+            .get("project")?
+            .is_none_or(|row| row.value() != selection.project.as_bytes())
+        {
+            return Err(Error::Integrity(
+                "delta source project identity changed".into(),
+            ));
+        }
+        let tables = || -> Result<_> {
+            Ok(IntegrityTables {
+                objects: read.open_table(OBJECTS)?,
+                transactions: read.open_table(TRANSACTIONS)?,
+                ref_events: None,
+            })
+        };
+        let objects = read.open_table(OBJECTS)?;
+        let start = wire.start;
+        let count = verify_selected_tables_then(
+            tables()?,
+            selection.project,
+            selection.dag,
+            &[base],
+            limits,
+            start,
+            |base_set, _| {
+                verify_selected_tables_then(
+                    tables()?,
+                    selection.project,
+                    selection.dag,
+                    &[expected_head],
+                    limits,
+                    start,
+                    |head_set, _| {
+                        wire.write_selection(output, selection)?;
+                        visit_difference(base_set, head_set, limits, start, |key| {
+                            let row = objects.get(key)?.ok_or_else(|| {
+                                Error::Integrity("verified delta object is missing".into())
+                            })?;
+                            let bytes = row.value();
+                            wire.write(output, &[OBJECT])?;
+                            wire.write(output, key)?;
+                            wire.write(output, &(bytes.len() as u64).to_be_bytes())?;
+                            wire.write(output, bytes)
+                        })
+                    },
+                )
+            },
+        )?;
+        wire.write(output, &[END])?;
+        let checksum = wire.finish()?;
+        output.write_all(checksum.as_bytes())?;
+        Ok(DeltaExport {
+            selection,
+            checksum,
+            bundle_bytes: wire.bytes,
+            objects: count,
+        })
+    }
+
+    /// Receive a complete local delta atomically, leaving the working model refs in place.
+    /// A checksum identifies the exact artifact and carries no author identity.
+    pub fn import_local_delta(
+        &self,
+        input: &mut impl Read,
+        expected_checksum: Option<ContentId>,
+        limits: MaintenanceLimits,
+    ) -> Result<DeltaImport> {
+        let mut wire = Wire::new(limits);
+        let selection = wire.read_selection(input)?;
+        if selection.project != self.project() {
+            return Err(Error::Invalid("delta project mismatch".into()));
+        }
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        tx.set_two_phase_commit(true);
+        let profile = schema::write_profile(&tx)?;
+        if profile.base() != Profile::Draft || (selection.dag && !profile.has_dag()) {
+            return Err(Error::Invalid(
+                "delta target requires compatible LocalDraft storage".into(),
+            ));
+        }
+        if tx
+            .open_table(META)?
+            .get("project")?
+            .is_none_or(|row| row.value() != selection.project.as_bytes())
+        {
+            return Err(Error::Integrity(
+                "delta target project identity changed".into(),
+            ));
+        }
+        let received_ref = format!("received/closure/{}", selection.head);
+        let existing = tx
+            .open_table(REFS)?
+            .get(received_ref.as_str())?
+            .map(|row| read_head(row.value()))
+            .transpose()?;
+        let ref_created = match existing {
+            None => true,
+            Some(Some(head)) if head == selection.head => false,
+            Some(_) => return Err(Error::HeadChanged),
+        };
+        limits.counts(0, u64::from(ref_created), 0)?;
+        // The pinned baseline must already exist, independently of the delta.
+        // Use a read transaction so its tables can stay pinned across staging.
+        let read = self.db.begin_read()?;
+        let start = wire.start;
+        let (staged, verification) = verify_selected_tables_then(
+            IntegrityTables {
+                objects: read.open_table(OBJECTS)?,
+                transactions: read.open_table(TRANSACTIONS)?,
+                ref_events: profile
+                    .has_ref_events()
+                    .then(|| read.open_table(REF_EVENTS))
+                    .transpose()?,
+            },
+            selection.project,
+            selection.dag,
+            &[selection.base],
+            limits,
+            start,
+            |base_set, _| {
+                let staged = stage(&tx, profile, &mut wire, input, expected_checksum)?;
+                let verification = verify_selected_tables_then(
+                    IntegrityTables {
+                        objects: tx.open_table(OBJECTS)?,
+                        transactions: tx.open_table(TRANSACTIONS)?,
+                        ref_events: profile
+                            .has_ref_events()
+                            .then(|| tx.open_table(REF_EVENTS))
+                            .transpose()?,
+                    },
+                    selection.project,
+                    selection.dag,
+                    &[selection.head],
+                    limits,
+                    start,
+                    |head_set, report| {
+                        // Compare the exact sorted ID stream without keeping every
+                        // transmitted ID resident or admitting unrelated objects.
+                        let mut expected = Sha256::new();
+                        let count = visit_difference(base_set, head_set, limits, start, |key| {
+                            expected.update(key);
+                            Ok(())
+                        })?;
+                        let expected: [u8; 32] = expected.finalize().into();
+                        if staged.objects != count || staged.ids != expected {
+                            return Err(Error::Integrity(
+                                "delta rows do not match the selected difference".into(),
+                            ));
+                        }
+                        Ok(report)
+                    },
+                )?;
+                Ok((staged, verification))
+            },
+        )?;
+        drop(read);
+        if ref_created {
+            tx.open_table(REFS)?
+                .insert(received_ref.as_str(), selection.head.as_bytes().as_slice())?;
+        }
+        limits.deadline(start)?;
+        if ref_created || staged.objects_inserted != 0 || staged.receipts_inserted != 0 {
+            tx.commit()?;
+        }
+        Ok(DeltaImport {
+            selection,
+            checksum: staged.checksum,
+            bundle_bytes: wire.bytes,
+            objects: staged.objects,
+            objects_inserted: staged.objects_inserted,
+            receipts_inserted: staged.receipts_inserted,
+            received_ref,
+            ref_created,
+            verification,
+        })
+    }
+}
+
+struct Staged {
+    checksum: ContentId,
+    ids: [u8; 32],
+    objects: u64,
+    objects_inserted: u64,
+    receipts_inserted: u64,
+}
+
+fn stage(
+    tx: &NativeWrite,
+    profile: Profile,
+    wire: &mut Wire,
+    input: &mut impl Read,
+    expected_checksum: Option<ContentId>,
+) -> Result<Staged> {
+    let mut objects = tx.open_table(OBJECTS)?;
+    let mut receipts = tx.open_table(TRANSACTIONS)?;
+    let mut previous = None;
+    let mut ids = Sha256::new();
+    let mut count = 0;
+    let mut revisions = 0;
+    let mut objects_inserted = 0;
+    let mut receipts_inserted = 0;
+    let mut bytes = Vec::new();
+    loop {
+        match wire.read(input)? {
+            [END] => break,
+            [OBJECT] => {}
+            _ => return Err(Error::Invalid("unknown delta frame kind".into())),
+        }
+        count += 1;
+        wire.limits.counts(count, 0, revisions)?;
+        let key = wire.read::<32>(input)?;
+        if previous.is_some_and(|previous| previous >= key) {
+            return Err(Error::Invalid(
+                "delta object IDs are not strictly ordered".into(),
+            ));
+        }
+        previous = Some(key);
+        ids.update(key);
+        wire.read_object(input, &mut bytes)?;
+        if ContentId::hash(&bytes).as_bytes() != &key {
+            return Err(Error::Integrity("delta object hash mismatch".into()));
+        }
+        match bytes.get(3).copied() {
+            Some(codec::BLOB | codec::NODE) => {}
+            Some(codec::REVISION | codec::MERGE_REVISION) => {
+                revisions += 1;
+                wire.limits.counts(count, 0, revisions)?;
+                let revision = RevisionEnvelope::decode(&bytes)?;
+                let transaction = revision.transaction();
+                crate::ref_namespace::ensure_model_write(tx, profile, transaction)?;
+                // A canonical model receipt is derived losslessly from its revision.
+                let mut receipt = [0; 64];
+                receipt[..32].copy_from_slice(revision.request().as_bytes());
+                receipt[32..].copy_from_slice(&key);
+                let key = transaction.as_bytes().as_slice();
+                if receipts
+                    .get(key)?
+                    .is_some_and(|existing| existing.value() != receipt)
+                {
+                    return Err(Error::TransactionReused);
+                }
+                if receipts.get(key)?.is_none() {
+                    receipts.insert(key, receipt.as_slice())?;
+                    receipts_inserted += 1;
+                }
+            }
+            _ => return Err(Error::Invalid("unknown delta object kind".into())),
+        }
+        let key = key.as_slice();
+        if objects
+            .get(key)?
+            .is_some_and(|existing| existing.value() != bytes.as_slice())
+        {
+            return Err(Error::Integrity(
+                "delta object differs from stored bytes".into(),
+            ));
+        }
+        if objects.get(key)?.is_none() {
+            objects.insert(key, bytes.as_slice())?;
+            objects_inserted += 1;
+        }
+    }
+    let checksum = wire.finish()?;
+    let mut trailer = [0; 32];
+    input.read_exact(&mut trailer)?;
+    if checksum.as_bytes() != &trailer
+        || expected_checksum.is_some_and(|expected| checksum != expected)
+    {
+        return Err(Error::Integrity("delta bundle checksum mismatch".into()));
+    }
+    if input.read(&mut [0])? != 0 {
+        return Err(Error::Invalid("trailing delta bundle bytes".into()));
+    }
+    Ok(Staged {
+        checksum,
+        ids: ids.finalize().into(),
+        objects: count,
+        objects_inserted,
+        receipts_inserted,
+    })
+}

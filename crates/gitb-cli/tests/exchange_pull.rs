@@ -188,3 +188,115 @@ fn selected_pull_refuses_transaction_collisions_and_event_sources() {
     assert!(target.head(&format!("received/closure/{head}")).is_err());
     assert_eq!(fs::read(&witness).unwrap(), before);
 }
+
+#[test]
+fn portable_delta_verifies_the_exact_difference_and_keeps_the_local_branch() {
+    let directory = tempfile::tempdir().unwrap();
+    let source_path = directory.path().join("source");
+    let target_path = directory.path().join("target");
+    let bundle = directory.path().join("changes.gbdelta");
+    let second_bundle = directory.path().join("changes-copy.gbdelta");
+    let changed_bundle = directory.path().join("changed.gbdelta");
+    let witness = target_path.join(".gitb-storage/witness.json");
+    let project = ProjectId::from_bytes([91; 16]);
+    let source = Repository::create(&source_path, project).unwrap();
+    let target = Repository::create(&target_path, project).unwrap();
+    let initial = (0..256).map(|n| row(n, n)).collect::<Vec<_>>();
+    let base = commit(&source, "main", 1, None, initial.clone());
+    let head = commit(&source, "main", 2, Some(base), vec![row(300, 41)]);
+    drop(source);
+    drop(target);
+
+    let export = |path: &Path, expected_head: ContentId| {
+        Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .args(["exchange", "export-delta"])
+            .arg(&source_path)
+            .arg(path)
+            .args([
+                "--base",
+                &base.to_string(),
+                "--expected-head",
+                &expected_head.to_string(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let import = |path: &Path, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .args(["exchange", "import-delta"])
+            .arg(&target_path)
+            .arg(path)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    refusal(export(&bundle, base), "head changed");
+    assert!(!bundle.exists());
+    let sent = result(export(&bundle, head));
+    let sent = &sent["bundle"];
+    let bytes = fs::read(&bundle).unwrap();
+    assert_eq!(sent["base"], base.to_string());
+    assert_eq!(sent["head"], head.to_string());
+    assert_eq!(sent["bundle_bytes"], bytes.len());
+    assert!(!export(&bundle, head).status.success());
+    assert_eq!(fs::read(&bundle).unwrap(), bytes);
+    assert_eq!(result(export(&second_bundle, head))["bundle"], *sent);
+    assert_eq!(fs::read(&second_bundle).unwrap(), bytes);
+
+    let before_base = fs::read(&witness).unwrap();
+    refusal(import(&bundle, &[]), "missing object");
+    assert_eq!(fs::read(&witness).unwrap(), before_base);
+    let target = Repository::open(&target_path).unwrap();
+    assert_eq!(commit(&target, "main", 1, None, initial), base);
+    let local = commit(&target, "main", 3, Some(base), vec![row(301, 42)]);
+    drop(target);
+    let before = fs::read(&witness).unwrap();
+    let mut corrupt = bytes.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&changed_bundle, corrupt).unwrap();
+    refusal(import(&changed_bundle, &[]), "checksum mismatch");
+    refusal(
+        import(&bundle, &["--expected-checksum", &"01".repeat(32)]),
+        "checksum mismatch",
+    );
+    assert_eq!(fs::read(&witness).unwrap(), before);
+
+    let checksum = sent["checksum"].as_str().unwrap();
+    let received = result(import(&bundle, &["--expected-checksum", checksum]));
+    assert_eq!(received["verified_user_identity"], false);
+    assert_eq!(received["model_branches_updated"], false);
+    let received = &received["bundle"];
+    assert_eq!(received["objects_inserted"], sent["objects"]);
+    assert_eq!(received["receipts_inserted"], 1);
+    assert!(
+        received["objects"].as_u64().unwrap()
+            < received["verification"]["objects"].as_u64().unwrap()
+    );
+    let alias = format!("received/closure/{head}");
+    assert_eq!(received["received_ref"], alias);
+    let after = fs::read(&witness).unwrap();
+    assert_ne!(after, before);
+    let retry = result(import(&bundle, &[]));
+    assert_eq!(retry["bundle"]["objects_inserted"], 0);
+    assert_eq!(retry["bundle"]["receipts_inserted"], 0);
+    assert_eq!(retry["bundle"]["ref_created"], false);
+    assert_eq!(fs::read(&witness).unwrap(), after);
+
+    // Even with the full head already present, a rechecksummed but incomplete
+    // artifact must not pass as a portable delta against the declared base.
+    const HEADER_BYTES: usize = 8 + 16 + 1 + 32 + 32;
+    let mut incomplete = bytes[..HEADER_BYTES].to_vec();
+    incomplete.push(0);
+    let digest = ContentId::hash(&incomplete);
+    incomplete.extend_from_slice(digest.as_bytes());
+    fs::write(&changed_bundle, incomplete).unwrap();
+    refusal(import(&changed_bundle, &[]), "rows do not match");
+    assert_eq!(fs::read(&witness).unwrap(), after);
+    let target = Repository::open(&target_path).unwrap();
+    assert_eq!(target.head(&alias).unwrap(), Some(head));
+    assert_eq!(target.head("main").unwrap(), Some(local));
+    assert_eq!(
+        target.value(head, row(300, 41).element).unwrap(),
+        Some(41_u16.to_be_bytes().to_vec())
+    );
+}

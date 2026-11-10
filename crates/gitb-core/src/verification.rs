@@ -555,6 +555,27 @@ pub(crate) fn verify_selected_tables<T: ReadableTable<&'static [u8], &'static [u
     limits: MaintenanceLimits,
     start: Instant,
 ) -> Result<VerificationReport> {
+    verify_selected_tables_then(
+        tables,
+        project,
+        allow_merge,
+        revisions,
+        limits,
+        start,
+        |_, report| Ok(report),
+    )
+}
+
+/// Use the completed object set while the selected verification's scratch is pinned.
+pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'static [u8]>, U>(
+    tables: IntegrityTables<T>,
+    project: ProjectId,
+    allow_merge: bool,
+    revisions: &[ContentId],
+    limits: MaintenanceLimits,
+    start: Instant,
+    done: impl FnOnce(&redb::Table<'_, &'static [u8], &'static [u8]>, VerificationReport) -> Result<U>,
+) -> Result<U> {
     limits.deadline(start)?;
     if revisions.is_empty() {
         return Err(Error::Invalid("empty selected revision closure".into()));
@@ -584,7 +605,7 @@ pub(crate) fn verify_selected_tables<T: ReadableTable<&'static [u8], &'static [u
     for revision in revisions {
         inspector.inspect(*revision, Some(ExpectedKind::RevisionFamily))?;
     }
-    Ok(inspector.report.clone())
+    done(&inspector.summaries, inspector.report)
 }
 
 /// Capability created only after the complete generic object/graph/receipt pass.

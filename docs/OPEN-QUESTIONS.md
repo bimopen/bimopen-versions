@@ -68,8 +68,10 @@ The experimental [offline exchange](OFFLINE-EXCHANGE.md) implements full local-d
 The [incremental local pull](OFFLINE-EXCHANGE.md#incremental-local-pull)
 adds selected native closure transfer between accessible repositories.
 It verifies the selected destination closure before publishing a received
-ref. Incremental wire negotiation, durable transfer resume and
-reference-event sources remain open.
+ref. [Portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles)
+transfer the exact native closure difference against an explicit
+base through a file. Incremental network negotiation, durable
+delta resume and reference-event sources remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
 

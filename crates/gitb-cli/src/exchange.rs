@@ -6,7 +6,11 @@ use clap::{Args, Subcommand};
 use gitb_core::{ContentId, NodeId, Repository, TransactionId};
 use gitb_exchange::{CatalogLimits, ExchangeLimits};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{
+    fs::{self, File},
+    io::{BufReader, BufWriter, Write},
+    path::{Path, PathBuf},
+};
 #[path = "exchange_difference.rs"]
 mod difference;
 #[path = "exchange_transfer.rs"]
@@ -28,6 +32,29 @@ pub(crate) enum ExchangeCommand {
         branch: String,
         #[arg(long)]
         expected_head: ContentId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+    /// Write the difference between a verified base and a local branch to a portable file.
+    ExportDelta {
+        path: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long)]
+        base: ContentId,
+        #[arg(long)]
+        expected_head: ContentId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+    /// Verify and retain a portable delta without moving model branches.
+    ImportDelta {
+        path: PathBuf,
+        bundle: PathBuf,
+        /// Independently obtained SHA-256 identity printed at export.
+        #[arg(long)]
+        expected_checksum: Option<ContentId>,
         #[command(flatten)]
         limits: crate::MaintenanceArgs,
     },
@@ -163,6 +190,65 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             let target = Repository::open(target)?;
             let pull = target.pull_local_draft(&source, &branch, expected_head, limits.limits())?;
             json!({"pull": pull, "model_branches_updated": false, "verified_user_identity": false})
+        }
+        ExchangeCommand::ExportDelta {
+            path,
+            output,
+            branch,
+            base,
+            expected_head,
+            limits,
+        } => {
+            let parent = output
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if !fs::symlink_metadata(parent)?.is_dir() {
+                return Err("delta output requires an existing real parent directory".into());
+            }
+            let repo = Repository::open(path)?;
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            let mut writer = BufWriter::new(temporary.as_file_mut());
+            let bundle = repo.export_local_delta(
+                &branch,
+                base,
+                expected_head,
+                &mut writer,
+                limits.limits(),
+            )?;
+            writer.flush()?;
+            drop(writer);
+            temporary.as_file().sync_all()?;
+            temporary
+                .persist_noclobber(&output)
+                .map_err(|error| error.error)?;
+            #[cfg(unix)]
+            File::open(parent)?.sync_all()?;
+            json!({"bundle": bundle, "model_branches_updated": false, "verified_user_identity": false})
+        }
+        ExchangeCommand::ImportDelta {
+            path,
+            bundle,
+            expected_checksum,
+            limits,
+        } => {
+            let limits = limits.limits();
+            let before = fs::symlink_metadata(&bundle)?;
+            if !before.is_file() {
+                return Err("delta input must be a regular file".into());
+            }
+            if before.len() > limits.max_bytes {
+                return Err("delta input exceeds its byte limit".into());
+            }
+            let file = File::open(bundle)?;
+            let opened = file.metadata()?;
+            if !opened.is_file() || opened.len() != before.len() {
+                return Err("delta input changed while opening".into());
+            }
+            let repo = Repository::open(path)?;
+            let bundle =
+                repo.import_local_delta(&mut BufReader::new(file), expected_checksum, limits)?;
+            json!({"bundle": bundle, "model_branches_updated": false, "verified_user_identity": false})
         }
         ExchangeCommand::Transfer { command } => transfer::run(command)?,
         ExchangeCommand::Init {

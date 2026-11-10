@@ -89,6 +89,8 @@ pub use replica_inventory::{
     ReplicaInventoryRow, ReplicaInventorySummary, ReplicaInventoryWork,
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod replica_delta;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod replica_intake;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod replica_pull;
@@ -154,6 +156,8 @@ pub use backup::BackupReport;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use verification::{MaintenanceLimits, VerificationReport};
 
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use replica_delta::{DeltaExport, DeltaImport, DeltaSelection};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_intake::{IncomingRef, IntakeReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

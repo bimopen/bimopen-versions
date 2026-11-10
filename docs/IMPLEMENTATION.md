@@ -983,6 +983,22 @@ an unchanged destination model head, exact retry, source-head and
 budget refusal, transaction collisions and rollback after a corrupted
 payload reaches the provisional writer.
 
+### Portable incremental bundles
+
+`gitb exchange export-delta` and `gitb exchange import-delta`
+move a selected native closure through a file using a prerequisite
+revision. They share the same closure verifier as local pull.
+Both endpoints use ordered temporary indexes to compute the exact
+difference. Import validates the artifact's ordered object set
+against the verified closures and atomically retains it as
+`received/closure/<revision>`. Revision receipts are reconstructed
+from verified canonical revision fields. The local CLI test
+covers deterministic export, missing prerequisites, checksum
+refusal and rollback, omission even when the head is already
+present, and unchanged local heads and retry. See
+[portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles)
+for the format and supported scope.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

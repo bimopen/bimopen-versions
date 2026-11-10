@@ -127,6 +127,67 @@ source traversal and destination verification separately. One
 deadline covers the operation. This is local, unattributed
 exchange through repository directories.
 
+## Portable incremental bundles
+
+Use these commands to send one model revision through a shared
+folder or removable drive. The sender needs its own copy of the
+chosen base, and the recipient needs the complete base closure
+before importing. The base can be any known model revision,
+including a revision on another branch.
+
+```sh
+gitb exchange export-delta source-repository changes.gbdelta \
+  --branch structures --base "$BASE" --expected-head "$SOURCE_HEAD"
+gitb exchange import-delta target-repository changes.gbdelta \
+  --expected-checksum "$BUNDLE_CHECKSUM"
+gitb head target-repository --branch "received/closure/$SOURCE_HEAD"
+```
+
+The export prints the checksum and counts. Pass the checksum to
+the recipient through a trusted channel if they need to verify
+that they received the intended artifact. Without the optional
+argument, the importer still checks the embedded checksum.
+An export stages the file beside its destination and publishes
+it without replacing an existing file.
+
+Version 1 identifies the project, revision graph capability, base
+and selected head. The body contains exactly the native objects
+reachable from the head and absent from the base, ordered by
+content ID. Revision objects carry the transaction ID and request
+digest needed to reconstruct their canonical receipts. The
+difference can be empty. The format covers native model parents,
+record trees and blobs. Use full-history exchange for workspaces,
+catalogs and repositories with source-side reference-event storage.
+The same LocalDraft source and destination rules as local pull apply.
+
+The importer verifies the base independently, stages objects and
+receipts, checks the checksum and verifies the resulting head
+closure and exact object difference. It publishes the received
+reference in the same transaction. Local branches keep their
+heads. Importing the same artifact again with the received
+reference intact adds no durable write. Checksums establish
+content identity. Author and source identity require a separate
+authentication mechanism.
+
+Version 1 uses the eight-byte magic `47 42 44 45 4c 00 01 00`,
+a 16-byte project ID, a one-byte graph flag (linear `00` or DAG
+`01`), and two 32-byte IDs (base, head). Each object frame
+contains tag `01`, a 32-byte object ID, an eight-byte unsigned
+big-endian length and the canonical bytes. A `00` terminator
+is followed by the 32-byte SHA-256 of all bytes through the
+terminator. Extra bytes are invalid. This is a local artifact
+format. Network negotiation and resumable delta transfer remain
+separate work.
+
+Both ends scan the complete base and selected head closures.
+The difference walk streams two sorted on-disk verification
+indexes. The artifact size is proportional to the missing
+objects, while verification time and temporary storage also
+depend on the shared history. The byte limit applies separately
+to each closure and to the artifact. A single cooperative
+deadline covers the operation. Large-model and removable-filesystem
+performance for this path is unmeasured.
+
 ## Opaque content and evolving native codecs
 
 Exchange treats model and workflow payloads as opaque immutable bytes. It performs core storage/history validation, not native BIM/CAD schema migration, geometry checks, reference repair or adapter normalization. The evolving `.bimopen` codec remains separately versioned in `gitb-bimopen`. The current adapter rejects unsupported native versions/layouts and preserves unknown supported fields; exchanging retained bytes does not expand that adapter's supported versions or qualify their native export.
