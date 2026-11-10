@@ -3,7 +3,7 @@
 //! On-demand delta negotiation for one server-selected branch.
 
 use super::{
-    Download, DownloadReport, check_magic, invalid, read_manifest, serve_chunks, with_remaining,
+    Download, DownloadReport, invalid, read_magic, read_manifest, serve_chunks, with_remaining,
     write_manifest,
 };
 use crate::{
@@ -21,7 +21,7 @@ use std::{
     path::Path,
 };
 
-const REQUEST: [u8; 8] = *b"GBXDEL01";
+pub(super) const REQUEST: [u8; 8] = *b"GBXDEL01";
 const DAG: u8 = 1;
 const HEAD: u8 = 2;
 const PIN: u8 = 4;
@@ -42,22 +42,10 @@ impl DeltaRequest {
         {
             return Err(invalid("invalid stream delta request"));
         }
-        if self
-            .offer
-            .candidates
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .len()
-            != self.offer.candidates.len()
-        {
-            return Err(invalid("duplicate stream delta offer revision"));
-        }
-        Ok(())
+        check_candidates(&self.offer.candidates)
     }
 
-    fn read(input: &mut impl Read) -> Result<Self> {
-        check_magic(input, REQUEST)?;
+    pub(super) fn read_body(input: &mut impl Read) -> Result<Self> {
         let mut project = [0; 16];
         input.read_exact(&mut project)?;
         let mut flags = [0; 1];
@@ -73,18 +61,7 @@ impl DeltaRequest {
         };
         let head = (flags & HEAD != 0).then(&mut read_id).transpose()?;
         let expected_manifest = (flags & PIN != 0).then(read_id).transpose()?;
-        let mut count = [0; 2];
-        input.read_exact(&mut count)?;
-        let count = usize::from(u16::from_be_bytes(count));
-        if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&count) {
-            return Err(Error::Limit("stream delta offer count"));
-        }
-        let mut candidates = Vec::with_capacity(count);
-        for _ in 0..count {
-            let mut bytes = [0; 32];
-            input.read_exact(&mut bytes)?;
-            candidates.push(ContentId::from_bytes(bytes));
-        }
+        let candidates = read_candidates(input, MAX_DELTA_BASE_CANDIDATES)?;
         let request = Self {
             offer: DeltaBaseOffer {
                 version: 1,
@@ -115,13 +92,42 @@ impl DeltaRequest {
         for id in self.head.iter().chain(&self.expected_manifest) {
             output.write_all(id.as_bytes())?;
         }
-        output.write_all(&(self.offer.candidates.len() as u16).to_be_bytes())?;
-        for id in &self.offer.candidates {
-            output.write_all(id.as_bytes())?;
-        }
+        write_candidates(output, &self.offer.candidates)?;
         output.flush()?;
         Ok(())
     }
+}
+
+fn check_candidates(candidates: &[ContentId]) -> Result<()> {
+    if candidates.iter().copied().collect::<BTreeSet<_>>().len() != candidates.len() {
+        return Err(invalid("duplicate stream delta offer revision"));
+    }
+    Ok(())
+}
+
+pub(super) fn read_candidates(input: &mut impl Read, maximum: usize) -> Result<Vec<ContentId>> {
+    let mut count = [0; 2];
+    input.read_exact(&mut count)?;
+    let count = usize::from(u16::from_be_bytes(count));
+    if !(1..=maximum).contains(&count) {
+        return Err(Error::Limit("stream delta offer count"));
+    }
+    let mut candidates = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut bytes = [0; 32];
+        input.read_exact(&mut bytes)?;
+        candidates.push(ContentId::from_bytes(bytes));
+    }
+    check_candidates(&candidates)?;
+    Ok(candidates)
+}
+
+pub(super) fn write_candidates(output: &mut impl Write, candidates: &[ContentId]) -> Result<()> {
+    output.write_all(&(candidates.len() as u16).to_be_bytes())?;
+    for id in candidates {
+        output.write_all(id.as_bytes())?;
+    }
+    Ok(())
 }
 
 pub struct DeltaSource<'a> {
@@ -160,7 +166,18 @@ pub fn serve_delta(
     mut exchange: ExchangeLimits,
 ) -> Result<()> {
     let deadline = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
-    let request = DeltaRequest::read(&mut input)?;
+    let request = match read_magic(&mut input)? {
+        REQUEST => DeltaRequest::read_body(&mut input)?,
+        super::sync::REQUEST => {
+            let Some(request) =
+                super::sync::serve_offer(&mut input, &mut output, &source, exchange, deadline)?
+            else {
+                return Ok(());
+            };
+            request
+        }
+        _ => return Err(invalid("unexpected transfer stream message or version")),
+    };
     deadline.check()?;
     let mut artifact = match source.staging {
         Some(directory) => tempfile::tempfile_in(directory)?,

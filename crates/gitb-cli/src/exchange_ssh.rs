@@ -4,7 +4,7 @@
 //! or project authorship is inferred from SSH authentication.
 
 use super::{Result, initialize_cache, manifest_file, remaining};
-use gitb_core::{ContentId, Error};
+use gitb_core::{ContentId, DeltaBaseOffer, Error, ProjectId};
 use gitb_exchange::{
     ExchangeLimits,
     transfer::{Limits, Sender, stream},
@@ -161,6 +161,48 @@ pub(super) fn fetch_delta(
             stream::DeltaDownload::connect(input, output, request, remaining(limits, started)?)?;
         initialize_cache(cache)?;
         Ok(download.receive(cache, max_chunks)?)
+    })
+}
+
+pub(super) struct SyncRequest<'a> {
+    pub cache: &'a Path,
+    pub project: ProjectId,
+    pub dag: bool,
+    pub offer_limit: usize,
+    pub max_chunks: usize,
+}
+
+pub(super) enum SyncResult {
+    AlreadyRetained(ContentId),
+    Downloaded(stream::DeltaDownloadReport),
+}
+
+pub(super) fn sync_delta(
+    endpoint: Endpoint<'_>,
+    request: SyncRequest<'_>,
+    limits: Limits,
+    started: Instant,
+    choose_offer: impl FnOnce(&DeltaBaseOffer) -> Result<Option<DeltaBaseOffer>>,
+) -> Result<SyncResult> {
+    with_ssh(endpoint, limits, started, |input, output| {
+        let sync = stream::DeltaSync::connect(
+            input,
+            output,
+            request.project,
+            request.dag,
+            request.offer_limit,
+            remaining(limits, started)?,
+        )?;
+        let Some(offer) = choose_offer(sync.offer())? else {
+            let head = sync.offer().candidates[0];
+            sync.finish()?;
+            return Ok(SyncResult::AlreadyRetained(head));
+        };
+        let download = sync.download(offer)?;
+        initialize_cache(request.cache)?;
+        Ok(SyncResult::Downloaded(
+            download.receive(request.cache, request.max_chunks)?,
+        ))
     })
 }
 

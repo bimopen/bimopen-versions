@@ -169,31 +169,16 @@ pub(crate) enum TransferCommand {
     },
     /// Negotiate and fetch a model delta using the receiving replica's history.
     FetchDeltaSsh {
-        host: String,
-        target: PathBuf,
-        cache: PathBuf,
+        #[command(flatten)]
+        args: DeltaSshArgs,
         /// Pin the remote head. By default use the served branch tip.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "resume")]
         expected_head: Option<ContentId>,
-        /// Regenerate the exact transfer retained in the cache.
-        #[arg(long, conflicts_with_all = ["expected_head", "branch", "offer_limit"])]
-        resume: Option<ContentId>,
-        /// Offer a local branch head and its ancestry. May be repeated.
-        #[arg(long, default_value = "main")]
-        branch: Vec<String>,
-        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=MAX_DELTA_BASE_CANDIDATES as i64))]
-        offer_limit: u16,
-        #[arg(long, default_value = "gitb-delta")]
-        subsystem: String,
-        #[arg(long)]
-        ssh_config: Option<PathBuf>,
-        /// Limit payload chunks in this run. The delta header is always retained.
-        #[arg(long, default_value_t = usize::MAX)]
-        max_chunks_per_run: usize,
+    },
+    /// Check one remote branch and retain its verified update for integration.
+    SyncSsh {
         #[command(flatten)]
-        native: ExchangeBudget,
-        #[command(flatten)]
-        transfer: TransferBudget,
+        args: DeltaSshArgs,
     },
     /// Inspect existing transport state without creating or repairing it.
     Status {
@@ -336,6 +321,155 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct DeltaSshArgs {
+    host: String,
+    target: PathBuf,
+    cache: PathBuf,
+    /// Regenerate the exact transfer retained in the cache.
+    #[arg(long, conflicts_with_all = ["branch", "offer_limit"])]
+    resume: Option<ContentId>,
+    /// Offer a local branch head and its ancestry. May be repeated.
+    #[arg(long, default_value = "main")]
+    branch: Vec<String>,
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=MAX_DELTA_BASE_CANDIDATES as i64))]
+    offer_limit: u16,
+    #[arg(long, default_value = "gitb-delta")]
+    subsystem: String,
+    #[arg(long)]
+    ssh_config: Option<PathBuf>,
+    /// Limit payload chunks in this run. The delta header is always retained.
+    #[arg(long, default_value_t = usize::MAX)]
+    max_chunks_per_run: usize,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
+}
+
+impl DeltaSshArgs {
+    fn endpoint(&self) -> ssh::Endpoint<'_> {
+        ssh::Endpoint {
+            host: &self.host,
+            subsystem: &self.subsystem,
+            config: self.ssh_config.as_deref(),
+        }
+    }
+
+    fn local_offer(
+        &self,
+        target: &Repository,
+        limits: Limits,
+        started: Instant,
+    ) -> Result<DeltaBaseOffer> {
+        let branches = self.branch.iter().map(String::as_str).collect::<Vec<_>>();
+        Ok(target
+            .offer_delta_bases_for_branches(
+                &branches,
+                usize::from(self.offer_limit),
+                GraphLimits {
+                    max_duration: remaining(limits, started)?.max_duration,
+                    ..GraphLimits::default()
+                },
+            )?
+            .value)
+    }
+
+    fn fetch(
+        &self,
+        expected_head: Option<ContentId>,
+        limits: Limits,
+        started: Instant,
+    ) -> Result<stream::DeltaDownloadReport> {
+        let target = Repository::open(&self.target)?;
+        let (offer, head) = if let Some(id) = self.resume {
+            let selection = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)?
+                .retained_delta_selection()?;
+            let dag = target.supports_merge_dag()?;
+            if target.profile()? != RepositoryProfile::LocalDraft
+                || target.project() != selection.project
+                || selection.dag && !dag
+            {
+                return Err(
+                    "resume target requires the matching project and LocalDraft capability".into(),
+                );
+            }
+            target.bounded_revision_envelope(selection.base)?;
+            (
+                DeltaBaseOffer {
+                    version: 1,
+                    project: selection.project,
+                    dag,
+                    candidates: vec![selection.base],
+                },
+                Some(selection.head),
+            )
+        } else {
+            (self.local_offer(&target, limits, started)?, expected_head)
+        };
+        drop(target);
+        ssh::fetch_delta(
+            self.endpoint(),
+            &self.cache,
+            &stream::DeltaRequest {
+                offer,
+                head,
+                expected_manifest: self.resume,
+            },
+            self.max_chunks_per_run,
+            limits,
+            started,
+        )
+    }
+
+    fn sync(&self, limits: Limits, started: Instant) -> Result<ssh::SyncResult> {
+        if self.resume.is_some() {
+            return Ok(ssh::SyncResult::Downloaded(
+                self.fetch(None, limits, started)?,
+            ));
+        }
+        let identity = |target: &Repository| -> Result<_> {
+            if target.profile()? != RepositoryProfile::LocalDraft {
+                return Err("branch synchronization requires LocalDraft storage".into());
+            }
+            Ok((target.project(), target.supports_merge_dag()?))
+        };
+        let (project, dag) = identity(&Repository::open(&self.target)?)?;
+        ssh::sync_delta(
+            self.endpoint(),
+            ssh::SyncRequest {
+                cache: &self.cache,
+                project,
+                dag,
+                offer_limit: usize::from(self.offer_limit),
+                max_chunks: self.max_chunks_per_run,
+            },
+            limits,
+            started,
+            |remote| {
+                let target = Repository::open(&self.target)?;
+                if identity(&target)? != (project, dag) {
+                    return Err("synchronization target project or capability changed".into());
+                }
+                let previous = target.first_received_delta(&remote.candidates)?;
+                if previous == Some(remote.candidates[0]) {
+                    return Ok(None);
+                }
+                let mut offer = self.local_offer(&target, limits, started)?;
+                if let Some(base) = previous
+                    && !offer.candidates.contains(&base)
+                {
+                    if offer.candidates.len() == usize::from(self.offer_limit) {
+                        offer.candidates.pop();
+                    }
+                    offer.candidates.insert(0, base);
+                }
+                Ok(Some(offer))
+            },
+        )
+    }
 }
 
 #[derive(Args)]
@@ -628,6 +762,27 @@ fn finish_discovery_response(
     remaining(limits, started)?;
     Ok(())
 }
+fn publish_cached_delta(
+    target: &Path,
+    cache: &Path,
+    transfer_id: ContentId,
+    checksum: ContentId,
+    native: ExchangeLimits,
+    limits: Limits,
+    started: Instant,
+) -> Result<gitb_core::DeltaImport> {
+    let mut receiver = Receiver::resume_existing(cache, transfer_id, remaining(limits, started)?)?;
+    if receiver.manifest().checksum != checksum {
+        return Err("unexpected transfer bundle identity".into());
+    }
+    let target = Repository::open(target)?;
+    Ok(receiver.publish_delta(
+        &target,
+        checksum,
+        native_remaining(native, started.elapsed())?,
+    )?)
+}
+
 pub(super) fn run(command: TransferCommand) -> Result<Value> {
     let output_limit = match &command {
         TransferCommand::CacheList {
@@ -910,74 +1065,35 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             Value::Null
         }
         TransferCommand::FetchDeltaSsh {
-            host,
-            target,
-            cache,
+            args,
             expected_head,
-            resume,
-            branch,
-            offer_limit,
-            subsystem,
-            ssh_config,
-            max_chunks_per_run,
-            native,
-            transfer,
         } => {
-            let limits = transfer.limits(native.exchange());
-            let target = Repository::open(target)?;
-            let (offer, head) = if let Some(id) = resume {
-                let selection = Receiver::open_existing(&cache, id, remaining(limits, started)?)?
-                    .retained_delta_selection()?;
-                let dag = target.supports_merge_dag()?;
-                if target.profile()? != RepositoryProfile::LocalDraft
-                    || target.project() != selection.project
-                    || selection.dag && !dag
-                {
-                    return Err(
-                        "resume target requires the matching project and LocalDraft capability"
-                            .into(),
-                    );
+            let limits = args.transfer.limits(args.native.exchange());
+            serde_json::to_value(args.fetch(expected_head, limits, started)?)?
+        }
+        TransferCommand::SyncSsh { args } => {
+            let native = args.native.exchange();
+            let limits = args.transfer.limits(native);
+            match args.sync(limits, started)? {
+                ssh::SyncResult::AlreadyRetained(head) => {
+                    json!({"state":"already_retained","head":head,"received_ref":format!("received/closure/{head}")})
                 }
-                target.bounded_revision_envelope(selection.base)?;
-                (
-                    DeltaBaseOffer {
-                        version: 1,
-                        project: selection.project,
-                        dag,
-                        candidates: vec![selection.base],
-                    },
-                    Some(selection.head),
-                )
-            } else {
-                let branches = branch.iter().map(String::as_str).collect::<Vec<_>>();
-                let offer = target.offer_delta_bases_for_branches(
-                    &branches,
-                    usize::from(offer_limit),
-                    GraphLimits {
-                        max_duration: remaining(limits, started)?.max_duration,
-                        ..GraphLimits::default()
-                    },
-                )?;
-                (offer.value, expected_head)
-            };
-            drop(target);
-            let report = ssh::fetch_delta(
-                ssh::Endpoint {
-                    host: &host,
-                    subsystem: &subsystem,
-                    config: ssh_config.as_deref(),
-                },
-                &cache,
-                &stream::DeltaRequest {
-                    offer,
-                    head,
-                    expected_manifest: resume,
-                },
-                max_chunks_per_run,
-                limits,
-                started,
-            )?;
-            serde_json::to_value(report)?
+                ssh::SyncResult::Downloaded(transfer) if !transfer.transfer.transport_complete => {
+                    json!({"state":"partial","transfer":transfer})
+                }
+                ssh::SyncResult::Downloaded(transfer) => {
+                    let delta = publish_cached_delta(
+                        &args.target,
+                        &args.cache,
+                        transfer.transfer.transfer_id,
+                        transfer.transfer.bundle_checksum,
+                        native,
+                        limits,
+                        started,
+                    )?;
+                    json!({"state":"received","transfer":transfer,"delta":delta})
+                }
+            }
         }
         TransferCommand::Status {
             cache,
@@ -1113,16 +1229,14 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             }
             let native = native.exchange();
             let limits = transfer.limits(native);
-            let mut receiver =
-                Receiver::resume_existing(&cache, transfer_id, remaining(limits, started)?)?;
-            if receiver.manifest().checksum != expected_bundle {
-                return Err("unexpected transfer bundle identity".into());
-            }
-            let target = Repository::open(target)?;
-            let delta = receiver.publish_delta(
+            let delta = publish_cached_delta(
                 &target,
+                &cache,
+                transfer_id,
                 expected_bundle,
-                native_remaining(native, started.elapsed())?,
+                native,
+                limits,
+                started,
             )?;
             json!({"transfer_id":transfer_id,"delta":delta})
         }

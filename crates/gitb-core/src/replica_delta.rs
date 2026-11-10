@@ -108,6 +108,10 @@ pub struct ReadOnlyDeltaRequest<'a> {
     pub scope: ModelTransferScope,
 }
 
+fn received_delta_ref(head: ContentId) -> String {
+    format!("received/closure/{head}")
+}
+
 fn delta_branch_head<T: ReadableTable<&'static str, &'static [u8]>>(
     refs: &T,
     branch: &str,
@@ -405,6 +409,67 @@ impl Repository {
                 heads.push(head);
             }
         }
+        Self::delta_ancestry_prefix(
+            &read,
+            self.project(),
+            profile,
+            &heads,
+            limit,
+            limits,
+            started,
+        )
+    }
+
+    /// Observe a bounded ancestry prefix of one configured source branch.
+    /// This is a checked revision observation, not a complete closure audit.
+    pub fn read_only_delta_offer(
+        path: &Path,
+        branch: &str,
+        scope: ModelTransferScope,
+        project_id: ProjectId,
+        recipient_dag: bool,
+        limit: usize,
+        limits: MaintenanceLimits,
+    ) -> Result<DeltaBaseOffer> {
+        let started = Instant::now();
+        if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&limit) {
+            return Err(Error::Limit("delta base offer candidates"));
+        }
+        branch_name(branch)?;
+        let (_database, read, check) = crate::storage_status::verified_read_snapshot(path)?;
+        if check.project != project_id {
+            return Err(Error::Invalid("delta source project mismatch".into()));
+        }
+        let profile = schema::read_profile(&read)?;
+        scope.check_source(profile)?;
+        if profile.has_dag() && !recipient_dag {
+            return Err(Error::Invalid(
+                "delta source requires a DAG-capable recipient".into(),
+            ));
+        }
+        let head = delta_branch_head(&read.open_table(REFS)?, branch)?
+            .ok_or_else(|| Error::Invalid("cannot offer bases from an empty branch".into()))?;
+        Self::delta_ancestry_prefix(
+            &read,
+            project_id,
+            profile,
+            &[head],
+            limit,
+            search_limits(limits),
+            started,
+        )
+        .map(|prefix| prefix.value)
+    }
+
+    fn delta_ancestry_prefix(
+        read: &ReadTransaction,
+        project: ProjectId,
+        profile: Profile,
+        heads: &[ContentId],
+        limit: usize,
+        limits: GraphLimits,
+        started: Instant,
+    ) -> Result<GraphResult<DeltaBaseOffer>> {
         let mut store = NativeGraph {
             table: read.open_table(OBJECTS)?,
             dag: profile.has_dag(),
@@ -414,19 +479,55 @@ impl Repository {
         candidates
             .try_reserve_exact(limit)
             .map_err(|_| Error::Limit("delta base offer allocation"))?;
-        let report = walk_ancestor_prefix(&mut store, self.project(), &heads, limits, |id| {
+        let report = walk_ancestor_prefix(&mut store, project, heads, limits, |id| {
             candidates.push(id);
             candidates.len() < limit
         })?;
         Ok(GraphResult {
             value: DeltaBaseOffer {
                 version: 1,
-                project: self.project(),
+                project,
                 dag: profile.has_dag(),
                 candidates,
             },
             report,
         })
+    }
+
+    /// Find the first offered revision with its exact local received reference
+    /// and canonical receipt. The caller can reuse that retained observation.
+    pub fn first_received_delta(&self, candidates: &[ContentId]) -> Result<Option<ContentId>> {
+        if candidates.len() > MAX_DELTA_BASE_CANDIDATES {
+            return Err(Error::Limit("received delta candidates"));
+        }
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        ModelTransferScope::ModelOnly.check_source(profile)?;
+        project(&read.open_table(META)?, self)?;
+        let refs = read.open_table(REFS)?;
+        for &id in candidates {
+            let name = received_delta_ref(id);
+            let Some(row) = refs.get(name.as_str())? else {
+                continue;
+            };
+            if read_head(row.value())? != Some(id) {
+                return Err(Error::Integrity("received delta reference mismatch".into()));
+            }
+            let revision =
+                crate::merge_store::envelope(&read.open_table(OBJECTS)?, id, profile.has_dag())?;
+            let receipts = read.open_table(TRANSACTIONS)?;
+            let receipt = receipts.get(revision.transaction().as_bytes().as_slice())?;
+            let mut expected = [0; 64];
+            expected[..32].copy_from_slice(revision.request().as_bytes());
+            expected[32..].copy_from_slice(id.as_bytes());
+            if revision.project() != self.project()
+                || receipt.is_none_or(|row| row.value() != expected)
+            {
+                return Err(Error::Integrity("received delta receipt mismatch".into()));
+            }
+            return Ok(Some(id));
+        }
+        Ok(None)
     }
 
     /// Write a canonical bundle containing the selected head closure minus the
@@ -727,7 +828,7 @@ impl Repository {
                 "delta target project identity changed".into(),
             ));
         }
-        let received_ref = format!("received/closure/{}", selection.head);
+        let received_ref = received_delta_ref(selection.head);
         let existing = tx
             .open_table(REFS)?
             .get(received_ref.as_str())?

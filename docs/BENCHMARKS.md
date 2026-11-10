@@ -7,6 +7,30 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## SSH branch synchronization with retained bases (2026-11-10)
+
+A Linux x86-64 debug build synchronized a LocalDraft branch through
+OpenSSH and an isolated Paramiko loopback endpoint. The initial
+opaque model contained 8 MiB of deterministic data. Each side
+edited a different part of the model. Subsequent source revisions
+each changed a different block.
+
+| Operation | Elapsed s | Result |
+|---|---:|---|
+| Check an already retained source tip | 0.686 | Observation only, no staged artifact or cache creation |
+| Resume the second update and import it | 3.114 | Seven missing chunks, exact older revision retained |
+
+The second delta occupied 263,354 bytes. It used the first received
+revision as its base. The next sync used the second received revision,
+while the local working head stayed at its independent edit. Export
+from the latest received revision reproduced the source file exactly.
+The idle endpoint was given a missing staging directory to verify that
+it completed without archive generation.
+
+These are single loopback wall-clock observations. Both include
+connection setup. The resume figure includes source regeneration,
+cache verification and native import.
+
 ## Complete SSH replica after interruption (2026-11-10)
 
 A Linux x86-64 debug build cloned a published LocalDraft checkpoint

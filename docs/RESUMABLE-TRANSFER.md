@@ -4,7 +4,7 @@
 
 The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta or reference-event artifact in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
 
-This is a local transfer mechanism. It supplies no socket transport, peer discovery, remote authentication, shared admission or automatic model integration. An origin label and a content hash do not establish user identity or ownership. The [offline exchange contract](OFFLINE-EXCHANGE.md) continues to govern the eventual history union and catalog publication.
+The private cache supports local artifacts and authenticated SSH sessions. The [offline exchange contract](OFFLINE-EXCHANGE.md) governs history union and catalog publication. User identity, peer enrollment and shared admission follow separate contracts.
 
 ## Immutable transfer identity
 
@@ -346,6 +346,68 @@ steps 3 and 4 of the [transfer stream](#transfer-stream-v1).
 The SSH session provides host and account authentication. Native
 project authorship and shared confirmation use separate evidence.
 
+## Synchronize a remote branch over SSH
+
+Use the same `serve-delta` subsystem as for [model delta
+negotiation](#negotiate-a-model-delta-over-ssh). Both ends must
+support branch synchronization. One invocation checks one source
+branch and retains its update under an immutable received reference.
+
+```sh
+gitb exchange transfer sync-ssh project-source TARGET CACHE --branch structures
+```
+
+The source first sends a bounded ancestry prefix. The receiver
+looks for the nearest exact received reference and corresponding
+receipt in that prefix and includes it in the local offer. This can
+avoid resending earlier updates while the user works on a divergent
+branch. `--offer-limit` bounds both revision prefixes. If an earlier
+received head falls outside the source prefix, the ordinary local
+branch offer still supplies candidate bases. Repeat `--branch` to
+include other local work.
+
+The result reports one of these states:
+
+- `already_retained` records the observed source tip and the exact
+  received reference. The idle path checks local reference and
+  receipt metadata and avoids archive staging and cache creation.
+- `partial` reports an incomplete transport, for example after a
+  deliberate `--max-chunks-per-run` limit.
+- `received` includes the transfer and native import reports after
+  verification and durable retention of `received/closure/HEAD`.
+
+A no-change observation reuses the earlier receipt. Complete closure
+verification runs on native import. The receiver keeps its working
+branch and decides when to integrate. The command holds the native
+repository only for local operations, so close any standalone writer
+when the backend requires exclusive access.
+
+After interruption, find the transfer by `delta_head` in
+`cache-list CACHE` and retry:
+
+```sh
+gitb exchange transfer sync-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
+```
+
+Exact retry fetches the pinned historical delta and imports it after
+verification. Run another synchronization to observe a newer source
+tip. A complete cached delta can also use `import-delta` offline.
+
+### Branch synchronization v1
+
+The client sends `GBXSYN01`, its 16-byte project ID, one byte for
+DAG support, and a big-endian `u16` ancestry limit from 1 through
+256. The server reads a verified snapshot of the configured branch.
+It sends the project ID, its DAG flag, a `u16` count and that many
+distinct 32-byte revision IDs, with the observed tip first.
+
+Action byte 0 closes the observation with the ordinary stream
+completion marker. Action byte 1 carries the existing
+`GBXDEL01` request, pinned to the observed tip. The server
+rechecks reachability in the export snapshot before it prepares
+a delta. The working branch and shared-confirmation policy remain
+separate from this LocalDraft transfer.
+
 ## Create a complete replica over SSH
 
 Publish a canonical LocalDraft backup on the source machine. The
@@ -464,7 +526,7 @@ Publication shares the six cumulative typed reference-event audit axes across th
 
 Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
 
-SSH can bootstrap a complete LocalDraft replica from a published checkpoint, fetch a prepared artifact, or negotiate one model delta against a configured branch. Automatic checkpoint publication, project credential enrollment, durable remote acknowledgments, relay deployment and automatic conflict policies remain separate work.
+SSH can bootstrap a complete LocalDraft replica, fetch a prepared artifact, negotiate a delta, or check and retain one configured branch's latest update. Automatic checkpoint publication, project credential enrollment, durable remote acknowledgments, relay deployment and automatic conflict policies remain separate work.
 
 ## Read-only operational discovery
 

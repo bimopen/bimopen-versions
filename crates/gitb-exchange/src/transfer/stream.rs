@@ -12,9 +12,11 @@ use std::{
 
 mod delta;
 mod replica;
+mod sync;
 pub(super) use delta::check_delta_prefix;
 pub use delta::{DeltaDownload, DeltaDownloadReport, DeltaRequest, DeltaSource, serve_delta};
 pub use replica::{ReplicaRequest, serve_replica};
+pub use sync::DeltaSync;
 
 const REQUEST: [u8; 8] = *b"GBXGET01";
 const COMPLETE: [u8; 8] = *b"GBXDONE1";
@@ -24,10 +26,14 @@ fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
 
-fn check_magic(input: &mut impl Read, expected: [u8; 8]) -> Result<()> {
+fn read_magic(input: &mut impl Read) -> Result<[u8; 8]> {
     let mut magic = [0; 8];
     input.read_exact(&mut magic)?;
-    if magic != expected {
+    Ok(magic)
+}
+
+fn check_magic(input: &mut impl Read, expected: [u8; 8]) -> Result<()> {
+    if read_magic(input)? != expected {
         return Err(invalid("unexpected transfer stream message or version"));
     }
     Ok(())
@@ -89,6 +95,20 @@ fn read_manifest(input: &mut impl Read, limits: Limits, deadline: Deadline) -> R
     Manifest::decode(&encoded, with_remaining(limits, deadline)?)
 }
 
+fn complete_output(output: &mut impl Write) -> Result<()> {
+    output.write_all(&COMPLETE)?;
+    output.flush()?;
+    Ok(())
+}
+
+fn complete_input(input: &mut impl Read) -> Result<()> {
+    check_magic(input, COMPLETE)?;
+    if input.read(&mut [0])? != 0 {
+        return Err(invalid("trailing bytes after transfer stream completion"));
+    }
+    Ok(())
+}
+
 fn serve_chunks(
     mut input: impl Read,
     mut output: impl Write,
@@ -104,9 +124,7 @@ fn serve_chunks(
         let count = usize::from(u16::from_be_bytes(header));
         if count == 0 {
             deadline.check()?;
-            output.write_all(&COMPLETE)?;
-            output.flush()?;
-            return Ok(());
+            return complete_output(&mut output);
         }
         if count > MAX_BATCH {
             return Err(Error::Limit("stream transfer batch indexes"));
@@ -234,10 +252,7 @@ impl<R: Read, W: Write> Download<R, W> {
         self.output.write_all(&0u16.to_be_bytes())?;
         self.output.flush()?;
         drop(self.output);
-        check_magic(&mut self.input, COMPLETE)?;
-        if self.input.read(&mut [0])? != 0 {
-            return Err(invalid("trailing bytes after transfer stream completion"));
-        }
+        complete_input(&mut self.input)?;
         let missing_chunks = receiver.missing()?.len();
         self.deadline.check()?;
         Ok(DownloadReport {

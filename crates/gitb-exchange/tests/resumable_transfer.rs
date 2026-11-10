@@ -1972,3 +1972,111 @@ fn complete_checkpoint_resumes_and_restores_offline_with_project_guard() {
         report.snapshot
     );
 }
+
+#[test]
+fn branch_sync_observation_can_finish_without_staging_and_reuse_received_history() {
+    use gitb_core::ModelTransferScope;
+    use gitb_exchange::transfer::stream::{DeltaSource, DeltaSync, serve_delta};
+    use std::io::Cursor;
+
+    let dir = private_tempdir();
+    let path = dir.path().join("source");
+    let source = Repository::create(&path, PROJECT).unwrap();
+    let target = Repository::create(dir.path().join("target"), PROJECT).unwrap();
+    let native = ExchangeLimits::default();
+    let limits = Limits::default();
+    let change = |n| Change {
+        element: key(n),
+        expected: None,
+        value: Some(value(n as u8)),
+    };
+    let base = commit(&source, "main", None, 1, vec![change(1)]);
+    assert_eq!(commit(&target, "main", None, 1, vec![change(1)]), base);
+    let local = commit(&target, "main", Some(base), 2, vec![change(2)]);
+    let previous = commit(&source, "main", Some(base), 3, vec![change(3)]);
+    let mut old = Vec::new();
+    let report = source
+        .export_local_delta("main", base, previous, &mut old, native.maintenance)
+        .unwrap();
+    target
+        .import_local_delta(
+            &mut old.as_slice(),
+            Some(report.checksum),
+            native.maintenance,
+        )
+        .unwrap();
+    let head = commit(&source, "main", Some(previous), 4, vec![change(4)]);
+    drop(source);
+
+    let mut hello = Vec::new();
+    assert!(DeltaSync::connect(Cursor::new([]), &mut hello, PROJECT, false, 3, limits).is_err());
+    let mut observed = Vec::new();
+    let serve = |input, output: &mut Vec<u8>, staging| {
+        serve_delta(
+            Cursor::new(input),
+            output,
+            DeltaSource {
+                path: &path,
+                branch: "main",
+                scope: ModelTransferScope::Standard,
+                staging: Some(staging),
+            },
+            limits,
+            native,
+        )
+    };
+    let mut finish = hello.clone();
+    finish.push(0);
+    let impossible = dir.path().join("missing-staging-directory");
+    serve(finish, &mut observed, &impossible).unwrap();
+    let mut commands = Vec::new();
+    let sync = DeltaSync::connect(
+        Cursor::new(&observed),
+        &mut commands,
+        PROJECT,
+        false,
+        3,
+        limits,
+    )
+    .unwrap();
+    assert_eq!(sync.offer().candidates, [head, previous, base]);
+    assert_eq!(
+        target
+            .first_received_delta(&sync.offer().candidates)
+            .unwrap(),
+        Some(previous)
+    );
+    sync.finish().unwrap();
+    assert_eq!(commands, [hello.as_slice(), &[0]].concat());
+
+    let mut offer = target
+        .offer_delta_bases("main", 4, Default::default())
+        .unwrap()
+        .value;
+    offer.candidates.insert(0, previous);
+    let mut request = Vec::new();
+    let sync = DeltaSync::connect(
+        Cursor::new(&observed),
+        &mut request,
+        PROJECT,
+        false,
+        3,
+        limits,
+    )
+    .unwrap();
+    assert!(sync.download(offer).is_err()); // Only the metadata response is present.
+    request.extend_from_slice(&0u16.to_be_bytes());
+    let mut transfer = Vec::new();
+    serve(request, &mut transfer, dir.path()).unwrap();
+    let metadata_end = observed.len() - b"GBXDONE1".len();
+    let manifest_size =
+        u32::from_be_bytes(transfer[metadata_end..metadata_end + 4].try_into().unwrap()) as usize;
+    let prefix = metadata_end + 4 + manifest_size;
+    let header: &[u8; gitb_core::DELTA_HEADER_BYTES] = transfer
+        [prefix..prefix + gitb_core::DELTA_HEADER_BYTES]
+        .try_into()
+        .unwrap();
+    let selection = gitb_core::inspect_local_delta_header(header).unwrap();
+    assert_eq!((selection.base, selection.head), (previous, head));
+    assert_eq!(target.head("main").unwrap(), Some(local));
+}

@@ -105,9 +105,11 @@ retains verified frames across processes for both artifact forms.
 [SSH fetching](RESUMABLE-TRANSFER.md#fetch-a-prepared-artifact-over-ssh)
 resumes a prepared artifact. [On-demand SSH negotiation](RESUMABLE-TRANSFER.md#negotiate-a-model-delta-over-ssh)
 selects a common base for one configured branch. A [published SSH checkpoint](RESUMABLE-TRANSFER.md#create-a-complete-replica-over-ssh)
-can bootstrap a complete LocalDraft replica. Automatic checkpoint
-publication, resumable native transactions, GitB peer enrollment and
-shared completeness remain open.
+can bootstrap a complete LocalDraft replica. [Branch synchronization](RESUMABLE-TRANSFER.md#synchronize-a-remote-branch-over-ssh)
+checks an exposed branch and retains verified updates in separate
+received references. Automatic scheduling and editor following,
+checkpoint publication, resumable native transactions, GitB peer
+enrollment and shared completeness remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
 

@@ -1207,6 +1207,27 @@ advances and restores after the serving files are removed. See the
 [clone measurement](BENCHMARKS.md#complete-ssh-replica-after-interruption-2026-11-10).
 The focused backup, exchange, cache and CLI suites passed 47 tests.
 
+### Verified SSH branch synchronization
+
+The [branch synchronization command](RESUMABLE-TRANSFER.md#synchronize-a-remote-branch-over-ssh)
+reads a bounded source ancestry prefix before selecting a transfer.
+It recognizes exact local received references and their canonical
+receipts. An already retained tip returns an observation without
+staging a delta or creating a transport cache. Otherwise the closest
+received candidate from the prefix joins the local offer. The export
+is pinned to the observed head. Complete downloads enter the existing
+native verifier and receive an immutable local reference.
+
+The focused regression verifies source observation with unavailable
+staging and base selection from a previously received update. A Linux
+OpenSSH loopback probe exercises a no-change observation, exact
+resumption after source advancement, reuse of successive received
+bases and preservation of a divergent local branch. See the
+[synchronization measurement](BENCHMARKS.md#ssh-branch-synchronization-with-retained-bases-2026-11-10).
+The focused exchange, cache and CLI suites passed 44 tests. Strict
+host lint, Windows GNU and Android ARM64 CLI checks, and portable
+WebAssembly exchange compilation passed.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local
