@@ -3,7 +3,7 @@
 //! Explicit, checkpoint-guarded local transport cache retirement.
 use super::receiver::cache::{self, CacheOwner};
 use super::{Deadline, Limits, Manifest};
-use gitb_core::{ContentId, Error, Result};
+use gitb_core::{ContentId, Error, NodeId, ProjectId, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,7 +30,41 @@ pub enum MaintenanceAction {
         collect_unreferenced: bool,
     },
     CollectUnreferenced,
+    RetireReceivedDelta(ReceivedDeltaRetirement),
 }
+
+/// Cache selection committed by the watcher after native delta admission.
+/// The caller must verify its receipt before starting or continuing removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceivedDeltaRetirement {
+    pub transfer: ContentId,
+    pub project: ProjectId,
+    pub replica: NodeId,
+    pub head: ContentId,
+    pub checksum: ContentId,
+}
+
+impl MaintenanceAction {
+    fn retired_transfer(&self) -> Option<ContentId> {
+        match self {
+            Self::Retire { transfer, .. } => Some(*transfer),
+            Self::RetireReceivedDelta(selection) => Some(selection.transfer),
+            Self::CollectUnreferenced => None,
+        }
+    }
+
+    fn collects_chunks(&self) -> bool {
+        !matches!(
+            self,
+            Self::Retire {
+                collect_unreferenced: false,
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MaintenanceLimits {
     pub max_plan_bytes: usize,
@@ -113,21 +147,11 @@ fn semantic(p: &Plan, deadline: Deadline) -> Result<()> {
     {
         return Err(invalid("noncanonical maintenance inventory"));
     }
-    let retired = match p.request.action {
-        MaintenanceAction::Retire { transfer, .. } => Some(transfer.to_string()),
-        _ => None,
-    };
+    let retired = p.request.action.retired_transfer().map(|id| id.to_string());
     if p.retire != retired {
         return Err(invalid("maintenance retirement context"));
     }
-    let collect = matches!(
-        p.request.action,
-        MaintenanceAction::CollectUnreferenced
-            | MaintenanceAction::Retire {
-                collect_unreferenced: true,
-                ..
-            }
-    );
+    let collect = p.request.action.collects_chunks();
     for n in &p.transfers {
         deadline.check()?;
         let id: ContentId = n.parse()?;
@@ -307,18 +331,12 @@ fn prepare(
     }) {
         return Err(invalid("unknown cache root entry"));
     }
-    let retire = match request.action {
-        MaintenanceAction::Retire { transfer, .. } => Some(transfer.to_string()),
+    let retire = request.action.retired_transfer().map(|id| id.to_string());
+    let collect = request.action.collects_chunks();
+    let mut selected_chunks = match request.action {
+        MaintenanceAction::RetireReceivedDelta(_) => Some(BTreeSet::new()),
         _ => None,
     };
-    let collect = matches!(
-        request.action,
-        MaintenanceAction::CollectUnreferenced
-            | MaintenanceAction::Retire {
-                collect_unreferenced: true,
-                ..
-            }
-    );
     let transfers = names(&root.join("transfers"), t.max_transfers, d)?;
     if retire.as_ref().is_some_and(|r| !transfers.contains(r)) {
         return Err(invalid("unknown transfer retirement"));
@@ -401,6 +419,18 @@ fn prepare(
             for c in &m.chunks {
                 referenced.insert(c.hash.to_string());
             }
+        } else if let MaintenanceAction::RetireReceivedDelta(selection) = &request.action {
+            if !m.is_delta()
+                || m.project != selection.project
+                || m.backup_snapshot != selection.head
+                || m.checksum != selection.checksum
+            {
+                return Err(invalid("retirement does not match the received delta"));
+            }
+            selected_chunks
+                .as_mut()
+                .expect("selected retirement chunks")
+                .extend(m.chunks.iter().map(|chunk| chunk.hash));
         }
         for file in entries {
             let path = dir.join(&file);
@@ -440,7 +470,11 @@ fn prepare(
             name: format!("chunks/{name}"),
             length: len,
             hash,
-            remove: collect && !referenced.contains(&name),
+            remove: collect
+                && !referenced.contains(&name)
+                && selected_chunks
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&id)),
         });
     }
     files.sort_by(|a, b| a.name.cmp(&b.name));

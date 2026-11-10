@@ -428,10 +428,33 @@ verified transfer is waiting for a local repository lock, retry
 uses the cache directly. After a process restart, pass
 `--resume "$TRANSFER_ID"` using the last emitted ID or
 `cache-list CACHE`. The watcher preserves working branches and
-retains received references for explicit integration. The normal
-cache quotas still apply. Use the guarded
-[cache lifecycle operations](TRANSFER-CACHE-LIFECYCLE.md) to
-retire completed transport artifacts when needed.
+retains received references for explicit integration.
+
+The normal cache policy retains downloaded artifacts. For a
+long-running watcher, opt in to retiring each delta after native
+import:
+
+```sh
+gitb exchange transfer watch-ssh project-source TARGET CACHE --retire-completed
+```
+
+The watcher retires the exact admitted transfer and the chunks from
+that transfer that no surviving manifest references. The native
+repository retains the imported revision, history and receipt.
+Successful events include a separate `retirement` report. If
+retirement fails after a successful import, the event includes the
+native result and `retirement_pending`; retryable contention waits
+before starting another transfer.
+
+A restart with the flag can finish a recognized pending retirement
+for the same physical target replica and exact retained receipt.
+A recovery-only pass reports `cache_retired`. If the process exits
+after import and before writing a valid retirement plan, use the
+retained transfer ID with `--resume` to reverify it and retire it.
+A malformed control file or another maintenance operation requires
+explicit inspection. The [cache lifecycle
+limits](TRANSFER-CACHE-LIFECYCLE.md#resource-limits) govern each
+retirement separately from the synchronization pass.
 
 ### Branch synchronization v1
 

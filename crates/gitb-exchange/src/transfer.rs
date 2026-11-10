@@ -9,7 +9,8 @@ pub use maintenance::discovery::{
     MaintenanceStatus, list_cache, maintenance_status,
 };
 pub use maintenance::{
-    MaintenanceAction, MaintenanceLimits, MaintenanceReport, MaintenanceRequest, maintenance,
+    MaintenanceAction, MaintenanceLimits, MaintenanceReport, MaintenanceRequest,
+    ReceivedDeltaRetirement, maintenance,
 };
 mod receiver;
 mod sender;

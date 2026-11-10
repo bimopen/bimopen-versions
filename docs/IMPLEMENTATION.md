@@ -1251,6 +1251,25 @@ The focused native, exchange, cache and CLI suites passed 63 tests
 on Linux. Strict host lint, Windows GNU and Android ARM64 CLI
 checks, and portable WebAssembly exchange compilation passed.
 
+### Retirement of received watch transfers
+
+With [explicit retirement enabled](RESUMABLE-TRANSFER.md#watch-a-remote-branch),
+the watcher queues a cache plan after verified native import. The plan
+binds the exact transfer, project, delta receipt, physical recipient
+replica and previous maintenance checkpoint. It can remove only the
+selected transfer and its chunks unreferenced by any other retained
+manifest. The watcher checks the retained native reference and receipt
+again before continuing a recognized pending plan.
+
+The focused cache regression preserves both shared chunks and
+unrelated orphan chunks. The Linux SSH probe admits two successive
+updates through a one-transfer cache and checks recovery against
+the original replica and a separate physical replica with identical
+history. See the [one-slot measurement](BENCHMARKS.md#ssh-watcher-with-one-cache-slot-2026-11-10).
+The focused exchange, cache and CLI suites passed 60 tests on Linux.
+Strict host lint, Windows GNU and Android ARM64 CLI checks, and
+portable WebAssembly exchange compilation passed.
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

@@ -187,7 +187,7 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         args: DeltaSshArgs,
         #[command(flatten)]
-        watch: watch::WatchArgs,
+        watch: Box<watch::WatchArgs>,
     },
     /// Inspect existing transport state without creating or repairing it.
     Status {
@@ -493,19 +493,20 @@ impl DeltaSshArgs {
         )
     }
 
-    fn sync_once(&self, pending: &mut PendingSync) -> Result<Value> {
+    fn sync_once(&self, pending: &mut PendingSync) -> Result<SyncPass> {
         let started = Instant::now();
         let native = self.native.exchange();
         let limits = self.transfer.limits(native);
         if pending.ready.is_none() {
             match self.sync(limits, started, &mut pending.resume)? {
                 ssh::SyncResult::AlreadyRetained(head) => {
-                    return Ok(
-                        json!({"state":"already_retained","head":head,"received_ref":format!("received/closure/{head}")}),
-                    );
+                    return Ok(SyncPass::AlreadyRetained {
+                        head,
+                        received_ref: format!("received/closure/{head}"),
+                    });
                 }
                 ssh::SyncResult::Downloaded(transfer) if !transfer.transfer.transport_complete => {
-                    return Ok(json!({"state":"partial","transfer":transfer}));
+                    return Ok(SyncPass::Partial { transfer });
                 }
                 ssh::SyncResult::Downloaded(transfer) => pending.ready = Some(transfer),
             }
@@ -520,10 +521,29 @@ impl DeltaSshArgs {
             limits,
             started,
         )?;
-        let transfer = pending.ready.take();
+        let transfer = pending.ready.take().expect("published pending transfer");
         pending.resume = None;
-        Ok(json!({"state":"received","transfer":transfer,"delta":delta}))
+        Ok(SyncPass::Received {
+            transfer,
+            delta: Box::new(delta),
+        })
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum SyncPass {
+    AlreadyRetained {
+        head: ContentId,
+        received_ref: String,
+    },
+    Partial {
+        transfer: stream::DeltaDownloadReport,
+    },
+    Received {
+        transfer: stream::DeltaDownloadReport,
+        delta: Box<gitb_core::DeltaImport>,
+    },
 }
 
 struct PendingSync {
@@ -1145,9 +1165,11 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 |_| {},
             )?)?
         }
-        TransferCommand::SyncSsh { args } => args.sync_once(&mut PendingSync::new(args.resume))?,
+        TransferCommand::SyncSsh { args } => {
+            serde_json::to_value(args.sync_once(&mut PendingSync::new(args.resume))?)?
+        }
         TransferCommand::WatchSsh { args, watch } => {
-            watch::run(&args, watch)?;
+            watch::run(&args, *watch)?;
             Value::Null
         }
         TransferCommand::Status {

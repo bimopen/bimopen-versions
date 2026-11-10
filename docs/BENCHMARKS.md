@@ -7,6 +7,22 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## SSH watcher with one cache slot (2026-11-10)
+
+A Linux x86-64 debug build watched a 2 MiB opaque model over
+OpenSSH on loopback with `--retire-completed` and a one-transfer
+cache limit. It received two successive updates, retired each
+after native verification, and finished on an idle observation.
+The retirements removed 527,088 and 526,752 bytes. These totals
+include both assembled artifacts and transport chunks.
+
+Three passes took 5.378 s, including SSH connections, a source
+write, native verification, cache maintenance and configured
+delays. A separate replay used a synthetic pending marker at
+the end of removal. The original physical replica completed
+the checkpoint. A second physical replica with the same history
+was refused. This is a single loopback observation.
+
 ## SSH watcher retry and local contention (2026-11-10)
 
 A Linux x86-64 debug build watched a LocalDraft branch through

@@ -45,6 +45,25 @@ Add `--collect-unreferenced` to `retire` to combine selected metadata retirement
 
 The JSON report includes `operation`, `checkpoint`, `removed_files`, `removed_bytes`, `retired_transfer` and `replayed`. It is a local maintenance observation, not authenticated user attribution or native publication proof.
 
+## Watcher retirement
+
+The foreground watcher can explicitly opt into
+[`--retire-completed`](RESUMABLE-TRANSFER.md#watch-a-remote-branch).
+It uses the same guarded maintenance owner after native delta
+import. A `RetireReceivedDelta` plan commits the exact transfer,
+project, delta head and checksum, physical recipient replica, and
+previous checkpoint. Collection is limited to chunks listed by
+that transfer and unreferenced by every surviving manifest. Other
+unreferenced chunks remain available for an explicit collection.
+
+The watcher checks the recipient's exact received reference and
+canonical receipt before starting removal. For recovery it requires
+the same physical replica, retained receipt and deterministic
+operation identity. A normal manual retirement or collection keeps
+its existing explicit retry rules. The new action extends the
+maintenance control encoding. Use a reader that recognizes the
+action for a cache managed by this watcher.
+
 ## Resource limits
 
 Transfer `Limits` continue to bound manifests, descriptor counts, chunk/assembly sizes, retained chunk bytes/entries, transfer counts and the cooperative operation deadline. Maintenance adds independent caps for the encoded control plan, removal file count/bytes, scanned content files, manifest reference edges and content verification work. These are logical bounds, not physical disk reservation or a process-wide memory/RSS ledger. Control-plan serialization and hashing have their own encoded-byte ceiling; stream buffers and allocator overhead are separate. The effective plan ceiling is also intersected with the transfer manifest-byte ceiling so ordinary receivers can bound reading the retained checkpoint. Fresh operations reserve conservative repeated-pass verification work; lower limits on a retry remain enforced even when some planned files are already absent.

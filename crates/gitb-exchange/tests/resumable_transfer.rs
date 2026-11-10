@@ -2086,3 +2086,115 @@ fn branch_sync_observation_can_finish_without_staging_and_reuse_received_history
     assert_eq!((selection.base, selection.head), (previous, head));
     assert_eq!(target.head("main").unwrap(), Some(local));
 }
+
+#[test]
+fn received_delta_retirement_preserves_shared_chunks_and_unrelated_orphans() {
+    use gitb_exchange::transfer::{
+        MaintenanceAction, MaintenanceRequest, ReceivedDeltaRetirement, build_delta_manifest,
+        maintenance,
+    };
+    use std::collections::BTreeSet;
+
+    let f = fixture();
+    let limits = Limits::default();
+    let native = ExchangeLimits::default();
+    let root = cache(f.directory.path(), "retirement-cache");
+    let mut archive = Receiver::open(&root, f.manifest.clone(), limits).unwrap();
+    receive_all(&mut archive, &f.bundle);
+    let orphaned = archive.id();
+    drop(archive);
+    let prior = maintenance(
+        &root,
+        &MaintenanceRequest {
+            operation: ContentId::hash(b"retain offline orphan chunks"),
+            expected_previous: None,
+            action: MaintenanceAction::Retire {
+                transfer: orphaned,
+                collect_unreferenced: false,
+            },
+        },
+        limits,
+        Default::default(),
+    )
+    .unwrap();
+
+    let export = |parent, n, name| {
+        let head = commit(
+            &f.repo,
+            "main",
+            Some(parent),
+            n,
+            vec![Change {
+                element: key(n),
+                expected: None,
+                value: Some(value(n as u8)),
+            }],
+        );
+        let path = f.directory.path().join(name);
+        let mut file = fs::File::create(&path).unwrap();
+        f.repo
+            .export_local_delta("main", f.tip, head, &mut file, native.maintenance)
+            .unwrap();
+        drop(file);
+        let (manifest, _) = build_delta_manifest(&path, limits, native).unwrap();
+        let mut receiver = Receiver::open(&root, manifest.clone(), limits).unwrap();
+        receive_all(&mut receiver, &path);
+        (head, manifest)
+    };
+    let (head, first) = export(f.tip, 1001, "selected.delta");
+    let (_, survivor) = export(head, 1002, "survivor.delta");
+    let hashes = |manifest: &Manifest| {
+        manifest
+            .chunks
+            .iter()
+            .map(|chunk| chunk.hash)
+            .collect::<BTreeSet<_>>()
+    };
+    let selected = hashes(&first);
+    let retained = hashes(&survivor);
+    let orphans = hashes(&f.manifest);
+    let orphan = *orphans.difference(&selected).next().unwrap();
+    let shared = *selected.intersection(&retained).next().unwrap();
+    let removed = *selected.difference(&retained).next().unwrap();
+    let selection = ReceivedDeltaRetirement {
+        transfer: first.id(limits).unwrap(),
+        project: PROJECT,
+        replica: f.repo.physical_replica_id().unwrap(),
+        head,
+        checksum: first.checksum,
+    };
+    let request = MaintenanceRequest {
+        operation: ContentId::hash(b"exact selected retirement"),
+        expected_previous: Some(prior.checkpoint),
+        action: MaintenanceAction::RetireReceivedDelta(selection),
+    };
+    let before = files(&root);
+    let wrong = MaintenanceRequest {
+        action: MaintenanceAction::RetireReceivedDelta(ReceivedDeltaRetirement {
+            checksum: survivor.checksum,
+            ..selection
+        }),
+        ..request.clone()
+    };
+    assert!(maintenance(&root, &wrong, limits, Default::default()).is_err());
+    assert_eq!(files(&root), before);
+    let report = maintenance(&root, &request, limits, Default::default()).unwrap();
+    assert_eq!(report.retired_transfer, Some(selection.transfer));
+    assert!(
+        !root
+            .join("transfers")
+            .join(selection.transfer.to_string())
+            .exists()
+    );
+    assert!(!root.join("chunks").join(removed.to_string()).exists());
+    assert!(root.join("chunks").join(orphan.to_string()).exists());
+    assert!(root.join("chunks").join(shared.to_string()).exists());
+    let survivor = Receiver::open_existing(&root, survivor.id(limits).unwrap(), limits).unwrap();
+    assert!(survivor.missing().unwrap().is_empty());
+    drop(survivor);
+    assert!(
+        maintenance(&root, &request, limits, Default::default())
+            .unwrap()
+            .replayed
+    );
+}

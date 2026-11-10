@@ -163,6 +163,14 @@ pub(crate) fn verified_read_snapshot(
 }
 
 impl Repository {
+    /// Read the identity of this protected physical replica under its storage gate.
+    pub fn physical_replica_id(&self) -> Result<NodeId> {
+        let read = self.db.begin_read()?;
+        let meta = read.open_table(META)?;
+        let marker = meta.get("storage")?.ok_or(Error::LegacyStorageReadOnly)?;
+        Ok(Floor::decode(marker.value())?.replica)
+    }
+
     /// Inspect without repair, mutable native opening, cache publication, or
     /// creation of missing storage evidence. Damaged existing paths return a
     /// structured quarantine summary; no baseline is inferred or adopted.
