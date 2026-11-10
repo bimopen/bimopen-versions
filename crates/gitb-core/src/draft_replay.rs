@@ -11,10 +11,20 @@ use crate::{
     tree::{self, Objects},
 };
 use redb::ReadableTable;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_NODE_BYTES: usize = 118;
 const MAX_REVISION_BYTES: usize = crate::revision::MAX_LINEAR_REVISION_BYTES;
+pub const MAX_VALUE_PAGE_ROWS: usize = 256;
+
+/// One selected record in a bounded immutable value page.
+#[derive(Debug, Serialize)]
+pub struct SelectedValue {
+    pub element: ElementId,
+    pub blob: Option<ContentId>,
+    pub value: Option<Vec<u8>>,
+}
 
 struct NativeObjects<T> {
     table: T,
@@ -290,18 +300,72 @@ impl Repository {
         element: ElementId,
         max_value_bytes: usize,
     ) -> Result<Option<Vec<u8>>> {
+        self.with_value_reader(revision_id, 1, |root, store| {
+            tree::get(store, root, element)?
+                .map(|id| store.value(id, max_value_bytes))
+                .transpose()
+        })
+    }
+
+    /// Read a prefix of requested IDs in their original order from one exact
+    /// revision and pinned transaction. Absent and present-empty rows are
+    /// distinct. Each occurrence charges its value bytes. An empty input or
+    /// more than MAX_VALUE_PAGE_ROWS IDs is refused.
+    ///
+    /// A shorter page indicates that its next value exceeds the remaining
+    /// byte allowance. Resume with the unconsumed suffix. If the first value
+    /// exceeds the full allowance, return a limit error instead of an empty
+    /// page. Payloads are size-checked before hashing and allocation.
+    pub fn value_page_bounded(
+        &self,
+        revision_id: ContentId,
+        elements: &[ElementId],
+        max_value_bytes: usize,
+    ) -> Result<Vec<SelectedValue>> {
+        if !(1..=MAX_VALUE_PAGE_ROWS).contains(&elements.len()) {
+            return Err(Error::Limit("bounded value page rows"));
+        }
+        self.with_value_reader(revision_id, elements.len(), |root, store| {
+            let mut remaining = max_value_bytes;
+            let mut rows = Vec::with_capacity(elements.len());
+            for &element in elements {
+                let blob = tree::get(store, root, element)?;
+                let value = match blob.map(|id| store.value(id, remaining)).transpose() {
+                    Err(Error::Limit(_)) if !rows.is_empty() => break,
+                    result => result?,
+                };
+                if let Some(value) = &value {
+                    remaining -= value.len();
+                }
+                rows.push(SelectedValue {
+                    element,
+                    blob,
+                    value,
+                });
+            }
+            Ok(rows)
+        })
+    }
+
+    fn with_value_reader<T>(
+        &self,
+        revision_id: ContentId,
+        points: usize,
+        read: impl FnOnce(
+            Option<ContentId>,
+            &mut NativeObjects<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
+        ) -> Result<T>,
+    ) -> Result<T> {
         let tx = self.db.begin_read()?;
         let profile = crate::schema::read_profile(&tx)?;
         same_project(&tx.open_table(META)?, self)?;
         let mut store = NativeObjects {
             table: tx.open_table(OBJECTS)?,
-            remaining: tree::MAX_DEPTH + 2,
+            remaining: points * (tree::MAX_DEPTH + 1) + 1,
             bounds: None,
         };
         let revision = revision_envelope(&mut store, revision_id, self, profile.has_dag())?;
-        tree::get(&mut store, revision.root(), element)?
-            .map(|id| store.value(id, max_value_bytes))
-            .transpose()
+        read(revision.root(), &mut store)
     }
     /// Verify that a retained draft revision is the exact result of this
     /// request, including preconditions and the resulting immutable root.

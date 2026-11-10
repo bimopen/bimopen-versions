@@ -342,6 +342,120 @@ fn background_compare_pages_large_results_and_keeps_the_working_branch_writable(
 }
 
 #[test]
+fn comparison_values_are_read_in_bounded_pages_from_each_exact_revision() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    let mut cx = context();
+    let removed = codec::record_id(address(b"base"), &mut cx).unwrap();
+    let original = repo
+        .value_bounded(fixture.base, removed, 1024)
+        .unwrap()
+        .unwrap();
+    let added = ElementId::from_bytes([1; 16]);
+    let dependency = ElementId::from_bytes([2; 16]);
+    let absent = ElementId::from_bytes([3; 16]);
+    let large = vec![255; 600 * 1024];
+    let commit = |base, mark, mut changes: Vec<Change>| {
+        changes.sort_unstable_by_key(|change| change.element);
+        repo.commit(&CommitRequest {
+            branch: "alternate".into(),
+            expected_head: Some(base),
+            transaction: TransactionId::from_bytes([mark; 16]),
+            message: "Prepare comparison contexts".into(),
+            changes,
+        })
+        .unwrap()
+        .revision
+    };
+    repo.create_branch("alternate", Some(fixture.base)).unwrap();
+    let before = commit(
+        fixture.base,
+        2,
+        vec![Change {
+            element: dependency,
+            expected: None,
+            value: Some(large.clone()),
+        }],
+    );
+    let after = commit(
+        before,
+        3,
+        vec![
+            Change {
+                element: removed,
+                expected: Some(Repository::blob_id(&original)),
+                value: None,
+            },
+            Change {
+                element: added,
+                expected: None,
+                value: Some(Vec::new()),
+            },
+        ],
+    );
+    drop(repo);
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let compare = editor.ok(json!({"op":"compare","before":before,"after":after}));
+    assert_eq!(compare["report"]["added"], 1);
+    assert_eq!(compare["report"]["removed"], 1);
+    assert_eq!(compare["report"]["changes"], 2);
+    let read = |editor: &mut Editor, revision, elements: &[ElementId]| {
+        let result = editor.ok(json!({"op":"read_values","revision":revision,"elements":elements}));
+        assert_eq!(result["revision"], json!(revision));
+        result
+    };
+    let old = read(&mut editor, before, &[removed, added]);
+    assert_eq!(
+        old["values"],
+        json!([
+            {"element":removed,"blob":Repository::blob_id(&original),"value":original},
+            {"element":added,"blob":null,"value":null}
+        ])
+    );
+    let requested = [removed, added, dependency, absent, dependency];
+    let new = read(&mut editor, after, &requested);
+    assert_eq!(new["next_index"], 4);
+    assert_eq!(
+        new["values"][0],
+        json!({"element":removed,"blob":null,"value":null})
+    );
+    assert_eq!(
+        new["values"][1],
+        json!({
+            "element":added,"blob":Repository::blob_id(&[]),"value":[]
+        })
+    );
+    assert_eq!(new["values"][2]["element"], json!(dependency));
+    assert_eq!(new["values"][2]["blob"], json!(Repository::blob_id(&large)));
+    assert_eq!(
+        serde_json::from_value::<Vec<u8>>(new["values"][2]["value"].clone()).unwrap(),
+        large
+    );
+    assert_eq!(
+        new["values"][3],
+        json!({"element":absent,"blob":null,"value":null})
+    );
+    let offset = new["next_index"].as_u64().unwrap() as usize;
+    let next = read(&mut editor, after, &requested[offset..]);
+    assert!(next["next_index"].is_null());
+    assert_eq!(next["values"][0], new["values"][2]);
+    editor.refuse(
+        json!({"op":"read_values","revision":after,"elements":[]}),
+        "limit",
+    );
+    editor.refuse(
+        json!({"op":"read_values","revision":after,"elements":vec![added;257]}),
+        "limit",
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    editor.shutdown();
+}
+
+#[test]
 fn editor_revert_preserves_later_edits_and_recovers_exact_receipts() {
     let fixture = Fixture::new(true);
     let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);

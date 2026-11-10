@@ -31,6 +31,8 @@ pub use draft_profile::LocalDraftCapabilities;
 mod draft_pair;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod draft_replay;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use draft_replay::{MAX_VALUE_PAGE_ROWS, SelectedValue};
 pub mod edit;
 mod error;
 mod id;

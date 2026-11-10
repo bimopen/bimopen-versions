@@ -71,6 +71,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
 | `record_history` | `tip`, `element`, `offset`, `scan_limit`, `limit` | A `record_history` page of changes to one exact record identity. |
 | `read_value` | `revision`, `element` | `value`, the exact stored record bytes as an array, or null if absent. |
+| `read_values` | `revision`, `elements` | An ordered page of selected record bytes and BLOB identities from one exact revision. |
 | `compare` | `before`, `after` | `report` and an ordered `changes` array with `element`, `before` and `after` blob IDs. |
 
 For a generic adapter record, the element ID is the canonical address
@@ -117,6 +118,35 @@ node reads, 128 MiB of encoded node data, four million work units,
 and 30 seconds or the lower configured native duration. An exhausted
 budget returns failure with no partial page. Results remain local
 read-only observations for the selected revisions.
+
+### Read selected records for an overlay
+
+After comparing the working revision with an alternate revision, the host
+can request the records it needs for the current view or selection. Send
+`read_values` with one exact `revision` ID and the requested `elements`.
+The greeting exposes `value_page_rows` and `value_page_bytes`. One request
+accepts 1 through 256 IDs and returns up to 1 MiB of raw value bytes across
+the page.
+
+The reply echoes `revision` and returns `values` in request order. Each row
+has `element`, `blob`, and `value`. An absent ID has a null BLOB and value.
+A present empty value has a BLOB ID and an empty byte array. Repeated IDs
+appear again and count toward the byte allowance. If a value would exceed
+the remaining allowance, send the unconsumed suffix starting at the
+returned `next_index`, with the same revision. A null index means the
+request is complete. A first value larger than the full allowance returns
+`limit`.
+
+Fetch removed records from the before revision and added records from the
+after revision. To inspect a modified record, fetch it from both. An adapter
+can request unchanged dependencies from the same revision as the record it
+is evaluating. For a generic projection, decode the returned envelopes
+with the adapter contract and use the adapter's identity and reference
+rules. Check that the revisions' adapter declarations describe a
+comparable identity domain before treating projected IDs as the same
+objects. The host determines which records represent visible objects
+and derives geometry in each branch context. GitB returns exact stored
+bytes and leaves the edit session in place.
 
 ### List and create branches
 

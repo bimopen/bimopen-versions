@@ -7,6 +7,30 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Selected editor record pages (2026-11-10)
+
+A Linux x86-64 release build read a fixed selection of 256 scattered IDs
+from the exact merge revision of each [structured workflow fixture](#structured-workflow-cli-integration-2026-11-09).
+Each selection covers added, changed, removed and unchanged records.
+Each timed batch uses one `read_values` request. The equivalent point
+series sends 256 successive `read_value` requests in the same order.
+Timers include pipe traffic and client decoding, excluding repository
+opening. Twenty repeat pairs alternate which method runs first.
+
+| Model records | First page ms | Repeat page median ms | Repeat page p95 ms | Repeat point series median ms | Repeat point series p95 ms |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 13.65 | 8.14 | 8.64 | 52.77 | 56.40 |
+| 500,000 | 399.78 | 9.61 | 10.76 | 53.21 | 58.69 |
+| 1,000,000 | 546.83 | 10.47 | 12.40 | 55.54 | 69.30 |
+| 10,000,000 | 36.41 | 14.75 | 16.62 | 60.11 | 64.52 |
+
+An independent oracle regenerated the expected address projections, BLOB
+hashes and payloads and checked every page and point result. Each replica's
+protected witness remained byte-identical. The first page uses the existing
+filesystem cache state, which was not controlled across fixtures. The
+measurements cover small synthetic records and protocol round trips. They
+exclude adapter dependency discovery, geometry and drawing.
+
 ## Background editor comparison (2026-11-10)
 
 One Linux x86-64 release run compared two exact retained revisions.

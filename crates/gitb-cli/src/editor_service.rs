@@ -13,8 +13,9 @@ use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
 use clap::Args;
 use gitb_core::{
     ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MAX_BRANCH_PAGE_ROWS,
-    MaintenanceLimits, PreparedLocalRevert, ProjectId, Receipt, Repository, RepositoryProfile,
-    Result, RevertLimits, RevertPlan, RevertRequest, RevertSelection, TransactionId,
+    MAX_VALUE_PAGE_ROWS, MaintenanceLimits, PreparedLocalRevert, ProjectId, Receipt, Repository,
+    RepositoryProfile, Result, RevertLimits, RevertPlan, RevertRequest, RevertSelection,
+    SelectedValue, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
@@ -116,6 +117,10 @@ enum Request {
     ReadValue {
         revision: ContentId,
         element: ElementId,
+    },
+    ReadValues {
+        revision: ContentId,
+        elements: Vec<ElementId>,
     },
     Compare {
         before: ContentId,
@@ -244,6 +249,11 @@ enum Reply {
     },
     Value {
         value: Option<Vec<u8>>,
+    },
+    Values {
+        revision: ContentId,
+        values: Vec<SelectedValue>,
+        next_index: Option<usize>,
     },
     Comparison {
         #[serde(flatten)]
@@ -439,6 +449,17 @@ impl<'repo> Service<'repo> {
             Request::ReadValue { revision, element } => Ok(Reply::Value {
                 value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
             }),
+            Request::ReadValues { revision, elements } => {
+                let values = self
+                    .repo
+                    .value_page_bounded(revision, &elements, VALUE_BYTES)?;
+                let next_index = (values.len() < elements.len()).then_some(values.len());
+                Ok(Reply::Values {
+                    revision,
+                    values,
+                    next_index,
+                })
+            }
             Request::Compare { before, after } => Ok(Reply::Comparison {
                 comparison: comparison::synchronous(self.repo, before, after)?,
             }),
@@ -762,6 +783,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "delta_intake":delta_intake,
             "structured_integration":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
+                      "value_page_rows":MAX_VALUE_PAGE_ROWS,"value_page_bytes":VALUE_BYTES,
                       "compare_changes":comparison::SYNC_ROWS,"history_page_rows":history::PAGE_ROWS,
                       "compare_job_changes":comparison::MAX_CHANGES,
                       "compare_job_page_rows":comparison::PAGE_ROWS,
