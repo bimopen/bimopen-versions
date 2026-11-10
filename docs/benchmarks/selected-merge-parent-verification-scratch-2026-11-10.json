@@ -1,0 +1,413 @@
+{
+  "report": "gitb-selected-parent-closure-scratch-ab",
+  "report_version": 1,
+  "date_local": "2026-11-10",
+  "date_timezone": "Europe/Rome",
+  "series_start_utc": "2026-11-09T23:42:27.509035+00:00",
+  "series_finish_utc": "2026-11-09T23:59:48.367305+00:00",
+  "variants": {
+    "baseline": {
+      "commit": "3e1e80de65a2f656d7d3a822a2dce458df74023e",
+      "executable_sha256": "1adbfae47ad7dfdd2ed764d14655facad14d3dd92f94c2442fd4bd7b1378be31",
+      "qualified_source_manifest_sha256": "35ab1e8e572c147aa0096dd4c883ed17a0562d899d28605bd25db78442ae4d88",
+      "source_inputs": 331,
+      "signature_status": "locally verified GPG signature"
+    },
+    "optimized": {
+      "commit": "d2274380269b98682c01a6bca0460b6f0a14e66d",
+      "executable_sha256": "b682bcb05fee520eae276c35d2fa7bdf68b41c6533518d912c21d1c019c84b2b",
+      "qualified_source_manifest_sha256": "d5383d2364ff624fa8977682d69ea543b66082b818e382b2de0d7754945f71ee",
+      "source_inputs": 331,
+      "signature_status": "locally verified GPG signature"
+    }
+  },
+  "probe_source_sha256": "d0fb15ed9e7fb3cb5d660df0d84815b6e90b5dd14a1e1916de0e3e5b0d8115e3",
+  "runner_sha256": "a8b0e0931b354d905299ae2ad2ba50fea4ab4448c35254d55b5a363611cbdb25",
+  "completed_run_sha256": "56cb37b3be4bb2c3627e9ef07da4bd9876d765d0b5b34ac606c671e09212e2b3",
+  "source_fixture_report": "structured-workflow-cli-2026-11-09.json",
+  "source_fixture_report_sha256": "c527f9e349e711f9463c7664ec0d999652692934a785596e7d9527fb3c49947f",
+  "terminal_witness_report": "structured-workflow-cli-shared-opening-2026-11-09.json",
+  "terminal_witness_report_sha256": "b59fb011170e8db8c1e269ea442ccef18951801047a702d97e1faf7b251ef841",
+  "host": {
+    "platform": "Linux",
+    "kernel": "7.0.0-42-generic",
+    "architecture": "x86_64",
+    "cpu_model": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "logical_cpus": 16,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)"
+  },
+  "methodology": {
+    "operation": "Repository::prepare_merge_parents on two fixed ordered parents, including graph and selected closure.",
+    "fixture": "One local copy per size from the verified W-01 Integration series. Both builds use that copy and identical explicit limits.",
+    "clock": "The probe's elapsed time starts after native repository open. GNU time also captures the whole process, CPU, peak RSS, page faults and filesystem operation counts.",
+    "order": "One serial process at a time with order alternating by size, ordinary shared filesystem caches and uncontrolled host load.",
+    "integrity": "Both full graph and closure reports are equal. The storage witness digest and database length are unchanged after each probe. Native open can touch file metadata.",
+    "scope": "These are isolated parent preparations on synthetic records. Fresh workflow finalization, complete repository verification, real models, and controlled idle-host repeatability are separate qualification.",
+    "samples_per_binary_size": 1,
+    "controlled_idle_host": false
+  },
+  "cases": [
+    {
+      "records": 100000,
+      "parent_revisions": [
+        "f13f884b256d8a84130644320bcc41916182e8b420b2f90dda7d5425839b6217",
+        "95d35302b1dab8874b356b71252e60226215d49c77d4c5c91df176fc07d61645"
+      ],
+      "max_objects": 410000,
+      "max_bytes": 410648576,
+      "original_qualification_sha256": "02518c7ea53bbec8fedafcacc8a4d067090f75a1efca3e9b0a41c2c8c956cc19",
+      "exact_reports_equal": true,
+      "witness_sha256": "3c995dddd422836842e25723f884690b359cc9630f2eca4b7d426eaa53170b6c",
+      "unchanged_storage_witness_and_database_size": true,
+      "fixture_copy_seconds": 0.05482131789904088,
+      "native_open_changed_database_mtime": true,
+      "samples": [
+        {
+          "name": "baseline",
+          "start_utc": "2026-11-09T23:42:27.509035+00:00",
+          "finish_utc": "2026-11-09T23:42:29.203783+00:00",
+          "load_before": [
+            14.03564453125,
+            18.029296875,
+            16.57568359375
+          ],
+          "load_after": [
+            14.03564453125,
+            18.029296875,
+            16.57568359375
+          ],
+          "closure_seconds": 1.645535348,
+          "process_elapsed_seconds": 1.68,
+          "peak_rss_kib": 49724,
+          "user_cpu_seconds": 1.32,
+          "system_cpu_seconds": 0.25,
+          "major_faults": 0,
+          "minor_faults": 11750,
+          "filesystem_inputs": 24,
+          "filesystem_outputs": 84088,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 200146, blobs: 100007, nodes: 100136, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 16716414, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        },
+        {
+          "name": "optimized",
+          "start_utc": "2026-11-09T23:42:29.236933+00:00",
+          "finish_utc": "2026-11-09T23:42:30.368957+00:00",
+          "load_before": [
+            14.03564453125,
+            18.029296875,
+            16.57568359375
+          ],
+          "load_after": [
+            13.55224609375,
+            17.86279296875,
+            16.529296875
+          ],
+          "closure_seconds": 1.120456064,
+          "process_elapsed_seconds": 1.13,
+          "peak_rss_kib": 49940,
+          "user_cpu_seconds": 0.93,
+          "system_cpu_seconds": 0.15,
+          "major_faults": 0,
+          "minor_faults": 11719,
+          "filesystem_inputs": 32,
+          "filesystem_outputs": 70032,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 200146, blobs: 100007, nodes: 100136, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 16716414, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        }
+      ],
+      "closure_totals": {
+        "objects": 200146,
+        "blobs": 100007,
+        "nodes": 100136,
+        "revisions": 3,
+        "transactions": 3,
+        "object_bytes": 16716414
+      },
+      "local_evidence_sha256": {
+        "baseline.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "baseline.out": "2ac93d055d54ea89406ec34fe057545f676c6acd67ddf087ac09bbb664982b68",
+        "baseline.time": "6fbabc49b1761898a47af2f36df28cfaf43e3d9979bc1cf91537d625d3014d21",
+        "optimized.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "optimized.out": "15e188360c1946ac6077bf20049a828ca2b74640c263090a740579f0b912f6f0",
+        "optimized.time": "c38d94e7e2863301fb826fdb1d49918a8a427a4ca730998f3f5dda292022f514",
+        "qualified.json": "2f3869d269995c62e93778e4cacd36f518f989b8ead6b063f6d2d37a377ee25d"
+      }
+    },
+    {
+      "records": 500000,
+      "parent_revisions": [
+        "8971c356416ed553264ae33f1ecc4a4e447a34eff304b78dafe780488525f506",
+        "be9fa0076cc86ec328b907b219c9635ef8b3ddd535697bc4e5f0edcac1c4d827"
+      ],
+      "max_objects": 2010000,
+      "max_bytes": 2049048576,
+      "original_qualification_sha256": "657ead78452044da188cb46b872bd7496d03fc3c009abbe21ca0fadfd0f970e2",
+      "exact_reports_equal": true,
+      "witness_sha256": "0b0abb7cfed767adde60558bcba135eb5a96ba67f8ed9c3b0ab741d4c1e3f776",
+      "unchanged_storage_witness_and_database_size": true,
+      "fixture_copy_seconds": 0.17013280908577144,
+      "native_open_changed_database_mtime": true,
+      "samples": [
+        {
+          "name": "optimized",
+          "start_utc": "2026-11-09T23:42:30.578377+00:00",
+          "finish_utc": "2026-11-09T23:42:39.597819+00:00",
+          "load_before": [
+            13.55224609375,
+            17.86279296875,
+            16.529296875
+          ],
+          "load_after": [
+            12.7236328125,
+            17.53857421875,
+            16.4375
+          ],
+          "closure_seconds": 8.927247868,
+          "process_elapsed_seconds": 9.01,
+          "peak_rss_kib": 196420,
+          "user_cpu_seconds": 6.43,
+          "system_cpu_seconds": 2.11,
+          "major_faults": 0,
+          "minor_faults": 48544,
+          "filesystem_inputs": 144,
+          "filesystem_outputs": 417720,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 1000147, blobs: 500007, nodes: 500137, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 83516788, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        },
+        {
+          "name": "baseline",
+          "start_utc": "2026-11-09T23:42:39.613003+00:00",
+          "finish_utc": "2026-11-09T23:42:51.004593+00:00",
+          "load_before": [
+            12.7236328125,
+            17.53857421875,
+            16.4375
+          ],
+          "load_after": [
+            14.06689453125,
+            17.6552734375,
+            16.48681640625
+          ],
+          "closure_seconds": 11.340655757,
+          "process_elapsed_seconds": 11.38,
+          "peak_rss_kib": 198424,
+          "user_cpu_seconds": 8.41,
+          "system_cpu_seconds": 2.59,
+          "major_faults": 0,
+          "minor_faults": 49050,
+          "filesystem_inputs": 88,
+          "filesystem_outputs": 502088,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 1000147, blobs: 500007, nodes: 500137, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 83516788, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        }
+      ],
+      "closure_totals": {
+        "objects": 1000147,
+        "blobs": 500007,
+        "nodes": 500137,
+        "revisions": 3,
+        "transactions": 3,
+        "object_bytes": 83516788
+      },
+      "local_evidence_sha256": {
+        "baseline.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "baseline.out": "a96fba34a4de058f4b2c55d69575b64c911894e9eae67ea075567a746e1ec07d",
+        "baseline.time": "1fdcb7ff350ff2da5f7022310207b163221871db79d8a9d199819c938600cd8f",
+        "optimized.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "optimized.out": "648863c3ea33d89ae8589516c0cb2b4ac4c81933e4c7904ffd6ccf1cb029c6f7",
+        "optimized.time": "953b57bbcaada003093d911d43e7cfa77578db3e132164a819a2b9e1b1e0c4a1",
+        "qualified.json": "ecf935f68cf5051b6cd5b43bd34b7b0d5be3fdc3750ed830fbc186f7d7285830"
+      }
+    },
+    {
+      "records": 1000000,
+      "parent_revisions": [
+        "57123ca3baa4ead52804b7335059402f350b2d0d93fabe137c780dfd03b6c239",
+        "0001db7fd5438bf4ce794740f8072a6f415a3bc49d737c098f9867f4557daa7f"
+      ],
+      "max_objects": 4010000,
+      "max_bytes": 4097048576,
+      "original_qualification_sha256": "77a6e2cd77dcf441961f155360c2735b033c8f5c2879fc0db5b8d8abcb7610be",
+      "exact_reports_equal": true,
+      "witness_sha256": "0f2ee6cb3fa3856d3afe8e09d770baeb6e0338103172e47ce2ff86630431ef97",
+      "unchanged_storage_witness_and_database_size": true,
+      "fixture_copy_seconds": 0.47520406905096024,
+      "native_open_changed_database_mtime": true,
+      "samples": [
+        {
+          "name": "baseline",
+          "start_utc": "2026-11-09T23:42:51.501733+00:00",
+          "finish_utc": "2026-11-09T23:43:15.596960+00:00",
+          "load_before": [
+            14.06689453125,
+            17.6552734375,
+            16.48681640625
+          ],
+          "load_after": [
+            15.74658203125,
+            17.6728515625,
+            16.5185546875
+          ],
+          "closure_seconds": 23.872264646,
+          "process_elapsed_seconds": 24.09,
+          "peak_rss_kib": 384176,
+          "user_cpu_seconds": 17.43,
+          "system_cpu_seconds": 6.08,
+          "major_faults": 0,
+          "minor_faults": 95638,
+          "filesystem_inputs": 72,
+          "filesystem_outputs": 1113280,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 2000176, blobs: 1000007, nodes: 1000166, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 167020146, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        },
+        {
+          "name": "optimized",
+          "start_utc": "2026-11-09T23:43:15.614336+00:00",
+          "finish_utc": "2026-11-09T23:43:39.354051+00:00",
+          "load_before": [
+            15.74658203125,
+            17.6728515625,
+            16.5185546875
+          ],
+          "load_after": [
+            15.00341796875,
+            17.3974609375,
+            16.453125
+          ],
+          "closure_seconds": 23.674832923,
+          "process_elapsed_seconds": 23.73,
+          "peak_rss_kib": 380932,
+          "user_cpu_seconds": 17.47,
+          "system_cpu_seconds": 5.82,
+          "major_faults": 0,
+          "minor_faults": 94753,
+          "filesystem_inputs": 8,
+          "filesystem_outputs": 869528,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 2000176, blobs: 1000007, nodes: 1000166, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 167020146, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        }
+      ],
+      "closure_totals": {
+        "objects": 2000176,
+        "blobs": 1000007,
+        "nodes": 1000166,
+        "revisions": 3,
+        "transactions": 3,
+        "object_bytes": 167020146
+      },
+      "local_evidence_sha256": {
+        "baseline.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "baseline.out": "a44f0ba7060dae55c889f2e0f5767e17a9812106870fd4c8c4e54869b60fc482",
+        "baseline.time": "12bafc2d1169e4edeb8a5a636bb2800d3120a4a3541a9bce365b1018994fee83",
+        "optimized.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "optimized.out": "c1cc380912d0697003581b390188a3577206643544bde3b5de07973178151762",
+        "optimized.time": "18156e0f1454568166a0b1b57af4537f8aec8bdeb051c6d7540238828213ef15",
+        "qualified.json": "86c5174042c33365ab191f341c7372c12e00fef3a42b381cd1f43c463ba8c6be"
+      }
+    },
+    {
+      "records": 10000000,
+      "parent_revisions": [
+        "50b9cba0885e6db23e384dda37b838d83f09b7b5cb6c3c48f43ec2a97c2c889a",
+        "f0a1d31acb988c5d8c4bad9d5de40f8703188ca001b59423b17e8d5289f1668a"
+      ],
+      "max_objects": 40010000,
+      "max_bytes": 40961048576,
+      "original_qualification_sha256": "d8104c460c0b33d1626e994df628730c2d9da6685bd365086b3bfe3262e67dee",
+      "exact_reports_equal": true,
+      "witness_sha256": "d64c9b5e3322abd9bb051d0a968bf0e9e3faf3b4b3f5a4b5a01fe56628bb67bb",
+      "unchanged_storage_witness_and_database_size": true,
+      "fixture_copy_seconds": 12.195679050055332,
+      "native_open_changed_database_mtime": true,
+      "samples": [
+        {
+          "name": "optimized",
+          "start_utc": "2026-11-09T23:43:51.577625+00:00",
+          "finish_utc": "2026-11-09T23:52:00.080863+00:00",
+          "load_before": [
+            18.24609375,
+            17.9990234375,
+            16.666015625
+          ],
+          "load_after": [
+            23.34033203125,
+            23.4873046875,
+            20.001953125
+          ],
+          "closure_seconds": 488.090961658,
+          "process_elapsed_seconds": 488.5,
+          "peak_rss_kib": 1151756,
+          "user_cpu_seconds": 255.83,
+          "system_cpu_seconds": 128.88,
+          "major_faults": 0,
+          "minor_faults": 289043,
+          "filesystem_inputs": 9630968,
+          "filesystem_outputs": 29996880,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 20000198, blobs: 10000007, nodes: 10000188, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 1670022806, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        },
+        {
+          "name": "baseline",
+          "start_utc": "2026-11-09T23:52:00.117376+00:00",
+          "finish_utc": "2026-11-09T23:59:48.367305+00:00",
+          "load_before": [
+            23.34033203125,
+            23.4873046875,
+            20.001953125
+          ],
+          "load_after": [
+            23.6767578125,
+            26.04248046875,
+            22.8447265625
+          ],
+          "closure_seconds": 468.038205596,
+          "process_elapsed_seconds": 468.24,
+          "peak_rss_kib": 1154748,
+          "user_cpu_seconds": 305.85,
+          "system_cpu_seconds": 127.75,
+          "major_faults": 4,
+          "minor_faults": 289723,
+          "filesystem_inputs": 65392,
+          "filesystem_outputs": 48440616,
+          "graph_report": "GraphReport { revisions: 3, edges: 2, revision_bytes: 450, work: 17, peak_pending_work: 3, scratch_bytes: 9536 }",
+          "closure_report": "VerificationReport { project: ProjectId([31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31]), objects: 20000198, blobs: 10000007, nodes: 10000188, revisions: 3, merge_revisions: 0, revision_parent_edges: 2, branches: 0, transactions: 3, ref_events: 0, ref_event_bytes: 0, ref_event_audit: RebaseAuditReport { immutable_fetches: 0, immutable_bytes: 0, workspace_revisions: 0, row_work: 0, delta_work: 0, model_edges: 0, peak_scratch_bytes: 0, peak_decision_bytes: 0 }, object_bytes: 1670022806, authorities: 0, authority_controls: 0, retained_actions: 0, authority_bytes: 0, project_credentials: 0, enrollment_challenges: 0, credential_bytes: 0, realization_branches: 0, edit_descriptors: 0, edit_resources: 0, edit_realizations: 0, realization_transactions: 0, realization_bytes: 0 }"
+        }
+      ],
+      "closure_totals": {
+        "objects": 20000198,
+        "blobs": 10000007,
+        "nodes": 10000188,
+        "revisions": 3,
+        "transactions": 3,
+        "object_bytes": 1670022806
+      },
+      "local_evidence_sha256": {
+        "baseline.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "baseline.out": "7238a93c0fc31edbcd5d015454cda89f931e4bc08814f571a7b6ccd7a3990f7f",
+        "baseline.time": "37d698f6bbc70d882bd4aef30b0f0fe8dd6b78d58b18ebc5f2f1528ac7d2b5cb",
+        "optimized.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "optimized.out": "bcb0ec4d231f5f0be12852aa774774d54eebaff4a302dbe27ddeda1f0ec9bfa2",
+        "optimized.time": "65d1866f8a86e3b3b9626e4aa146827ef877829c507bf01ddc5bc7c0dc5883a1",
+        "qualified.json": "895a0badca44a4e1d04ab6bc7b57afbe49e5acf72fae9fb803528b25d7718e6c"
+      }
+    }
+  ]
+}

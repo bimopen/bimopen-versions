@@ -940,6 +940,14 @@ adapter suites passed 272 and 90 tests. Windows GNU lint and
 compilation, Android ARM64 compilation, and portable WebAssembly
 compilation passed.
 
+The [selected-parent benchmark](BENCHMARKS.md#selected-merge-parent-verification-scratch-2026-11-10)
+compares both signed implementations at 100k, 500k, 1M and 10M on
+identical synthetic model parents and explicit limits. Both builds
+produce the same complete reports at every size. At 10M, the probe
+measured 468.038 and 488.091 seconds for the
+baseline and compact verifier, respectively. Each comparison uses
+one serial observation per build and size with uncontrolled host load.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

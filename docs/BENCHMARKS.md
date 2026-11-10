@@ -7,6 +7,43 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Selected merge-parent verification scratch (2026-11-10)
+
+The [raw comparison report](benchmarks/selected-merge-parent-verification-scratch-2026-11-10.json)
+records release probes built from signed source `3e1e80d` and
+`d227438`. Each pair used one local copy of a previously
+verified [W-01 Integration fixture](#structured-workflow-cli-integration-2026-11-09),
+the same ordered model parents and identical explicit limits. The probe
+timed `Repository::prepare_merge_parents`, including its revision graph
+and selected object closure, after native repository open.
+
+Each entry is one serial observation. Binary order alternated by size.
+Filesystem caches were shared and host load was uncontrolled. The raw
+report records process CPU, faults, filesystem operations and peak RSS
+alongside the probe's elapsed time. The filesystem counts are per-process
+GNU time observations.
+
+| Model records | Verified objects | Baseline s | Optimized s | Baseline / optimized |
+|---:|---:|---:|---:|---:|
+| 100,000 | 200,146 | 1.646 | 1.120 | 1.47× |
+| 500,000 | 1,000,147 | 11.341 | 8.927 | 1.27× |
+| 1,000,000 | 2,000,176 | 23.872 | 23.675 | 1.01× |
+| 10,000,000 | 20,000,198 | 468.038 | 488.091 | 0.96× |
+
+The complete graph and closure reports matched at every size. The
+storage witness and database length stayed unchanged after each probe.
+Native repository open updated the database timestamp on the local
+copies. At 10M, GNU time reported 48,440,616 filesystem
+outputs for the baseline and 29,996,880 for the optimized
+build. Peak process RSS was 1127.7 and 1124.8 MiB,
+respectively. Process CPU time fell from 433.60 to 384.71 seconds
+while elapsed time rose from 468.038 to 488.091 seconds. Host and
+cache conditions varied during the serial comparison.
+
+These measurements cover synthetic selected-parent preparation. Fresh
+workflow finalization, full-repository verification, real models and
+repeatability on an idle host require separate measurements.
+
 ## Shared structured workflow opening (2026-11-09)
 
 The [raw comparison report](benchmarks/structured-workflow-cli-shared-opening-2026-11-09.json)
