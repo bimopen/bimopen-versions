@@ -312,8 +312,53 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
         3,
         &[(b"\x80\xff", b"theirs"), (b"other", b"theirs other")],
     );
-    let files = fixture.integration_plan(ours, theirs);
-    let started = fixture.start(&files);
+    let operation = WorkflowOperationId::from_bytes([11; 16]);
+    let workspace = format!("workflow/integration/{operation}");
+    let files = fixture.plan(
+        Inputs::Integration(Endpoints {
+            base: fixture.base,
+            ours,
+            theirs,
+        }),
+        Roles::Integration {
+            target: "main",
+            source: "topic",
+            workspace: &workspace,
+        },
+    );
+    let ours_id = ours.to_string();
+    let theirs_id = theirs.to_string();
+    let operation_id = operation.to_string();
+    let start_tx = tx(10).to_string();
+    let command = [
+        "workflow",
+        "start-integration",
+        p(&fixture.path),
+        "--target",
+        "main",
+        "--target-tip",
+        &ours_id,
+        "--source",
+        "topic",
+        "--operation",
+        &operation_id,
+        "--transaction",
+        &start_tx,
+        "--source-tip",
+    ];
+    refusal(
+        &[command.as_slice(), &[ours_id.as_str()]].concat(),
+        "integration requires distinct revisions",
+    );
+    refusal(
+        &[command.as_slice(), &[fixture.base.to_string().as_str()]].concat(),
+        "branch head changed",
+    );
+    let mut start_command = [command.as_slice(), &[theirs_id.as_str()]].concat();
+    let started = success(&start_command);
+    assert_eq!(started["base"], serde_json::json!(fixture.base));
+    assert_eq!(started["workspace_branch"], workspace);
+    assert_eq!(started["workspace_receipt"]["replayed"], false);
     let genesis = started["genesis"].as_str().unwrap();
     assert_eq!(started["schema_version"], 1);
     assert_eq!(started["semantically_validated"], false);
@@ -323,7 +368,9 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     assert_eq!(observed["kind"], "integration");
     assert_eq!(observed["state"]["phase"], "active");
     assert!(observed.get("history_format").is_none());
-    assert_eq!(fixture.start(&files)["workspace_receipt"]["replayed"], true);
+    let host_retry = fixture.start(&files);
+    assert_eq!(host_retry["genesis"], genesis);
+    assert_eq!(host_retry["workspace_receipt"]["replayed"], true);
     let listed = success(&selected(&fixture.path, "conflicts", genesis, genesis));
     assert_eq!(listed["total_conflicts"], 2);
     assert_eq!(listed["unresolved_conflicts"], 2);
@@ -450,6 +497,10 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     );
     finish[2] = p(&restored);
     assert_eq!(success(&finish)["model_receipt"]["replayed"], true);
+    start_command[2] = p(&restored);
+    let start_retry = success(&start_command);
+    assert_eq!(start_retry["genesis"], genesis);
+    assert_eq!(start_retry["workspace_receipt"]["replayed"], true);
     assert_eq!(
         Repository::open(restored).unwrap().head("main").unwrap(),
         Some(later)

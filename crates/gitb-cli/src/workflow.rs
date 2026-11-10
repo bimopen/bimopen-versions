@@ -4,6 +4,8 @@
 
 #[path = "workflow_history.rs"]
 mod history;
+#[path = "workflow_integration_start.rs"]
+pub(crate) mod integration_start;
 #[path = "workflow_replay_start.rs"]
 mod replay_start;
 
@@ -162,6 +164,11 @@ pub(crate) enum WorkflowCommand {
         #[command(flatten)]
         limits: WorkflowLimits,
     },
+    /// Start structured integration from exact tips of two branches.
+    StartIntegration {
+        #[command(flatten)]
+        selection: integration_start::IntegrationArgs,
+    },
     /// Start a structured replay from exact revisions and a source branch.
     StartReplay {
         #[command(flatten)]
@@ -224,6 +231,7 @@ impl WorkflowCommand {
     fn limits(&self) -> &WorkflowLimits {
         match self {
             Self::Start { limits, .. } => limits,
+            Self::StartIntegration { selection } => &selection.limits,
             Self::StartReplay { selection } => &selection.limits,
             Self::Status { workspace } => &workspace.limits,
             Self::Conflicts { workspace, .. }
@@ -257,7 +265,7 @@ pub(crate) fn graph_limits(limits: MaintenanceLimits) -> GraphLimits {
     }
 }
 
-pub(crate) fn start(
+fn start(
     repo: &Repository,
     context: &[u8],
     inputs: &[u8],
@@ -278,7 +286,7 @@ pub(crate) fn start(
     }
 }
 
-pub(crate) fn start_selected(
+fn start_selected(
     repo: &Repository,
     operation: WorkflowOperationId,
     roles: Roles<'_>,
@@ -733,6 +741,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             let receipt = start(&repo, &context, &inputs, transaction, limits, &mut cx)?;
             json!({"genesis": receipt.revision, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
+        WorkflowCommand::StartIntegration { selection } => selection.start(limits, &mut cx)?,
         WorkflowCommand::StartReplay { selection } => selection.start(limits, &mut cx)?,
         WorkflowCommand::Status { workspace } => {
             return workspace.inspect(limits, &mut cx);

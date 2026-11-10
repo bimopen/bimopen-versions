@@ -16,7 +16,7 @@ merge base for the selected working revision.
 
 ## Start a workspace
 
-The host encodes the plan's Inputs and Context using
+To supply a plan from a host, encode its Inputs and Context using
 `gitb_core::workflow::encode`. Context includes the exact project,
 operation, declaration, branch roles and SHA-256 of the complete encoded
 Inputs. Inputs identifies either the Integration endpoints or the
@@ -32,6 +32,27 @@ regular non-symlink files with limits of 1 KiB for Context and 160 KiB
 for Inputs. Integration needs explicit local DAG capability. LinearReplay
 also needs explicit reference-event capability. Keep the returned
 `genesis` and `checkpoint`. They are equal after a fresh start.
+
+### Start an integration from branch tips
+
+```sh
+gitb workflow start-integration project --target main --target-tip "$OURS" \
+  --source topic --source-tip "$THEIRS" \
+  --operation "$OPERATION_ID" --transaction "$START_TX"
+```
+
+GitB uses the two exact revisions to find one common merge base in
+their all-parent history. Identical tips, unrelated histories or
+multiple equally valid merge bases require a different selection.
+The command checks both branch tips before creating the workspace at
+`workflow/integration/OPERATION_ID`. It returns the selected base,
+workspace branch, genesis, checkpoint and receipt. Model branches
+keep their existing tips until an explicit finish updates the target.
+
+Keep the original command arguments for an exact retry. The start
+receipt is retained after either branch moves and after backup and
+restore. Use `workflow conflicts` to inspect the conflicts before
+recording choices and finishing the integration.
 
 ### Start a replay from revisions
 

@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Editor scope for the existing persistent structured integration workflow.
-use crate::workflow as commands;
+use crate::workflow::{self as commands, integration_start::IntegrationStart};
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, Repository, Result, TransactionId, WorkflowOperationId,
     adapter::{OperationContext, RecordAddressRef, merge::Choice},
-    workflow::{
-        Endpoints, Inputs, Roles, Selection, State, WorkflowWorkspaceDescription, WorkspaceAt,
-    },
+    workflow::{Selection, State, WorkflowWorkspaceDescription, WorkspaceAt},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -129,42 +127,18 @@ impl Integration<'_> {
         transaction: TransactionId,
         cx: &mut OperationContext<'_>,
     ) -> Result<Value> {
-        if ours == theirs {
-            return Err(Error::Invalid(
-                "integration requires distinct revisions".into(),
-            ));
-        }
-        let bases = self
-            .repo
-            .merge_bases(ours, theirs, commands::graph_limits(self.limits))?;
-        let [base] = bases.value.as_slice() else {
-            return Err(Error::Invalid(
-                "integration requires one common merge base".into(),
-            ));
-        };
         let source = format!("received/closure/{theirs}");
         let workspace = format!("{PREFIX}{operation}");
-        let receipt = commands::start_selected(
-            self.repo,
+        IntegrationStart {
+            target: self.branch,
+            source: &source,
+            workspace: &workspace,
+            ours,
+            theirs,
             operation,
-            Roles::Integration {
-                target: self.branch,
-                source: &source,
-                workspace: &workspace,
-            },
-            Inputs::Integration(Endpoints {
-                base: *base,
-                ours,
-                theirs,
-            }),
             transaction,
-            self.limits,
-            cx,
-        )?;
-        Ok(
-            json!({"genesis":receipt.revision,"checkpoint":receipt.revision,
-                  "workspace_branch":workspace,"base":base,"workspace_receipt":receipt}),
-        )
+        }
+        .start(self.repo, self.limits, cx)
     }
 
     pub(super) fn run(
