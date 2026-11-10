@@ -7,6 +7,35 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reference-event delta over a 32 MiB shared base (2026-11-10)
+
+A Linux x86-64 release probe with Rust 1.99.0 used the legacy
+published-rebase fixture on an Intel Core i9-9880H. Its model
+boundary contained 128 unchanged 256 KiB values. The recipient
+already held that boundary. The probe timed each operation once
+on the same fixture after setup.
+
+| Operation | Elapsed s | Artifact bytes | Transmitted objects |
+|---|---:|---:|---:|
+| Export the complete capsule | 1.407 | 33,583,147 | 290 |
+| Export the thin event artifact | 1.550 | 6,641 | 31 |
+| Reconstruct and import the thin artifact | 1.393 | 6,641 | 31 |
+
+The complete capsule contained six model receipts and the thin
+artifact contained five. The recipient reconstructed the identical
+complete capsule, inserted 31 objects, and verified the event and
+its workspace completion. Reimport through the complete form
+inserted no objects or receipts and kept the same branch head.
+The thin form saves transfer bytes while the source still stages
+the complete capsule and the recipient verifies the complete
+selected closure. These single observations use local storage
+and uncontrolled filesystem caches and host load.
+
+The probe executable SHA-256 was
+`d768d438a9b464ca126825d67963321b851cc3156ee7160de7e31106e9c6ca65`.
+The thin checksum was
+`163042c2e156e5cea08e10d0a62f6776d38604d98323321e1305f73775e721e7`.
+
 ## Selected reference-event capsule (2026-11-10)
 
 A Linux x86-64 release probe with Rust 1.99.0 used the legacy

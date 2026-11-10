@@ -563,9 +563,45 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         "--expected-event",
         capsule["event"].as_str().unwrap(),
     ];
-    let imported = success(&args);
+    let thin_path = fixture.dir.path().join("publication.delta");
+    let thin = success(&[
+        "exchange",
+        "export-event",
+        p(&fixture.path),
+        p(&thin_path),
+        "--transaction",
+        &event_tx,
+        "--base",
+        &onto.to_string(),
+    ]);
+    let thin = &thin["capsule"];
+    assert_eq!(thin["complete_snapshot"], capsule["snapshot"]);
+    assert_eq!(thin["event"], capsule["event"]);
+    let import_thin = [
+        "exchange",
+        "import-event",
+        p(&received_path),
+        p(&thin_path),
+        "--thin",
+        "--expected-snapshot",
+        thin["snapshot"].as_str().unwrap(),
+        "--expected-event",
+        capsule["event"].as_str().unwrap(),
+    ];
+    refusal(&import_thin, "missing object");
+    success(&[
+        "exchange",
+        "pull",
+        p(&fixture.path),
+        p(&received_path),
+        "--model-only",
+        "--expected-head",
+        &onto.to_string(),
+    ]);
+    let imported = success(&import_thin);
     assert_eq!(imported["model_branches_updated"], false);
     assert_eq!(imported["received"]["replayed"], false);
+    assert_eq!(imported["delta"]["base"], onto.to_string());
     let retry = success(&args);
     assert_eq!(retry["received"]["replayed"], true);
     assert_eq!(retry["received"]["objects_inserted"], 0);

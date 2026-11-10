@@ -1080,6 +1080,20 @@ and its graph checks, with ordinary native open and durability costs.
 The [selected event measurement](BENCHMARKS.md#selected-reference-event-capsule-2026-11-10)
 records artifact size and local export and import time.
 
+The [thin event artifact](OFFLINE-EXCHANGE.md#omit-a-verified-shared-base)
+omits the complete closure of one explicitly selected shared revision.
+Export computes the difference inside the verified selected capsule.
+Import pins the thin checksum before inspecting its local base, merges
+ordered object and receipt rows, and checks the canonical complete
+capsule checksum. Both forms share typed staging and the native writer.
+The implementation uses disk-backed base object and receipt indexes.
+Local work still includes reconstruction and verification of the full
+selected closure. The regression covers absent and unrelated bases,
+two checksum boundaries, and exact replay through the complete format
+after importing the thin form. The focused suites pass 25 tests on
+Linux. Strict lint and Windows GNU and Android ARM64 CLI compile
+checks pass. See the [32 MiB shared-base measurement](BENCHMARKS.md#reference-event-delta-over-a-32-mib-shared-base-2026-11-10).
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

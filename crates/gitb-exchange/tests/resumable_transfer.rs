@@ -1040,6 +1040,20 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
     let mut full_bytes = Vec::new();
     let full = source.write_backup(&mut full_bytes, limits).unwrap();
     assert!(capsule.bytes + (256 << 10) < full.bytes);
+    let delta = staging.join("event.delta");
+    let thin = source
+        .export_ref_event_delta(&delta, staging, transaction, fixture.boundary, limits)
+        .unwrap();
+    assert_eq!(thin.complete_snapshot, capsule.snapshot);
+    assert_eq!(thin.event, capsule.event);
+    assert!(thin.objects < capsule.objects && thin.receipts < capsule.receipts);
+    let wrong_base = staging.join("unrelated-base.delta");
+    assert!(
+        source
+            .export_ref_event_delta(&wrong_base, staging, transaction, unrelated, limits)
+            .is_err()
+    );
+    assert!(!wrong_base.exists());
     let repeated = staging.join("event-again.gbback");
     let same = source
         .export_ref_event_capsule(&repeated, staging, transaction, limits)
@@ -1117,9 +1131,26 @@ fn event_capsule_is_exact_selective_and_atomic_on_a_partly_shared_replica() {
         Err(Error::Integrity(message)) if message.contains("unrelated immutable rows")
     ));
     assert_eq!(fs::read(&witness).unwrap(), before);
-    let imported = target
-        .import_ref_event_capsule(&path, staging, capsule.snapshot, capsule.event, limits)
+    assert!(matches!(
+        target.import_ref_event_delta(&delta, staging, bad, thin.event, limits),
+        Err(Error::Integrity(message)) if message.contains("thin reference event checksum mismatch")
+    ));
+    let wrong_commitment = staging.join("wrong-complete.delta");
+    let mut bytes = fs::read(&delta).unwrap();
+    bytes[56] ^= 1;
+    bytes.truncate(bytes.len() - 32);
+    let wrong_hash = ContentId::hash(&bytes);
+    bytes.extend_from_slice(wrong_hash.as_bytes());
+    fs::write(&wrong_commitment, bytes).unwrap();
+    assert!(matches!(
+        target.import_ref_event_delta(&wrong_commitment, staging, wrong_hash, thin.event, limits),
+        Err(Error::Integrity(message)) if message.contains("reconstructed capsule checksum mismatch")
+    ));
+    assert_eq!(fs::read(&witness).unwrap(), before);
+    let (_, imported) = target
+        .import_ref_event_delta(&delta, staging, thin.snapshot, thin.event, limits)
         .unwrap();
+    assert_eq!(imported.capsule.snapshot, capsule.snapshot);
     assert!(!imported.replayed);
     assert!(imported.objects_inserted > 0 && imported.objects_inserted < capsule.objects);
     assert_eq!(target.verify(limits).unwrap().ref_events, 1);

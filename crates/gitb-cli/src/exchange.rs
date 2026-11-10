@@ -87,6 +87,9 @@ pub(crate) enum ExchangeCommand {
         output: PathBuf,
         #[arg(long)]
         transaction: TransactionId,
+        /// Omit the immutable closure of this revision already present at the recipient.
+        #[arg(long)]
+        base: Option<ContentId>,
         #[arg(long)]
         staging_directory: Option<PathBuf>,
         #[command(flatten)]
@@ -100,6 +103,9 @@ pub(crate) enum ExchangeCommand {
         expected_snapshot: ContentId,
         #[arg(long)]
         expected_event: ContentId,
+        /// Import an artifact created by export-event --base.
+        #[arg(long)]
+        thin: bool,
         #[arg(long)]
         staging_directory: Option<PathBuf>,
         #[command(flatten)]
@@ -365,17 +371,29 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             path,
             output,
             transaction,
+            base,
             staging_directory,
             limits,
         } => {
             let repository = Repository::open(path)?;
             let staging = staging(staging_directory)?;
-            let capsule = repository.export_ref_event_capsule(
-                &output,
-                staging.path(),
-                transaction,
-                limits.limits(),
-            )?;
+            let limits = limits.limits();
+            let capsule = if let Some(base) = base {
+                serde_json::to_value(repository.export_ref_event_delta(
+                    &output,
+                    staging.path(),
+                    transaction,
+                    base,
+                    limits,
+                )?)?
+            } else {
+                serde_json::to_value(repository.export_ref_event_capsule(
+                    &output,
+                    staging.path(),
+                    transaction,
+                    limits,
+                )?)?
+            };
             json!({"capsule": capsule, "model_branches_updated": false, "verified_user_identity": false})
         }
         ExchangeCommand::ImportEvent {
@@ -383,19 +401,39 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
             capsule,
             expected_snapshot,
             expected_event,
+            thin,
             staging_directory,
             limits,
         } => {
             let repository = Repository::open(path)?;
             let staging = staging(staging_directory)?;
-            let received = repository.import_ref_event_capsule(
-                &capsule,
-                staging.path(),
-                expected_snapshot,
-                expected_event,
-                limits.limits(),
-            )?;
-            json!({"received": received, "model_branches_updated": false, "verified_user_identity": false})
+            let limits = limits.limits();
+            let (received, delta) = if thin {
+                let (delta, received) = repository.import_ref_event_delta(
+                    &capsule,
+                    staging.path(),
+                    expected_snapshot,
+                    expected_event,
+                    limits,
+                )?;
+                (received, Some(delta))
+            } else {
+                (
+                    repository.import_ref_event_capsule(
+                        &capsule,
+                        staging.path(),
+                        expected_snapshot,
+                        expected_event,
+                        limits,
+                    )?,
+                    None,
+                )
+            };
+            let mut result = json!({"received": received, "model_branches_updated": false, "verified_user_identity": false});
+            if let Some(delta) = delta {
+                result["delta"] = json!(delta);
+            }
+            result
         }
         ExchangeCommand::Transfer { command } => transfer::run(command)?,
         ExchangeCommand::Init {

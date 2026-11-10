@@ -263,11 +263,42 @@ The target keeps its local branches, including any divergent work.
 An exact retry verifies the dependencies already retained and leaves
 the durable checkpoint in place.
 
-The capsule carries complete selected dependencies, including objects
-the recipient may already have. Unrelated branches and their objects
-stay out of the file. Use full-history exchange when the recipient
-needs all branch observations and publication evidence. The event's
+Use the complete capsule when the recipient may lack the event's
+model base. Use full-history exchange when the recipient needs all
+branch observations and publication evidence. The event's
 correspondence and content checksum are separate from author identity.
+
+### Omit a verified shared base
+
+When the recipient already has a revision in the event's dependency
+closure, the sender can exclude that revision's entire native closure:
+
+```sh
+gitb exchange export-event source-repository publication.delta \
+  --transaction "$EVENT_TRANSACTION" --base "$BASE"
+gitb exchange import-event target-repository publication.delta --thin \
+  --expected-snapshot "$DELTA_SNAPSHOT" --expected-event "$EVENT_ID"
+```
+
+For this form, use the exported `snapshot` as the wire checksum.
+`complete_snapshot` identifies the canonical capsule after
+reconstruction. The exporter refuses a base outside the event's
+verified closure. The importer checks the wire checksum, verifies the
+local base and merges only disjoint ordered rows. It checks the
+reconstructed checksum before the same private typed verification and
+atomic intake used by a complete capsule. A missing base prevents
+import, and either artifact can be retried against an already retained
+event.
+
+The format starts with `GBEVTD01`, a 16-byte project ID, the 32-byte
+base, complete capsule checksum and event ID, and two big-endian
+64-bit counts for missing objects and receipts. It then has ordered
+object rows, ordered receipt rows and one event row in v6 backup
+framing. The last 32 bytes are the SHA-256 of all preceding bytes.
+Branches are outside this artifact. The receiver reads the local base
+and writes a complete private archive for verification, so native
+limits and temporary disk requirements still cover the full selected
+closure.
 
 
 ## Opaque content and evolving native codecs

@@ -9,7 +9,10 @@ use crate::{
     verification::{IntegrityTables, verify_selected_tables_then},
 };
 use redb::{ReadTransaction, TableDefinition};
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir};
+
+mod thin;
+pub use thin::RefEventDeltaReport;
 
 const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("selected_receipts");
 
@@ -376,6 +379,42 @@ fn stage(
     })
 }
 
+fn prepare_capsule(
+    source: &Repository,
+    temporary_parent: &Path,
+    staging: &Path,
+    transaction: TransactionId,
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<(NamedTempFile, StagedCapsule)> {
+    let mut temporary = NamedTempFile::new_in(temporary_parent)?;
+    let report = {
+        let tx = source.db.begin_read()?;
+        let mut output = BufWriter::new(temporary.as_file_mut());
+        let report = write_selection(
+            &tx,
+            source.project(),
+            transaction,
+            &mut output,
+            limits,
+            start,
+        )?;
+        output.flush()?;
+        report
+    };
+    temporary.as_file().sync_all()?;
+    let verified = stage(
+        temporary.path(),
+        staging,
+        source.project(),
+        report.snapshot,
+        report.event,
+        limits,
+        start,
+    )?;
+    Ok((temporary, verified))
+}
+
 impl Repository {
     /// Export one event with its dependency closure and verify the resulting
     /// archive in isolation before publishing the file.
@@ -393,25 +432,10 @@ impl Repository {
                 "event capsule requires a real output directory".into(),
             ));
         }
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        let report = {
-            let tx = self.db.begin_read()?;
-            let mut output = BufWriter::new(temporary.as_file_mut());
-            let report =
-                write_selection(&tx, self.project(), transaction, &mut output, limits, start)?;
-            output.flush()?;
-            report
-        };
-        temporary.as_file().sync_all()?;
-        drop(stage(
-            temporary.path(),
-            staging,
-            self.project(),
-            report.snapshot,
-            report.event,
-            limits,
-            start,
-        )?);
+        let (temporary, verified) =
+            prepare_capsule(self, parent, staging, transaction, limits, start)?;
+        let report = verified.report.clone();
+        drop(verified);
         limits.deadline(start)?;
         temporary
             .persist_noclobber(destination)
@@ -441,6 +465,15 @@ impl Repository {
             limits,
             start,
         )?;
+        self.apply_ref_event_capsule(capsule, limits, start)
+    }
+
+    fn apply_ref_event_capsule(
+        &self,
+        capsule: StagedCapsule,
+        limits: MaintenanceLimits,
+        start: Instant,
+    ) -> Result<RefEventImportReport> {
         let source = capsule.repo.db.begin_read()?;
         let mut target = self.db.begin_write()?;
         target.set_durability(Durability::Immediate)?;
