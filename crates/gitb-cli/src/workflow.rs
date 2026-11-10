@@ -267,17 +267,40 @@ pub(crate) fn start(
 }
 
 struct Model<'a> {
+    selection: ModelSelection,
     session: RecordEditSession<'a>,
     base: NativeRecordSnapshot<'a>,
     incoming: NativeRecordSnapshot<'a>,
 }
 
-impl<'a> Model<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ModelSelection {
+    genesis: ContentId,
+    context: ContentId,
+    step: Step,
+}
+
+/// Reuse one checked model opening through the same live repository handle.
+/// Workspace history and choices remain independently audited per request.
+pub(crate) struct ModelCache<'repo> {
+    repo: &'repo Repository,
+    model: Option<Model<'repo>>,
+}
+
+impl<'repo> ModelCache<'repo> {
+    pub(crate) fn new(repo: &'repo Repository) -> Self {
+        Self { repo, model: None }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.model = None;
+    }
+
     fn open(
-        repo: &'a Repository,
+        &mut self,
         description: &WorkflowWorkspaceDescription,
         cx: &mut OperationContext<'_>,
-    ) -> gitb_core::Result<Self> {
+    ) -> gitb_core::Result<&mut Model<'repo>> {
         let inspection = description.inspection;
         match inspection.state {
             State::Integration(state) if state.phase == IntegrationPhase::Active => {}
@@ -293,11 +316,25 @@ impl<'a> Model<'a> {
                 ..
             } => [original_parent, mapped_parent, original_revision],
         };
+        let selection = ModelSelection {
+            genesis: inspection.at.genesis,
+            context: inspection.context,
+            step: inspection.step,
+        };
+        if self.model.as_ref().is_some_and(|model| {
+            model.selection == selection
+                && model.session.revision() == ours
+                && model.session.declaration_id() == description.declaration
+                && !model.session.is_retired()
+        }) {
+            return Ok(self.model.as_mut().expect("matched model"));
+        }
+        self.clear();
         let (session, base, incoming) = RecordEditSession::open_merge(
-            repo,
+            self.repo,
             description.model_branch.clone(),
             RecordMergeContext {
-                project: repo.project(),
+                project: self.repo.project(),
                 declaration: description.declaration,
                 base,
                 ours,
@@ -306,13 +343,16 @@ impl<'a> Model<'a> {
             SessionPendingLimits::default(),
             cx,
         )?;
-        Ok(Self {
+        Ok(self.model.insert(Model {
+            selection,
             session,
             base,
             incoming,
-        })
+        }))
     }
+}
 
+impl<'a> Model<'a> {
     fn plan(&self, cx: &mut OperationContext<'_>) -> gitb_core::Result<RecordMergePlan<'_, 'a>> {
         self.session
             .plan_merge(&self.base, &self.incoming, RecordMergeLimits::default(), cx)
@@ -423,7 +463,7 @@ pub(crate) fn status(description: WorkflowWorkspaceDescription) -> Value {
 }
 
 pub(crate) fn conflicts(
-    repo: &Repository,
+    models: &mut ModelCache<'_>,
     description: WorkflowWorkspaceDescription,
     limit: u16,
     offset: Option<usize>,
@@ -433,7 +473,8 @@ pub(crate) fn conflicts(
     if limit > MAX_CONFLICT_SAMPLES {
         return Err(Error::Limit("workflow conflict page size"));
     }
-    let model = Model::open(repo, &description, cx)?;
+    let repo = models.repo;
+    let model = models.open(&description, cx)?;
     let plan = model.plan(cx)?;
     let mut samples = Vec::new();
     let mut unresolved = 0;
@@ -502,7 +543,7 @@ fn resolve_cli(
     };
     let description = repo.describe_workflow_workspace(at, limits, cx)?;
     Ok(resolve(
-        repo,
+        &mut ModelCache::new(repo),
         &description,
         RecordAddressRef {
             namespace: &namespace,
@@ -516,7 +557,7 @@ fn resolve_cli(
 }
 
 pub(crate) fn resolve(
-    repo: &Repository,
+    models: &mut ModelCache<'_>,
     description: &WorkflowWorkspaceDescription,
     address: RecordAddressRef<'_>,
     selection: Selection<'_>,
@@ -524,6 +565,7 @@ pub(crate) fn resolve(
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
 ) -> gitb_core::Result<Receipt> {
+    let repo = models.repo;
     let at = description.inspection.at;
     let choice = workflow::encode(
         Record::Choice(RecordChoice {
@@ -538,7 +580,7 @@ pub(crate) fn resolve(
     if let Some(receipt) = repo.retained_workflow_choice(at, transaction, &choice, limits, cx)? {
         return Ok(receipt);
     }
-    let model = Model::open(repo, description, cx)?;
+    let model = models.open(description, cx)?;
     let plan = model.plan(cx)?;
     repo.save_workflow_choice(at, transaction, &choice, &plan, limits, cx)
 }
@@ -549,7 +591,7 @@ pub(crate) struct Finished {
 }
 
 pub(crate) fn finish(
-    repo: &Repository,
+    models: &mut ModelCache<'_>,
     description: &WorkflowWorkspaceDescription,
     transactions: (TransactionId, TransactionId),
     message: &str,
@@ -558,7 +600,8 @@ pub(crate) fn finish(
     cx: &mut OperationContext<'_>,
 ) -> gitb_core::Result<Finished> {
     let at = description.inspection.at;
-    let mut model = Model::open(repo, description, cx)?;
+    let repo = models.repo;
+    let model = models.open(description, cx)?;
     let plan = model.plan(cx)?;
     let prepared = repo.prepare_workflow_candidate(
         at,
@@ -573,7 +616,7 @@ pub(crate) fn finish(
     )?;
     drop(plan);
     let choices = prepared.choice_digest();
-    match description.inspection.state {
+    let finished = match description.inspection.state {
         State::Integration(_) => {
             let receipt = model.session.finalize_workflow_integration(
                 &prepared,
@@ -588,11 +631,11 @@ pub(crate) fn finish(
                 },
                 cx,
             )?;
-            Ok(Finished {
+            Finished {
                 model_changed: !receipt.model.replayed,
                 result: json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
                       "outcome": "finalized", "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
-            })
+            }
         }
         State::LinearReplay(_) => {
             let receipt = model.session.advance_workflow_replay(
@@ -607,14 +650,18 @@ pub(crate) fn finish(
             } else {
                 "skipped"
             };
-            Ok(Finished {
+            Finished {
                 model_changed: receipt.model.as_ref().is_some_and(|model| !model.replayed),
                 result: json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
                       "outcome": outcome, "state": replay_state(receipt.state),
                       "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
-            })
+            }
         }
+    };
+    if finished.model_changed {
+        models.clear();
     }
+    Ok(finished)
 }
 
 pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
@@ -643,7 +690,14 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         WorkflowCommand::Conflicts { workspace, limit } => {
             let repo = Repository::open(&workspace.path)?;
             let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
-            conflicts(&repo, description, limit, None, limits, &mut cx)?
+            conflicts(
+                &mut ModelCache::new(&repo),
+                description,
+                limit,
+                None,
+                limits,
+                &mut cx,
+            )?
         }
         WorkflowCommand::Resolve {
             workspace,
@@ -663,7 +717,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             let repo = Repository::open(&workspace.path)?;
             let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
             finish(
-                &repo,
+                &mut ModelCache::new(&repo),
                 &description,
                 (model_transaction, workspace_transaction),
                 &message,

@@ -357,6 +357,13 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
         })));
         workspace["checkpoint"] = selected["integration"]["checkpoint"].clone();
     }
+    for (checkpoint, unresolved) in [(genesis, 2), (&workspace["checkpoint"], 0)] {
+        let counted = editor.ok(integration(json!({
+            "action":"conflicts","workspace":{"genesis":genesis,"checkpoint":checkpoint},
+            "offset":0,"limit":0
+        })));
+        assert_eq!(counted["integration"]["unresolved_conflicts"], unresolved);
+    }
     let finish = json!({
         "action":"finish","workspace":workspace,"model_transaction":TransactionId::from_bytes([20;16]),
         "workspace_transaction":TransactionId::from_bytes([21;16]),"message":"Integrate received model",
@@ -408,8 +415,27 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
         "ours":latest,"theirs":theirs,"transaction":TransactionId::from_bytes([22;16])
     })));
     let cancelled_genesis = &cancelled["integration"]["genesis"];
+    let cancelled_workspace = json!({"genesis":cancelled_genesis,"checkpoint":cancelled_genesis});
+    let different = editor.ok(integration(json!({
+        "action":"conflicts","workspace":cancelled_workspace,"offset":0,"limit":1
+    })));
+    assert_eq!(different["integration"]["total_conflicts"], 0);
+    let advanced_batch = batch(latest, &opened["session"]["declaration"], b"advanced", 6);
+    let token = editor.ok(json!({"op":"prepare_edit","batch":advanced_batch}))["token"].clone();
+    let latest =
+        editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
+    editor.ok(json!({"op":"discard_edit","token":token}));
+    editor.refuse(
+        integration(json!({
+            "action":"finish","workspace":cancelled_workspace,
+            "model_transaction":TransactionId::from_bytes([24;16]),
+            "workspace_transaction":TransactionId::from_bytes([25;16]),
+            "message":"Refuse stale integration","allow_unvalidated":true
+        })),
+        "head_changed",
+    );
     let cancelled = editor.ok(integration(json!({
-        "action":"cancel","workspace":{"genesis":cancelled_genesis,"checkpoint":cancelled_genesis},
+        "action":"cancel","workspace":cancelled_workspace,
         "transaction":TransactionId::from_bytes([23;16])
     })));
     let status = editor.ok(integration(json!({

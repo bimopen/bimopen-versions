@@ -183,7 +183,12 @@ impl Integration<'_> {
         )
     }
 
-    pub(super) fn run(&self, request: Request, cx: &mut OperationContext<'_>) -> Result<Response> {
+    pub(super) fn run(
+        &self,
+        request: Request,
+        models: &mut commands::ModelCache<'_>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Response> {
         let mut model_changed = false;
         let result = match request {
             Request::Start {
@@ -199,7 +204,7 @@ impl Integration<'_> {
                 limit,
             } => {
                 let description = self.describe(workspace, cx)?;
-                commands::conflicts(self.repo, description, limit, Some(offset), self.limits, cx)?
+                commands::conflicts(models, description, limit, Some(offset), self.limits, cx)?
             }
             Request::Resolve {
                 workspace,
@@ -213,7 +218,7 @@ impl Integration<'_> {
                 let key = commands::from_hex(&key_hex, cx.limits().max_key_bytes)?;
                 let description = self.describe(workspace, cx)?;
                 let receipt = commands::resolve(
-                    self.repo,
+                    models,
                     &description,
                     RecordAddressRef {
                         namespace: &namespace,
@@ -246,7 +251,7 @@ impl Integration<'_> {
                 }
                 let description = self.describe(workspace, cx)?;
                 let finished = commands::finish(
-                    self.repo,
+                    models,
                     &description,
                     (model_transaction, workspace_transaction),
                     &message,

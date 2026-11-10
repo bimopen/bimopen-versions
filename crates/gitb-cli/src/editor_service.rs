@@ -227,6 +227,7 @@ struct Service<'repo> {
     intake: Option<Intake>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
+    integration_models: crate::workflow::ModelCache<'repo>,
     session: Option<RecordEditSession<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
 }
@@ -370,7 +371,14 @@ impl<'repo> Service<'repo> {
                     limits: self.maintenance,
                     has_prepared_edit: self.pending.is_some(),
                 }
-                .run(command, &mut cx)?;
+                .run(command, &mut self.integration_models, &mut cx);
+                if matches!(
+                    &response,
+                    Err(Error::Io(_) | Error::Storage(_) | Error::Missing(_))
+                ) {
+                    self.integration_models.clear();
+                }
+                let response = response?;
                 let edit_session_closed = response.model_changed && self.session.take().is_some();
                 Ok(Reply::Integration {
                     integration: response.result,
@@ -592,6 +600,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         intake,
         maintenance: native.maintenance,
         baseline_limits,
+        integration_models: crate::workflow::ModelCache::new(&repo),
         session: None,
         pending: None,
     };

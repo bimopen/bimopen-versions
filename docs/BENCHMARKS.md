@@ -7,6 +7,30 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reused editor integration verification (2026-11-10)
+
+Two Linux x86-64 debug builds ran serially on separate copies of the
+same 100,000-record [structured fixture](#structured-integration-through-the-editor-2026-11-10).
+Each build served the full sequence in one editor process. Both used the
+same exact revisions, transaction IDs, edited value and operation limits.
+Times include the pipe round trip and exclude process and fixture setup.
+
+| Request | Before s | With reuse s |
+|---|---:|---:|
+| Start and retain the workspace | 14.340 | 14.246 |
+| First conflict page | 6.941 | 6.820 |
+| Repeat the same page | 6.874 | 0.081 |
+| Record an edited choice | 6.806 | 0.113 |
+| Finalize | 21.111 | 14.435 |
+| First exact retry after finalization | 6.948 | 6.959 |
+| Repeat the exact retry | 6.960 | 0.117 |
+
+The parsed conflict, choice, finalization and retry responses matched
+exactly, including both receipts. The fresh merge keeps native parent
+closure verification. It clears the previous model opening, so the first
+historical retry is cold. These are single debug observations on synthetic
+records. Large-model and release latency require separate measurement.
+
 ## Structured integration through the editor (2026-11-10)
 
 A Linux x86-64 debug build ran one integration over a copy of the

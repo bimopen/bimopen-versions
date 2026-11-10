@@ -166,11 +166,16 @@ An exact retained retry preserves the current branch and any newer edit
 baseline. All responses report local draft evidence and
 `semantically_validated: false`.
 
-The native verification and planning run synchronously. Each conflict page,
-new choice and finish can reopen and verify the three selected immutable
-models. The launch baseline limits also bound the adapter work per
-integration request, cumulatively across the selected models. The repository
-maintenance limits separately bound native audits and finalization.
+The native verification and planning run synchronously. The first model
+request for a selection verifies the three immutable models under the launch
+baseline limits. The owner retains one set of checked endpoint summaries and
+reuses it for the same workspace genesis, context and step. Successive
+conflict pages and choices still audit the requested workspace checkpoint and
+build a bounded delta plan. A different selection, fresh merge, storage read
+failure or process restart requires a new model opening. Fresh finalization
+still verifies the selected parent closure and checks the live references
+before the atomic write. The repository maintenance limits separately bound
+native audits and finalization.
 
 ## Save and recover
 
