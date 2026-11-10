@@ -18,6 +18,12 @@ use redb::{
 };
 use std::{collections::BTreeMap, path::Path};
 
+mod diff;
+pub use diff::{
+    ArchiveDiffOptions, ArchiveDiffReport, Counts as ArchiveChangeCounts, Key as ArchiveKey,
+    Kind as ArchiveChangeKind, Row as ArchiveDiffRow, TableChange as ArchiveTableChange, diff,
+};
+
 const VERSION: u32 = 2027;
 const INVENTORY: &[u8] = b"gitb.table-inventory";
 const TEXT: [&str; 2] = ["meta", "references"];
@@ -49,6 +55,17 @@ fn valid_inventory(mask: u16) -> bool {
         && REQUIRED
             .into_iter()
             .all(|name| mask & bit(name).expect("required native table") != 0)
+}
+fn decode_inventory(key: &[u8], bytes: &[u8]) -> Result<u16> {
+    let mask = u16::from_be_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| Error::Invalid("native archive inventory encoding"))?,
+    );
+    if !key.is_empty() || !valid_inventory(mask) {
+        return Err(Error::Invalid("native archive inventory"));
+    }
+    Ok(mask)
 }
 fn text(name: &str) -> TableDefinition<'_, &'static str, &'static [u8]> {
     TableDefinition::new(name)
@@ -310,15 +327,8 @@ impl<'a> Output<'a> {
 
     fn insert(&mut self, address: RecordAddressRef<'_>, value: &[u8]) -> Result<()> {
         if address.namespace == INVENTORY {
-            let mask = u16::from_be_bytes(
-                value
-                    .try_into()
-                    .map_err(|_| Error::Invalid("native archive inventory encoding"))?,
-            );
-            if !address.key.is_empty()
-                || !valid_inventory(mask)
-                || self.inventory.replace(mask).is_some()
-            {
+            let mask = decode_inventory(address.key, value)?;
+            if self.inventory.replace(mask).is_some() {
                 return Err(Error::Invalid("native archive inventory"));
             }
             return Ok(());

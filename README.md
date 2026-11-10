@@ -18,7 +18,7 @@ When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE
 
 ## Status
 
-GitB is experimental. The record-level collaboration workflow runs from the terminal on exported BIMopen version-2 files. The [2027 archive](docs/BIMOPEN-ADAPTER.md#native-2027-archive) can version and reconstruct the newer table layout. It preserves supported records and resources and can [export the archive, saved state or recovered state](docs/BIMOPEN-ADAPTER.md#export-a-model-state) to a new file. It does not yet provide a button or colored comparison inside BIMopen.
+GitB is experimental. The record-level collaboration workflow runs from the terminal on exported BIMopen version-2 files. The [2027 archive](docs/BIMOPEN-ADAPTER.md#native-2027-archive) can version, compare and reconstruct the newer table layout. It preserves supported records and resources and can [export the archive, saved state or recovered state](docs/BIMOPEN-ADAPTER.md#export-a-model-state) to a new file. It does not yet provide a button or colored comparison inside BIMopen.
 
 Comparison and conflict resolution operate on records. A conflict-free result still needs model validation: GitB does not yet prove that geometry, dependencies or design rules are correct. Live shared editing, authenticated network synchronization and review workflows remain unfinished. Stable operation across platforms, real large projects and physical power loss still requires qualification.
 

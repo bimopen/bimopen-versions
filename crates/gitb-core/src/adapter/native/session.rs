@@ -105,8 +105,14 @@ impl<'repo> RecordEditSession<'repo> {
     )> {
         cx.check()?;
         let owner = SessionOwner::capture(repository, branch, pending)?;
-        let [base, current, theirs] =
-            super::multi::open(repository, context, owner.capabilities(), cx)?;
+        let [base, current, theirs] = super::multi::open(
+            repository,
+            context.project,
+            [context.base, context.ours, context.theirs],
+            Some(context.declaration),
+            owner.capabilities(),
+            cx,
+        )?;
         owner.ready()?;
         cx.check()?;
         Ok((Self { owner, current }, base, theirs))

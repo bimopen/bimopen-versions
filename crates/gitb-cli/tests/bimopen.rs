@@ -550,6 +550,52 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         "head changed",
     );
 
+    let witness = repo.join(".gitb-storage/witness.json");
+    let floor = std::fs::read(&witness).unwrap();
+    let args = ["bimopen", "archive", "diff", path(&repo), first_id, next_id];
+    let report = ok(&args);
+    let diff = &report["diff"];
+    assert_eq!(
+        diff["totals"],
+        serde_json::json!({"added":0,"removed":0,"modified":1})
+    );
+    assert_eq!(diff["comparison"]["changes"], 2);
+    assert_eq!(diff["by_table"]["elements"]["modified"], 1);
+    assert_eq!(
+        diff["table_inventory"]["removed"],
+        serde_json::json!(["geometry_cache"])
+    );
+    assert_eq!(
+        diff["rows"][0]["key"],
+        serde_json::json!({"kind":"numeric","value":HIGH_TEXT})
+    );
+    assert_eq!(diff["rows"][0]["before_bytes"], 5);
+    assert_eq!(diff["rows"][0]["after_bytes"], 6);
+    assert_ne!(
+        diff["rows"][0]["before_blob"],
+        diff["rows"][0]["after_blob"]
+    );
+    let counts = ok(&[args.as_slice(), &["--limit", "0"]].concat());
+    assert_eq!(counts["diff"]["selected_rows"], 1);
+    assert_eq!(counts["diff"]["rows"], serde_json::json!([]));
+    assert_eq!(counts["diff"]["truncated"], true);
+    let filtered = ok(&[args.as_slice(), &["--table", "meta"]].concat());
+    assert_eq!(filtered["diff"]["selected_rows"], 0);
+    assert_eq!(filtered["diff"]["truncated"], false);
+    assert_eq!(filtered["diff"]["totals"], diff["totals"]);
+    fail(
+        &[args.as_slice(), &["--table", "unknown"]].concat(),
+        "unknown native archive table filter",
+    );
+    fail(
+        &[args.as_slice(), &["--max-changes", "1"]].concat(),
+        "change",
+    );
+    let identical = ok(&["bimopen", "archive", "diff", path(&repo), next_id, next_id]);
+    assert_eq!(identical["diff"]["selected_rows"], 0);
+    assert_eq!(identical["diff"]["table_inventory"], Value::Null);
+    assert_eq!(std::fs::read(witness).unwrap(), floor);
+
     for (id, payload, cache) in [
         (first_id, b"first".as_slice(), true),
         (next_id, b"second".as_slice(), false),

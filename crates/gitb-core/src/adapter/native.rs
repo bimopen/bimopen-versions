@@ -170,6 +170,26 @@ impl<'repo> NativeRecordSnapshot<'repo> {
             core_limits: repository.draft_limits(),
         })
     }
+    /// Verify two exact revisions with one shared, pinned structural scan.
+    /// Both must have the same declaration. This opening grants no model
+    /// identity or merge authority and accepts representation-only archives.
+    pub fn open_pair(
+        repository: &'repo Repository,
+        before: ContentId,
+        after: ContentId,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<[Self; 2]> {
+        cx.check()?;
+        multi::open(
+            repository,
+            repository.project(),
+            [before, after],
+            None,
+            repository.local_draft_capabilities()?,
+            cx,
+        )
+    }
+
     pub fn declaration(&self) -> &AdapterDeclaration {
         &self.declaration
     }

@@ -6,7 +6,7 @@ use crate::{adapter_save::Records, bimopen::NativeLimits};
 use clap::Subcommand;
 use gitb_bimopen::{
     AdapterLimits,
-    native::archive2027::{self, ArchiveAdapter, ArchiveSource},
+    native::archive2027::{self, ArchiveAdapter, ArchiveDiffOptions, ArchiveSource},
 };
 use gitb_core::{
     ContentId, Limits, Repository, TransactionId,
@@ -15,6 +15,7 @@ use gitb_core::{
         RecordSource,
         native::{ImportModel, NativeRecordSnapshot, import_new_model},
     },
+    tree::ChangeLimits,
 };
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +42,30 @@ pub(crate) enum ArchiveCommand {
         message: String,
         #[command(flatten)]
         limits: NativeLimits,
+    },
+    /// Compare exact native table rows between two archive revisions.
+    Diff {
+        path: PathBuf,
+        before: ContentId,
+        after: ContentId,
+        /// Limit samples to one native table while retaining the complete totals.
+        #[arg(long)]
+        table: Option<String>,
+        /// Maximum sampled rows. Zero returns counts only.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(0..=1000))]
+        limit: u16,
+        /// Maximum structural node reads in the comparison.
+        #[arg(long, default_value_t = ChangeLimits::default().max_node_reads)]
+        max_node_reads: u64,
+        /// Maximum changed projected records, including the table inventory.
+        #[arg(long, default_value_t = ChangeLimits::default().max_changes)]
+        max_changes: usize,
+        /// Cumulative logical record checks across both openings and the comparison.
+        #[arg(long, default_value_t = 4_000_000)]
+        max_record_checks: usize,
+        /// Cumulative input bytes charged across both openings and the comparison.
+        #[arg(long, default_value_t = 1 << 30)]
+        max_input_bytes: usize,
     },
     /// Reconstruct the archived native rows in a new file.
     Export {
@@ -149,6 +174,51 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                 .map(|receipt| receipt.revision)
                 .or(expected_head);
             json!({"revision":revision,"receipt":receipt,"unchanged":receipt.is_none(),"native_format":2027,"archive_only":true})
+        }
+        ArchiveCommand::Diff {
+            path,
+            before,
+            after,
+            table,
+            limit,
+            max_node_reads,
+            max_changes,
+            max_record_checks,
+            max_input_bytes,
+        } => {
+            let mut cx = OperationContext::new(
+                OperationLimits {
+                    max_records: max_record_checks,
+                    max_record_bytes: max_input_bytes,
+                    max_input_bytes,
+                    max_work: max_input_bytes.saturating_mul(32),
+                    max_duration: Duration::from_secs(600),
+                    ..OperationLimits::default()
+                },
+                &clock,
+                &NeverCancelled,
+            )?;
+            let repo = Repository::open(path)?;
+            let diff = archive2027::diff(
+                &repo,
+                before,
+                after,
+                ArchiveDiffOptions {
+                    table: table.as_deref(),
+                    max_samples: usize::from(limit),
+                    comparison: ChangeLimits {
+                        max_node_reads,
+                        max_read_bytes: max_node_reads.saturating_mul(128),
+                        max_changes,
+                        max_work: max_node_reads
+                            .saturating_add(max_changes as u64)
+                            .saturating_mul(4),
+                        ..ChangeLimits::default()
+                    },
+                },
+                &mut cx,
+            )?;
+            json!({"before":before,"after":after,"diff":diff,"native_format":2027,"archive_only":true})
         }
         ArchiveCommand::Export {
             path,

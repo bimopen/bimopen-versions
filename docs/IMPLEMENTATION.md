@@ -1036,6 +1036,15 @@ archival versioning and exchange of the newer layout. Host-qualified
 GUID identity, native validation and structured integration for that
 layout remain separate. See [native 2027 archive](BIMOPEN-ADAPTER.md#native-2027-archive).
 
+The read-only archive diff uses the same pinned, shared subtree
+verification as structured merge opening, generalized to compare two
+exact declarations without requiring a merge session. It reports row
+totals, optional sampled keys, and table-inventory changes separately.
+A 4,096-row core fixture checks equivalent logical budget accounting
+and lower opening work than separate endpoint scans. This is an
+operation-counter comparison. The large-model elapsed time for the
+archive command remains unmeasured.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

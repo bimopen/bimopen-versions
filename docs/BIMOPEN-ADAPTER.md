@@ -19,6 +19,7 @@ gitb bimopen archive import project.gitb model.bpr --transaction "$TRANSACTION"
 gitb bimopen archive import project.gitb updated.bpr \
   --expected-head "$PREVIOUS" --transaction "$NEXT_TRANSACTION"
 gitb bimopen history project.gitb
+gitb bimopen archive diff project.gitb "$PREVIOUS" "$REVISION" --table elements
 gitb bimopen archive export project.gitb "$REVISION" restored.bpr
 ```
 
@@ -47,6 +48,30 @@ number cannot establish a unique birth when disconnected replicas
 allocate the same number. A host-provided birth identity is required
 before the GUID projection can support such merges. Existing v2
 projection and history commands retain their historical encoding.
+
+Archive diff reports complete added, removed and modified row counts
+by table. Its sample limit defaults to 100, and `--limit 0` returns
+only counts. `--table` filters the samples and the selected count
+while preserving totals for all tables. Table creation and removal
+appear separately, including changes to empty tables. Sampled keys are
+UTF-8 text, decimal numeric IDs or hexadecimal binary keys. The
+sample shows payload lengths and projected blob commitments. A move
+between tables appears as a deletion and an addition at different
+addresses. This comparison describes native row changes.
+
+The comparison opens both generic projections in one pinned read.
+Large identical subtrees can reuse verified structural summaries,
+while both endpoints still pay their logical verification budgets.
+A separate tree walk skips equal subtrees and reads changed records.
+The JSON `opening_work` field counts the verifier's internal work
+units and `comparison` describes the separate walk. Neither is a
+wall-clock measurement. The default comparison allows one million
+node reads and 100,000 changed projected records, including the
+inventory. Set `--max-node-reads` and `--max-changes` to adjust those
+bounds. The default endpoint and comparison budget permits four million
+logical record checks and 1 GiB of cumulative input. Override with
+`--max-record-checks` and `--max-input-bytes`. An exhausted limit
+fails before a report is published.
 
 Initial capture and full-file updates traverse complete native rows.
 Updates stage a bounded map and compare it with the complete retained

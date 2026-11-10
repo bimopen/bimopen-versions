@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Complete structured merge opening in one native read.
+//! Complete comparison endpoint opening in one native read.
 //!
 //! Large verified subtrees may share a bounded summary inside this read.
 //! Each occurrence still checks its placement and pays its logical byte and
 //! record charges. Nothing from this cache survives the pinned snapshot.
 use super::{
     AdapterDeclaration, ContentId, ElementId, Error, LocalDraftCapabilities, NativeRecordSnapshot,
-    OperationContext, RecordMergeContext, Repository, Result, SnapshotSummary, add, codec,
-    envelope_cap, invalid, size_of,
+    OperationContext, Repository, Result, SnapshotSummary, add, codec, envelope_cap, invalid,
+    size_of,
 };
 use crate::{
-    merge_store,
+    ProjectId, merge_store,
     repository::{META, OBJECTS},
     revision::MAX_MERGE_REVISION_BYTES,
     schema,
@@ -143,8 +143,9 @@ struct Scan<'a, 'clock> {
     objects: ReadOnlyTable<&'static [u8], &'static [u8]>,
     cx: &'a mut OperationContext<'clock>,
     cache: Cache,
-    context: RecordMergeContext,
-    declaration: Option<AdapterDeclaration>,
+    project: ProjectId,
+    expected_declaration: Option<ContentId>,
+    declaration: Option<(AdapterDeclaration, ContentId)>,
     manifest_key: ElementId,
     value_cap: usize,
 }
@@ -187,12 +188,19 @@ impl Scan<'_, '_> {
         let value = &bytes[4..];
         if element == self.manifest_key {
             let declaration = codec::decode_declaration(value, self.cx)?;
-            if declaration.project != self.context.project
-                || ContentId::hash(value) != self.context.declaration
+            let digest = ContentId::hash(value);
+            if declaration.project != self.project
+                || self
+                    .expected_declaration
+                    .is_some_and(|expected| digest != expected)
+                || self
+                    .declaration
+                    .as_ref()
+                    .is_some_and(|(_, previous)| digest != *previous)
             {
-                return Err(invalid("merge adapter declaration differs"));
+                return Err(invalid("comparison adapter declaration differs"));
             }
-            self.declaration = Some(declaration);
+            self.declaration = Some((declaration, digest));
             return Ok(Totals {
                 input: value.len(),
                 metadata: value.len(),
@@ -270,7 +278,7 @@ impl Scan<'_, '_> {
     fn revision(&mut self, revision: ContentId, has_dag: bool) -> Result<SnapshotSummary> {
         self.cx.charge_work(MAX_MERGE_REVISION_BYTES + 1)?;
         let revision = merge_store::envelope(&self.objects, revision, has_dag)?;
-        if revision.project() != self.context.project {
+        if revision.project() != self.project {
             return Err(Error::Integrity("foreign project revision".into()));
         }
         self.subtree(revision.root(), Placement::default())?
@@ -281,20 +289,22 @@ impl Scan<'_, '_> {
     }
 }
 
-pub(super) fn open<'repo>(
+pub(super) fn open<'repo, const N: usize>(
     repository: &'repo Repository,
-    context: RecordMergeContext,
+    project: ProjectId,
+    revisions: [ContentId; N],
+    expected_declaration: Option<ContentId>,
     capabilities: LocalDraftCapabilities,
     cx: &mut OperationContext<'_>,
-) -> Result<[NativeRecordSnapshot<'repo>; 3]> {
+) -> Result<[NativeRecordSnapshot<'repo>; N]> {
     repository.check_storage_health()?;
     let read = repository.db.begin_read()?;
     let profile = schema::read_profile(&read)?;
-    capabilities.check(context.project, profile)?;
+    capabilities.check(project, profile)?;
     if read
         .open_table(META)?
         .get("project")?
-        .is_none_or(|row| row.value() != context.project.as_bytes())
+        .is_none_or(|row| row.value() != project.as_bytes())
     {
         return Err(Error::Integrity(
             "repository project identity changed".into(),
@@ -318,40 +328,35 @@ pub(super) fn open<'repo>(
                 slots,
                 entries: Vec::new(),
             },
-            context,
+            project,
+            expected_declaration,
             declaration: None,
             manifest_key: codec::manifest_id(),
             value_cap,
         };
-        let summaries = [
-            scan.revision(context.base, profile.has_dag())?,
-            scan.revision(context.ours, profile.has_dag())?,
-            scan.revision(context.theirs, profile.has_dag())?,
-        ];
+        let mut summaries = [SnapshotSummary::default(); N];
+        for (summary, revision) in summaries.iter_mut().zip(revisions) {
+            *summary = scan.revision(revision, profile.has_dag())?;
+        }
         let declaration = scan
             .declaration
             .ok_or_else(|| invalid("missing generic adapter declaration"))?;
         Ok((summaries, declaration))
     })();
     cx.release_staging(charge)?;
-    let ([base, ours, theirs], declaration) = result?;
+    let (summaries, (declaration, declaration_id)) = result?;
     drop(read);
     repository.check_local_draft_capabilities(capabilities)?;
     repository.check_storage_health()?;
     cx.check()?;
-    let snapshot = |revision, summary, declaration| NativeRecordSnapshot {
+    Ok(std::array::from_fn(|index| NativeRecordSnapshot {
         repository,
-        revision,
-        summary,
-        declaration,
-        declaration_id: context.declaration,
+        revision: revisions[index],
+        summary: summaries[index],
+        declaration: declaration.clone(),
+        declaration_id,
         capabilities,
         limits: cx.limits(),
         core_limits: repository.draft_limits(),
-    };
-    Ok([
-        snapshot(context.base, base, declaration.clone()),
-        snapshot(context.ours, ours, declaration.clone()),
-        snapshot(context.theirs, theirs, declaration),
-    ])
+    }))
 }

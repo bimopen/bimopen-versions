@@ -131,6 +131,17 @@ fn shared_open_preserves_summaries_and_logical_limits_with_less_verification_wor
         assert_eq!(plan.summary().conflicts, 0);
         observed
     });
+    let (pair_expected, separate_pair) = context(OperationLimits::default(), |cx| {
+        let expected = [model.base, model.theirs]
+            .map(|id| NativeRecordSnapshot::open(repo, id, cx).unwrap().summary());
+        (expected, cx.work())
+    });
+    context(OperationLimits::default(), |cx| {
+        let pair = NativeRecordSnapshot::open_pair(repo, model.base, model.theirs, cx).unwrap();
+        assert_eq!(pair.map(|snapshot| snapshot.summary()), pair_expected);
+        assert_eq!(logical(cx.work()), logical(separate_pair));
+        assert!(cx.work().work < separate_pair.work);
+    });
     for limits in [
         OperationLimits {
             max_records: observed.records - 1,
@@ -243,5 +254,39 @@ fn reused_subtree_rejects_a_different_invalid_placement() {
             matches!(open(repo, model, cx), Err(Error::Integrity(text)) if text.contains("invalid persistent tree order"))
         );
         assert_eq!(cx.work().staging_bytes, 0);
+    });
+}
+
+#[test]
+fn comparison_pair_refuses_different_declarations_in_one_repository() {
+    use crate::adapter::native::{ImportModel, import_new_model};
+    let fixture = Fixture::new();
+    let repo = &fixture.repository;
+    repo.create_branch("other", None).unwrap();
+    context(OperationLimits::default(), |cx| {
+        let mut declaration = NativeRecordSnapshot::open(repo, fixture.base, cx)
+            .unwrap()
+            .declaration()
+            .clone();
+        declaration.lineage = b"independently selected lineage".to_vec();
+        let other = import_new_model(
+            repo,
+            &ImportModel {
+                branch: "other",
+                transaction: TransactionId::from_bytes([93; 16]),
+                declaration: &declaration,
+                message: "Other archive declaration",
+            },
+            &Rows(vec![wide_row(1, b"other")]),
+            cx,
+        )
+        .unwrap()
+        .revision;
+        let prior = cx.work().staging_bytes;
+        assert!(matches!(
+            NativeRecordSnapshot::open_pair(repo, fixture.base, other, cx),
+            Err(Error::Invalid(text)) if text.contains("declaration differs")
+        ));
+        assert_eq!(cx.work().staging_bytes, prior);
     });
 }
