@@ -7,6 +7,24 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Resumed SSH delta on loopback (2026-11-10)
+
+A Linux x86-64 debug build using Rust 1.99.0 fetched a prepared
+delta through OpenSSH 10.2p1 and an isolated Paramiko 4.0.0
+test endpoint. The recipient already held the 8 MiB opaque
+file's base. The delta occupied 263,481 bytes and contained
+ten transfer chunks. The endpoint cut the first connection
+after one complete chunk and one byte of the next. The next
+invocation fetched the nine missing chunks in 0.311 s.
+A subsequent retry fetched zero chunks. Import and export
+reproduced the source revision's exact file bytes and preserved
+the target's divergent main branch.
+
+This is one local wall-clock observation including connection setup
+and cache writes. It represents loopback with a prebuilt delta.
+The artifact file SHA-256 was
+`b54f335e2671cb074230e49ec6836be4d23a25744c40169dc155c92386cae22a`.
+
 ## Reference-event delta from a multi-branch offer (2026-11-10)
 
 A Linux x86-64 release probe with Rust 1.99.0 reused the

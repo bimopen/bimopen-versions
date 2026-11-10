@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit local artifact transfer. Content identities do not authenticate peers.
 use super::{ExchangeBudget, Result, staging};
+#[path = "exchange_ssh.rs"]
+mod ssh;
 use clap::{Args, Subcommand};
 use gitb_core::{ContentId, Repository, TransactionId};
 use gitb_exchange::{
@@ -58,6 +60,33 @@ pub(crate) enum TransferCommand {
         #[arg(long)]
         expected_manifest: ContentId,
         /// Limit work in this invocation; received chunks remain resumable.
+        #[arg(long, default_value_t = usize::MAX)]
+        max_chunks_per_run: usize,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Serve one local artifact as a binary SSH subsystem.
+    Serve {
+        artifact: PathBuf,
+        manifest: PathBuf,
+        #[command(flatten)]
+        native: ExchangeBudget,
+        #[command(flatten)]
+        transfer: TransferBudget,
+    },
+    /// Fetch missing chunks over SSH into the verified local cache.
+    FetchSsh {
+        host: String,
+        cache: PathBuf,
+        #[arg(long)]
+        expected_manifest: ContentId,
+        #[arg(long, default_value = "gitb-transfer")]
+        subsystem: String,
+        /// Use an explicit local OpenSSH client configuration file.
+        #[arg(long)]
+        ssh_config: Option<PathBuf>,
         #[arg(long, default_value_t = usize::MAX)]
         max_chunks_per_run: usize,
         #[command(flatten)]
@@ -602,6 +631,44 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             let missing = receiver.missing()?;
             json!({"transfer_id":id,"received_chunks":received,"missing_chunks":missing.len(),
                 "total_chunks":receiver.manifest().chunks.len(),"transport_complete":missing.is_empty()})
+        }
+        TransferCommand::Serve {
+            artifact,
+            manifest,
+            native,
+            transfer,
+        } => {
+            ssh::serve(
+                &artifact,
+                &manifest,
+                transfer.limits(native.exchange()),
+                started,
+            )?;
+            Value::Null
+        }
+        TransferCommand::FetchSsh {
+            host,
+            cache,
+            expected_manifest,
+            subsystem,
+            ssh_config,
+            max_chunks_per_run,
+            native,
+            transfer,
+        } => {
+            let report = ssh::fetch(
+                ssh::Fetch {
+                    host: &host,
+                    subsystem: &subsystem,
+                    config: ssh_config.as_deref(),
+                    cache: &cache,
+                    expected_manifest,
+                    max_chunks: max_chunks_per_run,
+                },
+                transfer.limits(native.exchange()),
+                started,
+            )?;
+            serde_json::to_value(report)?
         }
         TransferCommand::Status {
             cache,

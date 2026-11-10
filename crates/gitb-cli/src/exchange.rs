@@ -21,6 +21,15 @@ mod transfer;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 
+pub(crate) fn binary_stdout(command: &ExchangeCommand) -> bool {
+    matches!(
+        command,
+        ExchangeCommand::Transfer {
+            command: transfer::TransferCommand::Serve { .. }
+        }
+    )
+}
+
 #[derive(Subcommand)]
 pub(crate) enum ExchangeCommand {
     /// Compare complete local replica inventories as bounded redacted observations.

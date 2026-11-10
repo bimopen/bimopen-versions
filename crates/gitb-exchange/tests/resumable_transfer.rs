@@ -1583,3 +1583,103 @@ fn source_sender_refuses_symlinks_and_fifos_before_opening_them() {
     assert!(Sender::open(&fifo, f.manifest.clone(), Limits::default()).is_err());
     assert_eq!(f.repo.head("main").unwrap(), Some(f.tip));
 }
+
+#[test]
+fn transfer_stream_reuses_verified_chunks_after_truncated_payload() {
+    use gitb_exchange::transfer::stream::{Download, serve};
+    use std::io::Cursor;
+
+    let fixture = fixture();
+    let limits = Limits::default();
+    let id = fixture.manifest.id(limits).unwrap();
+    let cache = private_tempdir();
+    let remote_response = |first: usize| {
+        let mut request = b"GBXGET01".to_vec();
+        request.extend_from_slice(id.as_bytes());
+        let count = fixture.manifest.chunks.len() - first;
+        request.extend_from_slice(&u16::try_from(count).unwrap().to_be_bytes());
+        for index in first..fixture.manifest.chunks.len() {
+            request.extend_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+        }
+        request.extend_from_slice(&0u16.to_be_bytes());
+        let sender = Sender::open(&fixture.bundle, fixture.manifest.clone(), limits).unwrap();
+        let mut response = Vec::new();
+        serve(Cursor::new(request), &mut response, sender, limits).unwrap();
+        response
+    };
+    let encoded = fixture.manifest.encode(limits).unwrap();
+    let first_chunk_end = 4 + encoded.len() + fixture.manifest.chunks[0].length as usize;
+    let full_response = remote_response(0);
+    let mut requests = Vec::new();
+    let download = Download::connect(
+        Cursor::new(&full_response[..first_chunk_end + 1]),
+        &mut requests,
+        id,
+        limits,
+    )
+    .unwrap();
+    assert!(download.receive(cache.path(), usize::MAX).is_err());
+    let retained = Receiver::open_existing(cache.path(), id, limits).unwrap();
+    assert_eq!(retained.missing().unwrap()[0], 1);
+    drop(retained);
+
+    requests.clear();
+    let report = Download::connect(Cursor::new(remote_response(1)), &mut requests, id, limits)
+        .unwrap()
+        .receive(cache.path(), usize::MAX)
+        .unwrap();
+    assert_eq!(
+        &requests[40..46],
+        &[0, (report.total_chunks - 1) as u8, 0, 0, 0, 1]
+    );
+    assert!(report.transport_complete);
+    assert!(report.native_verification_required);
+    assert_eq!(report.received_chunks, report.total_chunks - 1);
+    let mut receiver = Receiver::open_existing(cache.path(), id, limits).unwrap();
+    assert_eq!(
+        fs::read(receiver.reconstruct().unwrap()).unwrap(),
+        fs::read(&fixture.bundle).unwrap()
+    );
+
+    drop(receiver);
+    let mut trailing = remote_response(fixture.manifest.chunks.len());
+    trailing.push(b'!');
+    let result = Download::connect(Cursor::new(trailing), Vec::new(), id, limits)
+        .unwrap()
+        .receive(cache.path(), usize::MAX);
+    assert!(result.unwrap_err().to_string().contains("trailing bytes"));
+}
+
+#[test]
+fn transfer_stream_refuses_mismatched_manifest_and_unbounded_or_repeated_requests() {
+    use gitb_exchange::transfer::stream::{Download, serve};
+    use std::io::Cursor;
+
+    let fixture = fixture();
+    let limits = Limits::default();
+    let id = fixture.manifest.id(limits).unwrap();
+    let send = |id: ContentId, body: &[u8]| {
+        let mut request = b"GBXGET01".to_vec();
+        request.extend_from_slice(id.as_bytes());
+        request.extend_from_slice(body);
+        let sender = Sender::open(&fixture.bundle, fixture.manifest.clone(), limits).unwrap();
+        let mut response = Vec::new();
+        let error = serve(Cursor::new(request), &mut response, sender, limits).unwrap_err();
+        (error, response)
+    };
+    let unexpected = ContentId::hash(b"other transfer");
+    let (error, response) = send(unexpected, &[]);
+    assert!(error.to_string().contains("manifest identity"));
+    assert!(response.is_empty());
+    let (error, response) = send(id, &1025u16.to_be_bytes());
+    assert!(error.to_string().contains("batch indexes"));
+    let manifest_end = response.len();
+    let (error, response) = send(id, &[0, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(error.to_string().contains("out-of-order"));
+    assert_eq!(response.len(), manifest_end);
+    let oversized = u32::try_from(limits.max_manifest_bytes + 1)
+        .unwrap()
+        .to_be_bytes();
+    assert!(Download::connect(Cursor::new(oversized), Vec::new(), id, limits).is_err());
+    assert!(Download::connect(Cursor::new(response), Vec::new(), unexpected, limits).is_err());
+}

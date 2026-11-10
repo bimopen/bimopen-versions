@@ -13,6 +13,7 @@ pub use maintenance::{
 };
 mod receiver;
 mod sender;
+pub mod stream;
 use gitb_core::{ContentId, ProjectId};
 pub use manifest::{build_delta_manifest, build_event_manifest, build_manifest, read_chunk};
 pub use receiver::Receiver;

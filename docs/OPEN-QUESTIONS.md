@@ -102,8 +102,10 @@ branch observations. Explicit bases or a recipient's multi-branch
 revision offer can omit the union of shared revision closures.
 [Event transport resume](RESUMABLE-TRANSFER.md#resume-a-reference-event)
 retains verified frames across processes for both artifact forms.
-Resumable native transactions and incremental network negotiation
-remain open.
+[SSH fetching](RESUMABLE-TRANSFER.md#fetch-a-prepared-artifact-over-ssh)
+authenticates the connection and resumes transfer of a fixed prepared
+artifact. Resumable native transactions, automatic remote negotiation,
+GitB credential enrollment for peers and shared completeness remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
 

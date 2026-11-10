@@ -1139,6 +1139,26 @@ and resumes it across processes. The graph and exchange regressions
 cover non-first-parent ancestry and reduction to the single-base format.
 See the [multi-branch offer measurement](BENCHMARKS.md#reference-event-delta-from-a-multi-branch-offer-2026-11-10).
 
+### SSH transfer of prepared artifacts
+
+The [read-only SSH subsystem](RESUMABLE-TRANSFER.md#fetch-a-prepared-artifact-over-ssh)
+serves a fixed archive, delta or event with its canonical manifest.
+The client pins the transfer ID before opening its private cache.
+Each request names up to 1,024 increasing chunk indexes. The
+existing sender checks each range and the receiver keeps each
+verified complete chunk across disconnections. Local import remains
+a separate native verification step.
+
+The Linux OpenSSH loopback probe exercised incorrect host and
+client keys, a wrong manifest ID, truncation during the second chunk,
+resumption, an exact retry and a stalled endpoint. The resumed
+delta was imported and exported as byte-identical data while the
+recipient retained its independent working head. The focused
+exchange and CLI suites passed 25 tests, including wire framing
+and truncated payloads. Strict host lint passed. Cross-compilation
+checks passed for the Windows GNU and Android ARM64 CLI and the
+portable WebAssembly exchange library. See the [loopback measurement](BENCHMARKS.md#resumed-ssh-delta-on-loopback-2026-11-10).
+
 ### Local compensating undo
 
 `gitb revert preview` and `gitb revert apply` compensate one local

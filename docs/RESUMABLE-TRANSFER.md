@@ -165,6 +165,110 @@ the received artifact. Native maintenance limits separately cover
 the reconstructed capsule and its local dependency verification.
 The importer retains the event without moving local branches.
 
+## Fetch a prepared artifact over SSH
+
+A sender can make one prepared archive, model delta or reference-event
+artifact available through a read-only SSH subsystem. Use the same
+`prepare`, `prepare-delta` or `prepare-event` command as for a local
+transfer. Give the recipient the returned `transfer_id` through a
+trusted channel. Keep both files available and unchanged until the
+recipient has finished downloading.
+
+The server administrator selects both paths. This example uses a
+dedicated SSH account with read access to those files and no write
+access to a project repository. Install GitB on the serving machine
+and configure the account to run only the fixed command:
+
+```sshconfig
+Subsystem gitb-transfer /usr/local/bin/gitb exchange transfer serve /srv/gitb/changes.delta /srv/gitb/changes.manifest
+Match User gitb-transfer
+    AuthenticationMethods publickey
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    ForceCommand /usr/local/bin/gitb exchange transfer serve /srv/gitb/changes.delta /srv/gitb/changes.manifest
+```
+
+Authorize the intended recipients' SSH keys for that account. Both
+artifact paths come from the server configuration. Every key
+authorized for the account can read the entire
+selected artifact if it knows the transfer ID. Treat the transfer ID
+as a content commitment. Use separate access controls for other
+projects and artifacts. Limit concurrent connections and sessions
+through the SSH service according to the deployment.
+
+On the recipient, configure an OpenSSH host alias with the account,
+host, port and client key. Add the server key to the trusted host
+list after checking it independently. An optional `--ssh-config`
+uses an explicit local OpenSSH configuration file. The default is
+the client's normal configuration. For example:
+
+```sshconfig
+Host project-source
+    HostName source.example.org
+    User gitb-transfer
+    IdentitiesOnly yes
+    IdentityFile ~/.ssh/gitb-project
+```
+
+```sh
+gitb exchange transfer fetch-ssh project-source CACHE --expected-manifest "$TRANSFER_ID"
+gitb exchange transfer import-delta TARGET CACHE "$TRANSFER_ID" \
+  --expected-manifest "$TRANSFER_ID" --expected-bundle "$BUNDLE_CHECKSUM"
+```
+
+Use `bundle_checksum` from the fetch report. For other artifact kinds
+use the corresponding `import` or `import-event` command above.
+Fetch accepts `--subsystem` when the administrator uses a different
+subsystem name. Use the same cache and transfer ID to retry after
+disconnection or to continue a deliberately partial fetch with
+`--max-chunks-per-run`. A new invocation verifies the retained chunks
+and requests only those still missing. Fetch can finish without
+opening the target project repository. Import performs the native
+checks and retains the received data separately from the working
+branch.
+
+The client requires OpenSSH on its executable search path and
+requires a trusted host key and public-key login. It disables
+connection multiplexing, interactive authentication and forwarding.
+The same command works on a reachable LAN host or a reachable remote
+host through the SSH configuration, including an existing jump host
+or VPN. Client SSH settings and the server account configuration are
+part of the trusted deployment. See the [OpenSSH client manual](https://man.openbsd.org/ssh)
+and [server configuration manual](https://man.openbsd.org/sshd_config)
+for the subsystem and authentication settings.
+
+### Transfer stream v1
+
+The binary stream runs over the subsystem's standard input and output.
+The client supplies only an artifact identity and chunk indexes.
+Integers use big-endian encoding.
+
+1. The client sends `GBXGET01` followed by the 32-byte expected
+   transfer ID.
+2. The source checks the ID against the configured manifest and
+   sends its length as a `u32` followed by the existing canonical
+   manifest. The client checks the length, framing, limits and exact
+   ID before creating cache state.
+3. A request consists of a `u16` count from 1 through 1,024 and that
+   many `u32` chunk indexes. Indexes must strictly increase over
+   the entire connection. The source checks each batch before
+   sending its chunk payloads in order, with lengths determined by
+   the manifest. The client verifies and durably retains each chunk
+   as it arrives.
+4. The client sends a zero count and closes its input to the
+   subsystem. The source responds with `GBXDONE1` and exits.
+   The client requires exact framing through EOF and a successful
+   SSH exit. An interruption can leave useful verified chunks.
+
+Both CLI ends apply the configured transfer duration even when the
+stream is blocked. The library stream checks its budget at I/O
+boundaries and leaves interruption of a blocking I/O call to the
+transport owner. SSH authentication establishes the serving host
+and the receiving SSH account access. GitB authorship, model
+admission, remote delta negotiation and shared checkpoints follow
+separate contracts.
+
 ## Independent resource limits
 
 Transfer `Limits` intersect the caller's `ExchangeLimits`; they never widen native budgets. All transfer subcommands accept the existing exchange/catalog/maintenance flags and these transfer-specific caps:
@@ -193,7 +297,7 @@ Publication shares the six cumulative typed reference-event audit axes across th
 
 Complete archive export, native archive manifest preparation, final archive verification and history union can each traverse complete retained history. Portable deltas avoid transferring base objects, but export and import still verify the selected base and head closures. Automatic network negotiation, direct native-row admission, persistent verification authority, resumable native transactions, live editor synchronization and semantic model validation remain separate contracts. Transport completion alone never moves a model head or executes an imported reference event. Reference-event evidence is retained and verified under the existing core contract.
 
-The network protocol, credential handling, authenticated peer identity, remote service, automatic conflict policy and cache lifecycle policy remain separate work. The current commands offer a bounded local artifact interface on which an external transport can operate without changing existing bundle bytes.
+The SSH stream fetches a fixed prepared artifact. Dynamic repository selection, automated remote delta negotiation, project credential enrollment, durable remote acknowledgments, a relay service and automatic conflict policies remain separate work.
 
 ## Read-only operational discovery
 

@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Ordered, bounded download of one pinned transfer over a duplex stream.
+//! The caller owns peer authentication, encryption and interruption of blocked I/O.
+
+use super::{Deadline, Limits, Manifest, Receiver, Sender};
+use gitb_core::{ContentId, Error, ProjectId, Result};
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
+
+const REQUEST: [u8; 8] = *b"GBXGET01";
+const COMPLETE: [u8; 8] = *b"GBXDONE1";
+const MAX_BATCH: usize = 1024;
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn check_magic(input: &mut impl Read, expected: [u8; 8]) -> Result<()> {
+    let mut magic = [0; 8];
+    input.read_exact(&mut magic)?;
+    if magic != expected {
+        return Err(invalid("unexpected transfer stream message or version"));
+    }
+    Ok(())
+}
+
+fn with_remaining(limits: Limits, deadline: Deadline) -> Result<Limits> {
+    Ok(Limits {
+        max_duration: deadline.remaining()?,
+        ..limits
+    })
+}
+
+/// Serve only the locally selected artifact. The request supplies a manifest
+/// identity and chunk indexes, never file paths or repository actions.
+pub fn serve(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut sender: Sender,
+    limits: Limits,
+) -> Result<()> {
+    let deadline = Deadline::new(limits.max_duration);
+    check_magic(&mut input, REQUEST)?;
+    let mut expected = [0; 32];
+    input.read_exact(&mut expected)?;
+    if sender.id() != ContentId::from_bytes(expected) {
+        return Err(invalid("unexpected requested transfer manifest identity"));
+    }
+    let encoded = sender
+        .manifest()
+        .encode(with_remaining(limits, deadline)?)?;
+    let length =
+        u32::try_from(encoded.len()).map_err(|_| Error::Limit("stream transfer manifest bytes"))?;
+    output.write_all(&length.to_be_bytes())?;
+    output.write_all(&encoded)?;
+    output.flush()?;
+    drop(encoded);
+
+    let mut previous = None;
+    let mut header = [0; 2];
+    let mut indexes = [0; MAX_BATCH * 4];
+    loop {
+        deadline.check()?;
+        input.read_exact(&mut header)?;
+        let count = usize::from(u16::from_be_bytes(header));
+        if count == 0 {
+            deadline.check()?;
+            output.write_all(&COMPLETE)?;
+            output.flush()?;
+            return Ok(());
+        }
+        if count > MAX_BATCH {
+            return Err(Error::Limit("stream transfer batch indexes"));
+        }
+        let requested = &mut indexes[..count * 4];
+        input.read_exact(requested)?;
+        let requested = requested
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|index| u32::from_be_bytes(*index) as usize);
+        for index in requested.clone() {
+            if previous.is_some_and(|last| last >= index) || index >= sender.manifest().chunks.len()
+            {
+                return Err(invalid("invalid or out-of-order stream chunk index"));
+            }
+            previous = Some(index);
+        }
+        for index in requested {
+            deadline.check()?;
+            output.write_all(&sender.read_chunk(index)?)?;
+        }
+        output.flush()?;
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct DownloadReport {
+    pub transfer_id: ContentId,
+    pub project: ProjectId,
+    pub bundle_checksum: ContentId,
+    pub received_chunks: usize,
+    pub missing_chunks: usize,
+    pub total_chunks: usize,
+    pub transport_complete: bool,
+    pub native_verification_required: bool,
+}
+
+/// A download pins the remote manifest before it can open local cache state.
+pub struct Download<R, W> {
+    input: R,
+    output: W,
+    manifest: Manifest,
+    expected: ContentId,
+    limits: Limits,
+    deadline: Deadline,
+}
+
+impl<R: Read, W: Write> Download<R, W> {
+    pub fn connect(
+        mut input: R,
+        mut output: W,
+        expected: ContentId,
+        limits: Limits,
+    ) -> Result<Self> {
+        let deadline = Deadline::new(limits.max_duration);
+        deadline.check()?;
+        output.write_all(&REQUEST)?;
+        output.write_all(expected.as_bytes())?;
+        output.flush()?;
+        let mut length = [0; 4];
+        input.read_exact(&mut length)?;
+        let length = u32::from_be_bytes(length) as usize;
+        if length > limits.max_manifest_bytes {
+            return Err(Error::Limit("stream transfer manifest bytes"));
+        }
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(length)
+            .map_err(|_| Error::Limit("stream transfer manifest allocation"))?;
+        encoded.resize(length, 0);
+        input.read_exact(&mut encoded)?;
+        let manifest = Manifest::decode(&encoded, with_remaining(limits, deadline)?)?;
+        if manifest.id(with_remaining(limits, deadline)?)? != expected {
+            return Err(invalid("unexpected remote transfer manifest identity"));
+        }
+        Ok(Self {
+            input,
+            output,
+            manifest,
+            expected,
+            limits,
+            deadline,
+        })
+    }
+
+    /// The cache root must already exist with the usual private permissions.
+    /// Completed chunks survive both protocol errors and lost acknowledgments.
+    pub fn receive(mut self, cache: &Path, max_chunks: usize) -> Result<DownloadReport> {
+        let mut receiver = Receiver::open(
+            cache,
+            self.manifest,
+            with_remaining(self.limits, self.deadline)?,
+        )?;
+        let missing = receiver.missing()?;
+        let mut received_chunks = 0;
+        let mut header = [0; 2 + MAX_BATCH * 4];
+        let mut payload = Vec::new();
+        for batch in missing[..missing.len().min(max_chunks)].chunks(MAX_BATCH) {
+            self.deadline.check()?;
+            header[..2].copy_from_slice(&(batch.len() as u16).to_be_bytes());
+            let (slots, _) = header[2..].as_chunks_mut::<4>();
+            for (index, slot) in batch.iter().zip(slots) {
+                let index = u32::try_from(*index)
+                    .map_err(|_| Error::Limit("stream transfer chunk index"))?;
+                slot.copy_from_slice(&index.to_be_bytes());
+            }
+            self.output.write_all(&header[..2 + batch.len() * 4])?;
+            self.output.flush()?;
+            for &index in batch {
+                self.deadline.check()?;
+                let length = usize::try_from(receiver.manifest().chunks[index].length)
+                    .map_err(|_| Error::Limit("stream transfer chunk address space"))?;
+                payload
+                    .try_reserve_exact(length.saturating_sub(payload.len()))
+                    .map_err(|_| Error::Limit("stream transfer chunk allocation"))?;
+                payload.resize(length, 0);
+                self.input.read_exact(&mut payload)?;
+                if receiver.receive_chunk(index, &payload)? {
+                    received_chunks += 1;
+                }
+            }
+        }
+        self.output.write_all(&0u16.to_be_bytes())?;
+        self.output.flush()?;
+        drop(self.output);
+        check_magic(&mut self.input, COMPLETE)?;
+        if self.input.read(&mut [0])? != 0 {
+            return Err(invalid("trailing bytes after transfer stream completion"));
+        }
+        let missing_chunks = receiver.missing()?.len();
+        self.deadline.check()?;
+        Ok(DownloadReport {
+            transfer_id: self.expected,
+            project: receiver.manifest().project,
+            bundle_checksum: receiver.manifest().checksum,
+            received_chunks,
+            missing_chunks,
+            total_chunks: receiver.manifest().chunks.len(),
+            transport_complete: missing_chunks == 0,
+            native_verification_required: true,
+        })
+    }
+}
