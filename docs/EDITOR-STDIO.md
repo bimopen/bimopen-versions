@@ -134,6 +134,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | `read_values` | `revision`, `elements` | An ordered page of selected record bytes and BLOB identities from one exact revision. |
 | `compare` | `before`, `after` | `report` and an ordered `changes` array with `element`, `before` and `after` blob IDs. |
 | `compare_overlay_start` | `before`, `after`, `declaration_id` | The background comparison job, after checking the exact shared declaration for an overlay. |
+| `compare_overlay_selection` | `before`, `after`, `declaration_id`, `elements` | The exact revisions and the changed BLOB identities among the selected projected record IDs. |
 
 For a generic adapter record, the element ID is the canonical address
 projection, and the returned bytes are the generic adapter envelope. Rust
@@ -220,6 +221,29 @@ requests with the returned job ID. When the result is ready, fetch the
 selected record bytes with `read_values`. The guard establishes declared
 comparability. The host still interprets identities, checks any reuse of
 local IDs, and determines the geometry to draw for each revision.
+
+### Compare an overlay selection
+
+When the host already knows which projected record IDs to inspect, send
+`compare_overlay_selection` with the exact `before` and `after` revision
+IDs, the expected `declaration_id`, and `elements`. The greeting exposes
+`overlay_selection_rows: 256` in `limits`. The request accepts one through
+256 IDs. The manifest key is reserved and cannot appear in `elements`.
+
+The operation uses the same declaration guard as `compare_overlay_start`.
+It reads the selected record commitments at both revisions in one pinned
+native read. It checks the selected tree paths and leaves payload reads
+and complete model verification to separate operations. The
+result echoes the revision IDs as `before` and `after`. The `changes` array
+contains only changed rows with `element`, `before` and `after`. The rows
+follow input order, including repeated occurrences of a changed ID. A
+null BLOB ID marks absence at that revision. A present record, including
+one with an empty payload, has a BLOB ID.
+
+The host chooses the IDs relevant to its viewport or selection. Use the
+union of IDs from both revisions to include removals and additions. Use
+the full background comparison to discover IDs when that set is unknown.
+Fetch payloads for the rows the host will display with `read_values`.
 
 ### Read selected records for an overlay
 

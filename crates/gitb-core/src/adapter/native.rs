@@ -6,13 +6,14 @@
 //! then inspect only selected records; they do not certify application semantics.
 //! Returned ordinary core requests still require the guarded native writer.
 use super::{
-    AdapterDeclaration, OperationContext, OperationLimits, OperationScope, ReconstructionKind,
-    RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource, codec,
+    AdapterDeclaration, IdentityKind, OperationContext, OperationLimits, OperationScope,
+    ReconstructionKind, RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource, codec,
 };
 use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
-    RecordReadLimits, Repository, Result, TransactionId,
+    RecordReadLimits, Repository, Result, TransactionId, draft_replay::RevisionValues,
 };
+use serde::Serialize;
 use std::{collections::BTreeMap, mem::size_of};
 
 mod changes;
@@ -58,7 +59,7 @@ fn read_point(
     cx: &mut OperationContext<'_>,
     read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<u8>>> {
-    cx.charge_work((crate::tree::MAX_DEPTH + 2) * 118 + crate::revision::MAX_MERGE_REVISION_BYTES)?;
+    charge_point_work(cx)?;
     // Check bounds before hashing or copying the stored value.
     let cap = envelope_len(
         limits.max_namespace_bytes,
@@ -76,6 +77,13 @@ fn read_point(
     Ok(value)
 }
 
+fn charge_point_work(cx: &mut OperationContext<'_>) -> Result<()> {
+    cx.charge_work(
+        (crate::tree::MAX_DEPTH + 2) * crate::tree::MAX_NODE_BYTES
+            + crate::revision::MAX_MERGE_REVISION_BYTES,
+    )
+}
+
 /// Inspect the declaration at an exact revision without opening the model.
 /// The declaration records the host's claims. It does not certify identity,
 /// adapter availability, semantic compatibility, or other model records.
@@ -84,16 +92,123 @@ pub fn read_revision_declaration(
     revision: ContentId,
     cx: &mut OperationContext<'_>,
 ) -> Result<Option<(ContentId, AdapterDeclaration)>> {
+    read_declaration(repository.project(), cx, |limit| {
+        repository.value_bounded(revision, codec::manifest_id(), limit)
+    })
+}
+
+fn read_declaration(
+    project: crate::ProjectId,
+    cx: &mut OperationContext<'_>,
+    read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<(ContentId, AdapterDeclaration)>> {
     let cap = cx.remaining_metadata_bytes();
-    let manifest = read_point(cx.limits(), cx, |limit| {
-        repository.value_bounded(revision, codec::manifest_id(), limit.min(cap))
-    })?;
+    let manifest = read_point(cx.limits(), cx, |limit| read(limit.min(cap)))?;
     let Some(bytes) = manifest else {
         return Ok(None);
     };
-    let result = decode_revision_declaration(repository.project(), &bytes, cx);
+    let result = decode_revision_declaration(project, &bytes, cx);
     cx.release_staging(bytes.len())?;
     result.map(Some)
+}
+
+/// Maximum number of projected IDs in one selected comparison.
+pub const MAX_RECORD_SELECTION: usize = 256;
+
+/// Immutable commitments for one changed record. A null side means absence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SelectedRecordChange {
+    pub element: ElementId,
+    pub before: Option<ContentId>,
+    pub after: Option<ContentId>,
+}
+
+/// Check declared comparability for two exact revisions before a full diff.
+pub fn check_record_comparison_declarations(
+    repository: &Repository,
+    before: ContentId,
+    after: ContentId,
+    expected: ContentId,
+    cx: &mut OperationContext<'_>,
+) -> Result<()> {
+    let tx = repository.db.begin_read()?;
+    comparison_endpoints(repository, &tx, [before, after], expected, 1, cx)?;
+    Ok(())
+}
+
+/// Compare only the selected projected IDs, in request order, in one read.
+/// This verifies declarations, revision envelopes and queried tree paths.
+/// Payloads are left unread, and object identity is still host-defined.
+pub fn compare_record_selection(
+    repository: &Repository,
+    before: ContentId,
+    after: ContentId,
+    expected: ContentId,
+    elements: &[ElementId],
+    cx: &mut OperationContext<'_>,
+) -> Result<Vec<SelectedRecordChange>> {
+    if !(1..=MAX_RECORD_SELECTION).contains(&elements.len()) {
+        return Err(Error::Limit("record comparison selection rows"));
+    }
+    if elements.contains(&codec::manifest_id()) {
+        return Err(invalid(
+            "record comparison selection contains the adapter declaration",
+        ));
+    }
+    let tx = repository.db.begin_read()?;
+    let [mut left, mut right] = comparison_endpoints(
+        repository,
+        &tx,
+        [before, after],
+        expected,
+        elements.len() + 1,
+        cx,
+    )?;
+    let mut rows = Vec::with_capacity(elements.len());
+    for &element in elements {
+        charge_point_work(cx)?;
+        let before = left.blob(element)?;
+        charge_point_work(cx)?;
+        let after = right.blob(element)?;
+        if before != after {
+            rows.push(SelectedRecordChange {
+                element,
+                before,
+                after,
+            });
+        }
+    }
+    cx.check()?;
+    Ok(rows)
+}
+
+fn comparison_endpoints(
+    repository: &Repository,
+    tx: &redb::ReadTransaction,
+    [before, after]: [ContentId; 2],
+    expected: ContentId,
+    points: usize,
+    cx: &mut OperationContext<'_>,
+) -> Result<[RevisionValues; 2]> {
+    let mut left = repository.revision_values_at(tx, before, points)?;
+    let mut right = repository.revision_values_at(tx, after, points)?;
+    for values in [&mut left, &mut right] {
+        let (actual, declaration) = read_declaration(repository.project(), cx, |cap| {
+            values.value(codec::manifest_id(), cap)
+        })?
+        .ok_or_else(|| invalid("comparison endpoint has no adapter declaration"))?;
+        if actual != expected {
+            return Err(invalid("comparison adapter declaration does not match"));
+        }
+        if declaration.descriptor.identity == IdentityKind::RepresentationOnly
+            || declaration.descriptor.reconstruction != ReconstructionKind::ExactRecords
+        {
+            return Err(invalid(
+                "comparison requires an identity-bearing structured adapter",
+            ));
+        }
+    }
+    Ok([left, right])
 }
 
 fn decode_revision_declaration(

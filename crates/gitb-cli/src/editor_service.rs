@@ -20,8 +20,10 @@ use gitb_core::{
         AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
         native::{
-            NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession, SnapshotSummary,
-            prepare_record_batch, read_revision_declaration, recover_retained_record_batch,
+            MAX_RECORD_SELECTION, NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession,
+            SelectedRecordChange, SnapshotSummary, check_record_comparison_declarations,
+            compare_record_selection, prepare_record_batch, read_revision_declaration,
+            recover_retained_record_batch,
         },
         session::SessionPendingLimits,
     },
@@ -144,6 +146,12 @@ enum Request {
         before: ContentId,
         after: ContentId,
         declaration_id: ContentId,
+    },
+    CompareOverlaySelection {
+        before: ContentId,
+        after: ContentId,
+        declaration_id: ContentId,
+        elements: Vec<ElementId>,
     },
     ComparePoll {
         job: u64,
@@ -286,6 +294,11 @@ enum Reply {
     CompareJob {
         #[serde(flatten)]
         job: comparison::Info,
+    },
+    OverlaySelection {
+        before: ContentId,
+        after: ContentId,
+        changes: Vec<SelectedRecordChange>,
     },
     Offer {
         offer: DeltaBaseOffer,
@@ -557,7 +570,7 @@ impl<'repo> Service<'repo> {
             } => {
                 let mut cx =
                     OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
-                comparison::check_overlay_endpoints(
+                check_record_comparison_declarations(
                     self.repo,
                     before,
                     after,
@@ -571,6 +584,28 @@ impl<'repo> Service<'repo> {
                         after,
                         self.maintenance.max_duration.min(Duration::from_secs(30)),
                     )?,
+                })
+            }
+            Request::CompareOverlaySelection {
+                before,
+                after,
+                declaration_id,
+                elements,
+            } => {
+                let mut cx =
+                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                let changes = compare_record_selection(
+                    self.repo,
+                    before,
+                    after,
+                    declaration_id,
+                    &elements,
+                    &mut cx,
+                )?;
+                Ok(Reply::OverlaySelection {
+                    before,
+                    after,
+                    changes,
                 })
             }
             Request::ComparePoll { job, offset, limit } => Ok(Reply::CompareJob {
@@ -912,6 +947,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "local_branch_integration":structured_integration,
             "integration_preview":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
+                      "overlay_selection_rows":MAX_RECORD_SELECTION,
                       "value_page_rows":MAX_VALUE_PAGE_ROWS,"value_page_bytes":VALUE_BYTES,
                       "compare_changes":comparison::SYNC_ROWS,"history_page_rows":history::PAGE_ROWS,
                       "compare_job_changes":comparison::MAX_CHANGES,

@@ -3,9 +3,6 @@
 //! One bounded read-only comparison worker per supervised editor connection.
 use gitb_core::{
     ContentId, ElementId, Error, Repository, Result,
-    adapter::{
-        IdentityKind, OperationContext, ReconstructionKind, native::read_revision_declaration,
-    },
     record_read::RecordChangeEvent,
     tree::{ChangeLimits, ChangeReport},
 };
@@ -31,30 +28,6 @@ const SYNC_LIMITS: ChangeLimits = ChangeLimits {
     max_work: 400_000,
 };
 pub(super) const SYNC_ROWS: usize = SYNC_LIMITS.max_changes;
-
-pub(super) fn check_overlay_endpoints(
-    repo: &Repository,
-    before: ContentId,
-    after: ContentId,
-    expected: ContentId,
-    cx: &mut OperationContext<'_>,
-) -> Result<()> {
-    for revision in [before, after] {
-        let (actual, declaration) = read_revision_declaration(repo, revision, cx)?
-            .ok_or_else(|| super::invalid("overlay endpoint has no adapter declaration"))?;
-        if actual != expected {
-            return Err(super::invalid("overlay adapter declaration does not match"));
-        }
-        if declaration.descriptor.identity == IdentityKind::RepresentationOnly
-            || declaration.descriptor.reconstruction != ReconstructionKind::ExactRecords
-        {
-            return Err(super::invalid(
-                "overlay requires an identity-bearing structured adapter",
-            ));
-        }
-    }
-    Ok(())
-}
 
 #[derive(Clone, Copy, Serialize)]
 pub(super) struct Change {

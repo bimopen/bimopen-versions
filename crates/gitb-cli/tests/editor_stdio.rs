@@ -484,6 +484,12 @@ fn exact_revision_declarations_guard_background_overlay_comparisons() {
     editor.refuse(overlay(fixture.base, matching, current_id), "invalid");
     editor.refuse(overlay(fixture.base, raw, archived_id), "invalid");
     editor.refuse(overlay(fixture.base, working, archived_id), "invalid");
+    let base_element = codec::record_id(address(b"base"), &mut context()).unwrap();
+    editor.refuse(
+        json!({"op":"compare_overlay_selection","before":fixture.base,"after":working,
+               "declaration_id":archived_id,"elements":[base_element]}),
+        "invalid",
+    );
     assert_eq!(
         get(&mut editor, representation)["declaration_id"],
         json!(archive_only_id)
@@ -509,6 +515,112 @@ fn exact_revision_declarations_guard_background_overlay_comparisons() {
     assert_eq!(ready["page"]["report"]["modified"], 1);
     assert!(ready["page"]["next_offset"].is_null());
     editor.ok(json!({"op":"compare_discard","job":job}));
+    editor.shutdown();
+}
+
+#[test]
+fn overlay_selection_returns_only_changes_in_input_order() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    let archived = declaration(fixture.project, true);
+    let declaration_id =
+        ContentId::hash(&codec::encode_declaration(&archived, &mut context()).unwrap());
+    let encode = |key: &[u8], value: &[u8]| {
+        let address = address(key);
+        let element = codec::record_id(address, &mut context()).unwrap();
+        let bytes = codec::encode_record(RecordRef { address, value }, &mut context()).unwrap();
+        (element, bytes)
+    };
+    let (updated, original) = encode(b"base", b"original");
+    let (_, replacement) = encode(b"base", b"changed");
+    let (removed, removed_value) = encode(b"removed", b"old value");
+    let (unchanged, unchanged_value) = encode(b"unchanged", b"same value");
+    let (added, added_value) = encode(b"added", b"");
+    let absent = codec::record_id(address(b"absent"), &mut context()).unwrap();
+    let commit = |base, mark, mut changes: Vec<Change>| {
+        changes.sort_unstable_by_key(|change| change.element);
+        repo.commit(&CommitRequest {
+            branch: "main".into(),
+            expected_head: Some(base),
+            transaction: TransactionId::from_bytes([mark; 16]),
+            changes,
+            message: "Prepare overlay selection".into(),
+        })
+        .unwrap()
+        .revision
+    };
+    let before = commit(
+        fixture.base,
+        2,
+        vec![
+            Change {
+                element: removed,
+                expected: None,
+                value: Some(removed_value.clone()),
+            },
+            Change {
+                element: unchanged,
+                expected: None,
+                value: Some(unchanged_value),
+            },
+        ],
+    );
+    let original_blob = Repository::blob_id(&original);
+    let replacement_blob = Repository::blob_id(&replacement);
+    let removed_blob = Repository::blob_id(&removed_value);
+    let added_blob = Repository::blob_id(&added_value);
+    let after = commit(
+        before,
+        3,
+        vec![
+            Change {
+                element: updated,
+                expected: Some(original_blob),
+                value: Some(replacement),
+            },
+            Change {
+                element: removed,
+                expected: Some(removed_blob),
+                value: None,
+            },
+            Change {
+                element: added,
+                expected: None,
+                value: Some(added_value),
+            },
+        ],
+    );
+    drop(repo);
+
+    let mut editor = Editor::start(&fixture, &[]);
+    let selection = |elements: &[ElementId]| {
+        json!({"op":"compare_overlay_selection","before":before,"after":after,
+               "declaration_id":declaration_id,"elements":elements})
+    };
+    let mut changes = [
+        (added, None, Some(added_blob)),
+        (removed, Some(removed_blob), None),
+        (updated, Some(original_blob), Some(replacement_blob)),
+    ];
+    changes.sort_unstable_by_key(|change| std::cmp::Reverse(change.0));
+    let elements = [absent, changes[0].0, unchanged, changes[1].0, changes[2].0];
+    let rows = changes
+        .map(|(element, before, after)| json!({"element":element,"before":before,"after":after}));
+    assert_eq!(
+        editor.ok(selection(&elements)),
+        json!({"before":before,"after":after,"changes":rows})
+    );
+    assert_eq!(
+        editor.ok(selection(&[absent])),
+        json!({"before":before,"after":after,"changes":[]})
+    );
+    assert_eq!(
+        editor.ok(selection(&[changes[0].0; 256]))["changes"],
+        json!(vec![rows[0].clone(); 256])
+    );
+    editor.refuse(selection(&[]), "limit");
+    editor.refuse(selection(&[added; 257]), "limit");
+    editor.refuse(selection(&[codec::manifest_id()]), "invalid");
     editor.shutdown();
 }
 

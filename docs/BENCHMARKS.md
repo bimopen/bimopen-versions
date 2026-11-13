@@ -7,6 +7,28 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Compare a selected view (2026-11-14)
+
+The Linux x86-64 release build used the [retained edit fixtures](#recover-a-retained-incremental-editor-save-2026-11-14)
+to compare 256 projected IDs, including the one changed record. The timer
+covers the pipe round trip after the editor's greeting. Each size used a
+fresh process, one first request and five immediate repeats, with ordinary
+filesystem caching. The selected records' payloads were left unread.
+
+| Model records | Selected records | First ms | Repeat median ms | Repeat maximum ms |
+|---:|---:|---:|---:|---:|
+| 100,000 | 256 | 18.62 | 12.38 | 13.19 |
+| 500,000 | 256 | 22.74 | 14.81 | 15.43 |
+| 1,000,000 | 256 | 29.37 | 17.82 | 19.10 |
+| 10,000,000 | 256 | 46.09 | 22.66 | 24.64 |
+
+Every observation returned the expected change and exact endpoint revisions.
+The working head and protected witness stayed unchanged. These synthetic
+results cover commitment comparison. They exclude model rendering, discovery
+of the viewport selection and later payload retrieval.
+
+Release executable SHA-256 `57fe94caa692e433b0b00e38e34463aa9e12b46ac8e64d932c2244436cbe29ec`.
+
 ## Recover a retained incremental editor save (2026-11-14)
 
 The Linux x86-64 release builds ran against identical repository copies

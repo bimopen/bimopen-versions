@@ -43,7 +43,7 @@ impl RevisionValues {
         blob.map(|id| self.store.value(id, limit)).transpose()
     }
 
-    fn blob(&mut self, element: ElementId) -> Result<Option<ContentId>> {
+    pub(crate) fn blob(&mut self, element: ElementId) -> Result<Option<ContentId>> {
         tree::get(&mut self.store, self.root, element)
     }
 }
