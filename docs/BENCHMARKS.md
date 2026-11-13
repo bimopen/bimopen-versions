@@ -7,6 +7,35 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Recover a retained incremental editor save (2026-11-14)
+
+The Linux x86-64 release builds ran against identical repository copies
+from the [initial import workload](#initial-editor-record-import-2026-11-14).
+Each copy contained one additional revision that overwrote the value for
+key zero. Each observation used a fresh editor process. Timers begin
+after the ready greeting and cover the `recover_edit` pipe round trip.
+The earlier build ran once before five runs of the updated build at each
+size, with ordinary uncontrolled filesystem caching. Both builds used
+the same explicit baseline limits at each size.
+
+| Base records | Earlier ms | Updated median ms | Updated maximum ms |
+|---:|---:|---:|---:|
+| 100,000 | 1,033.38 | 0.636 | 0.673 |
+| 500,000 | 5,669.71 | 0.741 | 0.906 |
+| 1,000,000 | 11,533.27 | 0.825 | 1.018 |
+| 10,000,000 | 112,470.08 | 0.937 | 1.082 |
+
+Every observation returned the original revision with `replayed: true`.
+The working head and protected witness stayed unchanged. These timings
+cover one retained edit with one affected record. Opening an edit session,
+verifying a receipt miss, and retrying a full initial import have separate
+costs.
+
+The earlier executable from `3bc581d` had SHA-256
+`1e5c703c0ce5c757f5e9efa8bc669aa0b8724af38305374bd96f04c73da87be6`.
+The updated executable had SHA-256
+`aa26576696b76f540d902d331f5b260d8a4dec77d55f356642375d7f0bc2d250`.
+
 ## Initial editor record import (2026-11-14)
 
 The Linux x86-64 release build read a [host projection stream](EDITOR-STDIO.md#import-the-first-editable-version)

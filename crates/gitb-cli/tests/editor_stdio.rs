@@ -1437,7 +1437,10 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
 
 #[test]
 fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
-    let fixture = Fixture::new(true);
+    let mut fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    fixture.base = conflicting_edit(&repo, "main", fixture.base, 6);
+    drop(repo);
     let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
     assert!(matches!(
         Repository::open(&fixture.path),
@@ -1452,7 +1455,7 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
         "head_changed",
     );
     let state = editor.ok(json!({"op":"open_edit","revision":fixture.base}))["session"].clone();
-    assert_eq!(state["records"], 1);
+    assert_eq!(state["records"], 2);
     let declaration = &state["declaration"];
     let first = batch(json!(fixture.base), declaration, b"first", 2);
     let mut incorrect = first.clone();
@@ -1471,7 +1474,7 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
     let revision = &committed["receipt"]["revision"];
     assert_eq!(committed["receipt"]["replayed"], false);
     assert_eq!(committed["semantically_validated"], false);
-    assert_eq!(committed["session"]["records"], 2);
+    assert_eq!(committed["session"]["records"], 3);
     let replayed = editor.ok(json!({"op":"commit_edit","token":token}));
     assert_eq!(replayed["receipt"]["replayed"], true);
     assert_eq!(&replayed["receipt"]["revision"], revision);
@@ -1500,7 +1503,9 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
             .is_null()
     );
 
-    let second = batch(revision.clone(), declaration, b"second", 3);
+    let mut second = batch(revision.clone(), declaration, b"first", 3);
+    second["changes"][0]["expected_blob"] = json!(Repository::blob_id(&expected));
+    second["changes"][0]["value"] = json!([9, 10]);
     assert!(editor.ok(json!({"op":"recover_edit","batch":second}))["receipt"].is_null());
     let token = editor.ok(json!({"op":"prepare_edit","batch":second}))["token"].clone();
     // Close the response pipe first to guarantee that the child cannot
@@ -1519,20 +1524,47 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
     drop(input);
     assert!(!child.wait().unwrap().success());
 
-    let mut restarted = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let mut restarted = Editor::start(
+        &fixture,
+        &["--edit-branch", "main", "--baseline-records", "1"],
+    );
     assert_eq!(restarted.replica, editor.replica);
     let recovered = restarted.ok(json!({"op":"recover_edit","batch":second}));
     assert_eq!(recovered["receipt"]["replayed"], true);
-    assert_ne!(&recovered["receipt"]["revision"], revision);
-    assert_eq!(
-        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
-        recovered["receipt"]["revision"]
+    assert_eq!(recovered["semantically_validated"], false);
+    let head = &recovered["receipt"]["revision"];
+    assert_ne!(head, revision);
+    restarted.refuse(json!({"op":"open_edit","revision":head}), "limit");
+
+    let mut miss = second.clone();
+    miss["transaction"] = json!(TransactionId::from_bytes([4; 16]));
+    restarted.refuse(json!({"op":"recover_edit","batch":miss}), "limit");
+
+    let mut modified = second.clone();
+    modified["message"] = json!("Changed request after lost reply");
+    restarted.refuse(
+        json!({"op":"recover_edit","batch":modified}),
+        "transaction_reused",
     );
+    let mut wrong_declaration = second.clone();
+    wrong_declaration["declaration"] = json!(ContentId::hash(b"another declaration"));
+    restarted.refuse(
+        json!({"op":"recover_edit","batch":wrong_declaration}),
+        "invalid",
+    );
+    let mut wrong_preimage = second.clone();
+    wrong_preimage["changes"][0]["expected_blob"] = Value::Null;
+    restarted.refuse(
+        json!({"op":"recover_edit","batch":wrong_preimage}),
+        "precondition",
+    );
+
     let older = restarted.ok(json!({"op":"recover_edit","batch":first}));
+    assert_eq!(older["receipt"]["replayed"], true);
     assert_eq!(&older["receipt"]["revision"], revision);
     assert_eq!(
-        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
-        recovered["receipt"]["revision"]
+        &restarted.ok(json!({"op":"head","branch":"main"}))["head"],
+        head
     );
     restarted.shutdown();
 }

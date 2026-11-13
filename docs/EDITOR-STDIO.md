@@ -492,21 +492,30 @@ and any newer edit baseline.
 
 For a lost acknowledgement after a child exits, open a new connection to the
 same physical replica and edit branch and call `recover_edit` with the exact
-original `batch`. This verifies the historical baseline and, when present,
-the exact retained transaction and revision. A successful result contains
-`receipt` (null for an exact lookup with no receipt) and
-`semantically_validated: false`. It never publishes a new edit or moves the
-branch. On a verified miss, inspect the current branch and prepare a fresh
-attempt only when its guards still match. If recovery refuses because storage
-requires attention, use the [storage recovery procedure](MODEL-HISTORY-DURABILITY.md)
-before attempting another write.
+original `batch`. When the transaction is retained, one pinned read
+transaction checks the declaration at the exact base revision and every
+affected record preimage. GitB reconstructs the canonical request, matches
+it to the retained transaction, and verifies the resulting native root.
+This verifies the retained edit within its affected-record scope. Complete
+integrity verification remains a separate operation.
+
+When the receipt is absent, GitB still verifies the complete historical
+baseline under the launch baseline limits before returning a verified miss.
+The result contains `receipt` (null on a verified miss) and
+`semantically_validated: false`. Recovery leaves the working branch, any
+open edit session and its prepared batch in place. On a verified miss,
+inspect the current branch and prepare a fresh attempt only when its guards
+still match. If recovery refuses because storage requires attention, use the
+[storage recovery procedure](MODEL-HISTORY-DURABILITY.md) before attempting
+another write.
 
 Complete baseline verification uses separate limits for record count
 (`--baseline-records`, one million), logical record data
 (`--baseline-bytes`, 512 MiB), encoded input (`--baseline-input-bytes`, 1 GiB),
 work (`--baseline-work`, two billion units) and duration
-(`--baseline-seconds`, 30 seconds). Per-request edits and reconstruction of
-the original batch during receipt lookup use separate native adapter budgets.
+(`--baseline-seconds`, 30 seconds). These limits apply to `open_edit` and the
+complete verification on a recovery miss. Per-request edits and recovery
+request reconstruction use separate native adapter budgets.
 The one prepared slot has a 16 MiB logical retained-buffer limit. These limits
 exclude native cache memory. Edit and other mutation requests run
 synchronously. An accepted commit continues if the pipe disconnects.

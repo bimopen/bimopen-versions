@@ -31,6 +31,22 @@ struct NativeObjects<T> {
     remaining: usize,
     bounds: Option<(WriterBudget, u64)>,
 }
+
+pub(crate) struct RevisionValues {
+    root: Option<ContentId>,
+    store: NativeObjects<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
+}
+
+impl RevisionValues {
+    pub(crate) fn value(&mut self, element: ElementId, limit: usize) -> Result<Option<Vec<u8>>> {
+        let blob = self.blob(element)?;
+        blob.map(|id| self.store.value(id, limit)).transpose()
+    }
+
+    fn blob(&mut self, element: ElementId) -> Result<Option<ContentId>> {
+        tree::get(&mut self.store, self.root, element)
+    }
+}
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> NativeObjects<T> {
     fn value(&self, id: ContentId, limit: usize) -> Result<Vec<u8>> {
         let guard = self
@@ -300,11 +316,9 @@ impl Repository {
         element: ElementId,
         max_value_bytes: usize,
     ) -> Result<Option<Vec<u8>>> {
-        self.with_value_reader(revision_id, 1, |root, store| {
-            tree::get(store, root, element)?
-                .map(|id| store.value(id, max_value_bytes))
-                .transpose()
-        })
+        let tx = self.db.begin_read()?;
+        self.revision_values_at(&tx, revision_id, 1)?
+            .value(element, max_value_bytes)
     }
 
     /// Read a prefix of requested IDs in their original order from one exact
@@ -325,47 +339,50 @@ impl Repository {
         if !(1..=MAX_VALUE_PAGE_ROWS).contains(&elements.len()) {
             return Err(Error::Limit("bounded value page rows"));
         }
-        self.with_value_reader(revision_id, elements.len(), |root, store| {
-            let mut remaining = max_value_bytes;
-            let mut rows = Vec::with_capacity(elements.len());
-            for &element in elements {
-                let blob = tree::get(store, root, element)?;
-                let value = match blob.map(|id| store.value(id, remaining)).transpose() {
-                    Err(Error::Limit(_)) if !rows.is_empty() => break,
-                    result => result?,
-                };
-                if let Some(value) = &value {
-                    remaining -= value.len();
-                }
-                rows.push(SelectedValue {
-                    element,
-                    blob,
-                    value,
-                });
+        let tx = self.db.begin_read()?;
+        let mut values = self.revision_values_at(&tx, revision_id, elements.len())?;
+        let mut remaining = max_value_bytes;
+        let mut rows = Vec::with_capacity(elements.len());
+        for &element in elements {
+            let blob = values.blob(element)?;
+            let value = match blob.map(|id| values.store.value(id, remaining)).transpose() {
+                Err(Error::Limit(_)) if !rows.is_empty() => break,
+                result => result?,
+            };
+            if let Some(value) = &value {
+                remaining -= value.len();
             }
-            Ok(rows)
-        })
+            rows.push(SelectedValue {
+                element,
+                blob,
+                value,
+            });
+        }
+        Ok(rows)
     }
 
-    fn with_value_reader<T>(
+    pub(crate) fn revision_values_at(
         &self,
+        tx: &redb::ReadTransaction,
         revision_id: ContentId,
         points: usize,
-        read: impl FnOnce(
-            Option<ContentId>,
-            &mut NativeObjects<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
-        ) -> Result<T>,
-    ) -> Result<T> {
-        let tx = self.db.begin_read()?;
-        let profile = crate::schema::read_profile(&tx)?;
+    ) -> Result<RevisionValues> {
+        let profile = crate::schema::read_profile(tx)?;
         same_project(&tx.open_table(META)?, self)?;
+        let remaining = points
+            .checked_mul(tree::MAX_DEPTH + 1)
+            .and_then(|count| count.checked_add(1))
+            .ok_or(Error::Limit("bounded revision point reads"))?;
         let mut store = NativeObjects {
             table: tx.open_table(OBJECTS)?,
-            remaining: points * (tree::MAX_DEPTH + 1) + 1,
+            remaining,
             bounds: None,
         };
         let revision = revision_envelope(&mut store, revision_id, self, profile.has_dag())?;
-        read(revision.root(), &mut store)
+        Ok(RevisionValues {
+            root: revision.root(),
+            store,
+        })
     }
     /// Verify that a retained draft revision is the exact result of this
     /// request, including preconditions and the resulting immutable root.

@@ -123,6 +123,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(count: u8) -> Self {
+        Self::with_incremental(count, false)
+    }
+
+    fn with_incremental(count: u8, incremental: bool) -> Self {
         let builder = tempfile::Builder::new();
         #[cfg(unix)]
         let mut builder = builder;
@@ -137,7 +141,8 @@ impl Fixture {
             ProjectId::from_bytes([141; 16]),
         )
         .unwrap();
-        let declaration = declaration(repository.project());
+        let mut declaration = declaration(repository.project());
+        declaration.descriptor.incremental = incremental;
         let rows = Rows((0..count).map(|n| record(n, &[n])).collect());
         let revision = context(OperationLimits::default(), |cx| {
             import_new_model(
@@ -715,12 +720,10 @@ fn format_drift_retires_the_owner_and_only_fresh_opening_can_continue() {
 #[test]
 fn a_forged_retained_result_root_is_refused_and_retires_without_cursor_changes() {
     use redb::ReadableTable;
-    let fixture = Fixture::new(3);
+    let fixture = Fixture::with_incremental(3, true);
     let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
-    let prepared = prepare(
-        &session,
-        &batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]),
-    );
+    let batch = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let prepared = prepare(&session, &batch);
     let receipt = session.commit(&prepared).unwrap();
     let current = (
         session.revision(),
@@ -757,6 +760,17 @@ fn a_forged_retained_result_root_is_refused_and_retires_without_cursor_changes()
         std::fs::read(fixture._directory.path().join("model/repository.redb")).unwrap(),
         fixture.repository.head("main").unwrap(),
     );
+    let capabilities = fixture.repository.local_draft_capabilities().unwrap();
+    context(OperationLimits::default(), |recovery| {
+        let result = crate::adapter::native::recover_retained_record_batch(
+            &fixture.repository,
+            &batch,
+            capabilities,
+            recovery,
+        );
+        assert!(matches!(result, Err(Error::Integrity(_))), "{result:?}");
+        assert_eq!(recovery.work().staging_bytes, 0);
+    });
     assert!(session.retained_receipt(&prepared).is_err());
     assert!(session.is_retired());
     assert_eq!(

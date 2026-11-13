@@ -6,8 +6,8 @@
 //! then inspect only selected records; they do not certify application semantics.
 //! Returned ordinary core requests still require the guarded native writer.
 use super::{
-    AdapterDeclaration, OperationContext, OperationLimits, OperationScope, RecordAddressRef,
-    RecordBatch, RecordRef, RecordSink, RecordSource, codec,
+    AdapterDeclaration, OperationContext, OperationLimits, OperationScope, ReconstructionKind,
+    RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource, codec,
 };
 use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
@@ -51,6 +51,29 @@ fn envelope_cap(cx: &OperationContext<'_>) -> Result<usize> {
             .max(l.max_metadata_bytes)
             .min(cx.remaining_input_bytes()),
     )
+}
+
+fn read_point(
+    limits: OperationLimits,
+    cx: &mut OperationContext<'_>,
+    read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
+    cx.charge_work((crate::tree::MAX_DEPTH + 2) * 118 + crate::revision::MAX_MERGE_REVISION_BYTES)?;
+    // Check bounds before hashing or copying the stored value.
+    let cap = envelope_len(
+        limits.max_namespace_bytes,
+        limits.max_key_bytes,
+        limits.max_value_bytes,
+    )?
+    .min(envelope_cap(cx)?)
+    .min(cx.remaining_staging_bytes())
+    .min((cx.limits().max_work - cx.work().work).saturating_sub(4) / 2);
+    let value = read(cap)?;
+    if let Some(bytes) = &value {
+        cx.charge_work(add(bytes.len(), 4)?)?;
+        cx.reserve_staging(bytes.len())?;
+    }
+    Ok(value)
 }
 fn check_captured_lengths(
     limits: OperationLimits,
@@ -212,24 +235,9 @@ impl<'repo> NativeRecordSnapshot<'repo> {
     }
     fn value(&self, id: ElementId, cx: &mut OperationContext<'_>) -> Result<Option<Vec<u8>>> {
         self.ready(cx)?;
-        cx.charge_work(
-            (crate::tree::MAX_DEPTH + 2) * 118 + crate::revision::MAX_MERGE_REVISION_BYTES,
-        )?;
-        // The provider checks this bound before hashing/copying stored bytes.
-        let cap = envelope_len(
-            self.limits.max_namespace_bytes,
-            self.limits.max_key_bytes,
-            self.limits.max_value_bytes,
-        )?
-        .min(envelope_cap(cx)?)
-        .min(cx.remaining_staging_bytes())
-        .min((cx.limits().max_work - cx.work().work).saturating_sub(4) / 2);
-        let value = self.repository.value_bounded(self.revision, id, cap)?;
-        if let Some(bytes) = &value {
-            cx.charge_work(add(bytes.len(), 4)?)?;
-            cx.reserve_staging(bytes.len())?;
-        }
-        Ok(value)
+        read_point(self.limits, cx, |cap| {
+            self.repository.value_bounded(self.revision, id, cap)
+        })
     }
 
     fn visit_encoded(
@@ -463,8 +471,28 @@ fn prepare_batch_checked(
     {
         return Err(invalid("adapter batch baseline or declaration mismatch"));
     }
+    let mut next = snapshot.summary;
+    let request = project_batch(
+        batch,
+        snapshot.core_limits,
+        snapshot.limits,
+        Some(&mut next),
+        cx,
+        |id, cx| snapshot.value(id, cx),
+    )?;
+    snapshot.ready(cx)?;
+    Ok((request, next))
+}
+
+fn project_batch(
+    batch: &RecordBatch,
+    limits: Limits,
+    captured: OperationLimits,
+    mut summary: Option<&mut SnapshotSummary>,
+    cx: &mut OperationContext<'_>,
+    mut read: impl FnMut(ElementId, &mut OperationContext<'_>) -> Result<Option<Vec<u8>>>,
+) -> Result<CommitRequest> {
     crate::draft::branch_name(&batch.branch)?;
-    let limits = snapshot.core_limits;
     if batch.changes.is_empty() || batch.changes.len() > limits.max_changes {
         return Err(Error::Limit("adapter batch changes"));
     }
@@ -475,10 +503,10 @@ fn prepare_batch_checked(
     // Complete cheap preflight before retaining keys, reading or copying values.
     for change in &batch.changes {
         cx.charge_work(1)?;
-        check_captured_lengths(snapshot.limits, change.address.as_ref(), 0)?;
+        check_captured_lengths(captured, change.address.as_ref(), 0)?;
         cx.check_address(change.address.as_ref())?;
         if let Some(value) = &change.value {
-            check_captured_lengths(snapshot.limits, change.address.as_ref(), value.len())?;
+            check_captured_lengths(captured, change.address.as_ref(), value.len())?;
             cx.check_record_lengths(
                 change.address.namespace.len(),
                 change.address.key.len(),
@@ -508,14 +536,13 @@ fn prepare_batch_checked(
         add(overhead, add(batch.branch.len(), batch.message.len())?)?,
     )?)?;
     let mut staged = BTreeMap::new();
-    let mut next = snapshot.summary;
     for change in &batch.changes {
         let address = change.address.as_ref();
         let id = codec::record_id(address, cx)?;
         if staged.contains_key(&id) {
             return Err(invalid("duplicate or colliding adapter batch address"));
         }
-        let old = snapshot.value(id, cx)?;
+        let old = read(id, cx)?;
         let checked = (|| {
             let actual = old.as_ref().map(|value| crate::draft::blob_id(value));
             if actual != change.expected_blob {
@@ -526,16 +553,18 @@ fn prepare_batch_checked(
                 if record.address != address {
                     return Err(invalid("adapter projected address collision"));
                 }
-                next.records = next
-                    .records
-                    .checked_sub(1)
-                    .ok_or_else(|| invalid("adapter baseline record count"))?;
-                next.record_bytes = next
-                    .record_bytes
-                    .checked_sub(record_bytes(record)?)
-                    .ok_or_else(|| invalid("adapter baseline record bytes"))?;
+                if let Some(next) = &mut summary {
+                    next.records = next
+                        .records
+                        .checked_sub(1)
+                        .ok_or_else(|| invalid("adapter baseline record count"))?;
+                    next.record_bytes = next
+                        .record_bytes
+                        .checked_sub(record_bytes(record)?)
+                        .ok_or_else(|| invalid("adapter baseline record bytes"))?;
+                }
             }
-            if let Some(value) = &change.value {
+            if let (Some(next), Some(value)) = (&mut summary, &change.value) {
                 next.observe(RecordRef { address, value })?;
             }
             Ok(())
@@ -560,9 +589,9 @@ fn prepare_batch_checked(
             },
         );
     }
-    if next.records > snapshot.limits.max_records
-        || next.record_bytes > snapshot.limits.max_record_bytes
-    {
+    if summary.is_some_and(|next| {
+        next.records > captured.max_records || next.record_bytes > captured.max_record_bytes
+    }) {
         return Err(Error::Limit("adapter resulting model bounds"));
     }
     cx.reserve_staging(
@@ -571,15 +600,112 @@ fn prepare_batch_checked(
             .checked_mul(size_of::<Change>())
             .ok_or(Error::Limit("adapter batch staging"))?,
     )?;
-    let request = CommitRequest {
+    Ok(CommitRequest {
         branch: batch.branch.clone(),
         transaction: batch.transaction,
         expected_head: Some(batch.base),
         changes: staged.into_values().collect(),
         message: batch.message.clone(),
-    };
-    snapshot.ready(cx)?;
-    Ok((request, next))
+    })
+}
+
+/// Recover a retained structured edit without opening the complete model.
+/// A hit verifies the declaration, exact affected preimages and resulting
+/// immutable root in one read transaction. A miss gives no baseline evidence.
+pub fn recover_retained_record_batch(
+    repository: &Repository,
+    batch: &RecordBatch,
+    expected: LocalDraftCapabilities,
+    cx: &mut OperationContext<'_>,
+) -> Result<Option<Receipt>> {
+    let staging = cx.work().staging_bytes;
+    let result = recover_record_batch_at_current_storage(repository, batch, expected, cx);
+    cx.release_staging(cx.work().staging_bytes - staging)?;
+    result
+}
+
+fn recover_record_batch_at_current_storage(
+    repository: &Repository,
+    batch: &RecordBatch,
+    expected: LocalDraftCapabilities,
+    cx: &mut OperationContext<'_>,
+) -> Result<Option<Receipt>> {
+    cx.check()?;
+    let tx = repository.db.begin_read()?;
+    let profile = crate::schema::read_profile(&tx)?;
+    expected.check(repository.project(), profile)?;
+    if batch.project != repository.project() {
+        return Err(invalid("adapter batch belongs to another project"));
+    }
+    if tx
+        .open_table(crate::repository::META)?
+        .get("project")?
+        .is_none_or(|row| row.value() != repository.project().as_bytes())
+    {
+        return Err(Error::Integrity(
+            "repository project identity changed".into(),
+        ));
+    }
+    crate::ref_namespace::ensure_model_read(&tx, profile, batch.transaction)?;
+    {
+        let transactions = tx.open_table(crate::repository::TRANSACTIONS)?;
+        if transactions
+            .get(batch.transaction.as_bytes().as_slice())?
+            .is_none()
+        {
+            return Ok(None);
+        }
+    }
+    let limits = repository.draft_limits();
+    if batch.changes.is_empty() || batch.changes.len() > limits.max_changes {
+        return Err(Error::Limit("adapter batch changes"));
+    }
+    let mut values =
+        repository.revision_values_at(&tx, batch.base, add(batch.changes.len(), 1)?)?;
+    let metadata = cx.remaining_metadata_bytes();
+    let manifest = read_point(cx.limits(), cx, |cap| {
+        values.value(codec::manifest_id(), cap.min(metadata))
+    })?
+    .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+    let declaration = codec::decode_declaration(&manifest, cx)?;
+    cx.charge_work(manifest.len())?;
+    if declaration.project != repository.project()
+        || ContentId::hash(&manifest) != batch.declaration
+    {
+        return Err(invalid("adapter batch baseline or declaration mismatch"));
+    }
+    if !declaration.descriptor.incremental
+        || declaration.descriptor.reconstruction != ReconstructionKind::ExactRecords
+    {
+        return Err(invalid(
+            "editor edits require an incremental structured adapter",
+        ));
+    }
+    cx.release_staging(manifest.len())?;
+    drop(manifest);
+    let request = project_batch(batch, limits, cx.limits(), None, cx, |id, cx| {
+        read_point(cx.limits(), cx, |cap| values.value(id, cap))
+    })?;
+    let fingerprint = ContentId::hash(&crate::draft::request_bytes(
+        repository.project(),
+        &request,
+        limits,
+    )?);
+    let receipt = repository
+        .retained_draft_receipt_at(&tx, &request, fingerprint, None, Some(expected))?
+        .ok_or_else(|| {
+            Error::Integrity("retained record receipt disappeared in a pinned read".into())
+        })?;
+    repository.verify_model_revision_at(
+        &tx,
+        receipt.revision,
+        (&request).into(),
+        fingerprint,
+        None,
+        None,
+    )?;
+    cx.check()?;
+    Ok(Some(receipt))
 }
 
 /// Atomically apply a generic batch with the baseline's full captured format.

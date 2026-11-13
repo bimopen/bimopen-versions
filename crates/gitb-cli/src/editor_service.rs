@@ -21,7 +21,7 @@ use gitb_core::{
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
         native::{
             NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession, SnapshotSummary,
-            prepare_record_batch,
+            prepare_record_batch, recover_retained_record_batch,
         },
         session::SessionPendingLimits,
     },
@@ -707,22 +707,34 @@ impl<'repo> Service<'repo> {
             Request::RecoverEdit { batch } => {
                 let batch = self.batch(batch)?;
                 let caps = self.repo.local_draft_capabilities()?;
-                let mut cx = OperationContext::new(self.baseline_limits, &clock, &NeverCancelled)?;
-                let snapshot = NativeRecordSnapshot::open(self.repo, batch.base, &mut cx)?;
-                require_incremental(snapshot.declaration())?;
                 let mut batch_cx =
                     OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
-                let request = prepare_record_batch(&snapshot, &batch, &mut batch_cx)?;
-                let receipt = self
-                    .repo
-                    .retained_draft_receipt_capabilities(&request, caps)?;
-                if let Some(receipt) = &receipt {
-                    self.repo.verify_draft_revision(
-                        receipt.revision,
-                        &request,
-                        self.repo.draft_limits(),
-                    )?;
-                }
+                let receipt =
+                    match recover_retained_record_batch(self.repo, &batch, caps, &mut batch_cx)? {
+                        Some(receipt) => Some(receipt),
+                        None => {
+                            let mut cx = OperationContext::new(
+                                self.baseline_limits,
+                                &clock,
+                                &NeverCancelled,
+                            )?;
+                            let snapshot =
+                                NativeRecordSnapshot::open(self.repo, batch.base, &mut cx)?;
+                            require_incremental(snapshot.declaration())?;
+                            let request = prepare_record_batch(&snapshot, &batch, &mut batch_cx)?;
+                            let receipt = self
+                                .repo
+                                .retained_draft_receipt_capabilities(&request, caps)?;
+                            if let Some(receipt) = &receipt {
+                                self.repo.verify_draft_revision(
+                                    receipt.revision,
+                                    &request,
+                                    self.repo.draft_limits(),
+                                )?;
+                            }
+                            receipt
+                        }
+                    };
                 Ok(Reply::Recovered {
                     receipt,
                     semantically_validated: false,

@@ -39,7 +39,24 @@ impl Repository {
         let fingerprint =
             ContentId::hash(&draft::request_bytes(self.project, request, self.limits)?);
         let tx = self.db.begin_read()?;
-        let profile = crate::schema::read_profile(&tx)?;
+        self.retained_draft_receipt_at(
+            &tx,
+            request,
+            fingerprint,
+            expected_merge_dag,
+            expected_capabilities,
+        )
+    }
+
+    pub(crate) fn retained_draft_receipt_at(
+        &self,
+        tx: &redb::ReadTransaction,
+        request: &CommitRequest,
+        fingerprint: ContentId,
+        expected_merge_dag: Option<bool>,
+        expected_capabilities: Option<crate::LocalDraftCapabilities>,
+    ) -> Result<Option<Receipt>> {
+        let profile = crate::schema::read_profile(tx)?;
         if profile.base() != crate::schema::Profile::Draft {
             return Err(Error::Invalid(
                 "retained draft receipt lookup requires local draft profile".into(),
@@ -62,7 +79,7 @@ impl Repository {
                 "repository project identity changed".into(),
             ));
         }
-        crate::ref_namespace::ensure_model_read(&tx, profile, request.transaction)?;
+        crate::ref_namespace::ensure_model_read(tx, profile, request.transaction)?;
         let transactions = tx.open_table(crate::repository::TRANSACTIONS)?;
         let Some(stored) = transactions.get(request.transaction.as_bytes().as_slice())? else {
             return Ok(None);
