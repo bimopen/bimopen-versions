@@ -29,6 +29,7 @@ use gitb_core::{
     },
     record_history::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN},
     revision_graph::GraphLimits,
+    workflow::MAX_EDITOR_WORKSPACE_PAGE_REFS,
 };
 use gitb_exchange::{
     ExchangeLimits,
@@ -179,6 +180,10 @@ enum Request {
     Integration {
         command: integration::Request,
     },
+    IntegrationWorkspaces {
+        after: Option<String>,
+        limit: u16,
+    },
     RevertPreview {
         selection: RevertSelection,
     },
@@ -312,6 +317,10 @@ enum Reply {
     Integration {
         integration: serde_json::Value,
         edit_session_closed: bool,
+    },
+    IntegrationWorkspaces {
+        workspaces: Vec<serde_json::Value>,
+        next_after: Option<String>,
     },
     RevertPreview {
         plan: Box<RevertPlan>,
@@ -648,6 +657,26 @@ impl<'repo> Service<'repo> {
                     cache: intake.list(self.repo.project(), after, limit)?,
                 })
             }
+            Request::IntegrationWorkspaces { after, limit } => {
+                let mut limits = self.baseline_limits;
+                limits.max_duration = limits.max_duration.min(self.maintenance.max_duration);
+                let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
+                let page = self.repo.editor_workspaces(
+                    self.branch()?,
+                    after.as_deref(),
+                    limit,
+                    self.maintenance,
+                    &mut cx,
+                )?;
+                Ok(Reply::IntegrationWorkspaces {
+                    workspaces: page
+                        .workspaces
+                        .into_iter()
+                        .map(crate::workflow::status)
+                        .collect(),
+                    next_after: page.next_after,
+                })
+            }
             Request::Integration { command } => {
                 let mut limits = self.baseline_limits;
                 limits.max_duration = limits.max_duration.min(self.maintenance.max_duration);
@@ -944,9 +973,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "revision_declarations":true,
             "guarded_overlay_comparison":true,
             "structured_integration":structured_integration,
+            "integration_workspace_pages":structured_integration,
             "local_branch_integration":structured_integration,
             "integration_preview":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
+                      "integration_workspace_page_refs":MAX_EDITOR_WORKSPACE_PAGE_REFS,
                       "overlay_selection_rows":MAX_RECORD_SELECTION,
                       "value_page_rows":MAX_VALUE_PAGE_ROWS,"value_page_bytes":VALUE_BYTES,
                       "compare_changes":comparison::SYNC_ROWS,"history_page_rows":history::PAGE_ROWS,

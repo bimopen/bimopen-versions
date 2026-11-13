@@ -18,6 +18,7 @@ use crate::{
 };
 use redb::{AccessGuard, Durability};
 use sha2::{Digest, Sha256};
+use std::ops::Bound::{Excluded, Included};
 
 mod affected_records;
 mod cancel;
@@ -35,6 +36,17 @@ pub use replay::{WorkflowReplayPublicationReceipt, WorkflowReplayReceipt};
 const CHOICE_MESSAGE: &str = "Select workflow record ";
 const REVISION_SCRATCH: u64 = (4 * MAX_REVISION_BYTES) as u64;
 const GUARD_SCRATCH: u64 = (5 * (128 + std::mem::size_of::<RefGuard>())) as u64;
+// Header, project and operation IDs, two digests, and three branch fields.
+const EDITOR_CONTEXT_BYTES: usize = 8 + 2 * 16 + 2 * 32 + 3 * (8 + 128);
+pub const EDITOR_WORKSPACE_PREFIX: &str = "workflow/editor/";
+pub const MAX_EDITOR_WORKSPACE_PAGE_REFS: u16 = 16;
+
+#[derive(Debug)]
+pub struct EditorWorkspacePage {
+    pub workspaces: Vec<WorkflowWorkspaceDescription>,
+    /// Exclusive cursor over scanned names, including those outside the target.
+    pub next_after: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkspaceAt {
@@ -86,6 +98,84 @@ struct Store<'a> {
 }
 
 impl Repository {
+    /// Rediscover retained editor integrations for one working branch. Each
+    /// page bounds the names visited, and matching workspaces are audited
+    /// under one shared budget and pinned read. Model payloads are left unread.
+    pub fn editor_workspaces(
+        &self,
+        target: &str,
+        after: Option<&str>,
+        limit: u16,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<EditorWorkspacePage> {
+        if !(1..=MAX_EDITOR_WORKSPACE_PAGE_REFS).contains(&limit) {
+            return Err(Error::Limit("editor workspace page size"));
+        }
+        crate::draft::branch_name(target)?;
+        if let Some(after) = after {
+            crate::draft::branch_name(after)?;
+            if !after.starts_with(EDITOR_WORKSPACE_PREFIX) {
+                return Err(invalid("cursor must name an editor workspace"));
+            }
+        }
+        cx.check()?;
+        let budget = WriterBudget::new(limits, Instant::now())?;
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        if profile.base() != Profile::Draft || !profile.has_dag() {
+            return Err(invalid("editor workspaces require a local draft merge DAG"));
+        }
+        crate::merge_store::project(&read.open_table(META)?, self)?;
+        let store = Store {
+            read: &read,
+            objects: read.open_table(OBJECTS)?,
+            budget: &budget,
+            limits,
+            project: self.project(),
+            draft_limits: self.draft_limits(),
+        };
+        let refs = read.open_table(REFS)?;
+        // '0' follows '/' in the key order, so this range ends at the prefix.
+        let start = after.map_or(Included(EDITOR_WORKSPACE_PREFIX), Excluded);
+        let mut rows = refs.range::<&str>((start, Excluded("workflow/editor0")))?;
+        let mut workspaces = Vec::with_capacity(usize::from(limit));
+        let mut last = None;
+        for row in rows.by_ref().take(usize::from(limit)) {
+            cx.check()?;
+            budget.rows(1)?;
+            let (key, value) = row?;
+            let name = key.value();
+            crate::draft::branch_name(name).map_err(|_| corrupt("invalid editor workspace ref"))?;
+            last = Some(name.to_owned());
+            let Some(operation) = name
+                .strip_prefix(EDITOR_WORKSPACE_PREFIX)
+                .and_then(|suffix| suffix.parse::<crate::WorkflowOperationId>().ok())
+            else {
+                continue;
+            };
+            let Some(checkpoint) = read_head(value.value())? else {
+                continue;
+            };
+            if let Some(description) =
+                discover_editor_workspace(&store, name, operation, target, checkpoint, cx)?
+            {
+                workspaces.push(description);
+            }
+        }
+        let next_after = if rows.next().transpose()?.is_some() {
+            last
+        } else {
+            None
+        };
+        cx.check()?;
+        budget.finish()?;
+        Ok(EditorWorkspacePage {
+            workspaces,
+            next_after,
+        })
+    }
+
     /// Route a genesis to its original typed reader using reserved record
     /// keys. This checks at most two bounded tree paths in one pinned read.
     /// The selected reader must still verify the complete typed history.
@@ -136,15 +226,8 @@ impl Repository {
         cx: &mut OperationContext<'_>,
     ) -> Result<WorkflowWorkspaceDescription> {
         let budget = WriterBudget::new(limits, Instant::now())?;
-        let description = self.audit_workspace(at, limits, cx, &budget, |_, audit, _| {
-            let (branch, _) = model_endpoints(audit.plan, audit.inspection.step)?;
-            Ok(WorkflowWorkspaceDescription {
-                inspection: audit.inspection,
-                declaration: audit.plan.context().declaration,
-                workspace_branch: workspace(audit.plan).into(),
-                model_branch: branch.into(),
-            })
-        })?;
+        let description =
+            self.audit_workspace(at, limits, cx, &budget, |_, audit, _| describe(audit))?;
         budget.finish()?;
         Ok(description)
     }
@@ -373,6 +456,74 @@ impl Repository {
         };
         audit_workspace_at(&store, at, false, cx, consume)
     }
+}
+
+fn describe(audit: Audit<'_>) -> Result<WorkflowWorkspaceDescription> {
+    let (branch, _) = model_endpoints(audit.plan, audit.inspection.step)?;
+    Ok(WorkflowWorkspaceDescription {
+        inspection: audit.inspection,
+        declaration: audit.plan.context().declaration,
+        workspace_branch: workspace(audit.plan).into(),
+        model_branch: branch.into(),
+    })
+}
+
+fn discover_editor_workspace(
+    store: &Store<'_>,
+    name: &str,
+    operation: crate::WorkflowOperationId,
+    target: &str,
+    checkpoint: ContentId,
+    cx: &mut OperationContext<'_>,
+) -> Result<Option<WorkflowWorkspaceDescription>> {
+    store.budget.reserve(REVISION_SCRATCH)?;
+    let mut genesis = checkpoint;
+    let mut revision = store.revision(checkpoint)?;
+    store.budget.workspace_revision()?;
+    let context = store.required_value(
+        revision.root,
+        genesis::workspace_key(b"context"),
+        cx.remaining_input_bytes().min(EDITOR_CONTEXT_BYTES),
+    )?;
+    let Record::Context(context) = decode(&context.value()[4..], cx)? else {
+        return Err(corrupt("editor workspace context record has another kind"));
+    };
+    let Roles::Integration {
+        target: model,
+        workspace: branch,
+        ..
+    } = context.roles
+    else {
+        return Err(corrupt("editor workspace has another operation kind"));
+    };
+    if context.project != store.project || context.operation != operation || branch != name {
+        return Err(corrupt("editor workspace context differs from its ref"));
+    }
+    if model != target {
+        store.budget.release(REVISION_SCRATCH)?;
+        return Ok(None);
+    }
+    while let Some(parent) = revision.parent {
+        cx.check()?;
+        store.budget.workspace_revision()?;
+        store.budget.model_edges(1)?;
+        genesis = parent;
+        revision = store.revision(parent)?;
+    }
+    drop(revision);
+    store.budget.release(REVISION_SCRATCH)?;
+    let at = WorkspaceAt {
+        genesis,
+        checkpoint,
+    };
+    audit_workspace_at(store, at, false, cx, |_, audit, _| {
+        if audit.plan.context() != context {
+            return Err(corrupt(
+                "editor workspace checkpoint context differs from genesis",
+            ));
+        }
+        describe(audit).map(Some)
+    })
 }
 
 fn visit_retained_conflict(

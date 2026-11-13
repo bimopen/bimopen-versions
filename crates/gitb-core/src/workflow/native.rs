@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 mod genesis;
 mod workspace;
 pub use workspace::{
+    EDITOR_WORKSPACE_PREFIX, EditorWorkspacePage, MAX_EDITOR_WORKSPACE_PAGE_REFS,
     PreparedWorkflowCandidate, WorkflowCandidateLimits, WorkflowGenesisFormat,
     WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
     WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowWorkspaceDescription,

@@ -1496,6 +1496,15 @@ fn integrate_an_offline_branch_and_retry_after_both_heads_move() {
     let receipt = &replayed["integration"]["model_receipt"];
     assert_eq!(receipt["replayed"], true);
     assert_eq!(receipt["revision"], json!(merged));
+    let page = reopened.ok(json!({"op":"integration_workspaces","after":null,"limit":1}));
+    let listed = &page["workspaces"][0];
+    assert_eq!(listed["genesis"], *genesis);
+    assert_eq!(listed["state"]["phase"], "finalized");
+    assert_eq!(
+        listed["state"]["completion"]["model_revision"],
+        json!(merged)
+    );
+    assert!(page["next_after"].is_null());
     assert_eq!(
         reopened.ok(json!({"op":"head","branch":"main"}))["head"],
         json!(merged)
@@ -1504,6 +1513,103 @@ fn integrate_an_offline_branch_and_retry_after_both_heads_move() {
         reopened.ok(json!({"op":"head","branch":"topic"}))["head"],
         json!(latest_topic)
     );
+    reopened.shutdown();
+}
+
+#[test]
+fn integration_workspace_pages_recover_retained_choices_and_scope_by_target() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    repo.create_branch("topic", Some(fixture.base)).unwrap();
+    let main = conflicting_edit(&repo, "main", fixture.base, 2);
+    let topic = conflicting_edit(&repo, "topic", fixture.base, 3);
+    drop(repo);
+
+    let start = |operation, source, ours, theirs| {
+        integration(json!({
+            "action":"start_local","source_branch":source,"ours":ours,"theirs":theirs,
+            "operation":WorkflowOperationId::from_bytes([operation;16]),
+            "transaction":TransactionId::from_bytes([operation + 10;16])
+        }))
+    };
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let active = editor.ok(start(1, "topic", main, topic));
+    let genesis = &active["integration"]["genesis"];
+    let at = json!({"genesis":genesis,"checkpoint":genesis});
+    let page = editor.ok(integration(json!({
+        "action":"conflicts","workspace":at,"offset":0,"limit":1
+    })));
+    let conflict = &page["integration"]["conflicts"][0];
+    let resolved = editor.ok(integration(json!({
+        "action":"resolve","workspace":at,"namespace_hex":conflict["namespace_hex"],
+        "key_hex":conflict["key_hex"],"choice":{"take":"theirs"},
+        "transaction":TransactionId::from_bytes([21;16])
+    })));
+    assert_ne!(resolved["integration"]["checkpoint"], *genesis);
+
+    let terminal = editor.ok(start(3, "topic", main, topic));
+    let terminal_genesis = &terminal["integration"]["genesis"];
+    editor.ok(integration(json!({
+        "action":"cancel","workspace":{"genesis":terminal_genesis,"checkpoint":terminal_genesis},
+        "transaction":TransactionId::from_bytes([22;16])
+    })));
+    editor.shutdown();
+
+    let mut other = Editor::start(&fixture, &["--edit-branch", "topic"]);
+    let other_workflow = other.ok(start(2, "main", topic, main));
+    other.shutdown();
+
+    let list =
+        |after: Value, limit| json!({"op":"integration_workspaces","after":after,"limit":limit});
+    let mut read_only = Editor::start(&fixture, &[]);
+    read_only.refuse(list(Value::Null, 1), "invalid");
+    read_only.shutdown();
+
+    let repo = Repository::open(&fixture.path).unwrap();
+    let latest_topic = conflicting_edit(&repo, "topic", topic, 4);
+    drop(repo);
+
+    let mut reopened = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let first = reopened.ok(list(Value::Null, 1));
+    assert_eq!(first["workspaces"].as_array().unwrap().len(), 1);
+    let restored = &first["workspaces"][0];
+    assert_eq!(restored["model_branch"], "main");
+    assert_eq!(restored["state"]["phase"], "active");
+    assert_eq!(restored["retained_choices"], 1);
+    assert_ne!(restored["genesis"], restored["checkpoint"]);
+    assert_eq!(first["next_after"], restored["workspace_branch"]);
+
+    let empty = reopened.ok(list(first["next_after"].clone(), 1));
+    assert_eq!(empty["workspaces"], json!([]));
+    assert_eq!(
+        empty["next_after"],
+        other_workflow["integration"]["workspace_branch"]
+    );
+
+    let last = reopened.ok(list(empty["next_after"].clone(), 1));
+    assert_eq!(last["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(last["workspaces"][0]["state"]["phase"], "cancelled");
+    assert_eq!(last["workspaces"][0]["model_branch"], "main");
+    assert!(last["next_after"].is_null());
+
+    let at = json!({"genesis":restored["genesis"],"checkpoint":restored["checkpoint"]});
+    let conflicts = reopened.ok(integration(json!({
+        "action":"conflicts","workspace":at,"offset":0,"limit":0
+    })));
+    assert_eq!(conflicts["integration"]["total_conflicts"], 2);
+    assert_eq!(conflicts["integration"]["unresolved_conflicts"], 1);
+    assert_eq!(
+        reopened.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(main)
+    );
+    assert_eq!(
+        reopened.ok(json!({"op":"head","branch":"topic"}))["head"],
+        json!(latest_topic)
+    );
+    reopened.refuse(list(Value::Null, 0), "limit");
+    reopened.refuse(list(Value::Null, 17), "limit");
+    reopened.refuse(list(json!("topic"), 1), "invalid");
     reopened.shutdown();
 }
 

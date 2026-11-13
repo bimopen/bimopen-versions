@@ -6,12 +6,13 @@ use crate::workflow::{self as commands, integration_start::IntegrationStart};
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, Repository, Result, TransactionId, WorkflowOperationId,
     adapter::{OperationContext, RecordAddressRef, merge::Choice},
-    workflow::{Selection, State, WorkflowWorkspaceDescription, WorkspaceAt},
+    workflow::{
+        EDITOR_WORKSPACE_PREFIX as PREFIX, Selection, State, WorkflowWorkspaceDescription,
+        WorkspaceAt,
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-const PREFIX: &str = "workflow/editor/";
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

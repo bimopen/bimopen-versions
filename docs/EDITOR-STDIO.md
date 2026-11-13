@@ -94,10 +94,10 @@ The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 (the physical replica ID), `edit_branch`, `branch_create`,
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
 `structured_integration`, `local_branch_integration`, `integration_preview`,
-`revision_declarations`, `guarded_overlay_comparison`, `limits`, and
-`shared_admission: false`. Compare both project and replica to the expected
-identity when reconnecting after an interrupted edit. Clients can ignore
-additional greeting fields.
+`integration_workspace_pages`, `revision_declarations`,
+`guarded_overlay_comparison`, `limits`, and `shared_admission: false`.
+Compare both project and replica to the expected identity when reconnecting
+after an interrupted edit. Clients can ignore additional greeting fields.
 
 ```json
 {"version":1,"id":1,"request":{"op":"head","branch":"main"}}
@@ -461,6 +461,34 @@ to retry an interrupted start. An exact retry returns the original genesis
 and start receipt even if either branch has since advanced. Both heads
 must still match to record a fresh choice or finish. You can inspect or
 cancel the old workspace, then start a new operation with the current tips.
+
+### Rediscover integration workspaces
+
+When the greeting advertises `integration_workspace_pages`, send
+`integration_workspaces` with `after: null` and a `limit` from 1 through
+16. The greeting exposes this maximum as `integration_workspace_page_refs`
+in `limits`. The capability requires a configured edit branch and the
+local merge DAG, under the same conditions as `structured_integration`.
+
+The result contains `workspaces` and `next_after`. Each workspace has the
+same fields as the `integration` action `status`, including `genesis` and
+`checkpoint`. Active, finalized and cancelled workspaces are eligible.
+The host can use the returned IDs to inspect a specific checkpoint or
+resume an active integration. An active workspace can still be discovered
+after a model branch advances. Fresh choices and finalization continue to
+require the original branch tips.
+
+Each page examines at most `limit` references in workspace-name order
+under `workflow/editor/`. Names without a canonical operation ID and empty
+references are skipped. GitB filters candidates by the configured target
+branch before auditing their workspace history. Discovery reads
+workspace metadata and history without scanning model records. The page
+shares one workspace audit budget. On `limit`, try a smaller page or
+raise the relevant maintenance limit for a long workspace history.
+Pass `next_after` as the exclusive workspace branch name for the next
+page. The cursor advances after the last scanned reference, so continue
+even if `workspaces` is empty. A null `next_after` marks the end. Each
+page observes the live workspace references at the time of that request.
 
 ### Inspect, resolve and finish
 
