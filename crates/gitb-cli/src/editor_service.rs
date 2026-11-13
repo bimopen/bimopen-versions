@@ -396,12 +396,19 @@ fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
 
-fn require_incremental(declaration: &AdapterDeclaration) -> Result<()> {
+pub(crate) fn require_incremental(declaration: &AdapterDeclaration) -> Result<()> {
     let adapter = &declaration.descriptor;
     if !adapter.incremental || adapter.reconstruction != ReconstructionKind::ExactRecords {
         return Err(invalid(
             "editor edits require an incremental structured adapter",
         ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_working_branch(name: &str) -> Result<()> {
+    if branches::kind(name) != branches::Kind::Working {
+        return Err(invalid("editor edit branch uses a reserved namespace"));
     }
     Ok(())
 }
@@ -798,8 +805,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         return Err(protocol_error("serve-stdio requires non-terminal input and output").into());
     }
     let branch = args.edit_branch.as_deref();
-    if branch.is_some_and(|name| branches::kind(name) != branches::Kind::Working) {
-        return Err(invalid("editor edit branch uses a reserved namespace").into());
+    if let Some(branch) = branch {
+        require_working_branch(branch)?;
     }
     let repo = Repository::open(&args.path)?;
     if repo.project() != args.project || repo.profile()? != RepositoryProfile::LocalDraft {

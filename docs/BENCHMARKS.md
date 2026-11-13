@@ -7,6 +7,43 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Initial editor record import (2026-11-14)
+
+The Linux x86-64 release build read a [host projection stream](EDITOR-STDIO.md#import-the-first-editable-version)
+from a local file on an Intel Core i9-9880H. Each record had the ASCII
+namespace `elements`, an eight-byte big-endian sequence key starting at
+zero, and an eight-byte value equal to that key. The declaration used
+adapter ID `org.gitb.benchmark`, lineage `initial-import-benchmark`,
+identity scheme `synthetic-permanent` with permanent-birth identity, and
+version `1` throughout. It declared exact record reconstruction and
+incremental batches. The command ran once
+against a fresh `main` branch and once more with the same transaction ID,
+message and stream. Timings include process startup, stdin reading, staging,
+and native publication or retained receipt verification. Stream generation
+and repository initialization are outside the timers.
+
+The benchmark used the default limits through one million records.
+The ten-million-record run used `--max-records 10000000`,
+`--max-bytes 1073741824`, `--max-staging-bytes 4294967296` and
+`--max-seconds 1200`.
+
+| Model records | Input bytes | Initial seconds | Initial peak RSS (MiB) | Retry seconds | Retry peak RSS (MiB) |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 5,800,159 | 2.06 | 108.6 | 1.89 | 76.4 |
+| 500,000 | 29,000,159 | 10.01 | 473.8 | 10.42 | 338.9 |
+| 1,000,000 | 58,000,159 | 20.94 | 930.4 | 21.67 | 667.8 |
+| 10,000,000 | 580,000,159 | 302.03 | 6,435.0 | 482.46 | 4,428.4 |
+
+Each successful retry returned the original revision. The live branch tip
+matched that revision after both calls. GNU time measured process peak RSS.
+These are individual observations with uncontrolled filesystem caching.
+The workload is a complete initial save of small synthetic records. Normal
+incremental editor saves and the first editor baseline opening have separate
+costs. Exact import retry rereads the stream and verifies the retained
+projection.
+
+Release executable SHA-256 `1e5c703c0ce5c757f5e9efa8bc669aa0b8724af38305374bd96f04c73da87be6`.
+
 ## Retained structured integration retry (2026-11-13)
 
 A Linux x86-64 release build retried a completed Integration with

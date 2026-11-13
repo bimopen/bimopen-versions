@@ -25,6 +25,62 @@ account's repository permissions. Keep both pipes private to the supervising
 process. There is no socket or listener. Other commands that need an open
 native repository may return `storage_busy` while this child owns it.
 
+## Import the first editable version
+
+Before launching `serve-stdio`, the host can import a complete structured
+projection into an existing LocalDraft repository and working branch.
+Pass the expected project ID independently of the projection and use a
+new transaction ID for the first import. A fresh import requires an empty
+branch. `gitb init PROJECT_DIRECTORY --project PROJECT_ID` creates a new
+repository with an empty `main` branch.
+
+```sh
+gitb import-records PROJECT_DIRECTORY --project PROJECT_ID --branch main \
+  --transaction TRANSACTION_ID --message "Import initial model records" < projection.bin
+```
+
+The host supplies the adapter declaration, including its project, lineage,
+identity and any reference schema. The declaration must specify
+`ExactRecords` reconstruction and incremental batch support. A Rust host
+can produce the canonical envelopes with
+`gitb_core::adapter::codec::{encode_declaration, encode_record}`. Send them
+on binary stdin using this layout. All integers are unsigned and big-endian.
+[Canonical adapter codec source](../crates/gitb-core/src/adapter/codec.rs).
+
+| Field | Encoding |
+| --- | --- |
+| Stream version | The eight ASCII bytes `GITBPRJ1`. |
+| Adapter declaration | A `u32` byte length followed by the canonical `GBAD` envelope. |
+| Model record count | A `u64` count, excluding the declaration. |
+| Model records | For each record, a `u32` byte length followed by its canonical `GBAR` envelope. |
+| End of stream | EOF immediately after the last envelope, or after the count for an empty model. |
+
+Each `GBAR` envelope has the four ASCII bytes `GBAR`, the `u16` codec
+version `1`, then namespace, key and value in that order. Each of those
+three fields has a `u64` byte length followed by its exact bytes.
+
+Records may arrive in any order. Duplicate addresses and projected-ID
+collisions are refused. GitB stages and checks the complete stream before
+publishing one revision. The JSON result contains `receipt`, `records`,
+`semantically_validated: false` and `shared_admission: false`.
+Use `receipt.revision` with `open_edit` if it is still the working tip.
+
+If the reply is lost, retry with the same project, branch, transaction,
+message, declaration and address-to-payload map. Record order does not
+affect the retry. GitB verifies and returns the original receipt with
+`replayed: true`, even if later edits have advanced the branch.
+
+The defaults are one million model records (`--max-records`), 512 MiB of
+stream bytes including framing (`--max-bytes`), 512 MiB of logical staging
+(`--max-staging-bytes`) and a cooperative 600-second budget (`--max-seconds`).
+Each encoded envelope has a fixed 1 MiB ceiling. Payloads are staged in a
+private temporary file in the repository directory, and the in-memory
+record index grows with the number of records. Logical staging excludes
+native caches and bulk tree allocations. The host must close the write
+end of GitB's stdin pipe after sending the last byte so GitB can verify
+EOF. A blocked stdin read may hold the repository lock beyond the
+cooperative deadline.
+
 ## Framing
 
 Each frame has a four-byte unsigned big-endian byte count followed by one
@@ -457,7 +513,8 @@ synchronously. An accepted commit continues if the pipe disconnects.
 Keep the editor's UI responsive by driving the pipe from a background task.
 
 The receipt records a local unattributed draft. Host semantic validation,
-user signatures, multi-client authentication, automatic watcher delegation and shared
-admission are separate contracts. The child currently requires an already
-initialized generic incremental projection. The native editor change feed
-and its user interface are still pending.
+user signatures, multi-client authentication, automatic watcher delegation
+and shared admission are separate contracts. Prepare the branch with the
+[initial import](#import-the-first-editable-version) or the equivalent native
+library API before launching the editor owner. The BIMopen change feed and
+its user interface are still pending.

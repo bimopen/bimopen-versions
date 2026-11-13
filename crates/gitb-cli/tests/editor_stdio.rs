@@ -15,7 +15,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -33,6 +33,32 @@ fn address(key: &[u8]) -> RecordAddressRef<'_> {
     RecordAddressRef {
         namespace: b"elements",
         key,
+    }
+}
+
+fn declaration(project: ProjectId, incremental: bool) -> AdapterDeclaration {
+    AdapterDeclaration {
+        project,
+        lineage: b"editor-fixture".to_vec(),
+        descriptor: AdapterDescriptor {
+            adapter_id: "org.gitb.test.editor".into(),
+            implementation_version: "1".into(),
+            contract_version: 1,
+            projection_version: 1,
+            payload_read_version: 1,
+            payload_write_version: 1,
+            identity: IdentityKind::PermanentBirth,
+            identity_scheme: "fixture-permanent-id".into(),
+            identity_version: 1,
+            reconstruction: ReconstructionKind::ExactRecords,
+            reference_schema: None,
+            references: ReferenceCoverage::NotInspected,
+            descriptions: false,
+            incremental,
+            candidate_validation: false,
+            incremental_validation: false,
+            field_merge_proposals: false,
+        },
     }
 }
 
@@ -82,29 +108,7 @@ impl Fixture {
         let path = directory.path().join("model");
         let project = ProjectId::from_bytes([41; 16]);
         let repository = Repository::create(&path, project).unwrap();
-        let declaration = AdapterDeclaration {
-            project,
-            lineage: b"editor-fixture".to_vec(),
-            descriptor: AdapterDescriptor {
-                adapter_id: "org.gitb.test.editor".into(),
-                implementation_version: "1".into(),
-                contract_version: 1,
-                projection_version: 1,
-                payload_read_version: 1,
-                payload_write_version: 1,
-                identity: IdentityKind::PermanentBirth,
-                identity_scheme: "fixture-permanent-id".into(),
-                identity_version: 1,
-                reconstruction: ReconstructionKind::ExactRecords,
-                reference_schema: None,
-                references: ReferenceCoverage::NotInspected,
-                descriptions: false,
-                incremental,
-                candidate_validation: false,
-                incremental_validation: false,
-                field_merge_proposals: false,
-            },
-        };
+        let declaration = declaration(project, incremental);
         let base = import_new_model(
             &repository,
             &ImportModel {
@@ -226,6 +230,143 @@ fn batch(base: Value, declaration: &Value, key: &[u8], transaction: u8) -> Value
         "transaction":TransactionId::from_bytes([transaction;16]), "message":"Save editor batch",
         "changes":[{"namespace":b"elements","key":key,"expected_blob":null,"value":[7, 8]}]
     })
+}
+
+fn projection_stream(declaration: &AdapterDeclaration, records: &[&[u8]]) -> Vec<u8> {
+    let declaration = codec::encode_declaration(declaration, &mut context()).unwrap();
+    let mut stream = b"GITBPRJ1".to_vec();
+    stream.extend_from_slice(&u32::try_from(declaration.len()).unwrap().to_be_bytes());
+    stream.extend_from_slice(&declaration);
+    stream.extend_from_slice(&u64::try_from(records.len()).unwrap().to_be_bytes());
+    for record in records {
+        stream.extend_from_slice(&u32::try_from(record.len()).unwrap().to_be_bytes());
+        stream.extend_from_slice(record);
+    }
+    stream
+}
+
+#[test]
+fn import_projected_records_from_stdin_then_edit_and_compare() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.create_branch("projected", None).unwrap();
+    drop(repo);
+
+    let project = fixture.project.to_string();
+    let run = |input: &[u8], transaction: u8| -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .arg("import-records")
+            .arg(&fixture.path)
+            .args([
+                "--project",
+                &project,
+                "--branch",
+                "projected",
+                "--transaction",
+                &TransactionId::from_bytes([transaction; 16]).to_string(),
+                "--message",
+                "Import host projection",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let written = child.stdin.take().unwrap().write_all(input);
+        let output = child.wait_with_output().unwrap();
+        if let Err(error) = written {
+            assert!(!output.status.success() && error.kind() == std::io::ErrorKind::BrokenPipe);
+        }
+        output
+    };
+    let success = |output: Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["ok"], true);
+        response["result"]["receipt"].clone()
+    };
+    let reject = |output: Output| {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let response: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(response["ok"], false);
+    };
+    let declaration = declaration(fixture.project, true);
+    let record = codec::encode_record(
+        RecordRef {
+            address: address(b"imported"),
+            value: b"host payload",
+        },
+        &mut context(),
+    )
+    .unwrap();
+    let binary_record = codec::encode_record(
+        RecordRef {
+            address: RecordAddressRef {
+                namespace: &[255],
+                key: &[],
+            },
+            value: &[],
+        },
+        &mut context(),
+    )
+    .unwrap();
+    let stream = projection_stream(&declaration, &[&record, &binary_record]);
+    let mut trailing = stream.clone();
+    trailing.push(0);
+    reject(run(&stream[..stream.len() - 1], 2));
+    reject(run(&trailing, 2));
+    let mut foreign = declaration.clone();
+    foreign.project = ProjectId::from_bytes([42; 16]);
+    reject(run(&projection_stream(&foreign, &[&record]), 2));
+    reject(run(
+        &projection_stream(&declaration, &[&record, &record]),
+        2,
+    ));
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("projected").unwrap(), None);
+    drop(repo);
+
+    let imported = success(run(&stream, 2));
+    assert_eq!(imported["replayed"], false);
+    let revision = &imported["revision"];
+    reject(run(&stream, 3));
+    reject(run(&projection_stream(&declaration, &[&record]), 2));
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "projected"]);
+    let imported_element = codec::record_id(address(b"imported"), &mut context()).unwrap();
+    let read = editor.ok(json!({"op":"read_value","revision":revision,"element":imported_element}));
+    assert_eq!(read["value"], json!(record));
+    let opened = editor.ok(json!({"op":"open_edit","revision":revision}));
+    let draft = batch(
+        revision.clone(),
+        &opened["session"]["declaration"],
+        b"local",
+        4,
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":draft}))["token"].clone();
+    let saved = editor.ok(json!({"op":"commit_edit","token":token}));
+    let head = &saved["receipt"]["revision"];
+    let diff = editor.ok(json!({"op":"compare","before":revision,"after":head}));
+    assert_eq!(diff["report"]["added"], 1);
+    assert_eq!(diff["report"]["changes"], 1);
+    let local = codec::record_id(address(b"local"), &mut context()).unwrap();
+    assert_eq!(diff["changes"][0]["element"], json!(local));
+    editor.shutdown();
+
+    let replayed = success(run(
+        &projection_stream(&declaration, &[&binary_record, &record]),
+        2,
+    ));
+    assert_eq!(replayed["replayed"], true);
+    assert_eq!(replayed["revision"], *revision);
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(json!(repo.head("projected").unwrap()), *head);
+    assert_eq!(repo.head("main").unwrap(), Some(fixture.base));
 }
 
 #[test]

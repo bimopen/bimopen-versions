@@ -133,11 +133,26 @@ pub fn decode_record<'a>(
     bytes: &'a [u8],
     cx: &mut OperationContext<'_>,
 ) -> Result<RecordRef<'a>> {
-    cx.charge_input(bytes.len())?;
-    cx.charge_work(bytes.len())?;
     if id == manifest_id() {
         return Err(invalid("reserved adapter declaration is not a record"));
     }
+    let (projected, record) = decode_record_envelope(bytes, cx)?;
+    if projected != id {
+        return Err(invalid(
+            "adapter record address does not match core identity",
+        ));
+    }
+    Ok(record)
+}
+
+/// Decode an incoming record before it has a storage key. Use `decode_record`
+/// when reading a stored record whose key also needs verification.
+pub fn decode_record_envelope<'a>(
+    bytes: &'a [u8],
+    cx: &mut OperationContext<'_>,
+) -> Result<(ElementId, RecordRef<'a>)> {
+    cx.charge_input(bytes.len())?;
+    cx.charge_work(bytes.len())?;
     let limits = cx.limits();
     let mut reader = Reader::new(bytes, RECORD)?;
     let namespace = reader.field(limits.max_namespace_bytes)?;
@@ -147,13 +162,9 @@ pub fn decode_record<'a>(
     let address = RecordAddressRef { namespace, key };
     cx.charge_record(namespace.len(), key.len(), value.len())?;
     cx.charge_work(add(namespace.len(), key.len())?)?;
-    if checked_id(address)? != id {
-        return Err(invalid(
-            "adapter record address does not match core identity",
-        ));
-    }
+    let projected = checked_id(address)?;
     cx.check()?;
-    Ok(RecordRef { address, value })
+    Ok((projected, RecordRef { address, value }))
 }
 
 fn declaration_len(declaration: &AdapterDeclaration) -> Result<usize> {
