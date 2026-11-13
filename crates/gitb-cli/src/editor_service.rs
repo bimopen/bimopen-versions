@@ -21,7 +21,7 @@ use gitb_core::{
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
         native::{
             NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession, SnapshotSummary,
-            prepare_record_batch, recover_retained_record_batch,
+            prepare_record_batch, read_revision_declaration, recover_retained_record_batch,
         },
         session::SessionPendingLimits,
     },
@@ -125,6 +125,9 @@ enum Request {
         revision: ContentId,
         element: ElementId,
     },
+    RevisionDeclaration {
+        revision: ContentId,
+    },
     ReadValues {
         revision: ContentId,
         elements: Vec<ElementId>,
@@ -136,6 +139,11 @@ enum Request {
     CompareStart {
         before: ContentId,
         after: ContentId,
+    },
+    CompareOverlayStart {
+        before: ContentId,
+        after: ContentId,
+        declaration_id: ContentId,
     },
     ComparePoll {
         job: u64,
@@ -260,6 +268,11 @@ enum Reply {
     },
     Value {
         value: Option<Vec<u8>>,
+    },
+    RevisionDeclaration {
+        revision: ContentId,
+        declaration_id: Option<ContentId>,
+        declaration: Option<Box<AdapterDeclaration>>,
     },
     Values {
         revision: ContentId,
@@ -501,6 +514,20 @@ impl<'repo> Service<'repo> {
             Request::ReadValue { revision, element } => Ok(Reply::Value {
                 value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
             }),
+            Request::RevisionDeclaration { revision } => {
+                let mut cx =
+                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                let result = read_revision_declaration(self.repo, revision, &mut cx)?;
+                let (declaration_id, declaration) = result
+                    .map_or((None, None), |(id, declaration)| {
+                        (Some(id), Some(Box::new(declaration)))
+                    });
+                Ok(Reply::RevisionDeclaration {
+                    revision,
+                    declaration_id,
+                    declaration,
+                })
+            }
             Request::ReadValues { revision, elements } => {
                 let values = self
                     .repo
@@ -523,6 +550,29 @@ impl<'repo> Service<'repo> {
                     self.maintenance.max_duration.min(Duration::from_secs(30)),
                 )?,
             }),
+            Request::CompareOverlayStart {
+                before,
+                after,
+                declaration_id,
+            } => {
+                let mut cx =
+                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                comparison::check_overlay_endpoints(
+                    self.repo,
+                    before,
+                    after,
+                    declaration_id,
+                    &mut cx,
+                )?;
+                Ok(Reply::CompareJob {
+                    job: self.comparisons.start(
+                        id,
+                        before,
+                        after,
+                        self.maintenance.max_duration.min(Duration::from_secs(30)),
+                    )?,
+                })
+            }
             Request::ComparePoll { job, offset, limit } => Ok(Reply::CompareJob {
                 job: self.comparisons.poll(job, offset, limit)?,
             }),
@@ -856,6 +906,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "delta_intake":delta_intake,
             "cached_delta_pages":delta_intake,
             "received_branch_pages":true,
+            "revision_declarations":true,
+            "guarded_overlay_comparison":true,
             "structured_integration":structured_integration,
             "local_branch_integration":structured_integration,
             "integration_preview":structured_integration,

@@ -6,7 +6,7 @@ use gitb_core::{
     adapter::{
         AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
         OperationContext, OperationLimits, ReconstructionKind, RecordAddressRef, RecordRef,
-        RecordSink, RecordSource, ReferenceCoverage, codec,
+        RecordSink, RecordSource, ReferenceCoverage, ReferenceSchema, codec,
         native::{ImportModel, import_new_model},
     },
 };
@@ -162,6 +162,8 @@ impl Editor {
         assert_eq!(ready["event"], "ready");
         assert_eq!(ready["project"], json!(fixture.project));
         assert_eq!(ready["shared_admission"], false);
+        assert_eq!(ready["revision_declarations"], true);
+        assert_eq!(ready["guarded_overlay_comparison"], true);
         assert!(ready["replica"].is_string());
         Self {
             child,
@@ -367,6 +369,147 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
     let repo = Repository::open(&fixture.path).unwrap();
     assert_eq!(json!(repo.head("projected").unwrap()), *head);
     assert_eq!(repo.head("main").unwrap(), Some(fixture.base));
+}
+
+#[test]
+fn exact_revision_declarations_guard_background_overlay_comparisons() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    let archived = declaration(fixture.project, true);
+    let archived_bytes = codec::encode_declaration(&archived, &mut context()).unwrap();
+    let archived_id = ContentId::hash(&archived_bytes);
+    let matching = conflicting_edit(&repo, "main", fixture.base, 4);
+    let mut current = archived.clone();
+    current.descriptor.implementation_version = "2".into();
+    current.descriptor.projection_version = 2;
+    current.descriptor.references = ReferenceCoverage::Partial;
+    let fingerprint = ContentId::hash(b"reference fields from the test host");
+    current.descriptor.reference_schema = Some(ReferenceSchema {
+        name: "test-schema".into(),
+        version: 3,
+        fingerprint,
+        scope: "declared fields".into(),
+    });
+    let current_bytes = codec::encode_declaration(&current, &mut context()).unwrap();
+    let current_id = ContentId::hash(&current_bytes);
+    let working = repo
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            expected_head: Some(matching),
+            transaction: TransactionId::from_bytes([2; 16]),
+            changes: vec![Change {
+                element: codec::manifest_id(),
+                expected: Some(Repository::blob_id(&archived_bytes)),
+                value: Some(current_bytes),
+            }],
+            message: "Update the host declaration".into(),
+        })
+        .unwrap()
+        .revision;
+    repo.create_branch("raw", None).unwrap();
+    let raw = repo
+        .commit(&CommitRequest {
+            branch: "raw".into(),
+            expected_head: None,
+            transaction: TransactionId::from_bytes([3; 16]),
+            changes: vec![Change {
+                element: ElementId::from_bytes([7; 16]),
+                expected: None,
+                value: Some(b"raw draft data".to_vec()),
+            }],
+            message: "Save a draft without an adapter".into(),
+        })
+        .unwrap()
+        .revision;
+    let mut archive_only = archived.clone();
+    archive_only.descriptor.identity = IdentityKind::RepresentationOnly;
+    archive_only.descriptor.incremental = false;
+    let archive_only_bytes = codec::encode_declaration(&archive_only, &mut context()).unwrap();
+    let archive_only_id = ContentId::hash(&archive_only_bytes);
+    repo.create_branch("archive", None).unwrap();
+    let representation = repo
+        .commit(&CommitRequest {
+            branch: "archive".into(),
+            expected_head: None,
+            transaction: TransactionId::from_bytes([5; 16]),
+            changes: vec![Change {
+                element: codec::manifest_id(),
+                expected: None,
+                value: Some(archive_only_bytes),
+            }],
+            message: "Archive without object identity".into(),
+        })
+        .unwrap()
+        .revision;
+    drop(repo);
+
+    let mut editor = Editor::start(&fixture, &[]);
+    let get = |editor: &mut Editor, revision| {
+        editor.ok(json!({"op":"revision_declaration","revision":revision}))
+    };
+    let saved = get(&mut editor, fixture.base);
+    assert_eq!(saved["revision"], json!(fixture.base));
+    assert_eq!(saved["declaration_id"], json!(archived_id));
+    assert_eq!(saved["declaration"]["descriptor"]["projection_version"], 1);
+    assert_eq!(
+        saved["declaration"]["descriptor"]["references"],
+        "not_inspected"
+    );
+    assert!(saved["declaration"]["descriptor"]["reference_schema"].is_null());
+    assert_eq!(
+        get(&mut editor, working),
+        json!({
+            "revision":working,"declaration_id":current_id,"declaration":{
+                "project":fixture.project,"lineage":current.lineage,"descriptor":{
+                    "adapter_id":"org.gitb.test.editor","implementation_version":"2",
+                    "contract_version":1,"projection_version":2,"payload_read_version":1,
+                    "payload_write_version":1,"identity":"permanent_birth",
+                    "identity_scheme":"fixture-permanent-id","identity_version":1,
+                    "reconstruction":"exact_records","reference_schema":{
+                        "name":"test-schema","version":3,"fingerprint":fingerprint,
+                        "scope":"declared fields"
+                    },"references":"partial","descriptions":false,"incremental":true,
+                    "candidate_validation":false,"incremental_validation":false,
+                    "field_merge_proposals":false
+                }
+            }
+        })
+    );
+    assert_eq!(
+        get(&mut editor, raw),
+        json!({"revision":raw,"declaration_id":null,"declaration":null})
+    );
+
+    let overlay = |before, after, declaration_id| json!({"op":"compare_overlay_start","before":before,"after":after,"declaration_id":declaration_id});
+    editor.refuse(overlay(fixture.base, matching, current_id), "invalid");
+    editor.refuse(overlay(fixture.base, raw, archived_id), "invalid");
+    editor.refuse(overlay(fixture.base, working, archived_id), "invalid");
+    assert_eq!(
+        get(&mut editor, representation)["declaration_id"],
+        json!(archive_only_id)
+    );
+    editor.refuse(
+        overlay(representation, representation, archive_only_id),
+        "invalid",
+    );
+    let accepted = editor.ok(overlay(fixture.base, matching, archived_id));
+    let job = &accepted["job"];
+    let started = Instant::now();
+    let ready = loop {
+        let state = editor.ok(json!({"op":"compare_poll","job":job,"offset":0,"limit":2}));
+        if state["state"] != "running" {
+            break state;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{state}");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(ready["state"], "ready", "{ready}");
+    assert_eq!(ready["page"]["total_changes"], 2);
+    assert_eq!(ready["page"]["report"]["added"], 1);
+    assert_eq!(ready["page"]["report"]["modified"], 1);
+    assert!(ready["page"]["next_offset"].is_null());
+    editor.ok(json!({"op":"compare_discard","job":job}));
+    editor.shutdown();
 }
 
 #[test]

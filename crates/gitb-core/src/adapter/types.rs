@@ -3,33 +3,37 @@
 //! Format-independent data. Public values are claims and inputs, never proof.
 use super::OperationContext;
 use crate::{ContentId, Error, ProjectId, Result, TransactionId};
+use serde::Serialize;
 
 pub const CONTRACT_VERSION: u16 = 1;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IdentityKind {
     PermanentBirth,
     LineageScopedReusable,
     RepresentationOnly,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReconstructionKind {
     ExactRecords,
     ExactFileBytes,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReferenceCoverage {
     NotInspected,
     Partial,
     CompleteWithinSchema,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReferenceSchema {
     pub name: String,
     pub version: u32,
     pub fingerprint: ContentId,
     pub scope: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdapterDescriptor {
     pub adapter_id: String,
     pub implementation_version: String,
@@ -50,7 +54,7 @@ pub struct AdapterDescriptor {
     pub incremental_validation: bool,
     pub field_merge_proposals: bool,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdapterDeclaration {
     pub project: ProjectId,
     pub lineage: Vec<u8>,

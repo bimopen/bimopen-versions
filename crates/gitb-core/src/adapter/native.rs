@@ -75,6 +75,44 @@ fn read_point(
     }
     Ok(value)
 }
+
+/// Inspect the declaration at an exact revision without opening the model.
+/// The declaration records the host's claims. It does not certify identity,
+/// adapter availability, semantic compatibility, or other model records.
+pub fn read_revision_declaration(
+    repository: &Repository,
+    revision: ContentId,
+    cx: &mut OperationContext<'_>,
+) -> Result<Option<(ContentId, AdapterDeclaration)>> {
+    let cap = cx.remaining_metadata_bytes();
+    let manifest = read_point(cx.limits(), cx, |limit| {
+        repository.value_bounded(revision, codec::manifest_id(), limit.min(cap))
+    })?;
+    let Some(bytes) = manifest else {
+        return Ok(None);
+    };
+    let result = decode_revision_declaration(repository.project(), &bytes, cx);
+    cx.release_staging(bytes.len())?;
+    result.map(Some)
+}
+
+fn decode_revision_declaration(
+    project: crate::ProjectId,
+    bytes: &[u8],
+    cx: &mut OperationContext<'_>,
+) -> Result<(ContentId, AdapterDeclaration)> {
+    let declaration = codec::decode_declaration(bytes, cx).map_err(|error| match error {
+        Error::Invalid(detail) => Error::Integrity(format!("stored adapter declaration: {detail}")),
+        error => error,
+    })?;
+    if declaration.project != project {
+        return Err(Error::Integrity(
+            "stored adapter declaration belongs to another project".into(),
+        ));
+    }
+    cx.charge_work(bytes.len())?;
+    Ok((ContentId::hash(bytes), declaration))
+}
 fn check_captured_lengths(
     limits: OperationLimits,
     address: RecordAddressRef<'_>,
@@ -667,11 +705,8 @@ fn recover_record_batch_at_current_storage(
         values.value(codec::manifest_id(), cap.min(metadata))
     })?
     .ok_or_else(|| invalid("missing generic adapter declaration"))?;
-    let declaration = codec::decode_declaration(&manifest, cx)?;
-    cx.charge_work(manifest.len())?;
-    if declaration.project != repository.project()
-        || ContentId::hash(&manifest) != batch.declaration
-    {
+    let (id, declaration) = decode_revision_declaration(repository.project(), &manifest, cx)?;
+    if id != batch.declaration {
         return Err(invalid("adapter batch baseline or declaration mismatch"));
     }
     if !declaration.descriptor.incremental

@@ -94,7 +94,8 @@ The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 (the physical replica ID), `edit_branch`, `branch_create`,
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
 `structured_integration`, `local_branch_integration`, `integration_preview`,
-`limits`, and `shared_admission: false`. Compare both project and replica to the expected
+`revision_declarations`, `guarded_overlay_comparison`, `limits`, and
+`shared_admission: false`. Compare both project and replica to the expected
 identity when reconnecting after an interrupted edit. Clients can ignore
 additional greeting fields.
 
@@ -128,9 +129,11 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | `received_branches` | `after`, `limit` | The same page format, restricted to `received/` references. |
 | `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
 | `record_history` | `tip`, `element`, `offset`, `scan_limit`, `limit` | A `record_history` page of changes to one exact record identity. |
+| `revision_declaration` | `revision` | The exact `revision`, `declaration_id` and `declaration`. Both declaration fields are null if the revision has no generic adapter manifest. |
 | `read_value` | `revision`, `element` | `value`, the exact stored record bytes as an array, or null if absent. |
 | `read_values` | `revision`, `elements` | An ordered page of selected record bytes and BLOB identities from one exact revision. |
 | `compare` | `before`, `after` | `report` and an ordered `changes` array with `element`, `before` and `after` blob IDs. |
+| `compare_overlay_start` | `before`, `after`, `declaration_id` | The background comparison job, after checking the exact shared declaration for an overlay. |
 
 For a generic adapter record, the element ID is the canonical address
 projection, and the returned bytes are the generic adapter envelope. Rust
@@ -143,7 +146,10 @@ partial result. Use the native library for larger comparisons.
 
 ### Compare in the background
 
-Send `compare_start` with exact `before` and `after` revision IDs.
+For raw changes in stored record bytes, use `compare` or send
+`compare_start` with exact `before` and `after` revision IDs. Use
+`compare_overlay_start` to require a checked declaration match before
+starting a job for an object overlay.
 The greeting advertises this operation through `compare_job_changes`
 and `compare_job_page_rows` in `limits`.
 The reply includes `job`, `before`, `after` and `state`. The job
@@ -177,6 +183,44 @@ and 30 seconds or the lower configured native duration. An exhausted
 budget returns failure with no partial page. Results remain local
 read-only observations for the selected revisions.
 
+### Check adapter identity before comparing records
+
+When the greeting advertises `revision_declarations`, send
+`revision_declaration` for each exact revision the host intends to compare.
+GitB checks the requested revision, the selected manifest's content hash
+and framing, and the declaration's project. It reads the manifest by its
+reserved key. The lookup is read-only and works for generic projections
+with or without incremental edit support. It leaves full model verification
+to a separate operation.
+
+`declaration_id` is the SHA-256 hash of the canonical declaration bytes.
+The `declaration` object contains `project`, `lineage` as an array of bytes,
+and `descriptor`. The descriptor and optional `reference_schema` use the
+same field names as the Rust types. Enum values use snake_case, such as
+`permanent_birth`, `lineage_scoped_reusable`, `representation_only`,
+`exact_records` and `not_inspected`. See the [adapter types](../crates/gitb-core/src/adapter/types.rs).
+
+Before matching projected record IDs as the same objects in an overlay,
+check that both revisions use a compatible projection, identity scheme
+and lineage according to the host adapter. Requiring equal non-null
+declaration IDs is a conservative way to require identical declarations.
+
+### Start a guarded overlay comparison
+
+When the greeting advertises `guarded_overlay_comparison`, send
+`compare_overlay_start` with the exact `before` and `after` revision IDs
+and the `declaration_id` expected at both endpoints. GitB checks that both
+revisions carry that exact canonical declaration, with `exact_records`
+reconstruction and an identity kind other than `representation_only`.
+A missing or incompatible declaration returns `invalid` before starting
+the job.
+
+Use the existing `compare_poll`, `compare_cancel` and `compare_discard`
+requests with the returned job ID. When the result is ready, fetch the
+selected record bytes with `read_values`. The guard establishes declared
+comparability. The host still interprets identities, checks any reuse of
+local IDs, and determines the geometry to draw for each revision.
+
 ### Read selected records for an overlay
 
 After comparing the working revision with an alternate revision, the host
@@ -200,11 +244,9 @@ after revision. To inspect a modified record, fetch it from both. An adapter
 can request unchanged dependencies from the same revision as the record it
 is evaluating. For a generic projection, decode the returned envelopes
 with the adapter contract and use the adapter's identity and reference
-rules. Check that the revisions' adapter declarations describe a
-comparable identity domain before treating projected IDs as the same
-objects. The host determines which records represent visible objects
-and derives geometry in each branch context. GitB returns exact stored
-bytes and leaves the edit session in place.
+rules. The host determines which records represent visible objects and
+derives geometry in each branch context. GitB returns exact stored bytes
+and leaves the edit session in place.
 
 ### List and create branches
 
