@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Editor scope for the existing persistent structured integration workflow.
+use super::branches::{Kind, kind};
 use crate::workflow::{self as commands, integration_start::IntegrationStart};
 use gitb_core::{
     ContentId, Error, MaintenanceLimits, Repository, Result, TransactionId, WorkflowOperationId,
@@ -16,6 +17,13 @@ const PREFIX: &str = "workflow/editor/";
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
     Start {
+        operation: WorkflowOperationId,
+        ours: ContentId,
+        theirs: ContentId,
+        transaction: TransactionId,
+    },
+    StartLocal {
+        source_branch: String,
         operation: WorkflowOperationId,
         ours: ContentId,
         theirs: ContentId,
@@ -126,17 +134,17 @@ impl Integration<'_> {
 
     fn start(
         &self,
+        source: &str,
         operation: WorkflowOperationId,
         ours: ContentId,
         theirs: ContentId,
         transaction: TransactionId,
         cx: &mut OperationContext<'_>,
     ) -> Result<Value> {
-        let source = format!("received/closure/{theirs}");
         let workspace = format!("{PREFIX}{operation}");
         IntegrationStart {
             target: self.branch,
-            source: &source,
+            source,
             workspace: &workspace,
             ours,
             theirs,
@@ -159,7 +167,28 @@ impl Integration<'_> {
                 ours,
                 theirs,
                 transaction,
-            } => self.start(operation, ours, theirs, transaction, cx)?,
+            } => self.start(
+                &format!("received/closure/{theirs}"),
+                operation,
+                ours,
+                theirs,
+                transaction,
+                cx,
+            )?,
+            Request::StartLocal {
+                source_branch,
+                operation,
+                ours,
+                theirs,
+                transaction,
+            } => {
+                if source_branch == self.branch || kind(&source_branch) != Kind::Working {
+                    return Err(Error::Invalid(
+                        "local integration requires a different working source branch".into(),
+                    ));
+                }
+                self.start(&source_branch, operation, ours, theirs, transaction, cx)?
+            }
             Request::Status { workspace } => commands::status(self.describe(workspace, cx)?),
             Request::Conflicts {
                 workspace,

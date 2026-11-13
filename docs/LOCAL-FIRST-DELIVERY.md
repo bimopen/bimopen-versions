@@ -119,6 +119,13 @@ points a new name at the selected revision and shares its existing
 model content. The [editor protocol](EDITOR-STDIO.md#list-and-create-branches)
 also exposes these operations while it owns the repository.
 
+To bring an alternative into the active working branch, select its head
+and the active head through the [editor integration workflow](EDITOR-STDIO.md#integrate-another-local-branch).
+Review the predicted changes, resolve conflicts and confirm the merge
+explicitly. The source branch keeps its own history. If either branch
+advances, inspect or cancel the old workspace and start a new one with
+the updated heads.
+
 ## Undo a revision
 
 The [editor protocol](EDITOR-STDIO.md#revert-a-local-revision) exposes

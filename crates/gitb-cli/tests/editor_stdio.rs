@@ -141,6 +141,7 @@ struct Editor {
     output: ChildStdout,
     id: u64,
     replica: Value,
+    local_branch_integration: bool,
 }
 impl Editor {
     fn start(fixture: &Fixture, extra: &[&str]) -> Self {
@@ -163,6 +164,7 @@ impl Editor {
             output,
             id: 0,
             replica: ready["replica"].clone(),
+            local_branch_integration: ready["local_branch_integration"].as_bool().unwrap(),
         }
     }
 
@@ -704,7 +706,7 @@ fn integration(command: Value) -> Value {
     json!({"op":"integration","command":command})
 }
 
-fn conflicting_edit(repo: &Repository, base: ContentId, mark: u8) -> ContentId {
+fn conflicting_edit(repo: &Repository, branch: &str, base: ContentId, mark: u8) -> ContentId {
     let changes = [b"base".as_slice(), b"new"].map(|key| {
         let address = address(key);
         let element = codec::record_id(address, &mut context()).unwrap();
@@ -728,7 +730,7 @@ fn conflicting_edit(repo: &Repository, base: ContentId, mark: u8) -> ContentId {
         }
     });
     repo.commit(&CommitRequest {
-        branch: "main".into(),
+        branch: branch.into(),
         expected_head: Some(base),
         transaction: TransactionId::from_bytes([mark; 16]),
         changes: changes.into(),
@@ -744,14 +746,14 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
     let source = Fixture::new(true);
     assert_eq!(source.base, fixture.base);
     let remote = Repository::open(&source.path).unwrap();
-    let theirs = conflicting_edit(&remote, source.base, 3);
+    let theirs = conflicting_edit(&remote, "main", source.base, 3);
     let mut bytes = Vec::new();
     let exported = remote
         .export_local_delta("main", source.base, theirs, &mut bytes, Default::default())
         .unwrap();
     let repo = Repository::open(&fixture.path).unwrap();
     repo.upgrade_merge_dag(Default::default()).unwrap();
-    let ours = conflicting_edit(&repo, fixture.base, 2);
+    let ours = conflicting_edit(&repo, "main", fixture.base, 2);
     repo.create_branch("other", Some(ours)).unwrap();
     let received = repo
         .import_local_delta(
@@ -991,6 +993,122 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
         repo.bounded_revision_envelope(merged).unwrap().parents(),
         &[ours, theirs]
     );
+}
+
+#[test]
+fn integrate_an_offline_branch_and_retry_after_both_heads_move() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    repo.create_branch("topic", Some(fixture.base)).unwrap();
+    repo.create_branch("other", Some(fixture.base)).unwrap();
+    let ours = conflicting_edit(&repo, "main", fixture.base, 2);
+    let theirs = conflicting_edit(&repo, "topic", fixture.base, 3);
+    repo.create_branch("received/local", Some(theirs)).unwrap();
+    drop(repo);
+
+    let start = |source_branch, source_tip| {
+        integration(json!({
+            "action":"start_local","source_branch":source_branch,"ours":ours,"theirs":source_tip,
+            "operation":WorkflowOperationId::from_bytes([1;16]),
+            "transaction":TransactionId::from_bytes([10;16])
+        }))
+    };
+    let mut read_only = Editor::start(&fixture, &[]);
+    assert!(!read_only.local_branch_integration);
+    read_only.refuse(start("topic", theirs), "invalid");
+    read_only.shutdown();
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    assert!(editor.local_branch_integration);
+    editor.refuse(start("received/local", theirs), "invalid");
+    editor.refuse(start("main", theirs), "invalid");
+    editor.refuse(start("topic", fixture.base), "head_changed");
+    editor.refuse(start("other", theirs), "head_changed");
+
+    let opened = editor.ok(json!({"op":"open_edit","revision":ours}));
+    let pending = batch(
+        json!(ours),
+        &opened["session"]["declaration"],
+        b"pending",
+        4,
+    );
+    let token = editor.ok(json!({"op":"prepare_edit","batch":pending}))["token"].clone();
+    let start = start("topic", theirs);
+    let started = editor.ok(start.clone());
+    assert_eq!(started["edit_session_closed"], false);
+    assert_eq!(started["integration"]["base"], json!(fixture.base));
+    let genesis = &started["integration"]["genesis"];
+    let mut workspace = json!({"genesis":genesis,"checkpoint":genesis});
+    let listed = editor.ok(integration(json!({
+        "action":"conflicts","workspace":workspace,"offset":0,"limit":2
+    })));
+    let conflicts = listed["integration"]["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 2);
+    for (index, conflict) in conflicts.iter().enumerate() {
+        let resolved = editor.ok(integration(json!({
+            "action":"resolve","workspace":workspace,"namespace_hex":conflict["namespace_hex"],
+            "key_hex":conflict["key_hex"],"choice":{"take":"theirs"},
+            "transaction":TransactionId::from_bytes([11 + index as u8;16])
+        })));
+        workspace["checkpoint"] = resolved["integration"]["checkpoint"].clone();
+    }
+    let finish = integration(json!({
+        "action":"finish","workspace":workspace,
+        "model_transaction":TransactionId::from_bytes([20;16]),
+        "workspace_transaction":TransactionId::from_bytes([21;16]),
+        "message":"Merge offline branch","allow_unvalidated":true
+    }));
+    editor.refuse(finish.clone(), "invalid");
+    editor.ok(json!({"op":"discard_edit","token":token}));
+    let finished = editor.ok(finish.clone());
+    assert_eq!(finished["edit_session_closed"], true);
+    assert_eq!(finished["integration"]["semantically_validated"], false);
+    let merged: ContentId =
+        serde_json::from_value(finished["integration"]["model_receipt"]["revision"].clone())
+            .unwrap();
+    editor.shutdown();
+
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(merged));
+    assert_eq!(repo.head("topic").unwrap(), Some(theirs));
+    assert_eq!(
+        repo.bounded_revision_envelope(merged).unwrap().parents(),
+        &[ours, theirs]
+    );
+    let element = codec::record_id(address(b"base"), &mut context()).unwrap();
+    let value = repo.value_bounded(merged, element, 1024).unwrap().unwrap();
+    assert_eq!(
+        codec::decode_record(element, &value, &mut context())
+            .unwrap()
+            .value,
+        &[3]
+    );
+    let latest_topic = conflicting_edit(&repo, "topic", theirs, 4);
+    drop(repo);
+
+    let mut reopened = Editor::start(&fixture, &["--edit-branch", "main"]);
+    let replayed = reopened.ok(start);
+    assert_eq!(replayed["integration"]["genesis"], *genesis);
+    assert_eq!(
+        replayed["integration"]["workspace_receipt"]["replayed"],
+        true
+    );
+    reopened.ok(json!({"op":"open_edit","revision":merged}));
+    let replayed = reopened.ok(finish);
+    assert_eq!(replayed["edit_session_closed"], false);
+    let receipt = &replayed["integration"]["model_receipt"];
+    assert_eq!(receipt["replayed"], true);
+    assert_eq!(receipt["revision"], json!(merged));
+    assert_eq!(
+        reopened.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(merged)
+    );
+    assert_eq!(
+        reopened.ok(json!({"op":"head","branch":"topic"}))["head"],
+        json!(latest_topic)
+    );
+    reopened.shutdown();
 }
 
 #[test]

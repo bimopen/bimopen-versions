@@ -37,8 +37,8 @@ standard error should drain it independently.
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 (the physical replica ID), `edit_branch`, `branch_create`,
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
-`structured_integration`, `integration_preview`, `limits`, and
-`shared_admission: false`. Compare both project and replica to the expected
+`structured_integration`, `local_branch_integration`, `integration_preview`,
+`limits`, and `shared_admission: false`. Compare both project and replica to the expected
 identity when reconnecting after an interrupted edit. Clients can ignore
 additional greeting fields.
 
@@ -294,7 +294,7 @@ Integration requires a separate action. An SSH connection verifies
 the configured transport peer. The retained model revision is a local draft
 with no claim of user attribution or shared admission.
 
-## Integrate a received revision
+## Integrate a revision
 
 The greeting advertises `structured_integration` when the repository has
 explicit local merge DAG capability and the process has an `--edit-branch`.
@@ -308,6 +308,7 @@ response contains `result.integration` and `result.edit_session_closed`.
 | `command.action` | Additional command fields | Effect |
 | --- | --- | --- |
 | `start` | `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact working and received revisions, and create the workspace under `workflow/editor/OPERATION`. |
+| `start_local` | `source_branch`, `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact tips of two local working branches, and create the same kind of workspace. |
 | `status` | `workspace` | Inspect the exact active or terminal checkpoint, its endpoints and choices. |
 | `conflicts` | `workspace`, `offset`, `limit` | Count conflicts and list up to 100 in projected record order using the verified affected records. |
 | `preview` | `workspace`, `offset`, `limit` | Count and page the predicted record effects, including automatic changes, retained choices and unresolved conflicts. |
@@ -316,8 +317,31 @@ response contains `result.integration` and `result.edit_session_closed`.
 | `cancel` | `workspace`, `transaction` | Close the workspace and retain the choices and both model branches. |
 
 `operation` is a fresh 32-digit lowercase hexadecimal workflow ID.
-The source is the exact `received/closure/THEIRS` reference. A missing or
-ambiguous common base requires a separate explicit workflow decision.
+A missing or ambiguous common base requires a separate explicit workflow
+decision.
+
+### Integrate a received revision
+
+Use `start` with the selected received revision as `theirs`. The source is
+the exact `received/closure/THEIRS` reference.
+
+### Integrate another local branch
+
+The greeting advertises `local_branch_integration` under the same conditions
+as `structured_integration`. Use `branches` to select another ordinary
+working branch. Send its name as `source_branch`, its observed head as
+`theirs`, and the observed head of the configured `--edit-branch` as `ours`.
+Fresh `start_local` checks both names against those exact revisions. It
+writes the workspace while both model branches stay at their current heads.
+
+Keep the same source name, revision IDs, operation ID and transaction ID
+to retry an interrupted start. An exact retry returns the original genesis
+and start receipt even if either branch has since advanced. Both heads
+must still match to record a fresh choice or finish. You can inspect or
+cancel the old workspace, then start a new operation with the current tips.
+
+### Inspect, resolve and finish
+
 The `workspace` object carries `genesis` and `checkpoint` from the
 previous successful response. Keep the original predecessor and request
 inputs for exact retry after an interrupted response.

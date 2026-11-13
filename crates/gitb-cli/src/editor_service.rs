@@ -838,6 +838,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "cached_delta_pages":delta_intake,
             "received_branch_pages":true,
             "structured_integration":structured_integration,
+            "local_branch_integration":structured_integration,
             "integration_preview":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,
                       "value_page_rows":MAX_VALUE_PAGE_ROWS,"value_page_bytes":VALUE_BYTES,
