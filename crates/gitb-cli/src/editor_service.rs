@@ -28,7 +28,10 @@ use gitb_core::{
     record_history::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN},
     revision_graph::GraphLimits,
 };
-use gitb_exchange::{ExchangeLimits, transfer::Limits};
+use gitb_exchange::{
+    ExchangeLimits,
+    transfer::{CacheListReport, DiscoveryLimits, Limits, list_cached_model_deltas},
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::{
@@ -98,6 +101,10 @@ enum Request {
         after: Option<String>,
         limit: u16,
     },
+    ReceivedBranches {
+        after: Option<String>,
+        limit: u16,
+    },
     CreateBranch {
         name: String,
         from: ContentId,
@@ -148,6 +155,10 @@ enum Request {
     ImportDelta {
         transfer: ContentId,
         checksum: ContentId,
+    },
+    CachedDeltas {
+        after: Option<ContentId>,
+        limit: u16,
     },
     Integration {
         command: integration::Request,
@@ -269,6 +280,9 @@ enum Reply {
     Imported {
         delta: Box<DeltaImport>,
     },
+    CachedDeltas {
+        cache: CacheListReport,
+    },
     Integration {
         integration: serde_json::Value,
         edit_session_closed: bool,
@@ -322,6 +336,34 @@ struct Intake {
     transfer: Limits,
 }
 impl Intake {
+    fn check_cache_location(&self) -> Result<()> {
+        let cache = self.cache.canonicalize()?;
+        if cache.starts_with(&self.repo_path) || self.repo_path.starts_with(&cache) {
+            return Err(invalid("transfer cache and repository must be separate"));
+        }
+        Ok(())
+    }
+
+    fn list(
+        &self,
+        project: ProjectId,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<CacheListReport> {
+        let mut discovery = DiscoveryLimits::default();
+        if !(1..=discovery.max_output_transfers).contains(&usize::from(limit)) {
+            return Err(Error::Limit("cached delta page size"));
+        }
+        discovery.max_output_transfers = usize::from(limit);
+        self.check_cache_location()?;
+        list_cached_model_deltas(&self.cache, project, self.transfer, discovery, after).map_err(
+            |error| match error {
+                Error::Integrity(detail) => invalid(&format!("transfer cache integrity: {detail}")),
+                error => error,
+            },
+        )
+    }
+
     fn import(
         &self,
         repo: &Repository,
@@ -329,10 +371,7 @@ impl Intake {
         checksum: ContentId,
     ) -> Result<DeltaImport> {
         let started = Instant::now();
-        let cache = self.cache.canonicalize()?;
-        if cache.starts_with(&self.repo_path) || self.repo_path.starts_with(&cache) {
-            return Err(invalid("transfer cache and repository must be separate"));
-        }
+        self.check_cache_location()?;
         // Retain the original cache path so the receiver can check for aliases.
         receive_cached_delta(
             repo,
@@ -420,7 +459,13 @@ impl<'repo> Service<'repo> {
                 head: self.repo.head(&branch)?,
             }),
             Request::Branches { after, limit } => Ok(Reply::Branches {
-                page: branches::list(self.repo, after.as_deref(), limit)?,
+                page: self.repo.branch_page(after.as_deref(), limit)?.into(),
+            }),
+            Request::ReceivedBranches { after, limit } => Ok(Reply::Branches {
+                page: self
+                    .repo
+                    .received_branch_page(after.as_deref(), limit)?
+                    .into(),
             }),
             Request::CreateBranch { name, from } => {
                 if !self.allow_branch_create {
@@ -500,6 +545,15 @@ impl<'repo> Service<'repo> {
                 let delta = intake.import(self.repo, transfer, checksum)?;
                 Ok(Reply::Imported {
                     delta: Box::new(delta),
+                })
+            }
+            Request::CachedDeltas { after, limit } => {
+                let intake = self
+                    .intake
+                    .as_ref()
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                Ok(Reply::CachedDeltas {
+                    cache: intake.list(self.repo.project(), after, limit)?,
                 })
             }
             Request::Integration { command } => {
@@ -781,6 +835,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "branch_create":args.allow_branch_create,"shared_admission":false,
             "delta_intake":delta_intake,
+            "cached_delta_pages":delta_intake,
+            "received_branch_pages":true,
             "structured_integration":structured_integration,
             "integration_preview":structured_integration,
             "limits":{"frame_bytes":FRAME_BYTES,"value_bytes":VALUE_BYTES,

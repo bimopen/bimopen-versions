@@ -996,6 +996,18 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
 #[test]
 fn receive_a_delta_while_a_local_edit_is_prepared() {
     let fixture = Fixture::new(true);
+    let earlier = "received/archive/earlier";
+    let repository = Repository::open(&fixture.path).unwrap();
+    repository
+        .create_branch(earlier, Some(fixture.base))
+        .unwrap();
+    repository
+        .create_branch("received-mirror/local", Some(fixture.base))
+        .unwrap();
+    repository
+        .create_branch("workflow/internal", Some(fixture.base))
+        .unwrap();
+    drop(repository);
     let source = Fixture::new(true);
     assert_eq!(source.base, fixture.base);
     let repo = Repository::open(&source.path).unwrap();
@@ -1058,6 +1070,12 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
         2,
     );
     let token = editor.ok(json!({"op":"prepare_edit","batch":local}))["token"].clone();
+    let first_received_page = json!({"op":"received_branches","after":null,"limit":1});
+    let earlier_row = json!({"name":earlier,"head":fixture.base,"kind":"received"});
+    assert_eq!(
+        editor.ok(first_received_page.clone()),
+        json!({"branches":[earlier_row],"next_after":null})
+    );
     let receive = [
         "receive",
         cache,
@@ -1067,6 +1085,16 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
         id,
     ];
     transfer(&[receive.as_slice(), &["--max-chunks-per-run", "1"]].concat());
+    let cached = json!({"op":"cached_deltas","after":null,"limit":1});
+    let partial = editor.ok(cached.clone());
+    assert_eq!(
+        partial["cache"]["transfers"][0]["delta_head"],
+        json!(remote)
+    );
+    assert_eq!(
+        partial["cache"]["transfers"][0]["transport_complete"],
+        false
+    );
     editor.refuse(import.clone(), "invalid");
     let alias = format!("received/closure/{remote}");
     editor.refuse(json!({"op":"head","branch":alias}), "missing_branch");
@@ -1085,12 +1113,25 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     let mut damaged = bytes.clone();
     damaged[0] ^= 1;
     fs::write(&chunk, damaged).unwrap();
+    editor.refuse(cached.clone(), "invalid");
     editor.refuse(import.clone(), "invalid");
     fs::write(&chunk, bytes).unwrap();
     let delta = editor.ok(import.clone())["delta"].clone();
     assert_eq!(delta["head"], json!(remote));
     assert_eq!(delta["received_ref"], alias);
     assert_eq!(delta["ref_created"], true);
+    let first_page = editor.ok(first_received_page.clone());
+    assert_eq!(
+        first_page,
+        json!({"branches":[earlier_row],"next_after":earlier})
+    );
+    let second_received_page = json!({
+        "op":"received_branches","after":first_page["next_after"],"limit":1
+    });
+    let remote_page = json!({
+        "branches":[{"name":alias,"head":remote,"kind":"received"}],"next_after":null
+    });
+    assert_eq!(editor.ok(second_received_page.clone()), remote_page);
     assert_eq!(
         editor.ok(json!({"op":"head","branch":alias}))["head"],
         json!(remote)
@@ -1106,19 +1147,33 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     let local_revision =
         editor.ok(json!({"op":"commit_edit","token":token}))["receipt"]["revision"].clone();
     assert_ne!(local_revision, json!(remote));
-    let replay = editor.ok(import);
+    editor.shutdown();
+
+    let mut restarted = Editor::start(&fixture, &["--receive-cache", cache]);
+    assert_eq!(restarted.ok(first_received_page), first_page);
+    assert_eq!(restarted.ok(second_received_page), remote_page);
+    let discovered = restarted.ok(cached);
+    let download = &discovered["cache"]["transfers"][0];
+    assert_eq!(download["transport_complete"], true);
+    assert_eq!(download["delta_head"], json!(remote));
+    assert_eq!(download["project"], json!(fixture.project));
+    assert_eq!(download["id"], id);
+    assert_eq!(download["checksum"], checksum);
+    let replay = restarted.ok(json!({
+        "op":"import_delta","transfer":download["id"],"checksum":download["checksum"]
+    }));
     assert_eq!(replay["delta"]["ref_created"], false);
     assert_eq!(replay["delta"]["objects_inserted"], 0);
     assert_eq!(
-        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        restarted.ok(json!({"op":"head","branch":"main"}))["head"],
         local_revision
     );
-    let offer = editor.ok(json!({"op":"offer_delta","branches":["main",alias],"limit":16}));
+    let offer = restarted.ok(json!({"op":"offer_delta","branches":["main",alias],"limit":16}));
     assert_eq!(
         offer["offer"]["candidates"],
         json!([local_revision, remote, fixture.base])
     );
-    editor.shutdown();
+    restarted.shutdown();
 }
 
 #[test]

@@ -195,6 +195,27 @@ pub fn list_cache(
     l: DiscoveryLimits,
     after: Option<ContentId>,
 ) -> Result<CacheListReport> {
+    list_cache_scope(root, t, l, after, None)
+}
+
+/// Validate the bounded cache and page only model deltas for this project.
+pub fn list_cached_model_deltas(
+    root: &Path,
+    project: ProjectId,
+    t: Limits,
+    l: DiscoveryLimits,
+    after: Option<ContentId>,
+) -> Result<CacheListReport> {
+    list_cache_scope(root, t, l, after, Some(project))
+}
+
+fn list_cache_scope(
+    root: &Path,
+    t: Limits,
+    l: DiscoveryLimits,
+    after: Option<ContentId>,
+    delta_project: Option<ProjectId>,
+) -> Result<CacheListReport> {
     if l.max_output_transfers == 0 {
         return Err(Error::Limit("discovery output count"));
     }
@@ -376,7 +397,10 @@ pub fn list_cache(
     let mut more = false;
     for row in rows {
         d.check()?;
-        if after.is_some_and(|id| row.id <= id) {
+        if after.is_some_and(|id| row.id <= id)
+            || delta_project
+                .is_some_and(|project| row.project != project || row.delta_head.is_none())
+        {
             continue;
         }
         if selected.len() == l.max_output_transfers {
@@ -393,7 +417,11 @@ pub fn list_cache(
     let report = CacheListReport {
         transfers: selected,
         next,
-        omitted_pending_transfer: omitted,
+        omitted_pending_transfer: if delta_project.is_none() {
+            omitted
+        } else {
+            None
+        },
         pending_maintenance: pending.is_some(),
     };
     output(&report, l, d)?;
@@ -487,6 +515,65 @@ mod tests {
         let mut out = BTreeMap::new();
         visit(root, root, &mut out);
         out
+    }
+    #[test]
+    fn model_delta_discovery_filters_by_project_and_payload_before_paging() {
+        let directory = private_directory();
+        let root = directory.path().join("cache");
+        let limits = Limits::default();
+        let archive = manifest();
+        let project = archive.project;
+        let first_head = ContentId::hash(b"discovery-delta-first");
+        let second_head = ContentId::hash(b"discovery-delta-second");
+        let mut delta = Manifest {
+            exchange_profile: 0,
+            backup_snapshot: first_head,
+            total_bytes: 122,
+            ..manifest()
+        };
+        delta.chunks[0].length = 89;
+        delta.chunks[0].hash = ContentId::hash(&[3; 89]);
+        delta.chunks[1].offset = 89;
+        delta.chunks[1].length = 33;
+        delta.chunks[1].hash = ContentId::hash(&[4; 33]);
+        let second = Manifest {
+            backup_snapshot: second_head,
+            ..delta.clone()
+        };
+        let unrelated = Manifest {
+            project: ProjectId::from_bytes([195; 16]),
+            ..delta.clone()
+        };
+        let mut expected = [
+            (delta.id(limits).unwrap(), first_head),
+            (second.id(limits).unwrap(), second_head),
+        ];
+        expected.sort_by_key(|(id, _)| *id);
+        for manifest in [archive, delta, second, unrelated] {
+            drop(quiescent_cache(|| Receiver::open(&root, manifest.clone(), limits)).unwrap());
+        }
+        let all = list_cache(&root, limits, DiscoveryLimits::default(), None).unwrap();
+        assert_eq!(all.transfers.len(), 4);
+
+        let page_limits = DiscoveryLimits {
+            max_output_transfers: 1,
+            ..DiscoveryLimits::default()
+        };
+        let page = |after| {
+            quiescent_cache(|| list_cached_model_deltas(&root, project, limits, page_limits, after))
+                .unwrap()
+        };
+        let first = page(None);
+        let second = page(first.next);
+        assert_eq!(first.next, Some(expected[0].0));
+        assert_eq!(second.next, None);
+        for (page, (id, head)) in [first, second].into_iter().zip(expected) {
+            assert_eq!(page.transfers.len(), 1);
+            let transfer = &page.transfers[0];
+            assert_eq!(transfer.project, project);
+            assert_eq!(transfer.id, id);
+            assert_eq!(transfer.delta_head, Some(head));
+        }
     }
     #[test]
     #[ignore = "explicit subprocess worker only"]

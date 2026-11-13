@@ -14,7 +14,7 @@ use redb::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
-    ops::Bound::{Excluded, Unbounded},
+    ops::Bound::{Excluded, Included, Unbounded},
     path::Path,
 };
 
@@ -445,18 +445,43 @@ impl Repository {
     /// exclusive cursor is a name boundary and may outlive the named ref.
     /// The page checks reference framing without walking revision closure.
     pub fn branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        self.branch_page_in_scope(after, limit, false)
+    }
+    /// Observe a bounded page of live references in the `received/` namespace.
+    /// The exclusive cursor must be a valid name in that namespace and may
+    /// outlive the named ref. The page checks reference framing only.
+    pub fn received_branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        self.branch_page_in_scope(after, limit, true)
+    }
+    fn branch_page_in_scope(
+        &self,
+        after: Option<&str>,
+        limit: u16,
+        received_only: bool,
+    ) -> Result<BranchPage> {
+        const RECEIVED_PREFIX: &str = "received/";
         if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&limit) {
             return Err(Error::Limit("branch page size"));
         }
         if let Some(name) = after {
             branch_name(name)?;
+            if received_only && !name.starts_with(RECEIVED_PREFIX) {
+                return Err(Error::Invalid("cursor must name a received branch".into()));
+            }
         }
         let tx = self.db.begin_read()?;
         crate::merge_store::project(&tx.open_table(META)?, self)?;
         let refs = tx.open_table(REFS)?;
-        let mut rows = match after {
-            Some(name) => refs.range::<&str>((Excluded(name), Unbounded))?,
-            None => refs.iter()?,
+        let mut rows = if received_only {
+            // In lexicographic order, '0' follows '/', so this interval
+            // contains exactly the names beginning with the received prefix.
+            let start = after.map_or(Included(RECEIVED_PREFIX), Excluded);
+            refs.range::<&str>((start, Excluded("received0")))?
+        } else {
+            match after {
+                Some(name) => refs.range::<&str>((Excluded(name), Unbounded))?,
+                None => refs.iter()?,
+            }
         };
         let mut branches = Vec::with_capacity(usize::from(limit));
         for row in rows.by_ref().take(usize::from(limit)) {
@@ -1025,6 +1050,40 @@ impl Repository {
             replayed: false,
             stats,
         })
+    }
+}
+
+#[cfg(test)]
+mod branch_page_tests {
+    use super::*;
+
+    #[test]
+    fn received_page_uses_only_the_received_namespace_and_accepts_absent_cursors() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = Repository::create(
+            directory.path().join("repo"),
+            ProjectId::from_bytes([73; 16]),
+        )
+        .unwrap();
+        for name in ["received", "received/a", "received/c", "received0/a"] {
+            repository.create_branch(name, None).unwrap();
+        }
+
+        let first = repository.received_branch_page(None, 1).unwrap();
+        assert_eq!(first.branches.len(), 1);
+        assert_eq!(first.branches[0].name, "received/a");
+        assert_eq!(first.next_after.as_deref(), Some("received/a"));
+
+        let last = repository
+            .received_branch_page(Some("received/b"), 1)
+            .unwrap();
+        assert_eq!(last.branches.len(), 1);
+        assert_eq!(last.branches[0].name, "received/c");
+        assert_eq!(last.next_after, None);
+        assert!(matches!(
+            repository.received_branch_page(Some("received0/a"), 1),
+            Err(Error::Invalid(_))
+        ));
     }
 }
 

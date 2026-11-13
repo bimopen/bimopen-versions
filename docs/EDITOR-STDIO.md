@@ -35,7 +35,8 @@ request and read a response before sending the next. A parent that captures
 standard error should drain it independently.
 
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
-(the physical replica ID), `edit_branch`, `branch_create`, `delta_intake`,
+(the physical replica ID), `edit_branch`, `branch_create`,
+`received_branch_pages`, `delta_intake`, `cached_delta_pages`,
 `structured_integration`, `integration_preview`, `limits`, and
 `shared_admission: false`. Compare both project and replica to the expected
 identity when reconnecting after an interrupted edit. Clients can ignore
@@ -68,6 +69,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | --- | --- | --- |
 | `head` | `branch` | `head`, null if the existing branch is empty. |
 | `branches` | `after`, `limit` | A live page of branch names, heads and kinds. |
+| `received_branches` | `after`, `limit` | The same page format, restricted to `received/` references. |
 | `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
 | `record_history` | `tip`, `element`, `offset`, `scan_limit`, `limit` | A `record_history` page of changes to one exact record identity. |
 | `read_value` | `revision`, `element` | `value`, the exact stored record bytes as an array, or null if absent. |
@@ -160,6 +162,12 @@ for the next page. A null continuation marks the last page. Branch
 listings observe live heads independently per page. Start again at
 null to refresh names or heads already passed.
 
+When the greeting advertises `received_branch_pages`, use
+`received_branches` to list incoming revisions without paging through
+working or internal branches. This read is available in read-only launches.
+The same limit and continuation rules apply. A non-null cursor must be a
+valid `received/` name and can refer to a name that no longer exists.
+
 With the `branch_create` capability enabled, send `create_branch` with
 `name` and the exact retained revision `from`. Success returns
 `branch` with `name`, `head` and `created`. A new branch starts at the
@@ -230,8 +238,8 @@ separate contract.
 
 Start the editor process with `--receive-cache CACHE` to allow delta
 intake from one private cache outside the repository. The cache may be created
-later by the transfer process. Without that flag, `delta_intake` is false and
-the editor process refuses `import_delta`.
+later by the transfer process. The greeting advertises `delta_intake` and
+`cached_delta_pages` when that flag is set.
 
 1. Request `{"op":"offer_delta","branches":["main"],"limit":64}` and
    save the `result.offer` object by itself as JSON. The offer contains a
@@ -260,6 +268,18 @@ the editor process refuses `import_delta`.
    transfer must pass native closure verification against a retained local
    base before it can be used by the editor.
 
+Use `{"op":"cached_deltas","after":null,"limit":32}` to rediscover
+downloads in the configured cache, including after restarting the editor or
+losing the download process's response. Pages contain `result.cache.transfers`
+with `id`, `checksum`, `delta_head` and `transport_complete` for each model
+delta belonging to the editor's project. Use `id` as `transfer` for
+`import_delta`. Pass `result.cache.next` as the exclusive `after` cursor
+until it is null. The page limit is 1 through 100. The cache can change
+between pages. Each page checks the whole bounded cache synchronously,
+including the hashes of retained chunks, under a nonblocking cache lock.
+An active transfer can return `storage_busy`. The discovery work budget
+can reject a cache even when the page would contain few results.
+
 The import runs synchronously under the editor's native owner and uses
 its configured transfer and maintenance limits. These are listed under
 **Remote intake limits** and **Repository maintenance limits** in the
@@ -269,7 +289,8 @@ Damage detected during cache verification is reported as an input error and
 the edit session stays open. Native storage or integrity failures still use
 the terminal error rules. A successful import only retains
 `received/closure/HEAD`. The working branch and any prepared edit stay in
-place, and integration requires a separate action. An SSH connection verifies
+place. `received_branches` rediscovers retained revisions after restart.
+Integration requires a separate action. An SSH connection verifies
 the configured transport peer. The retained model revision is a local draft
 with no claim of user attribution or shared admission.
 

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Reference discovery and explicit local branch creation.
-use gitb_core::{BranchHead, ContentId, Error, Repository, Result};
+use gitb_core::{BranchHead, BranchPage, ContentId, Error, Repository, Result};
 use serde::Serialize;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -33,19 +33,20 @@ struct Branch {
     kind: Kind,
 }
 
-pub(super) fn list(repo: &Repository, after: Option<&str>, limit: u16) -> Result<Page> {
-    let page = repo.branch_page(after, limit)?;
-    Ok(Page {
-        next_after: page.next_after,
-        branches: page
-            .branches
-            .into_iter()
-            .map(|head| Branch {
-                kind: kind(&head.name),
-                head,
-            })
-            .collect(),
-    })
+impl From<BranchPage> for Page {
+    fn from(page: BranchPage) -> Self {
+        Self {
+            next_after: page.next_after,
+            branches: page
+                .branches
+                .into_iter()
+                .map(|head| Branch {
+                    kind: kind(&head.name),
+                    head,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
