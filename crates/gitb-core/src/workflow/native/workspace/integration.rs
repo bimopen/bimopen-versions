@@ -11,6 +11,9 @@ use crate::{
 };
 use std::mem::size_of;
 
+#[path = "integration_retained.rs"]
+mod retained;
+
 pub(super) const COMPLETION_MESSAGE: &str = "Finalize workflow integration";
 const STATE_KEY: &[u8] = b"state";
 

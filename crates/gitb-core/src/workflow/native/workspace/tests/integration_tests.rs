@@ -129,6 +129,20 @@ fn writes_exact_model_and_terminal_state_and_retries_after_source_deleted_restor
     );
     let at = prepared.workspace().at;
     let parents = [fixture.target, fixture.incoming];
+    let txs = (id(MODEL), id(COMPLETION));
+    assert!(
+        fixture
+            .repo
+            .retained_workflow_integration(
+                at,
+                txs,
+                "Resolved workflow integration",
+                WorkflowCandidateLimits::default(),
+                &mut cx(),
+            )
+            .unwrap()
+            .is_none()
+    );
     let before = fixture.witness();
     assert!(
         owner
@@ -225,6 +239,51 @@ fn writes_exact_model_and_terminal_state_and_retries_after_source_deleted_restor
         parents,
         digest,
     );
+    let witness = std::fs::read(dir.path().join("restored/.gitb-storage/witness.json")).unwrap();
+    let narrow = || {
+        context(OperationLimits {
+            max_record_bytes: 4096,
+            ..OperationLimits::default()
+        })
+    };
+    let (retained, choices) = restored
+        .retained_workflow_integration(
+            at,
+            txs,
+            "Resolved workflow integration",
+            WorkflowCandidateLimits::default(),
+            &mut narrow(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(retained.model.replayed && retained.workspace.replayed);
+    assert_eq!(retained.model.revision, completed.model.revision);
+    assert_eq!(retained.workspace.revision, completed.workspace.revision);
+    assert_eq!(choices, digest);
+    assert!(matches!(
+        restored.retained_workflow_integration(
+            at,
+            txs,
+            "Different message",
+            WorkflowCandidateLimits::default(),
+            &mut narrow(),
+        ),
+        Err(Error::TransactionReused)
+    ));
+    assert!(matches!(
+        restored.retained_workflow_integration(
+            at,
+            (txs.0, id(99)),
+            "Resolved workflow integration",
+            WorkflowCandidateLimits::default(),
+            &mut narrow(),
+        ),
+        Err(Error::TransactionReused)
+    ));
+    assert_eq!(
+        std::fs::read(dir.path().join("restored/.gitb-storage/witness.json")).unwrap(),
+        witness
+    );
     let (mut historical_owner, reconstructed) = prepare(&restored, at, &[]);
     let retry = finish(&mut historical_owner, &reconstructed).unwrap();
     assert!(retry.model.replayed && retry.workspace.replayed);
@@ -251,6 +310,20 @@ fn zero_delta_integration_preserves_both_ordered_parents() {
         .unwrap();
     let original = fixture.repo.revision(fixture.target).unwrap();
     assert_eq!(revision.root(), original.root);
+    let (retry, choices) = fixture
+        .repo
+        .retained_workflow_integration(
+            prepared.workspace().at,
+            (id(MODEL), id(COMPLETION)),
+            "Resolved workflow integration",
+            WorkflowCandidateLimits::default(),
+            &mut cx(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.model.revision, result.model.revision);
+    assert_eq!(retry.workspace.revision, result.workspace.revision);
+    assert_eq!(choices, prepared.choice_digest());
     check_completed(
         &fixture.repo,
         prepared.workspace().at,

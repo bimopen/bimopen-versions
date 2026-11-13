@@ -319,7 +319,8 @@ Review and resolution can proceed with a prepared local edit. The existing
 workspace guards check the exact model and workspace heads at finalization.
 A fresh successful merge closes any open incremental edit baseline. The
 host can load the merged revision and call `open_edit` at that head.
-An exact retained retry preserves the current branch and any newer edit
+An exact retained retry verifies the original model and workspace
+requests using the affected records and preserves any newer edit
 baseline. All responses report local draft evidence and
 `semantically_validated: false`.
 

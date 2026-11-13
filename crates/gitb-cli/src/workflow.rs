@@ -26,7 +26,8 @@ use gitb_core::{
     workflow::{
         self, Context, Inputs, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState,
         Roles, Selection, State, Step, WorkflowCandidateLimits, WorkflowIntegrationLimits,
-        WorkflowPreviewSelection, WorkflowWorkspaceDescription, WorkspaceAt,
+        WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowWorkspaceDescription,
+        WorkspaceAt,
     },
 };
 use serde::Serialize;
@@ -742,6 +743,19 @@ pub(crate) struct Finished {
     pub(crate) model_changed: bool,
 }
 
+fn integration_finished(
+    at: WorkspaceAt,
+    choices: ContentId,
+    receipt: WorkflowIntegrationReceipt,
+) -> Finished {
+    Finished {
+        model_changed: !receipt.model.replayed,
+        result: json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision,
+                       "choices": choices, "outcome": "finalized",
+                       "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
+    }
+}
+
 pub(crate) fn finish(
     models: &mut ModelCache<'_>,
     description: &WorkflowWorkspaceDescription,
@@ -753,19 +767,21 @@ pub(crate) fn finish(
 ) -> gitb_core::Result<Finished> {
     let at = description.inspection.at;
     let repo = models.repo;
+    let candidate_limits = WorkflowCandidateLimits {
+        history: limits,
+        ..WorkflowCandidateLimits::default()
+    };
+    if allow_unvalidated && matches!(description.inspection.state, State::Integration(_)) {
+        match repo.retained_workflow_integration(at, transactions, message, candidate_limits, cx) {
+            Ok(Some((receipt, choices))) => return Ok(integration_finished(at, choices, receipt)),
+            Ok(None) | Err(Error::Limit(_)) => cx.check()?,
+            Err(error) => return Err(error),
+        }
+    }
     let model = models.open(description, cx)?;
     let plan = model.plan(cx)?;
-    let prepared = repo.prepare_workflow_candidate(
-        at,
-        &plan,
-        transactions.0,
-        message,
-        WorkflowCandidateLimits {
-            history: limits,
-            ..WorkflowCandidateLimits::default()
-        },
-        cx,
-    )?;
+    let prepared =
+        repo.prepare_workflow_candidate(at, &plan, transactions.0, message, candidate_limits, cx)?;
     drop(plan);
     let choices = prepared.choice_digest();
     let finished = match description.inspection.state {
@@ -783,11 +799,7 @@ pub(crate) fn finish(
                 },
                 cx,
             )?;
-            Finished {
-                model_changed: !receipt.model.replayed,
-                result: json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "choices": choices,
-                      "outcome": "finalized", "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
-            }
+            integration_finished(at, choices, receipt)
         }
         State::LinearReplay(_) => {
             let receipt = model.session.advance_workflow_replay(

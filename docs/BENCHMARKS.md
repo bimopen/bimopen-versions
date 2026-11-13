@@ -7,6 +7,28 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Retained structured integration retry (2026-11-13)
+
+A Linux x86-64 release build retried a completed Integration with
+default limits on four [structured fixtures](#structured-workflow-cli-integration-2026-11-09).
+Each fixture had six affected records and one edited choice. Timers
+include startup, repository opening and JSON decoding. Each repeat
+started a new CLI process with ordinary filesystem caching.
+
+| Model records | First ms | Repeat median ms | Repeat maximum ms |
+|---:|---:|---:|---:|
+| 100,000 | 9.26 | 9.13 | 9.40 |
+| 500,000 | 9.24 | 9.47 | 10.08 |
+| 1,000,000 | 10.23 | 10.23 | 11.02 |
+| 10,000,000 | 11.97 | 12.09 | 13.89 |
+
+All eleven calls per fixture returned the original model and workspace
+revisions and the original choice digest. A changed message with the same
+transaction IDs was refused. The protected witness stayed byte-identical
+throughout. These timings cover retained Integration with a small
+changeset and a short workspace history. Fresh finalization and
+LinearReplay have separate paths.
+
 ## Affected-record conflict listing (2026-11-10)
 
 Two Linux x86-64 debug runs requested the first editor conflict page

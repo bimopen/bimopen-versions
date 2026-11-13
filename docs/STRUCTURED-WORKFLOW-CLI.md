@@ -201,12 +201,18 @@ Active/Ready LinearReplay and preserves model refs. Each mutating
 command returns its workspace receipt and resulting checkpoint.
 Use the exact original command inputs, predecessor and transaction
 IDs for a retry after a lost response. Retained success preserves
-later heads. The JSON results describe local draft outcomes and report
+later heads. An exact Integration retry reconstructs the request from
+the affected records and verifies both retained receipts. If the
+affected-record walk reaches a work limit, the command can continue
+through complete model verification within the operation's remaining
+budget. Fresh Integration and LinearReplay step completion open
+complete models.
+The JSON results describe local draft outcomes and report
 `semantically_validated: false`, `verified_user_identity: false` and
 `shared_admission: false`.
 
 Each command has an independent bounded native audit and cumulative
-adapter context. Finalization verifies the three selected immutable
+adapter context. Fresh finalization verifies the three selected immutable
 models in one pinned read. A bounded cache reuses verified shared
 subtrees within that read and charges each model's logical records and
 bytes. Fresh model completion still verifies its complete model closure.

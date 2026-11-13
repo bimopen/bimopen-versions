@@ -572,6 +572,54 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
 }
 
 #[test]
+fn integration_retry_falls_back_when_the_affected_record_walk_reaches_its_fetch_limit() {
+    let fixture = Fixture::new(false);
+    let keys: Vec<_> = (0..1024_u16).map(u16::to_be_bytes).collect();
+    let edits: Vec<(&[u8], &[u8])> = keys
+        .iter()
+        .map(|key| (key.as_slice(), b"target-only".as_slice()))
+        .collect();
+    let ours = fixture.edit("main", 2, &edits);
+    let theirs = fixture.edit("topic", 3, &[(b"base", b"incoming")]);
+    let files = fixture.integration_plan(ours, theirs);
+    let started = fixture.start(&files);
+    let genesis = started["genesis"].as_str().unwrap();
+    let model_tx = tx(20).to_string();
+    let workspace_tx = tx(21).to_string();
+    let mut finish = selected(&fixture.path, "finish", genesis, genesis);
+    finish.extend([
+        "--model-transaction",
+        &model_tx,
+        "--workspace-transaction",
+        &workspace_tx,
+        "--message",
+        "Integrate one incoming edit",
+        "--allow-unvalidated",
+        "--max-operation-work",
+        "500000000",
+    ]);
+    let completed = success(&finish);
+    let later = fixture.edit("main", 22, &[(b"later", b"keep")]);
+    let witness_path = fixture.path.join(".gitb-storage/witness.json");
+    let witness = fs::read(&witness_path).unwrap();
+    let fetch_limit = ["--max-rebase-immutable-fetches", "512"];
+    let mut preview = selected(&fixture.path, "preview", genesis, genesis);
+    preview.extend(fetch_limit);
+    refusal(&preview, "rebase audit immutable fetches");
+
+    finish.extend(fetch_limit);
+    let retried = success(&finish);
+    for field in ["model_receipt", "workspace_receipt"] {
+        assert_eq!(retried[field]["replayed"], true);
+        assert_eq!(retried[field]["revision"], completed[field]["revision"]);
+    }
+    assert_eq!(retried["choices"], completed["choices"]);
+    assert_eq!(fs::read(witness_path).unwrap(), witness);
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(later));
+}
+
+#[test]
 fn replay_skips_applies_and_publishes_from_separate_commands() {
     let fixture = Fixture::new(true);
     let onto = fixture.edit("main", 2, &[(b"k", b"onto")]);

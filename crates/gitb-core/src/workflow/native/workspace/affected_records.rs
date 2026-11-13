@@ -31,44 +31,58 @@ impl Repository {
     ) -> Result<()> {
         let budget = WriterBudget::new(limits, Instant::now())?;
         self.audit_workspace(at, limits, cx, &budget, |store, audit, cx| {
-            ensure_active(audit.inspection.state)?;
-            let roots = model_roots(store, &audit, cx)?;
-            let scope = cx.scope();
-            let mut held = 0;
-            let result = (|| {
-                let affected = affected_rows(store, roots, merge_limits, cx, &mut held)?;
-                for (element, deltas) in affected {
-                    let versions = point_versions(store, roots, element, cx)?;
-                    check_point_deltas(versions, deltas)?;
-                    let [base, ours, theirs] = versions;
-                    with_record_address(store, element, versions, cx, |address, cx| {
-                        let row = RecordMergeRowRef {
-                            address,
-                            base,
-                            ours,
-                            theirs,
-                            decision: merge::classify(base, ours, theirs),
-                        };
-                        visit(store, &audit, row, cx)
-                    })?;
-                    if !cx.same_scope(&scope) {
-                        return Err(invalid("workflow diagnostic callback replaced its context"));
-                    }
-                    cx.check()?;
-                }
-                Ok(())
-            })();
-            let release = if cx.same_scope(&scope) {
-                cx.release_staging(held)
-            } else {
-                Err(invalid("workflow diagnostic callback replaced its context"))
-            };
-            result?;
-            release
+            visit_affected_records_at(store, &audit, merge_limits, cx, |row, cx| {
+                visit(store, &audit, row, cx)
+            })
         })?;
         budget.finish()?;
         Ok(())
     }
+}
+
+pub(super) fn visit_affected_records_at(
+    store: &Store<'_>,
+    audit: &Audit<'_>,
+    merge_limits: RecordMergeLimits,
+    cx: &mut OperationContext<'_>,
+    mut visit: impl FnMut(RecordMergeRowRef<'_>, &mut OperationContext<'_>) -> Result<()>,
+) -> Result<()> {
+    ensure_active(audit.inspection.state)?;
+    let roots = model_roots(store, audit, cx)?;
+    let scope = cx.scope();
+    let mut held = 0;
+    let result = (|| {
+        let affected = affected_rows(store, roots, merge_limits, cx, &mut held)?;
+        for (element, deltas) in affected {
+            let versions = point_versions(store, roots, element, cx)?;
+            check_point_deltas(versions, deltas)?;
+            let [base, ours, theirs] = versions;
+            with_record_address(store, element, versions, cx, |address, cx| {
+                visit(
+                    RecordMergeRowRef {
+                        address,
+                        base,
+                        ours,
+                        theirs,
+                        decision: merge::classify(base, ours, theirs),
+                    },
+                    cx,
+                )
+            })?;
+            if !cx.same_scope(&scope) {
+                return Err(invalid("workflow record callback replaced its context"));
+            }
+            cx.check()?;
+        }
+        Ok(())
+    })();
+    let release = if cx.same_scope(&scope) {
+        cx.release_staging(held)
+    } else {
+        Err(invalid("workflow record callback replaced its context"))
+    };
+    result?;
+    release
 }
 
 fn affected_rows(
