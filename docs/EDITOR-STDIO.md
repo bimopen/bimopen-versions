@@ -93,7 +93,7 @@ standard error should drain it independently.
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 (the physical replica ID), `edit_branch`, `branch_create`,
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
-`structured_integration`, `local_branch_integration`, `integration_preview`,
+`structured_integration`, `structured_replay`, `local_branch_integration`, `integration_preview`,
 `integration_workspace_pages`, `revision_declarations`,
 `guarded_overlay_comparison`, `limits`, and `shared_admission: false`.
 Compare both project and replica to the expected identity when reconnecting
@@ -532,6 +532,34 @@ failure or process restart requires a new model opening. Fresh finalization
 still verifies the selected parent closure and checks the live references
 before the atomic write. The repository maintenance limits separately bound
 native audits and finalization.
+
+## Replay a linear revision range
+
+When `structured_replay` is true, the editor can drive the guarded W-01
+LinearReplay lifecycle. Send `replay` with a nested `command`; the result is
+`result.replay` plus `result.edit_session_closed`. Replay always uses the
+configured `--edit-branch` as its source branch. It never updates the selected
+onto branch. The source range and onto revision must have matching structured
+adapter declarations.
+
+| `command.action` | Additional fields | Effect |
+| --- | --- | --- |
+| `start` | `operation`, `boundary`, `source_tip`, `onto`, optional `onto_branch`, `transaction` | Select the exact linear source range and create a workspace under `workflow/editor-replay/OPERATION`. `onto_branch`, when provided, must be another ordinary working or received branch and is guarded at `onto`. |
+| `status` | `workspace` | Inspect an exact active, ready or terminal replay checkpoint. |
+| `conflicts` | `workspace`, `offset`, `limit` | Page conflicts for the current replay step. |
+| `preview` | `workspace`, `offset`, `limit` | Preview the current step and retained choices. |
+| `resolve` | `workspace`, `namespace_hex`, `key_hex`, `take`, `transaction` | Retain a whole-record choice for the current step. `take` is `base`, `ours`, `theirs`, `delete` or `edited` with a byte-array `value`. |
+| `finish` | `workspace`, `model_transaction`, `workspace_transaction`, `message`, `allow_unvalidated` | Apply or skip the current checked step and advance the replay. |
+| `publish` | `workspace`, `event_transaction`, `workspace_transaction`, `allow_unvalidated` | Atomically update the configured source branch from a Ready replay and retain the original path. |
+| `cancel` | `workspace`, `transaction` | Close an Active or Ready replay without changing model branches. |
+
+Retain the returned `genesis` and `checkpoint` to reopen a workspace after a
+connection restart. Start and every transition are guarded by exact refs and
+idempotent transaction receipts. Apply, Skip and publication require
+`allow_unvalidated: true`; this records the explicit local choice and does
+not claim semantic validation. A prepared editor batch must be committed or
+discarded before advancing or publishing replay. The replay workspace has a
+separate namespace and is not listed by `integration_workspaces`.
 
 ## Revert a local revision
 

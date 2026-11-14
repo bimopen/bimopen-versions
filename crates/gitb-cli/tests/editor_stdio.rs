@@ -146,6 +146,7 @@ struct Editor {
     id: u64,
     replica: Value,
     local_branch_integration: bool,
+    structured_replay: bool,
 }
 impl Editor {
     fn start(fixture: &Fixture, extra: &[&str]) -> Self {
@@ -171,6 +172,7 @@ impl Editor {
             id: 0,
             replica: ready["replica"].clone(),
             local_branch_integration: ready["local_branch_integration"].as_bool().unwrap(),
+            structured_replay: ready["structured_replay"].as_bool().unwrap(),
         }
     }
 
@@ -1102,6 +1104,10 @@ fn integration(command: Value) -> Value {
     json!({"op":"integration","command":command})
 }
 
+fn replay(command: Value) -> Value {
+    json!({"op":"replay","command":command})
+}
+
 fn conflicting_edit(repo: &Repository, branch: &str, base: ContentId, mark: u8) -> ContentId {
     let changes = [b"base".as_slice(), b"new"].map(|key| {
         let address = address(key);
@@ -1388,6 +1394,85 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
     assert_eq!(
         repo.bounded_revision_envelope(merged).unwrap().parents(),
         &[ours, theirs]
+    );
+}
+
+#[test]
+fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    repo.upgrade_ref_events(Default::default()).unwrap();
+    let source_tip = conflicting_edit(&repo, "main", fixture.base, 8);
+    repo.create_branch("onto", Some(fixture.base)).unwrap();
+    let onto_tip = conflicting_edit(&repo, "onto", fixture.base, 9);
+    drop(repo);
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    assert!(editor.structured_replay);
+    let started = editor.ok(replay(json!({
+        "action":"start","operation":WorkflowOperationId::from_bytes([81;16]),
+        "boundary":fixture.base,"source_tip":source_tip,"onto":onto_tip,"onto_branch":"onto",
+        "transaction":TransactionId::from_bytes([82;16])
+    })))["replay"]
+        .clone();
+    assert_eq!(started["source_revisions"], 1);
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(source_tip)
+    );
+
+    let mut workspace = json!({"genesis":started["genesis"],"checkpoint":started["checkpoint"]});
+    let conflicts = editor.ok(replay(json!({
+        "action":"conflicts","workspace":workspace,"offset":0,"limit":10
+    })))["replay"]
+        .clone();
+    assert_eq!(conflicts["total_conflicts"], 2);
+    for (index, row) in conflicts["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let resolved = editor.ok(replay(json!({
+            "action":"resolve","workspace":workspace,
+            "namespace_hex":row["namespace_hex"],"key_hex":row["key_hex"],
+            "take":{"take":"theirs"},"transaction":TransactionId::from_bytes([87+index as u8;16])
+        })));
+        workspace["checkpoint"] = resolved["replay"]["checkpoint"].clone();
+    }
+
+    let finished = editor.ok(replay(json!({
+        "action":"finish","workspace":workspace,
+        "model_transaction":TransactionId::from_bytes([83;16]),
+        "workspace_transaction":TransactionId::from_bytes([84;16]),
+        "message":"Replay source changes","allow_unvalidated":true
+    })));
+    assert_eq!(finished["replay"]["outcome"], "applied");
+    assert_eq!(finished["replay"]["semantically_validated"], false);
+    let ready = finished["replay"]["checkpoint"].clone();
+    let status = editor.ok(replay(
+        json!({"action":"status","workspace":{"genesis":started["genesis"],"checkpoint":ready}}),
+    ));
+    assert_eq!(status["replay"]["state"]["phase"], "ready");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(source_tip)
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"onto"}))["head"],
+        json!(onto_tip)
+    );
+
+    let published = editor.ok(replay(json!({
+        "action":"publish","workspace":{"genesis":started["genesis"],"checkpoint":ready},
+        "event_transaction":TransactionId::from_bytes([85;16]),
+        "workspace_transaction":TransactionId::from_bytes([86;16]),"allow_unvalidated":true
+    })));
+    assert_eq!(published["replay"]["state"]["phase"], "published");
+    assert_ne!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(source_tip)
     );
 }
 

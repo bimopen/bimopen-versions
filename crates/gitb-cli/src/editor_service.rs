@@ -9,6 +9,8 @@ mod comparison;
 mod history;
 #[path = "editor_integration.rs"]
 mod integration;
+#[path = "editor_replay.rs"]
+mod replay;
 use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
 use clap::Args;
 use gitb_core::{
@@ -180,6 +182,9 @@ enum Request {
     Integration {
         command: integration::Request,
     },
+    Replay {
+        command: replay::Request,
+    },
     IntegrationWorkspaces {
         after: Option<String>,
         limit: u16,
@@ -316,6 +321,10 @@ enum Reply {
     },
     Integration {
         integration: serde_json::Value,
+        edit_session_closed: bool,
+    },
+    Replay {
+        replay: serde_json::Value,
         edit_session_closed: bool,
     },
     IntegrationWorkspaces {
@@ -701,6 +710,30 @@ impl<'repo> Service<'repo> {
                     edit_session_closed,
                 })
             }
+            Request::Replay { command } => {
+                let mut limits = self.baseline_limits;
+                limits.max_duration = limits.max_duration.min(self.maintenance.max_duration);
+                let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
+                let response = replay::Replay {
+                    repo: self.repo,
+                    branch: self.branch()?,
+                    limits: self.maintenance,
+                    has_prepared_edit: self.pending.is_some(),
+                }
+                .run(command, &mut self.integration_models, &mut cx);
+                if matches!(
+                    &response,
+                    Err(Error::Io(_) | Error::Storage(_) | Error::Missing(_))
+                ) {
+                    self.integration_models.clear();
+                }
+                let response = response?;
+                let edit_session_closed = response.model_changed && self.session.take().is_some();
+                Ok(Reply::Replay {
+                    replay: response.result,
+                    edit_session_closed,
+                })
+            }
             Request::RevertPreview { selection } => Ok(Reply::RevertPreview {
                 plan: Box::new(self.revert_plan(selection)?.plan().clone()),
             }),
@@ -964,6 +997,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     };
     let delta_intake = intake.is_some();
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
+    let structured_replay = branch.is_some() && repo.supports_ref_events()?;
     let ready = json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "branch_create":args.allow_branch_create,"shared_admission":false,
@@ -973,6 +1007,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "revision_declarations":true,
             "guarded_overlay_comparison":true,
             "structured_integration":structured_integration,
+            "structured_replay":structured_replay,
             "integration_workspace_pages":structured_integration,
             "local_branch_integration":structured_integration,
             "integration_preview":structured_integration,

@@ -79,6 +79,8 @@ pub struct WorkflowWorkspaceDescription {
     pub declaration: ContentId,
     pub workspace_branch: String,
     pub model_branch: String,
+    /// Branch advanced by the terminal action (finalize or publish).
+    pub destination_branch: String,
 }
 
 struct Audit<'a> {
@@ -460,11 +462,16 @@ impl Repository {
 
 fn describe(audit: Audit<'_>) -> Result<WorkflowWorkspaceDescription> {
     let (branch, _) = model_endpoints(audit.plan, audit.inspection.step)?;
+    let destination = match audit.plan.context().roles {
+        Roles::Integration { target, .. } => target,
+        Roles::LinearReplay { source, .. } => source,
+    };
     Ok(WorkflowWorkspaceDescription {
         inspection: audit.inspection,
         declaration: audit.plan.context().declaration,
         workspace_branch: workspace(audit.plan).into(),
         model_branch: branch.into(),
+        destination_branch: destination.into(),
     })
 }
 

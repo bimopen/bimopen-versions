@@ -301,7 +301,7 @@ fn start(
     }
 }
 
-fn start_selected(
+pub(crate) fn start_selected(
     repo: &Repository,
     operation: WorkflowOperationId,
     roles: Roles<'_>,
@@ -466,7 +466,7 @@ pub(crate) fn from_hex(text: &str, limit: usize) -> gitb_core::Result<Vec<u8>> {
         .collect()
 }
 
-fn replay_state(state: ReplayState) -> Value {
+pub(crate) fn replay_state(state: ReplayState) -> Value {
     let (phase, completion) = match state.phase {
         ReplayPhase::Active => ("active", Value::Null),
         ReplayPhase::Ready => ("ready", Value::Null),
