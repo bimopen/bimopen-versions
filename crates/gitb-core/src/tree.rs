@@ -550,8 +550,8 @@ pub fn visit_in_order_report<O: Objects>(
     })
 }
 
-/// Build an empty model from strictly sorted keys without storing intermediate
-/// roots for each insertion. Memory and writes are O(number of changed keys).
+/// Build an empty model from strictly sorted keys. The output tree is
+/// deterministic regardless of insertion history.
 pub fn build(
     store: &mut impl Objects,
     entries: &[(ElementId, ContentId)],
@@ -563,91 +563,90 @@ pub(crate) fn build_with_proofs(
     entries: &[(ElementId, ContentId)],
     proofs: &mut impl ShapeProofs,
 ) -> Result<Option<ContentId>> {
+    build_sorted_with_proofs(store, entries.iter().copied().map(Ok), proofs)
+}
+
+/// Build the same deterministic tree from an ordered stream while retaining
+/// only the live right spine. A native caller must abort its write transaction
+/// if the iterator or validation fails.
+pub(crate) fn build_sorted_with_proofs(
+    store: &mut impl Objects,
+    entries: impl IntoIterator<Item = Result<(ElementId, ContentId)>>,
+    proofs: &mut impl ShapeProofs,
+) -> Result<Option<ContentId>> {
     proof_health(proofs)?;
-    if entries.is_empty() {
-        return Ok(None);
-    }
-    if entries.windows(2).any(|w| w[0].0 >= w[1].0) {
-        return Err(Error::Invalid(
-            "bulk tree keys must be strictly sorted".into(),
-        ));
-    }
     struct Pending {
-        node: Node,
-        left: Option<usize>,
-        right: Option<usize>,
+        node: StreamNode,
         priority: [u8; 32],
-        height: Option<ExactHeight>,
     }
-    let mut nodes: Vec<Pending> = Vec::with_capacity(entries.len());
-    let mut spine: Vec<usize> = Vec::new();
-    for &(key, value) in entries {
+    let mut spine: Vec<Pending> = Vec::with_capacity(MAX_DEPTH + 1);
+    let mut previous = None;
+    for entry in entries {
+        let (key, value) = entry?;
+        if previous.is_some_and(|last| last >= key) {
+            return Err(Error::Invalid(
+                "bulk tree keys must be strictly sorted".into(),
+            ));
+        }
+        previous = Some(key);
         let p = priority(key);
         let mut left = None;
         while spine
             .last()
-            .is_some_and(|&i| (nodes[i].priority, nodes[i].node.key) > (p, key))
+            .is_some_and(|top| (top.priority, top.node.key) > (p, key))
         {
-            left = spine.pop();
+            left = save_stream_node(
+                store,
+                spine.pop().expect("stack top was checked").node,
+                left,
+                proofs,
+            )?;
         }
-        let index = nodes.len();
-        if let Some(&parent) = spine.last() {
-            nodes[parent].right = Some(index);
+        if spine.len() > MAX_DEPTH {
+            return Err(Error::Limit("persistent tree depth"));
         }
-        nodes.push(Pending {
-            node: Node {
-                key,
-                value,
-                left: None,
-                right: None,
-            },
-            left,
-            right: None,
+        spine.push(Pending {
+            node: StreamNode { key, value, left },
             priority: p,
-            height: None,
         });
-        spine.push(index);
     }
-    let root = spine[0];
-    let mut work = vec![(root, false, 0usize)];
-    let mut saved = vec![None; nodes.len()];
-    while let Some((i, visited, depth)) = work.pop() {
-        bounded(depth)?;
-        if visited {
-            nodes[i].node.left = nodes[i].left.and_then(|child| saved[child]);
-            nodes[i].node.right = nodes[i].right.and_then(|child| saved[child]);
-            let left_height = match nodes[i].left {
-                None => None,
-                Some(child) => Some(
-                    nodes[child]
-                        .height
-                        .ok_or_else(|| Error::Integrity("missing bulk child height".into()))?,
-                ),
-            };
-            let right_height = match nodes[i].right {
-                None => None,
-                Some(child) => Some(
-                    nodes[child]
-                        .height
-                        .ok_or_else(|| Error::Integrity("missing bulk child height".into()))?,
-                ),
-            };
-            let height = ExactHeight::node(left_height, right_height)
-                .ok_or(Error::Limit("persistent tree depth"))?;
-            nodes[i].height = Some(height);
-            saved[i] = Some(save_proven(store, &nodes[i].node, Some(height), proofs)?);
-        } else {
-            work.push((i, true, depth));
-            if let Some(right) = nodes[i].right {
-                work.push((right, false, depth + 1));
-            }
-            if let Some(left) = nodes[i].left {
-                work.push((left, false, depth + 1));
-            }
-        }
+    let mut root = None;
+    while let Some(node) = spine.pop() {
+        root = save_stream_node(store, node.node, root, proofs)?;
     }
     proof_health(proofs)?;
-    Ok(saved[root])
+    Ok(root.map(|(id, _)| id))
+}
+
+fn save_stream_node(
+    store: &mut impl Objects,
+    node: StreamNode,
+    right: Option<(ContentId, ExactHeight)>,
+    proofs: &mut impl ShapeProofs,
+) -> Result<Option<(ContentId, ExactHeight)>> {
+    let height = ExactHeight::node(
+        node.left.map(|(_, height)| height),
+        right.map(|(_, height)| height),
+    )
+    .ok_or(Error::Limit("persistent tree depth"))?;
+    let id = save_proven(
+        store,
+        &Node {
+            key: node.key,
+            value: node.value,
+            left: node.left.map(|(id, _)| id),
+            right: right.map(|(id, _)| id),
+        },
+        Some(height),
+        proofs,
+    )?;
+    Ok(Some((id, height)))
+}
+
+struct StreamNode {
+    key: ElementId,
+    value: ContentId,
+    left: Option<(ContentId, ExactHeight)>,
 }
 
 #[cfg(test)]
@@ -749,6 +748,39 @@ mod tests {
         assert_eq!(b.writes, entries.len());
         assert!(build(&mut b, &[(key(1), value(1)), (key(1), value(2))]).is_err());
         assert!(build(&mut b, &[(key(2), value(2)), (key(1), value(1))]).is_err());
+    }
+    #[test]
+    fn streaming_bulk_build_matches_root_and_rejects_late_invalid_rows() {
+        let mut expected_store = Memory::default();
+        let mut streamed_store = Memory::default();
+        let entries: Vec<_> = (0..4096).map(|n| (key(n), value(n))).collect();
+        let expected = build(&mut expected_store, &entries).unwrap();
+        let streamed = build_sorted_with_proofs(
+            &mut streamed_store,
+            (0..4096).map(|n| Ok((key(n), value(n)))),
+            &mut NoShapeProofs,
+        )
+        .unwrap();
+        assert_eq!(streamed, expected);
+        assert_eq!(streamed_store.objects, expected_store.objects);
+
+        let mut failed_store = Memory::default();
+        let rows = [
+            Ok((key(1), value(1))),
+            Ok((key(2), value(2))),
+            Err(Error::Limit("test")),
+        ];
+        assert!(build_sorted_with_proofs(&mut failed_store, rows, &mut NoShapeProofs).is_err());
+        assert!(failed_store.objects.len() <= 2);
+
+        assert!(
+            build_sorted_with_proofs(
+                &mut Memory::default(),
+                [Ok((key(1), value(1))), Ok((key(1), value(2)))],
+                &mut NoShapeProofs,
+            )
+            .is_err()
+        );
     }
     #[test]
     fn canonical_node_vector_preserves_large_identifiers() {
