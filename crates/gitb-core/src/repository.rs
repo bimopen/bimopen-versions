@@ -20,7 +20,7 @@ use std::{
 
 mod staged_draft;
 
-pub(crate) use staged_draft::{DraftSpool, StagedChange, StagedValue};
+pub(crate) use staged_draft::{DraftSpool, StagedChange, StagedChanges, StagedValue};
 
 pub(crate) const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
 pub(crate) const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects");

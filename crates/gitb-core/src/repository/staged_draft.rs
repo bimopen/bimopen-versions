@@ -18,14 +18,35 @@ pub(crate) struct DraftSpool {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct StagedValue {
-    offset: u64,
-    len: usize,
-    digest: ContentId,
+    pub(crate) offset: u64,
+    pub(crate) len: usize,
+    pub(crate) digest: ContentId,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct StagedChange {
     pub expected: Option<ContentId>,
     pub value: Option<StagedValue>,
+}
+
+/// A repeatable, strictly ordered view of staged changes. The backing store
+/// may be an in-memory map or a private disk index; callers never materialize
+/// the complete index merely to fingerprint or commit it.
+pub(crate) trait StagedChanges {
+    fn len(&self) -> usize;
+    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()>;
+}
+
+impl StagedChanges for BTreeMap<ElementId, StagedChange> {
+    fn len(&self) -> usize {
+        BTreeMap::len(self)
+    }
+
+    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()> {
+        for (&id, &change) in self {
+            visitor(id, change)?;
+        }
+        Ok(())
+    }
 }
 
 impl DraftSpool {
@@ -105,7 +126,7 @@ impl DraftSpool {
         &mut self,
         project: ProjectId,
         request: ModelRequest<'_>,
-        changes: &BTreeMap<ElementId, StagedChange>,
+        changes: &impl StagedChanges,
         buffer: &mut [u8],
         cx: &mut OperationContext<'_>,
     ) -> Result<ContentId> {
@@ -119,7 +140,7 @@ impl DraftSpool {
             changes.len(),
         ));
         let mut frame = Vec::new();
-        for (&id, change) in changes {
+        changes.visit(&mut |id, change| {
             cx.charge_work(1)?;
             frame.clear();
             draft::change_header(
@@ -137,7 +158,8 @@ impl DraftSpool {
                 }
                 digest.update(&bytes[4..]);
             }
-        }
+            Ok(())
+        })?;
         Ok(ContentId::from_bytes(digest.finalize().into()))
     }
 }
@@ -148,22 +170,23 @@ impl Repository {
         request: ModelRequest<'_>,
         capabilities: LocalDraftCapabilities,
         spool: &mut DraftSpool,
-        changes: &BTreeMap<ElementId, StagedChange>,
+        changes: &impl StagedChanges,
         cx: &mut OperationContext<'_>,
     ) -> Result<Receipt> {
         draft::validate_header(request.branch, request.message, changes.len(), self.limits)?;
-        let total = changes
-            .values()
-            .filter_map(|change| change.value)
-            .try_fold(0usize, |total, value| {
+        let mut total = 0usize;
+        changes.visit(&mut |_, change| {
+            if let Some(value) = change.value {
                 if value.len > self.limits.max_value_bytes {
                     return Err(Error::Limit("element value bytes"));
                 }
-                total
+                total = total
                     .checked_add(value.len)
                     .filter(|&total| total <= self.limits.max_commit_bytes)
-                    .ok_or(Error::Limit("changeset bytes"))
-            })?;
+                    .ok_or(Error::Limit("changeset bytes"))?;
+            }
+            Ok(())
+        })?;
         cx.charge_work(total)?;
         let fingerprint = spool.with_buffer(cx, |spool, buffer, cx| {
             spool.fingerprint(self.project, request, changes, buffer, cx)
@@ -184,30 +207,40 @@ impl Repository {
                 budget: None,
             };
             let mut root = self.model_parent_root(&mut store, head, dag, None)?;
-            for (&id, change) in changes {
+            changes.visit(&mut |id, change| {
                 cx.check()?;
                 if tree::get(&mut store, root, id)? != change.expected {
                     return Err(Error::Precondition(id.to_string()));
                 }
-            }
-            let mut initial = Vec::new();
+                Ok(())
+            })?;
             let empty = root.is_none();
-            for (&id, change) in changes {
-                cx.check()?;
-                let blob = if let Some(value) = change.value {
-                    let id = store.put(spool.read(value, buffer)?)?;
-                    if id != value.digest {
-                        return Err(Error::Integrity("staged draft value changed".into()));
+            if empty {
+                let mut builder = tree::SortedTreeBuilder::new();
+                changes.visit(&mut |id, change| {
+                    cx.check()?;
+                    if let Some(value) = change.value {
+                        let blob = store.put(spool.read(value, buffer)?)?;
+                        if blob != value.digest {
+                            return Err(Error::Integrity("staged draft value changed".into()));
+                        }
+                        builder.push(&mut store, id, blob, &mut shape_proofs)?;
                     }
-                    Some(id)
-                } else {
-                    None
-                };
-                if empty {
-                    if let Some(blob) = blob {
-                        initial.push((id, blob));
-                    }
-                } else {
+                    Ok(())
+                })?;
+                root = builder.finish(&mut store, &mut shape_proofs)?;
+            } else {
+                changes.visit(&mut |id, change| {
+                    cx.check()?;
+                    let blob = if let Some(value) = change.value {
+                        let id = store.put(spool.read(value, buffer)?)?;
+                        if id != value.digest {
+                            return Err(Error::Integrity("staged draft value changed".into()));
+                        }
+                        Some(id)
+                    } else {
+                        None
+                    };
                     root = tree::set_with_proofs(
                         &mut store,
                         root,
@@ -216,10 +249,8 @@ impl Repository {
                         &mut shape_budget,
                         &mut shape_proofs,
                     )?;
-                }
-            }
-            if empty {
-                root = tree::build_with_proofs(&mut store, &initial, &mut shape_proofs)?;
+                    Ok(())
+                })?;
             }
             let encoded = Revision {
                 project: self.project,

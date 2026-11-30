@@ -574,48 +574,86 @@ pub(crate) fn build_sorted_with_proofs(
     entries: impl IntoIterator<Item = Result<(ElementId, ContentId)>>,
     proofs: &mut impl ShapeProofs,
 ) -> Result<Option<ContentId>> {
-    proof_health(proofs)?;
-    struct Pending {
-        node: StreamNode,
-        priority: [u8; 32],
-    }
-    let mut spine: Vec<Pending> = Vec::with_capacity(MAX_DEPTH + 1);
-    let mut previous = None;
+    let mut builder = SortedTreeBuilder::new();
     for entry in entries {
         let (key, value) = entry?;
-        if previous.is_some_and(|last| last >= key) {
+        builder.push(store, key, value, proofs)?;
+    }
+    builder.finish(store, proofs)
+}
+
+struct PendingStreamNode {
+    node: StreamNode,
+    priority: [u8; 32],
+}
+
+/// Stateful ordered tree builder for storage-backed callers that need to
+/// create each value blob immediately before adding it. It retains only the
+/// live right spine, bounded by the persistent tree depth.
+pub(crate) struct SortedTreeBuilder {
+    spine: Vec<PendingStreamNode>,
+    previous: Option<ElementId>,
+}
+
+impl SortedTreeBuilder {
+    pub(crate) fn new() -> Self {
+        Self {
+            spine: Vec::with_capacity(MAX_DEPTH + 1),
+            previous: None,
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        store: &mut impl Objects,
+        key: ElementId,
+        value: ContentId,
+        proofs: &mut impl ShapeProofs,
+    ) -> Result<()> {
+        proof_health(proofs)?;
+        if self.previous.is_some_and(|last| last >= key) {
             return Err(Error::Invalid(
                 "bulk tree keys must be strictly sorted".into(),
             ));
         }
-        previous = Some(key);
+        self.previous = Some(key);
         let p = priority(key);
         let mut left = None;
-        while spine
+        while self
+            .spine
             .last()
             .is_some_and(|top| (top.priority, top.node.key) > (p, key))
         {
             left = save_stream_node(
                 store,
-                spine.pop().expect("stack top was checked").node,
+                self.spine.pop().expect("stack top was checked").node,
                 left,
                 proofs,
             )?;
         }
-        if spine.len() > MAX_DEPTH {
+        if self.spine.len() > MAX_DEPTH {
             return Err(Error::Limit("persistent tree depth"));
         }
-        spine.push(Pending {
+        self.spine.push(PendingStreamNode {
             node: StreamNode { key, value, left },
             priority: p,
         });
+        Ok(())
     }
-    let mut root = None;
-    while let Some(node) = spine.pop() {
-        root = save_stream_node(store, node.node, root, proofs)?;
+
+    pub(crate) fn finish(
+        mut self,
+        store: &mut impl Objects,
+        proofs: &mut impl ShapeProofs,
+    ) -> Result<Option<ContentId>> {
+        proof_health(proofs)?;
+        let mut root = None;
+        while let Some(node) = self.spine.pop() {
+            root = save_stream_node(store, node.node, root, proofs)?;
+        }
+        proof_health(proofs)?;
+        Ok(root.map(|(id, _)| id))
     }
-    proof_health(proofs)?;
-    Ok(root.map(|(id, _)| id))
 }
 
 fn save_stream_node(

@@ -74,12 +74,15 @@ The defaults are one million model records (`--max-records`), 512 MiB of
 stream bytes including framing (`--max-bytes`), 512 MiB of logical staging
 (`--max-staging-bytes`) and a cooperative 600-second budget (`--max-seconds`).
 Each encoded envelope has a fixed 1 MiB ceiling. Payloads are staged in a
-private temporary file in the repository directory, and the in-memory
-record index grows with the number of records. Logical staging excludes
-native caches and bulk tree allocations. The host must close the write
-end of GitB's stdin pipe after sending the last byte so GitB can verify
-EOF. A blocked stdin read may hold the repository lock beyond the
-cooperative deadline.
+private temporary file; an ordered redb index stores record addresses and
+spool references, writing bounded batches instead of retaining a model-sized
+in-memory map. The shared logical staging limit accounts for index rows and
+the active in-memory batch. `--max-bytes` separately bounds the stream and
+payload spool. These logical limits do not bound redb's internal cache, file
+system overhead or total process RSS. Initial tree construction retains only
+its depth-bounded right spine. The host must close the write end of GitB's
+stdin pipe after sending the last byte so GitB can verify EOF. A blocked stdin
+read may hold the repository lock beyond the cooperative deadline.
 
 ## Framing
 

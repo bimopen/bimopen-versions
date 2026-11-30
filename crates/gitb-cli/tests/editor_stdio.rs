@@ -374,6 +374,74 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
 }
 
 #[test]
+fn staged_initial_import_flushes_multiple_disk_index_batches() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.create_branch("bulk", None).unwrap();
+    drop(repo);
+
+    let declaration = declaration(fixture.project, true);
+    let records: Vec<Vec<u8>> = (0..4100u32)
+        .map(|index| {
+            codec::encode_record(
+                RecordRef {
+                    address: RecordAddressRef {
+                        namespace: b"elements",
+                        key: &index.to_be_bytes(),
+                    },
+                    value: &index.to_be_bytes(),
+                },
+                &mut context(),
+            )
+            .unwrap()
+        })
+        .collect();
+    let references: Vec<&[u8]> = records.iter().map(Vec::as_slice).collect();
+    let input = projection_stream(&declaration, &references);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gitb"))
+        .arg("import-records")
+        .arg(&fixture.path)
+        .args([
+            "--project",
+            &fixture.project.to_string(),
+            "--branch",
+            "bulk",
+            "--transaction",
+            &TransactionId::from_bytes([61; 16]).to_string(),
+            "--message",
+            "Import staged batch fixture",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["ok"], true);
+    let revision: ContentId =
+        serde_json::from_value(response["result"]["receipt"]["revision"].clone()).unwrap();
+    let repo = Repository::open(&fixture.path).unwrap();
+    for index in [0u32, 4095, 4096, 4099] {
+        let address = RecordAddressRef {
+            namespace: b"elements",
+            key: &index.to_be_bytes(),
+        };
+        let element = codec::record_id(address, &mut context()).unwrap();
+        assert_eq!(
+            repo.value(revision, element).unwrap(),
+            Some(records[index as usize].clone())
+        );
+    }
+}
+
+#[test]
 fn exact_revision_declarations_guard_background_overlay_comparisons() {
     let fixture = Fixture::new(true);
     let repo = Repository::open(&fixture.path).unwrap();
