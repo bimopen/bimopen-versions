@@ -15,11 +15,11 @@ function frame(kind, bytes) {
   return Buffer.concat([header, bytes]);
 }
 
-function triangleScene(revision) {
+function triangleScene(revision, present = false) {
   const descriptor = Buffer.from(JSON.stringify({
     protocol_version: 1, project: "project", revision, object_count: 1,
     bounds: { min: [0, 0, 0], max: [1, 1, 0] },
-    geometry_coverage: "complete", identity_coverage: "none", units: "m",
+    geometry_coverage: present ? "partial" : "complete", identity_coverage: "none", units: "m",
   }));
   const triangle = Buffer.alloc(20 + 1 + 4 + 36 + 12);
   for (const [index, value] of [1, 4, 3, 3].entries()) triangle.writeUInt32BE(value, index * 4);
@@ -31,8 +31,15 @@ function triangleScene(revision) {
   triangle.writeUInt32LE(2, 25 + 36 + 8);
   const footer = Buffer.alloc(32);
   for (const [index, value] of [1n, 3n, 3n, 57n].entries()) footer.writeBigUInt64BE(value, index * 8);
+  const description = present ? [
+    frame(4, Buffer.from(JSON.stringify({ omissions: ["Roof omitted"] }))),
+    frame(5, Buffer.from(JSON.stringify({
+      category: "Walls", name: "South wall", type_name: "Brick",
+      material: null, properties: [{ name: "Height", value: "3 m" }],
+    }))),
+  ] : [];
   return [
-    Buffer.concat([Buffer.from([71, 66, 83, 67, 0, 1]), frame(1, descriptor), frame(2, triangle)]),
+    Buffer.concat([Buffer.from([71, 66, 83, 67, 0, present ? 2 : 1]), frame(1, descriptor), ...description, frame(2, triangle)]),
     frame(3, footer),
   ];
 }
@@ -45,6 +52,7 @@ function browser() {
   let pixelId = 0;
   let draws = 0;
   let released = 0;
+  const passes = [];
   const graphics = new Proxy({
     NO_ERROR: 0,
     FRAMEBUFFER_COMPLETE: 1,
@@ -54,6 +62,8 @@ function browser() {
     getProgramParameter: () => true,
     getAttribLocation: () => 0,
     getUniformLocation: (_, name) => name,
+    getContextAttributes: () => ({ stencil: true }),
+    uniform1i: (name, value) => camera.set(name, value),
     uniform1f: (name, value) => camera.set(name, value),
     uniform2f: (name, ...values) => camera.set(name, values),
     viewport: (...bounds) => camera.set("viewport", bounds),
@@ -61,7 +71,8 @@ function browser() {
       pixel[0] = pixelId;
       pickedPixels.push(camera.get("viewport"));
     },
-    drawElements: () => { draws += 1; },
+    drawElements: () => { draws += 1; passes.push([camera.get("drawPass"), camera.get("clipMode")]); },
+    drawArrays: () => { passes.push([camera.get("drawPass"), camera.get("clipMode")]); },
     deleteProgram: () => { released += 1; },
   }, {
     get: (target, key) => target[key] ?? (() => ({})),
@@ -73,7 +84,11 @@ function browser() {
       nodes.set(selector, {
         addEventListener: (event, handler) => listeners.set(event, handler),
         fire: (event, fields) => listeners.get(event)?.(fields),
-        append() {}, replaceChildren() {}, setAttribute() {}, setPointerCapture() {},
+        children: [], attributes: new Map(),
+        append(...items) { this.children.push(...items); },
+        replaceChildren() { this.children = []; this.textContent = ""; },
+        setAttribute(name, value) { this.attributes.set(name, value); },
+        setPointerCapture() {},
         querySelectorAll: () => [],
         getBoundingClientRect: () => ({ left: 30, top: 50, width: 400, height: 300 }),
         querySelector: node, getContext: () => graphics, clientWidth: 400, clientHeight: 300,
@@ -83,16 +98,17 @@ function browser() {
     return nodes.get(selector);
   }
   const window = {};
+  let next = 0;
   vm.runInNewContext(source, {
     AbortController, TextDecoder, window,
-    document: { querySelector: node, createElement: node, createTextNode: (text) => text },
+    document: { querySelector: node, createElement: (tag) => node(`${tag}-${next++}`), createTextNode: (text) => text },
     ResizeObserver: class { observe() {} },
     fetch: (url, { signal }) => new Promise((resolve) => requests.push({ signal, resolve, url })),
   });
   return {
     viewer: window.GitBModelViewer.mount({ token: "fixture" }), requests, node,
     draws: () => draws, released: () => released,
-    pickPixel: (id) => { pixelId = id; }, pickedPixels, camera,
+    pickPixel: (id) => { pixelId = id; }, pickedPixels, camera, passes,
   };
 }
 
@@ -246,4 +262,38 @@ test("the orientation follows orbit, pan tracks screen pixels and Home resets th
   assert.equal(orientation.value, "home");
   assert.deepEqual(camera.get("panOffset"), [0, 0]);
   assert.equal(camera.get("zoom"), 1);
+});
+
+
+test("adapter details populate categories and properties; section planes affect drawing and picking", async () => {
+  const { viewer, requests, node, pickPixel, passes } = browser();
+  viewer.selectRevision("project", "current", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("current", true)) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+  assert.equal(node("#model-coverage").textContent, "Roof omitted");
+  assert.equal(node("#model-object-results").children[0].children[0].textContent, "Walls (1)");
+  const box = node("#model-section");
+  box.fire("click");
+  assert.equal(box.attributes.get("aria-pressed"), "true");
+  const handles = node("#model-section-handles");
+  assert.equal(handles.children.length, 6);
+  handles.children[3].fire("keydown", { key: "ArrowDown", preventDefault() {} });
+  assert.ok(passes.some(([mode, clip]) => mode === 0 && clip === 2));
+  assert.ok(passes.some(([mode]) => mode === 5));
+  const canvas = node("#model-canvas");
+  const click = { pointerId: 1, isPrimary: true, button: 0, clientX: 50, clientY: 80 };
+  pickPixel(1);
+  canvas.fire("pointerdown", click);
+  canvas.fire("pointerup", click);
+  assert.ok(passes.some(([mode, clip]) => mode === 1 && clip === 1));
+  assert.deepEqual(node("#model-properties").children[0].children.map((row) => row.textContent),
+    ["Category", "Walls", "Name", "South wall", "Type", "Brick", "Height", "3 m"]);
+  box.fire("click");
+  assert.equal(handles.hidden, true);
 });

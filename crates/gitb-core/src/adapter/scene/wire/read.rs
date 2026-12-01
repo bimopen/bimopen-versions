@@ -3,11 +3,16 @@
 //! Validate a complete detached scene before it is made available to a client.
 
 use super::{
-    COMPLETE_PAYLOAD_BYTES, FRAME_COMPLETE, FRAME_DESCRIPTOR, FRAME_HEADER_BYTES, FRAME_OBJECT,
-    HEADER_BYTES, MAX_DESCRIPTOR_BYTES, OBJECT_METADATA_BYTES, SCENE_WIRE_MAGIC,
-    SCENE_WIRE_VERSION, SceneDescriptor, SceneLimits, SceneObjectRef, SceneSink, SceneWireReport,
+    COMPLETE_PAYLOAD_BYTES, FRAME_COMPLETE, FRAME_COVERAGE_DETAILS, FRAME_DESCRIPTOR,
+    FRAME_HEADER_BYTES, FRAME_OBJECT, FRAME_OBJECT_DETAILS, HEADER_BYTES, MAX_DESCRIPTOR_BYTES,
+    MAX_PRESENTATION_BYTES, MAX_TOTAL_PRESENTATION_BYTES, OBJECT_METADATA_BYTES, SCENE_WIRE_MAGIC,
+    SCENE_WIRE_PRESENTATION_VERSION, SCENE_WIRE_VERSION, SceneDescriptor, SceneLimits,
+    SceneObjectRef, SceneSink, SceneWireReport,
 };
-use crate::adapter::{OperationContext, scene::CheckedSceneSink};
+use crate::adapter::{
+    OperationContext,
+    scene::{CheckedSceneSink, GeometryCoverage, SceneCoverageDetails, SceneObjectDetails},
+};
 use crate::{Error, Result};
 
 struct Discard;
@@ -32,7 +37,13 @@ pub fn verify_scene(
     cx.charge_input(bytes.len())?;
     let mut remaining = bytes;
     let header = take(&mut remaining, HEADER_BYTES)?;
-    if header[..4] != SCENE_WIRE_MAGIC || header[4..] != SCENE_WIRE_VERSION.to_be_bytes() {
+    let version = u16::from_be_bytes(header[4..].try_into().expect("fixed wire version"));
+    if header[..4] != SCENE_WIRE_MAGIC
+        || !matches!(
+            version,
+            SCENE_WIRE_VERSION | SCENE_WIRE_PRESENTATION_VERSION
+        )
+    {
         return Err(invalid("unsupported scene wire header"));
     }
     let (kind, frame) = next_frame(&mut remaining, cx)?;
@@ -42,10 +53,25 @@ pub fn verify_scene(
     if frame.len() > MAX_DESCRIPTOR_BYTES {
         return Err(Error::Limit("scene descriptor wire bytes"));
     }
-    let descriptor = serde_json::from_slice(frame)
+    let descriptor: SceneDescriptor = serde_json::from_slice(frame)
         .map_err(|error| invalid(&format!("scene descriptor decoding: {error}")))?;
+    let mut budget =
+        (version == SCENE_WIRE_PRESENTATION_VERSION).then_some(MAX_TOTAL_PRESENTATION_BYTES);
+    if let Some(remaining_bytes) = &mut budget {
+        let (kind, frame) = next_frame(&mut remaining, cx)?;
+        if kind != FRAME_COVERAGE_DETAILS {
+            return Err(invalid("scene coverage details are missing"));
+        }
+        let details: SceneCoverageDetails = presentation(frame, remaining_bytes, cx)?;
+        details.validate()?;
+        if descriptor.geometry_coverage != GeometryCoverage::Complete
+            && details.omissions.is_empty()
+        {
+            return Err(invalid("incomplete scene needs a coverage explanation"));
+        }
+    }
     let mut checked = CheckedSceneSink::from_descriptor(Discard, limits, &descriptor, cx)?;
-    let result = read_objects(&mut remaining, &mut checked, limits, cx);
+    let result = read_objects(&mut remaining, &mut checked, limits, budget, cx);
     if let Err(error) = result {
         checked.abort(cx)?;
         return Err(error);
@@ -65,13 +91,23 @@ fn read_objects(
     remaining: &mut &[u8],
     checked: &mut CheckedSceneSink<Discard>,
     limits: SceneLimits,
+    mut budget: Option<usize>,
     cx: &mut OperationContext<'_>,
 ) -> Result<()> {
     loop {
         let (kind, frame) = next_frame(remaining, cx)?;
-        match kind {
-            FRAME_OBJECT => read_object(frame, checked, limits, cx)?,
-            FRAME_COMPLETE => {
+        match (kind, &mut budget) {
+            (FRAME_OBJECT, None) => read_object(frame, checked, limits, cx)?,
+            (FRAME_OBJECT_DETAILS, Some(remaining_bytes)) => {
+                let details: SceneObjectDetails = presentation(frame, remaining_bytes, cx)?;
+                details.validate()?;
+                let (kind, mesh) = next_frame(remaining, cx)?;
+                if kind != FRAME_OBJECT {
+                    return Err(invalid("scene object details must precede an object"));
+                }
+                read_object(mesh, checked, limits, cx)?;
+            }
+            (FRAME_COMPLETE, _) => {
                 if frame.len() != COMPLETE_PAYLOAD_BYTES || !remaining.is_empty() {
                     return Err(invalid("invalid final scene frame"));
                 }
@@ -91,6 +127,22 @@ fn read_objects(
             _ => return Err(invalid("unknown or misplaced scene frame")),
         }
     }
+}
+
+fn presentation<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    remaining_bytes: &mut usize,
+    cx: &mut OperationContext<'_>,
+) -> Result<T> {
+    if bytes.len() > MAX_PRESENTATION_BYTES {
+        return Err(Error::Limit("scene presentation frame bytes"));
+    }
+    *remaining_bytes = remaining_bytes
+        .checked_sub(bytes.len())
+        .ok_or(Error::Limit("total scene presentation bytes"))?;
+    cx.charge_work(bytes.len())?;
+    serde_json::from_slice(bytes)
+        .map_err(|error| invalid(&format!("scene presentation decoding: {error}")))
 }
 
 fn read_object(

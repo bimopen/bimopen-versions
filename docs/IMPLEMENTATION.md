@@ -1570,7 +1570,12 @@ project or revision are refused. The local web interface now has bounded
 chunked HTTP scene delivery and a WebGL 2 viewport with orbit, zoom, element
 label search and highlighting. The local CLI can serve explicitly attached
 GBSC files after verifying the complete stream and matching the project,
-retained revision and adapter declaration. The browser independently checks
+retained revision and adapter declaration. Wire v2 adds adapter-authored
+coverage explanations and per-element presentation data. Explicit local
+archival retains a checksummed scene per revision in the repository directory.
+The viewer provides six section-box face controls with stencil fills on
+closed meshes. Portable scene backup and exchange and automatic host
+regeneration remain open. The browser independently checks
 the exact project/revision, frame sizes, geometry bounds and
 completion counters before drawing. HTTP delivery uses a fixed 64 KiB buffer;
 failed provider streams do not emit a successful terminal chunk.

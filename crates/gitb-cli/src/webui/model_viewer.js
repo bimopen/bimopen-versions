@@ -9,6 +9,8 @@
   const MAX_INDICES = 30_000_000;
   const MAX_LABEL_BYTES = 1024;
   const MAX_KEY_BYTES = 4096;
+  const MAX_PRESENTATION_BYTES = 16 * 1024;
+  const MAX_TOTAL_PRESENTATION_BYTES = 16 * 1024 * 1024;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const QUARTER_TURN = Math.PI / 2;
   const views = new Map([
@@ -20,7 +22,7 @@
     ["top", [0, -QUARTER_TURN]],
     ["bottom", [0, QUARTER_TURN]],
   ]);
-  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4 };
+  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4, cap: 5, box: 6 };
 
   class SceneReader {
     constructor(reader) {
@@ -77,7 +79,7 @@
   }
 
   function createRenderer(canvas) {
-    const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
+    const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, stencil: true, powerPreference: "low-power" });
     if (!gl) throw new Error("This browser does not support WebGL 2.");
     const vertexSource = `#version 300 es
       in vec3 position;
@@ -91,6 +93,7 @@
       uniform vec2 panOffset;
       out vec4 surfaceColor;
       out vec3 surfacePosition;
+      out vec3 modelPosition;
       void main() {
         vec3 p = (position - center) * scale;
         float cx = cos(yaw); float sx = sin(yaw);
@@ -102,15 +105,35 @@
         vec2 fit = vec2(min(1.0, 1.0 / aspect), min(1.0, aspect));
         gl_Position = vec4(vec2(x, y) * fit * zoom + panOffset, z * 0.18, 1.0);
         surfaceColor = color;
+        modelPosition = position;
         surfacePosition = vec3(x, y, z);
       }`;
     const fragmentSource = `#version 300 es
       precision highp float;
       uniform int drawPass;
+      uniform int clipMode;
+      uniform int clipAxis;
+      uniform float clipSign;
+      uniform float clipPlane;
+      uniform vec3 sectionMin;
+      uniform vec3 sectionMax;
       in vec4 surfaceColor;
       in vec3 surfacePosition;
+      in vec3 modelPosition;
       out vec4 outputColor;
       void main() {
+        if (clipMode == 1 && (any(lessThan(modelPosition, sectionMin)) ||
+            any(greaterThan(modelPosition, sectionMax)))) discard;
+        if (clipMode == 2 && (modelPosition[clipAxis] - clipPlane) * clipSign <= 0.0) discard;
+        if (drawPass == 5) {
+          float stripe = step(5.5, mod(gl_FragCoord.x + gl_FragCoord.y, 8.0));
+          outputColor = vec4(mix(vec3(0.86, 0.63, 0.32), vec3(0.62, 0.42, 0.22), stripe), 1.0);
+          return;
+        }
+        if (drawPass == 6) {
+          outputColor = vec4(0.98, 0.69, 0.36, 1.0);
+          return;
+        }
         if (drawPass == 1) {
           outputColor = surfaceColor;
           return;
@@ -138,6 +161,12 @@
       aspect: gl.getUniformLocation(program, "aspect"),
       panOffset: gl.getUniformLocation(program, "panOffset"),
       drawPass: gl.getUniformLocation(program, "drawPass"),
+      clipMode: gl.getUniformLocation(program, "clipMode"),
+      clipAxis: gl.getUniformLocation(program, "clipAxis"),
+      clipSign: gl.getUniformLocation(program, "clipSign"),
+      clipPlane: gl.getUniformLocation(program, "clipPlane"),
+      sectionMin: gl.getUniformLocation(program, "sectionMin"),
+      sectionMax: gl.getUniformLocation(program, "sectionMax"),
     };
     const vao = gl.createVertexArray();
     const state = {
@@ -150,6 +179,7 @@
       outline: null, outlineUnavailable: false,
       yaw: views.get("home")[0], pitch: views.get("home")[1], zoom: 1,
       panX: 0, panY: 0,
+      section: null, sectionGeometry: null, hasStencil: gl.getContextAttributes()?.stencil,
     };
     gl.bindVertexArray(vao);
     gl.enableVertexAttribArray(locations.position);
@@ -181,7 +211,7 @@
       return [next, nextCapacity];
     };
 
-    state.add = (vertices, colors, indices, label) => {
+    state.add = (vertices, colors, indices, key, label, details) => {
       const vertexStart = state.positionBytes / 12;
       if (vertexStart + vertices.length / 3 > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
       if (state.indexCount + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
@@ -201,7 +231,12 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, state.colorBytes, colors);
       gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      const object = { label, count: vertices.length / 3, firstIndex: state.indexCount, indexCount: indices.length };
+      const category = details?.category || "Uncategorized elements";
+      const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
+      const object = {
+        key, label, details, category, searchText, count: vertices.length / 3,
+        firstIndex: state.indexCount, indexCount: indices.length,
+      };
       state.colorBytes += colors.byteLength;
 
       [state.indexBuffer, state.indexCapacity] = grow(state.indexBuffer, state.indexCapacity, state.indexBytes + indices.byteLength, state.indexBytes, gl.ELEMENT_ARRAY_BUFFER);
@@ -224,6 +259,10 @@
       gl.deleteBuffer(state.indexBuffer);
       if (state.pickTarget) deletePickTarget(gl, state.pickTarget);
       if (state.outline) deleteOutline(gl, state.outline);
+      if (state.sectionGeometry) {
+        gl.deleteBuffer(state.sectionGeometry.buffer);
+        gl.deleteVertexArray(state.sectionGeometry.vao);
+      }
       gl.deleteVertexArray(state.vao);
       gl.deleteProgram(state.program);
     };
@@ -365,9 +404,18 @@
     const selected = state.objects[state.selected];
     if (!selected) {
       drawRange(state, pass.normal, 0, state.indexCount);
-      return;
+    } else {
+      drawSelection(state, selected);
     }
+    if (selected) drawSelectionOutline(state, selected, pixelWidth, pixelHeight);
+    if (state.section) {
+      bindGeometry(state, state.colorBuffer, pixelWidth / pixelHeight);
+      drawSection(state, pixelWidth / pixelHeight);
+    }
+  }
 
+  function drawSelection(state, selected) {
+    const { gl } = state;
     drawOtherObjects(state, selected, pass.normal);
     // Keep only the nearest selected surface before blending its tint.
     gl.colorMask(false, false, false, false);
@@ -381,7 +429,6 @@
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.depthFunc(gl.LESS);
-    drawSelectionOutline(state, selected, pixelWidth, pixelHeight);
   }
 
   function bindGeometry(state, colors, aspect) {
@@ -393,17 +440,103 @@
     gl.bindBuffer(gl.ARRAY_BUFFER, colors);
     gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
-    const min = descriptor.bounds.min;
-    const max = descriptor.bounds.max;
-    const center = min.map((v, i) => v / 2 + max[i] / 2);
-    const radius = Math.max(Math.hypot(...max.map((v, i) => v / 2 - min[i] / 2)), 1e-6);
+    const { center, scale } = fitScene(descriptor.bounds);
+    gl.uniform1i(locations.clipMode, Number(Boolean(state.section)));
+    if (state.section) {
+      gl.uniform3fv(locations.sectionMin, state.section.min);
+      gl.uniform3fv(locations.sectionMax, state.section.max);
+    }
     gl.uniform3fv(locations.center, center);
-    gl.uniform1f(locations.scale, 0.92 / radius);
+    gl.uniform1f(locations.scale, scale);
     gl.uniform1f(locations.yaw, state.yaw);
     gl.uniform1f(locations.pitch, state.pitch);
     gl.uniform1f(locations.zoom, state.zoom);
     gl.uniform1f(locations.aspect, aspect);
     gl.uniform2f(locations.panOffset, state.panX, state.panY);
+  }
+
+  function fitScene({ min, max }) {
+    const center = min.map((v, i) => v / 2 + max[i] / 2);
+    const radius = Math.max(Math.hypot(...max.map((v, i) => v / 2 - min[i] / 2)), 1e-6);
+    return { center, scale: 0.92 / radius };
+  }
+
+  function sectionCorner({ min, max }, corner) {
+    return min.map((value, axis) => corner & (1 << axis) ? max[axis] : value);
+  }
+
+  function drawSectionGeometry(state, points, primitive, mode) {
+    const { gl, locations } = state;
+    state.sectionGeometry ??= { vao: gl.createVertexArray(), buffer: gl.createBuffer() };
+    const { vao, buffer } = state.sectionGeometry;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points.flat()), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(locations.position);
+    gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform1i(locations.clipMode, 0);
+    gl.uniform1i(locations.drawPass, mode);
+    gl.drawArrays(primitive, 0, points.length);
+  }
+
+  function drawSection(state, aspect) {
+    const { gl, locations, section, descriptor, yaw, pitch } = state;
+    if (state.hasStencil) {
+      const forward = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+      for (let axis = 0; axis < 3; axis += 1) {
+        if (Math.abs(forward[axis]) < 1e-6) continue;
+        const sign = forward[axis] > 0 ? -1 : 1;
+        const plane = section[sign < 0 ? "min" : "max"][axis];
+        if (plane <= descriptor.bounds.min[axis] || plane >= descriptor.bounds.max[axis]) continue;
+        const bit = 1 << axis;
+        const a = sign < 0 ? 0 : bit;
+        const b = a | (1 << ((axis + 1) % 3));
+        const c = a | (1 << ((axis + 2) % 3));
+        const d = b | c;
+        bindGeometry(state, state.colorBuffer, aspect);
+        gl.enable(gl.STENCIL_TEST);
+        gl.clear(gl.STENCIL_BUFFER_BIT);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.colorMask(false, false, false, false);
+        gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+        gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+        gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
+        gl.uniform1i(locations.clipMode, 2);
+        gl.uniform1i(locations.clipAxis, axis);
+        gl.uniform1f(locations.clipSign, sign);
+        gl.uniform1f(locations.clipPlane, plane);
+        // Count crossings in the removed half-space, then shade only inside closed solids.
+        drawRange(state, pass.normal, 0, state.indexCount);
+        gl.colorMask(true, true, true, true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+        drawSectionGeometry(state, [a, b, d, a, d, c].map((corner) => sectionCorner(section, corner)), gl.TRIANGLES, pass.cap);
+        gl.disable(gl.STENCIL_TEST);
+      }
+    }
+    const edges = [];
+    for (let corner = 0; corner < 8; corner += 1) {
+      for (let bit = 1; bit < 8; bit <<= 1) {
+        if (!(corner & bit)) edges.push(sectionCorner(section, corner), sectionCorner(section, corner | bit));
+      }
+    }
+    gl.disable(gl.DEPTH_TEST);
+    drawSectionGeometry(state, edges, gl.LINES, pass.box);
+    gl.enable(gl.DEPTH_TEST);
+  }
+
+  function projectPoint(state, point, width, height) {
+    const { center, scale } = fitScene(state.descriptor.bounds);
+    const [x, y, z] = point.map((value, i) => (value - center[i]) * scale);
+    const { yaw, pitch, zoom, panX, panY } = state;
+    const rotatedX = x * Math.cos(yaw) + z * Math.sin(yaw);
+    const depth = -x * Math.sin(yaw) + z * Math.cos(yaw);
+    const rotatedY = y * Math.cos(pitch) - depth * Math.sin(pitch);
+    return [width * (1 + panX) / 2 + rotatedX * zoom * Math.min(width, height) / 2,
+      height * (1 - panY) / 2 - rotatedY * zoom * Math.min(width, height) / 2];
   }
 
   function drawRange(state, mode, start, count) {
@@ -519,10 +652,14 @@
     if (!response.body) throw new Error("This browser cannot stream the model scene.");
     const reader = new SceneReader(response.body.getReader());
     const header = await reader.readExact(6);
-    if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || new DataView(header.buffer).getUint16(4, false) !== 1) {
+    const version = new DataView(header.buffer).getUint16(4, false);
+    if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || ![1, 2].includes(version)) {
       throw new Error("The adapter returned an unsupported scene format.");
     }
     let descriptor = null;
+    let coverage = null;
+    let details = null;
+    let presentationBytes = 0;
     let objects = 0;
     let verticesTotal = 0;
     let indicesTotal = 0;
@@ -533,6 +670,7 @@
       signal.throwIfAborted();
       const kind = frameHeader[0];
       const length = u32be(frameHeader, 1);
+      if (details && kind !== 2) throw new Error("Element details were not followed by a mesh.");
       if (kind === 1) {
         if (descriptor || length > 64 * 1024) throw new Error("The scene descriptor is invalid or too large.");
         descriptor = JSON.parse(decoder.decode(await reader.readExact(length)));
@@ -547,8 +685,34 @@
             throw new Error("The adapter returned invalid model bounds.");
           }
         }
+      } else if (version === 2 && (kind === 4 || kind === 5)) {
+        if (!descriptor || length > MAX_PRESENTATION_BYTES ||
+            length > MAX_TOTAL_PRESENTATION_BYTES - presentationBytes) {
+          throw new Error("The scene details exceed the browser limit or are out of sequence.");
+        }
+        presentationBytes += length;
+        const data = JSON.parse(decoder.decode(await reader.readExact(length)));
+        const text = (value, max = 1024) => typeof value === "string" && value.length <= max;
+        if (kind === 4) {
+          if (coverage || objects > 0 || !Array.isArray(data?.omissions) ||
+              data.omissions.length > 32 || !data.omissions.every((value) => text(value, 512)) ||
+              (descriptor.geometry_coverage !== "complete" && data.omissions.length === 0)) {
+            throw new Error("The scene returned invalid coverage details.");
+          }
+          coverage = data;
+        } else {
+          if (!coverage || !text(data?.name, 512) || !text(data.category, 256) ||
+              (data.type_name != null && !text(data.type_name, 512)) ||
+              !Array.isArray(data.properties) || data.properties.length > 32 ||
+              !data.properties.every((item) => text(item?.name, 256) && text(item.value))) {
+            throw new Error("The scene returned invalid element details.");
+          }
+          details = data;
+        }
       } else if (kind === 2) {
-        if (!descriptor || length < 20) throw new Error("A model object appeared before its descriptor.");
+        if (!descriptor || length < 20 || (version === 2 && !details)) {
+          throw new Error("A mesh is missing its descriptor or element details.");
+        }
         const metadata = await reader.readExact(20);
         const keyBytes = u32be(metadata, 0);
         const labelBytes = u32be(metadata, 4);
@@ -590,13 +754,14 @@
         }
         const colors = new Uint8Array(vertexCount * 4);
         for (let i = 0; i < vertexCount; i += 1) colors.set(color, i * 4);
-        renderer.add(positions, colors, indices, label);
+        renderer.add(positions, colors, indices, key, label, details);
+        details = null;
         objects += 1;
         verticesTotal += vertexCount;
         indicesTotal += indexCount;
         logicalBytes += keyBytes + labelBytes + vertexCount * 12 + indexCount * 4 + 4;
       } else if (kind === 3) {
-        if (!descriptor || length !== 32) throw new Error("The scene completion marker is invalid.");
+        if (!descriptor || length !== 32 || (version === 2 && !coverage)) throw new Error("The scene completion marker is invalid.");
         const counters = await reader.readExact(32);
         const view = new DataView(counters.buffer, counters.byteOffset, counters.byteLength);
         const received = [0, 1, 2, 3].map((i) => Number(view.getBigUint64(i * 8, false)));
@@ -609,7 +774,7 @@
       }
     }
     await reader.assertEnd();
-    return { descriptor, objects: renderer.objects };
+    return { descriptor, coverage, objects: renderer.objects };
   }
 
   function mount({ token }) {
@@ -623,11 +788,18 @@
     const results = document.querySelector("#model-object-results");
     const description = document.querySelector("#model-scene-description");
     const selection = document.querySelector("#model-selection");
+    const properties = document.querySelector("#model-properties");
+    const coverageMessage = document.querySelector("#model-coverage");
     const navigation = document.querySelector("#model-navigation");
     const cube = document.querySelector("#orientation-cube");
     const faces = cube.querySelectorAll("[data-orientation]");
     const orientation = document.querySelector("#model-orientation");
     const panButton = document.querySelector("#model-pan");
+    const sectionButton = document.querySelector("#model-section");
+    const sectionHandles = document.querySelector("#model-section-handles");
+    const handles = [];
+    let savedSection = null;
+    let sectionDrag = null;
     let active = false;
     let revision = null;
     let project = null;
@@ -648,6 +820,12 @@
       selection.hidden = true;
       selection.textContent = "";
       navigation.hidden = true;
+      sectionHandles.hidden = true;
+      sectionButton.setAttribute("aria-pressed", "false");
+      savedSection = null;
+      sectionDrag = null;
+      coverageMessage.hidden = true;
+      showProperties(null);
       viewport.classList.remove("has-scene");
       status.textContent = state;
       messageTitle.textContent = title;
@@ -672,7 +850,6 @@
         signal.throwIfAborted();
         if (!response.ok) {
           const detail = await response.text();
-          if (response.status === 503) throw new Error("No 3D geometry has been supplied for this saved revision.");
           throw new Error(detail || `Scene request failed (${response.status}).`);
         }
         candidate = createRenderer(canvas);
@@ -686,6 +863,12 @@
         navigation.hidden = objects.length === 0;
         currentOrientation = "home";
         status.textContent = loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
+        const omissions = loaded.coverage?.omissions;
+        coverageMessage.hidden = loaded.descriptor.geometry_coverage === "complete" && !omissions?.length;
+        coverageMessage.textContent = omissions?.length ? omissions.join(" · ")
+          : loaded.descriptor.geometry_coverage === "partial"
+            ? `Coverage is limited to: ${loaded.descriptor.geometry_scope}. This scene has no detailed omission list.`
+            : `Coverage: ${loaded.descriptor.geometry_scope}.`;
         messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
         messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
         description.textContent = `${objects.length.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
@@ -710,23 +893,66 @@
 
     function renderMatches() {
       const query = search.value.trim().toLocaleLowerCase();
-      const matches = [];
-      for (let i = 0; i < objects.length && matches.length < 30; i += 1) {
-        if (!query || objects[i].label.toLocaleLowerCase().includes(query)) matches.push(i);
+      const groups = new Map();
+      for (const [index, object] of objects.entries()) {
+        if (query && !object.searchText.includes(query)) continue;
+        if (!groups.has(object.category)) groups.set(object.category, { count: 0, visible: [] });
+        const group = groups.get(object.category);
+        group.count += 1;
+        if (group.visible.length < 30) group.visible.push(index);
       }
       results.replaceChildren();
-      for (const index of matches) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = objects[index].label;
-        button.title = objects[index].label;
-        button.setAttribute("aria-pressed", String(renderer?.selected === index));
-        button.dataset.objectIndex = String(index);
-        button.addEventListener("click", () => selectObject(index));
-        results.append(button);
+      const ordered = [...groups].sort(([a], [b]) => a.localeCompare(b));
+      for (const [category, matches] of ordered.slice(0, 64)) {
+        const group = document.createElement("details");
+        const title = document.createElement("summary");
+        title.textContent = `${category} (${matches.count.toLocaleString()})`;
+        group.open = Boolean(query) || ordered.length <= 6;
+        group.append(title);
+        const list = document.createElement("div");
+        list.className = "viewer-category-items";
+        for (const index of matches.visible) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = objects[index].label;
+          button.title = objects[index].label;
+          button.setAttribute("aria-pressed", String(renderer?.selected === index));
+          button.dataset.objectIndex = String(index);
+          button.addEventListener("click", () => selectObject(index));
+          list.append(button);
+        }
+        if (matches.count > 30) list.append(document.createTextNode("Showing 30 elements. Search to narrow the list."));
+        group.append(list);
+        results.append(group);
       }
-      if (query && matches.length === 0) results.append(document.createTextNode("No matching element in this scene."));
-      else if (matches.length === 30) results.append(document.createTextNode("Showing up to 30 matches; refine the search to narrow the list."));
+      if (query && groups.size === 0) results.append(document.createTextNode("No matching element in this scene."));
+      if (groups.size > 64) results.append(document.createTextNode("Showing 64 categories. Search to narrow the list."));
+    }
+
+    function showProperties(object) {
+      properties.replaceChildren();
+      if (!object) {
+        properties.textContent = "Select an element to inspect its properties.";
+        return;
+      }
+      const rows = document.createElement("dl");
+      const detail = object.details;
+      const fields = detail ? [
+        { name: "Category", value: detail.category },
+        { name: "Name", value: detail.name },
+        ...(detail.type_name ? [{ name: "Type", value: detail.type_name }] : []),
+        ...(detail.material?.name ? [{ name: "Material", value: detail.material.name }] : []),
+        ...detail.properties,
+      ] : [{ name: "Element", value: object.label }];
+      for (const field of fields) {
+        const key = document.createElement("dt");
+        const value = document.createElement("dd");
+        key.textContent = field.name;
+        value.textContent = field.value;
+        rows.append(key, value);
+      }
+      properties.append(rows);
+      if (!detail) properties.append(document.createTextNode("This scene contains labels only."));
     }
 
     function selectObject(index) {
@@ -734,6 +960,7 @@
       renderer.select(index);
       selection.textContent = index >= 0 ? `Selected: ${objects[index].label}` : "No element selected.";
       selection.hidden = false;
+      showProperties(objects[index]);
       for (const item of results.querySelectorAll("button")) {
         item.setAttribute("aria-pressed", String(Number(item.dataset.objectIndex) === index));
       }
@@ -745,7 +972,7 @@
       for (const face of faces) {
         face.setAttribute("aria-pressed", String(face.dataset.orientation === currentOrientation));
       }
-      draw(renderer, canvas);
+      drawViewport();
     }
 
     function orient(name) {
@@ -770,6 +997,92 @@
       panMode = !panMode;
       panButton.setAttribute("aria-pressed", String(panMode));
       viewport.classList.toggle("pan-mode", panMode);
+    });
+
+    function drawViewport() {
+      draw(renderer, canvas);
+      if (!renderer.section) return;
+      const { min, max } = renderer.section;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      const occupied = [];
+      for (const { handle, side, axis } of handles) {
+        const point = min.map((v, i) => (v + max[i]) / 2);
+        point[axis] = renderer.section[side][axis];
+        let [x, y] = projectPoint(renderer, point, width, height);
+        const visible = x >= 0 && x <= width && y >= 0 && y <= height;
+        handle.hidden = !visible && sectionDrag?.handle !== handle;
+        while (occupied.some(([a, b]) => Math.hypot(a - x, b - y) < 23)) x += 24;
+        occupied.push([x, y]);
+        handle.style.left = `${x}px`;
+        handle.style.top = `${y}px`;
+      }
+    }
+
+    function moveSectionFace(side, axis, distance) {
+      const box = renderer.section;
+      const { min, max } = renderer.descriptor.bounds;
+      const gap = Math.max((max[axis] - min[axis]) * 0.002, 1e-8);
+      const lower = side === "min" ? min[axis] - gap : box.min[axis] + gap;
+      const upper = side === "max" ? max[axis] + gap : box.max[axis] - gap;
+      box[side][axis] = Math.max(lower, Math.min(upper, box[side][axis] + distance));
+      drawViewport();
+    }
+
+    for (const [axis, name] of ["X", "Y", "Z"].entries()) {
+      for (const side of ["min", "max"]) {
+        const handle = document.createElement("button");
+        const label = `${name}${side === "min" ? "−" : "+"}`;
+        handle.type = "button";
+        handle.className = "section-handle";
+        handle.textContent = label;
+        handle.title = `Move ${name} ${side === "min" ? "minimum" : "maximum"} section face`;
+        handle.setAttribute("aria-label", handle.title);
+        sectionHandles.append(handle);
+        handles.push({ handle, side, axis });
+        handle.addEventListener("pointerdown", (event) => {
+          if (!renderer?.section || sectionDrag || event.button !== 0) return;
+          const width = canvas.clientWidth;
+          const height = canvas.clientHeight;
+          const origin = renderer.descriptor.bounds.min;
+          const step = renderer.descriptor.bounds.max.map((value, i) => i === axis ? value : origin[i]);
+          const span = step[axis] - origin[axis];
+          if (span <= 0) return;
+          const [a, b] = projectPoint(renderer, origin, width, height);
+          const [c, d] = projectPoint(renderer, step, width, height);
+          const [dx, dy] = Math.hypot(c - a, d - b) >= 12 ? [c - a, d - b] : [0, -Math.max(height / 2, 1)];
+          sectionDrag = { handle, id: event.pointerId, x: event.clientX, y: event.clientY, dx, dy, span };
+          handle.setPointerCapture(event.pointerId);
+        });
+        handle.addEventListener("pointermove", (event) => {
+          if (!renderer?.section || sectionDrag?.id !== event.pointerId || sectionDrag.handle !== handle) return;
+          const { x, y, dx, dy, span } = sectionDrag;
+          sectionDrag.x = event.clientX;
+          sectionDrag.y = event.clientY;
+          moveSectionFace(side, axis, span * ((event.clientX - x) * dx + (event.clientY - y) * dy) / (dx * dx + dy * dy));
+        });
+        handle.addEventListener("lostpointercapture", () => {
+          if (sectionDrag?.handle === handle) sectionDrag = null;
+        });
+        handle.addEventListener("keydown", (event) => {
+          if (!renderer?.section || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+          event.preventDefault();
+          const { min, max } = renderer.descriptor.bounds;
+          const direction = ["ArrowRight", "ArrowUp"].includes(event.key) ? 1 : -1;
+          moveSectionFace(side, axis, (max[axis] - min[axis]) * direction * (event.shiftKey ? 0.05 : 0.01));
+        });
+      }
+    }
+    sectionButton.addEventListener("click", () => {
+      if (!renderer) return;
+      const { min, max } = renderer.descriptor.bounds;
+      savedSection ??= { min: [...min], max: [...max] };
+      renderer.section = renderer.section ? null : savedSection;
+      const enabled = Boolean(renderer.section);
+      sectionButton.setAttribute("aria-pressed", String(enabled));
+      sectionHandles.hidden = !enabled;
+      sectionDrag = null;
+      drawViewport();
     });
 
     function moveCamera(event) {
@@ -839,9 +1152,9 @@
       renderer.panX = anchorX + (renderer.panX - anchorX) * ratio;
       renderer.panY = anchorY + (renderer.panY - anchorY) * ratio;
       renderer.zoom = zoom;
-      draw(renderer, canvas);
+      drawViewport();
     }, { passive: false });
-    new ResizeObserver(() => { if (renderer) draw(renderer, canvas); }).observe(viewport);
+    new ResizeObserver(() => { if (renderer) drawViewport(); }).observe(viewport);
 
     return {
       selectRevision(projectId, revisionId, branchName) {

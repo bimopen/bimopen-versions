@@ -73,6 +73,7 @@
                 <h3 id="model-view-title">Choose a revision to view</h3>
                 <p>The viewer displays geometry supplied by the format adapter for that exact saved revision.</p>
               </div>
+              <div id="model-section-handles" class="section-handles" role="group" aria-label="Section box faces" hidden></div>
               <p id="model-selection" class="model-selection" role="status" hidden></p>
               <div id="model-navigation" class="model-navigation" role="group" aria-label="View navigation" hidden>
                 <div class="orientation-cube-stage">
@@ -99,9 +100,11 @@
                   <button id="model-home" class="inline-action" type="button" aria-label="Reset to home view">Home</button>
                   <button id="model-pan" class="inline-action" type="button" aria-pressed="false">Pan</button>
                 </div>
+                <button id="model-section" class="inline-action" type="button" aria-pressed="false" title="Drag a face handle, or use its arrow keys">Section box</button>
               </div>
               <div class="viewport-footer"><span id="model-branch-label">Branch: —</span><span id="model-revision-label">Revision: —</span></div>
             </section>
+            <p id="model-coverage" class="model-coverage" hidden></p>
             <div class="viewer-controls">
               <label for="model-object-search">Find an element</label>
               <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
@@ -118,6 +121,8 @@
               <dt>Revision message</dt><dd id="model-summary-message">—</dd>
             </dl>
             <button class="sidebar-action" data-open-panel="code" type="button">Branch history</button>
+            <h2 class="model-properties-title">Element properties</h2>
+            <div id="model-properties" class="model-properties" aria-live="polite">Select an element to inspect its properties.</div>
           </aside>
         </div>
       </section>

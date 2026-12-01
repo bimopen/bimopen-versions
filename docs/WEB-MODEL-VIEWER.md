@@ -2,13 +2,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Web model viewer
 
-Status: **scene source API version 1, bounded wire encoding and verification,
-chunked HTTP delivery, explicit local scene attachments, and a WebGL 2
-viewport are implemented**. A host can generate a scene outside the service
-and supply it via `gitb web --scene-file`. Automatic geometry generation
-through the BIMopen plugin remains open. The branch diff has a visual record-count summary, with hashes tucked into
-technical details. This does not claim semantic BIM comparison or qualified
-large-model rendering.
+The WebGL 2 viewer supports the orientation cube, pan, orbit and cursor
+zoom, element search grouped by category, a properties panel, and a section
+box with six movable faces and filled cuts. Geometry and element descriptions
+come from the format host. The local service can open an archived scene for
+an exact retained revision, even when the host is unavailable. The production
+BIMopen plugin handoff, portable scene transport, and large-model
+qualification remain open.
 
 The portable [`adapter::scene` Rust API](../crates/gitb-core/src/adapter/scene.rs)
 binds scene metadata to an exact project and revision, checks declared bounds,
@@ -19,7 +19,7 @@ scene identifier is not treated as a verified content hash. The default
 model's record count; a partial view must say which view or region it covers.
 The API does not persist scene data or provide a geometry generator.
 
-## Binary scene wire format version 1
+## Binary scene wire format
 
 `adapter::scene::wire::write_scene` writes frames directly to a caller-owned
 writer as the provider emits each object. It does not collect the complete
@@ -35,6 +35,23 @@ payload length:
 - **Complete (kind 3):** exactly four big-endian `u64` counters: objects,
   vertices, indices, and logical scene bytes.
 
+Version 1 uses only these three frame kinds and remains readable. Version 2
+keeps the descriptor's source protocol version at 1 and adds these bounded
+JSON frames:
+
+- **Coverage details (kind 4):** immediately after the descriptor. An
+  incomplete scene lists the omitted views, regions, or element categories.
+- **Element details (kind 5):** immediately before each object. Supplies
+  category, name, optional type, up to 32 name/value properties, and optional
+  material name, roughness, and metallic values. The object supplies its
+  adapter-issued key, label and base RGBA color. The viewer currently uses
+  that base color for shading.
+
+Each presentation payload is limited to 16 KiB, with up to 16 MiB across the
+scene. The writer emits v2 via `write_scene_with_presentation`. New adapters
+producing a 3D scene should emit v2. Both versions use the same completion
+counters and limits for mesh records.
+
 The complete frame is emitted only after the provider and checked scene sink
 finish successfully. A receiver must reject a stream with no final complete
 frame or mismatched counters. Output accounting includes the header, descriptor,
@@ -48,9 +65,16 @@ the provider emits a valid complete frame; errors leave an incomplete response
 that the browser rejects. The local web command also accepts explicitly
 supplied scene files. At startup it verifies the complete wire data, exact
 project, retained revision and retained adapter declaration, then holds the
-verified bytes for the session. It serves each attachment only for its
-declared revision. Without a scene for the requested revision, the endpoint
-returns `503` with a readable explanation.
+verified bytes for the session. With `--save-scenes`, it instead archives
+checksummed files under the repository's `scenes` directory, addressed by
+revision. Retrying an identical attachment is safe. A different payload
+for the same revision is rejected. Subsequent sessions load only the
+requested archived scene, verify its checksum and recheck the project,
+revision and adapter declaration before serving it. Copy the `scenes`
+directory alongside the repository to keep these renderings. GitB's portable
+backup and exchange formats currently carry only model history. The local
+command reports a missing scene with `503`; production regeneration requires
+the format host to supply scene output for the exact revision.
 
 The browser incrementally reads frames, checks the exact project/revision,
 descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
@@ -59,14 +83,20 @@ viewport. Middle drag pans the model, while right drag or Shift with middle
 drag orbits it. Primary drag also orbits unless the Pan tool is active. The
 wheel zooms around the cursor. The orientation cube follows the camera and
 its faces choose one of six orthographic directions. Home resets rotation,
-zoom and pan. Click a visible surface or use label search to select an
-element. The selection blends cyan over the nearest visible surface and adds
-a bright outline. Clicking empty space clears it. GPU
+zoom and pan. Click a visible surface or use the category search to select an
+element and inspect its adapter-supplied properties. The selection blends cyan
+over the nearest visible surface and adds a bright outline. Clicking empty space
+clears it. The Section box button toggles clipping, and each of the six face
+handles can be dragged or moved with the arrow keys. The box is a local view
+control. Closed meshes with consistent winding produce hatched fills through
+WebGL stencil counting. Open or inconsistent meshes can produce incomplete or
+incorrect fills. GPUs without a stencil buffer still support clipping. The
+cut also limits which mesh faces can be picked. GPU
 buffers are not drawn until the complete marker and end of stream are verified;
 incomplete scenes are discarded. The selected revision and declared units,
 coordinate system, identity coverage and geometry coverage remain visible.
-The browser currently renders coordinates as supplied by the provider; the
-provider must emit geometry in the viewer's declared coordinate convention.
+The browser uses a right-handed coordinate system with Y up. Adapters
+convert positions and winding to that convention before writing a scene.
 
 ## User-facing result
 

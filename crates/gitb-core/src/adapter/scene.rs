@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const SCENE_PROTOCOL_VERSION: u16 = 1;
+mod presentation;
+pub use presentation::{
+    MAX_PRESENTATION_BYTES, MAX_TOTAL_PRESENTATION_BYTES, SceneCoverageDetails, SceneMaterial,
+    SceneObjectDetails, ScenePresentation, SceneProperty,
+};
 pub mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

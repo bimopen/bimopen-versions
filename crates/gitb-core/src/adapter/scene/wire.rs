@@ -3,7 +3,8 @@
 //! Bounded streaming wire encoding for read-only scene delivery.
 
 use super::{
-    SceneDescriptor, SceneLimits, SceneObjectRef, SceneProvider, SceneSink, SceneWork,
+    GeometryCoverage, MAX_PRESENTATION_BYTES, MAX_TOTAL_PRESENTATION_BYTES, SceneDescriptor,
+    SceneLimits, SceneObjectRef, ScenePresentation, SceneProvider, SceneSink, SceneWork,
     stream_checked_scene,
 };
 use crate::adapter::OperationContext;
@@ -12,6 +13,7 @@ use std::io::Write;
 
 pub const SCENE_WIRE_MAGIC: [u8; 4] = *b"GBSC";
 pub const SCENE_WIRE_VERSION: u16 = 1;
+pub const SCENE_WIRE_PRESENTATION_VERSION: u16 = 2;
 pub const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
 mod read;
 pub use read::verify_scene;
@@ -22,6 +24,8 @@ const COMPLETE_PAYLOAD_BYTES: usize = 32;
 const FRAME_DESCRIPTOR: u8 = 1;
 const FRAME_OBJECT: u8 = 2;
 const FRAME_COMPLETE: u8 = 3;
+const FRAME_COVERAGE_DETAILS: u8 = 4;
+const FRAME_OBJECT_DETAILS: u8 = 5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneWireReport {
@@ -39,6 +43,39 @@ pub fn write_scene<P: SceneProvider + ?Sized, W: Write>(
     limits: SceneLimits,
     cx: &mut OperationContext<'_>,
 ) -> Result<(SceneDescriptor, SceneWireReport)> {
+    write(provider, project, revision, writer, limits, None, cx)
+}
+
+/// Write wire version 2 with coverage and clickable object descriptions.
+pub fn write_scene_with_presentation<P: SceneProvider + ?Sized, W: Write>(
+    provider: &P,
+    project: ProjectId,
+    revision: ContentId,
+    writer: W,
+    limits: SceneLimits,
+    presentation: &dyn ScenePresentation,
+    cx: &mut OperationContext<'_>,
+) -> Result<(SceneDescriptor, SceneWireReport)> {
+    write(
+        provider,
+        project,
+        revision,
+        writer,
+        limits,
+        Some(presentation),
+        cx,
+    )
+}
+
+fn write<P: SceneProvider + ?Sized, W: Write>(
+    provider: &P,
+    project: ProjectId,
+    revision: ContentId,
+    writer: W,
+    limits: SceneLimits,
+    presentation: Option<&dyn ScenePresentation>,
+    cx: &mut OperationContext<'_>,
+) -> Result<(SceneDescriptor, SceneWireReport)> {
     let scope = cx.scope();
     let descriptor_result = provider.describe_scene(project, revision, cx);
     if !cx.same_scope(&scope) {
@@ -52,24 +89,27 @@ pub fn write_scene<P: SceneProvider + ?Sized, W: Write>(
             "scene descriptor names another revision".into(),
         ));
     }
-    let mut sink = SceneWireSink::start(writer, limits, &descriptor, cx)?;
+    let mut sink = SceneWireSink::start(writer, limits, &descriptor, presentation, cx)?;
     sink = stream_checked_scene(provider, &descriptor, limits, sink, cx)?;
     let report = sink.complete(cx)?;
     Ok((descriptor, report))
 }
 
-struct SceneWireSink<W> {
+struct SceneWireSink<'a, W> {
     writer: W,
     limits: SceneLimits,
     bytes: usize,
     work: SceneWork,
+    presentation: Option<&'a dyn ScenePresentation>,
+    presentation_remaining: usize,
 }
 
-impl<W: Write> SceneWireSink<W> {
+impl<'a, W: Write> SceneWireSink<'a, W> {
     fn start(
         mut writer: W,
         limits: SceneLimits,
         descriptor: &SceneDescriptor,
+        presentation: Option<&'a dyn ScenePresentation>,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
         descriptor.validate(limits, cx)?;
@@ -85,19 +125,64 @@ impl<W: Write> SceneWireSink<W> {
             return Err(Error::Limit("scene wire bytes"));
         }
         cx.charge_output(bytes)?;
+        let version = if presentation.is_some() {
+            SCENE_WIRE_PRESENTATION_VERSION
+        } else {
+            SCENE_WIRE_VERSION
+        };
         writer
             .write_all(&SCENE_WIRE_MAGIC)
-            .and_then(|()| writer.write_all(&SCENE_WIRE_VERSION.to_be_bytes()))
+            .and_then(|()| writer.write_all(&version.to_be_bytes()))
             .and_then(|()| writer.write_all(&[FRAME_DESCRIPTOR]))
             .and_then(|()| writer.write_all(&len.to_be_bytes()))
             .and_then(|()| writer.write_all(&json))
             .map_err(|error| Error::Storage(error.to_string()))?;
-        Ok(Self {
+        let mut sink = Self {
             writer,
             limits,
             bytes,
             work: SceneWork::default(),
-        })
+            presentation,
+            presentation_remaining: MAX_TOTAL_PRESENTATION_BYTES,
+        };
+        if let Some(presentation) = presentation {
+            let coverage = presentation.coverage();
+            coverage.validate()?;
+            if descriptor.geometry_coverage != GeometryCoverage::Complete
+                && coverage.omissions.is_empty()
+            {
+                return Err(Error::Invalid(
+                    "incomplete scene needs a coverage explanation".into(),
+                ));
+            }
+            sink.write_presentation(FRAME_COVERAGE_DETAILS, coverage, cx)?;
+        }
+        Ok(sink)
+    }
+
+    fn write_presentation(
+        &mut self,
+        kind: u8,
+        value: &impl serde::Serialize,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<()> {
+        let payload = serde_json::to_vec(value)
+            .map_err(|error| Error::Invalid(format!("scene presentation encoding: {error}")))?;
+        let size = FRAME_HEADER_BYTES + payload.len();
+        if payload.len() > MAX_PRESENTATION_BYTES
+            || size > self.limits.max_scene_bytes.saturating_sub(self.bytes)
+        {
+            return Err(Error::Limit("scene presentation frame bytes"));
+        }
+        self.presentation_remaining = self
+            .presentation_remaining
+            .checked_sub(payload.len())
+            .ok_or(Error::Limit("total scene presentation bytes"))?;
+        cx.charge_output(size)?;
+        cx.charge_work(size)?;
+        self.write_raw(&[kind])?;
+        self.write_raw(&(payload.len() as u32).to_be_bytes())?;
+        self.write_raw(&payload)
     }
 
     fn write_raw(&mut self, data: &[u8]) -> Result<()> {
@@ -176,8 +261,13 @@ impl<W: Write> SceneWireSink<W> {
     }
 }
 
-impl<W: Write> SceneSink for SceneWireSink<W> {
+impl<W: Write> SceneSink for SceneWireSink<'_, W> {
     fn object(&mut self, object: SceneObjectRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+        if let Some(presentation) = self.presentation {
+            let details = presentation.object_details(object.object_key)?;
+            details.validate()?;
+            self.write_presentation(FRAME_OBJECT_DETAILS, details, cx)?;
+        }
         let key_len = u32::try_from(object.object_key.len())
             .map_err(|_| Error::Limit("scene key wire bytes"))?;
         let label_len = u32::try_from(object.label.len())
@@ -494,6 +584,86 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn presentation_frames_are_verified_and_cannot_be_omitted() {
+        use crate::adapter::scene::{
+            SceneCoverageDetails, SceneMaterial, SceneObjectDetails, SceneProperty,
+        };
+
+        struct Presentation(SceneCoverageDetails, SceneObjectDetails);
+        impl ScenePresentation for Presentation {
+            fn coverage(&self) -> &SceneCoverageDetails {
+                &self.0
+            }
+
+            fn object_details(&self, key: &[u8]) -> Result<&SceneObjectDetails> {
+                assert_eq!(key, b"wall-1");
+                Ok(&self.1)
+            }
+        }
+        let mut presentation = Presentation(
+            SceneCoverageDetails {
+                omissions: vec!["Annotations are outside this view.".into()],
+            },
+            SceneObjectDetails {
+                category: "Walls".into(),
+                name: "Exterior wall".into(),
+                type_name: Some("Brick cavity wall".into()),
+                properties: vec![SceneProperty {
+                    name: "Height".into(),
+                    value: "3 m".into(),
+                }],
+                material: Some(SceneMaterial {
+                    name: Some("Brick".into()),
+                    roughness: 0.8,
+                    metallic: 0.0,
+                }),
+            },
+        );
+        let provider = Provider {
+            fail: false,
+            wrong_revision: false,
+        };
+        let project = ProjectId::from_bytes([7; 16]);
+        let revision = ContentId::hash(b"revision");
+        let mut bytes = Vec::new();
+        let expected = write_scene_with_presentation(
+            &provider,
+            project,
+            revision,
+            &mut bytes,
+            limits(),
+            &presentation,
+            &mut context(4096),
+        )
+        .unwrap();
+        assert_eq!(&bytes[4..6], &SCENE_WIRE_PRESENTATION_VERSION.to_be_bytes());
+        assert_eq!(
+            verify_scene(&bytes, limits(), &mut context(4096)).unwrap(),
+            expected
+        );
+        let descriptor_len = u32::from_be_bytes(bytes[7..11].try_into().unwrap()) as usize;
+        let coverage = HEADER_BYTES + FRAME_HEADER_BYTES + descriptor_len;
+        bytes[coverage] = FRAME_OBJECT;
+        assert!(verify_scene(&bytes, limits(), &mut context(4096)).is_err());
+
+        presentation.1.material.as_mut().unwrap().metallic = 1.1;
+        let mut invalid = Vec::new();
+        assert!(
+            write_scene_with_presentation(
+                &provider,
+                project,
+                revision,
+                &mut invalid,
+                limits(),
+                &presentation,
+                &mut context(4096),
+            )
+            .is_err()
+        );
+        assert!(!has_terminal_complete_frame(&invalid));
     }
 
     struct FailsAfter(usize);

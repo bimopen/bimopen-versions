@@ -7,7 +7,10 @@ use gitb_core::{
     ContentId, ProjectId, Repository, RevisionEnvelope, TransactionId,
     adapter::{
         Clock, NeverCancelled, OperationContext, OperationLimits,
-        scene::{SceneLimits, SceneProvider, wire::write_scene},
+        scene::{
+            SceneLimits, SceneProvider,
+            wire::{SCENE_WIRE_PRESENTATION_VERSION, write_scene},
+        },
     },
     review::Anchor,
     revision_graph::GraphLimits,
@@ -51,6 +54,9 @@ pub(crate) struct WebArgs {
     /// Attach a host-exported GBSC scene. Repeat for different retained revisions.
     #[arg(long = "scene-file")]
     scene_files: Vec<PathBuf>,
+    /// Keep the supplied scenes in the local repository, keyed by revision.
+    #[arg(long, requires = "scene_files")]
+    save_scenes: bool,
 }
 
 #[derive(Args, Default)]
@@ -126,12 +132,13 @@ struct HistoryIndex {
 }
 
 pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let repo = Repository::open(args.path)?;
+    let repo = Repository::open(&args.path)?;
     if repo.project() != args.project {
         return Err("repository project does not match --project".into());
     }
     repo.check_storage_health()?;
-    let scene_files = LocalScenes::load(&repo, &args.scene_files)?;
+    let scene_files =
+        LocalScenes::load(&repo, &args.scene_files)?.use_archive(&args.path, args.save_scenes)?;
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
     let host = address.to_string();
@@ -241,8 +248,12 @@ impl WebService {
                 Ok(revision) => revision,
                 Err(message) => return Response::text(400, &message),
             };
-            if let Some(bytes) = self.scene_files.get(revision) {
-                return Response::scene_file(bytes);
+            match self.scene_files.get(&self.repo, revision) {
+                Ok(Some(bytes)) => return Response::scene_file(bytes),
+                Ok(None) => {}
+                Err(error) => {
+                    return Response::text(500, &format!("Cannot read the saved scene: {error}"));
+                }
             }
             let Some(provider) = self.scene_provider.clone() else {
                 return Response::text(
@@ -877,7 +888,13 @@ impl Response {
         }
     }
     fn scene_file(bytes: Arc<Vec<u8>>) -> Self {
-        let mut response = Self::asset(200, "application/vnd.gitb.scene; version=1", "");
+        let content_type =
+            if bytes.get(4..6) == Some(&SCENE_WIRE_PRESENTATION_VERSION.to_be_bytes()) {
+                "application/vnd.gitb.scene; version=2"
+            } else {
+                "application/vnd.gitb.scene; version=1"
+            };
+        let mut response = Self::asset(200, content_type, "");
         response.scene_file = Some(bytes);
         response
     }
@@ -1189,7 +1206,8 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let project = ProjectId::from_bytes([32; 16]);
-        let repo = Repository::create(directory.path().join("repo"), project).unwrap();
+        let repo_path = directory.path().join("repo");
+        let repo = Repository::create(&repo_path, project).unwrap();
         let clock = WebClock(Instant::now());
         let mut cx =
             OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled).unwrap();
@@ -1242,7 +1260,20 @@ mod tests {
         let scene = render(commitment);
         std::fs::write(&path, &scene).unwrap();
         assert!(LocalScenes::load(&repo, &[path.clone(), path.clone()]).is_err());
-        let scene_files = LocalScenes::load(&repo, &[path]).unwrap();
+        LocalScenes::load(&repo, std::slice::from_ref(&path))
+            .unwrap()
+            .use_archive(&repo_path, true)
+            .unwrap();
+        LocalScenes::load(&repo, &[path])
+            .unwrap()
+            .use_archive(&repo_path, true)
+            .unwrap();
+        drop(repo);
+        let repo = Repository::open(&repo_path).unwrap();
+        let scene_files = LocalScenes::load(&repo, &[])
+            .unwrap()
+            .use_archive(&repo_path, false)
+            .unwrap();
         let mut service = WebService {
             repo,
             session: WebSession {
@@ -1265,6 +1296,12 @@ mod tests {
         write_response(&mut response, service.respond(&request)).unwrap();
         assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
         assert!(response.ends_with(&scene));
+        std::fs::write(
+            repo_path.join("scenes").join(format!("{revision}.gbsc")),
+            b"corrupt",
+        )
+        .unwrap();
+        assert_eq!(service.respond(&request).status, 500);
         request.target = format!("/api/scene?revision={}", ContentId::hash(b"other revision"));
         assert_eq!(service.respond(&request).status, 503);
     }

@@ -19,7 +19,10 @@ to one retained revision. The local service verifies the complete wire data
 and checks its project and adapter declaration before it starts listening.
 It accepts up to 16 files, up to 32 MiB each and 64 MiB total. Treat an
 attachment as a rendering supplied by the generating host. Geometry
-coverage is shown in the viewer.
+coverage is shown in the viewer. Add `--save-scenes` to retain the supplied
+scenes under `scenes` in the repository. Later sessions automatically open
+those scenes for the corresponding revisions. Keep that directory when
+copying the local repository. Portable backup and exchange currently omit it.
 
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
