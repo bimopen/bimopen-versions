@@ -23,6 +23,7 @@
   let nextReviewAfter = null;
   let selectedReviewHead = null;
   let projectId = null;
+  const modelViewer = window.GitBModelViewer.mount({ token });
 
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
@@ -83,11 +84,15 @@
       }
       branchList.append(item);
     }
+    renderProjectContents();
+    refreshModelBranchChoices();
     applyBranchFilter();
     nextBranchAfter = data.next_after;
     document.querySelector("#branches-older").hidden = nextBranchAfter === null;
+    document.querySelector("#contents-older").hidden = nextBranchAfter === null;
     document.querySelector("#project-title").textContent = "Local model project";
     document.querySelector("#project-id").textContent = projectId;
+    document.querySelector("#content-project-id").textContent = `${projectId.slice(0, 12)}…`;
     const loadedBranches = [...branchList.querySelectorAll(".branch-name")].map((node) => node.textContent);
     if (!selectedBranch || !loadedBranches.includes(selectedBranch)) {
       selectedBranch = loadedBranches.includes("main") ? "main" : loadedBranches[0] ?? "";
@@ -101,6 +106,75 @@
         status.textContent = "Connected. No local branch is available.";
       }
     }
+  }
+
+  function renderProjectContents() {
+    const container = document.querySelector("#project-model-list");
+    const branches = [...branchHeads];
+    container.replaceChildren();
+    document.querySelector("#project-model-count").textContent = String(branches.length);
+    document.querySelector("#content-model-count").textContent = String(branches.length);
+    document.querySelector("#content-branch-count").textContent = String(branchHeads.size);
+    if (branches.length === 0) {
+      container.append(el("p", "empty", "This project has no branches yet."));
+      return;
+    }
+    for (const [name, head] of branches) {
+      const row = el("article", "project-model-entry");
+      const icon = el("span", "project-model-icon", "◇");
+      icon.setAttribute("aria-hidden", "true");
+      const details = el("div", "project-model-details");
+      details.append(el("strong", "project-model-name", `Model · ${name}`));
+      details.append(el("span", "muted", head ? "Saved model revision" : "No saved revision"));
+      if (head) {
+        const technical = el("details", "project-model-technical");
+        technical.append(el("summary", "", "Revision ID"));
+        technical.append(el("code", "full-id", head));
+        details.append(technical);
+      }
+      const open = el("button", "older", head ? "Open model" : "No revision");
+      open.type = "button";
+      open.disabled = !head;
+      open.addEventListener("click", () => openModel(name));
+      row.append(icon, details, open);
+      container.append(row);
+    }
+    document.querySelector("#contents-older").hidden = nextBranchAfter === null;
+  }
+
+  function refreshModelBranchChoices() {
+    const select = document.querySelector("#model-branch-select");
+    const selected = select.value || selectedBranch;
+    select.replaceChildren();
+    for (const [name, head] of branchHeads) {
+      if (!head) continue;
+      const option = el("option", "", name);
+      option.value = name;
+      select.append(option);
+    }
+    select.disabled = select.options.length === 0;
+    if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+    else if (select.options.length > 0) select.value = select.options[0].value;
+  }
+
+  async function openModel(name) {
+    if (name !== selectedBranch) await selectBranch(name);
+    switchPanel("model");
+  }
+
+  function switchPanel(panel) {
+    for (const tab of document.querySelectorAll(".tab")) {
+      const selected = tab.dataset.panel === panel;
+      tab.classList.toggle("selected", selected);
+      tab.setAttribute("aria-pressed", String(selected));
+    }
+    document.querySelector("#contents-panel").hidden = panel !== "contents";
+    document.querySelector("#model-panel").hidden = panel !== "model";
+    document.querySelector("#changes-panel").hidden = panel !== "changes";
+    document.querySelector("#code-panel").hidden = panel !== "code";
+    document.querySelector("#reviews-panel").hidden = panel !== "reviews";
+    if (panel === "reviews") loadReviews();
+    if (panel === "model") modelViewer.activate();
   }
 
   function applyBranchFilter() {
@@ -135,6 +209,11 @@
     document.querySelector("#model-revision-title").textContent = name;
     document.querySelector("#model-branch-label").textContent = `Branch: ${name}`;
     document.querySelector("#model-revision-label").textContent = `Revision: ${branchHeads.get(name) ? "current branch head" : "empty branch"}`;
+    document.querySelector("#model-branch-select").value = name;
+    document.querySelector("#model-summary-branch").textContent = name;
+    document.querySelector("#model-summary-revision").textContent = branchHeads.get(name)?.slice(0, 12) ?? "No saved revision";
+    document.querySelector("#model-summary-branches").textContent = String(branchHeads.size);
+    modelViewer.selectRevision(projectId, branchHeads.get(name), name);
     await loadHistory(0, true);
   }
 
@@ -563,10 +642,16 @@
   compareBefore.addEventListener("change", updateComparisonButton);
   compareAfter.addEventListener("change", updateComparisonButton);
   compareButton.addEventListener("click", compareBranches);
+  document.querySelector("#model-branch-select").addEventListener("change", (event) => {
+    if (event.target.value) selectBranch(event.target.value).catch(showError);
+  });
   olderButton.addEventListener("click", () => {
     if (nextOffset !== null) loadHistory(nextOffset, false);
   });
   document.querySelector("#branches-older").addEventListener("click", () => {
+    if (nextBranchAfter !== null) loadBranches(nextBranchAfter, true).catch(showError);
+  });
+  document.querySelector("#contents-older").addEventListener("click", () => {
     if (nextBranchAfter !== null) loadBranches(nextBranchAfter, true).catch(showError);
   });
   document.querySelector("#reviews-back").addEventListener("click", () => {
@@ -580,18 +665,10 @@
     if (nextReviewAfter !== null) loadReviews(nextReviewAfter, true);
   });
   for (const tab of document.querySelectorAll(".tab")) {
-    tab.addEventListener("click", () => {
-      const panel = tab.dataset.panel;
-      document.querySelectorAll(".tab").forEach((item) => {
-        const selected = item === tab;
-        item.classList.toggle("selected", selected);
-        item.setAttribute("aria-pressed", String(selected));
-      });
-      document.querySelector("#code-panel").hidden = panel !== "code";
-      document.querySelector("#model-panel").hidden = panel !== "model";
-      document.querySelector("#reviews-panel").hidden = panel !== "reviews";
-      if (panel === "reviews") loadReviews();
-    });
+    tab.addEventListener("click", () => switchPanel(tab.dataset.panel));
+  }
+  for (const button of document.querySelectorAll("[data-open-panel]")) {
+    button.addEventListener("click", () => switchPanel(button.dataset.openPanel));
   }
 
   if (!/^[0-9a-f]{64}$/.test(token)) {

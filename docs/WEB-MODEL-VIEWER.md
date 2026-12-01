@@ -3,11 +3,12 @@
 # Web model viewer
 
 Status: **scene source API version 1, bounded binary wire encoder version 1,
-and a clearly marked Model view shell are implemented; HTTP streaming, a
-rendered viewport, and format providers are not**. The local web view does not
-currently render model geometry. The branch diff also has a visual record-count
-summary, with hashes tucked into technical details. This does not claim
-semantic BIM comparison or a working 3D viewer.
+chunked HTTP delivery, and a WebGL 2 model viewport are implemented; a
+format-specific geometry provider is not**. The standalone local web command
+therefore reports that geometry is unavailable until a host adapter is wired
+in. The branch diff has a visual record-count summary, with hashes tucked into
+technical details. This does not claim semantic BIM comparison or qualified
+large-model rendering.
 
 The portable [`adapter::scene` Rust API](../crates/gitb-core/src/adapter/scene.rs)
 binds scene metadata to an exact project and revision, checks declared bounds,
@@ -39,17 +40,35 @@ finish successfully. A receiver must reject a stream with no final complete
 frame or mismatched counters. Output accounting includes the header, descriptor,
 frame overhead and footer; the configured scene byte limit applies to the
 entire wire stream. A fixed 64 KiB scratch buffer encodes numeric geometry.
-Provider and writer errors stop the stream immediately. The HTTP server does
-not use this encoder yet; browser delivery and its incremental parser remain
-next steps.
+Provider and writer errors stop the stream immediately. The local HTTP endpoint
+`/api/scene?revision=<content-id>` streams this format using HTTP chunked
+transfer and a fixed 64 KiB output buffer. It binds the request to the selected
+project and exact retained revision. The terminal HTTP chunk is sent only after
+the provider emits a valid complete frame; errors leave an incomplete response
+that the browser rejects. Without a provider, the endpoint returns `503` with
+a readable explanation.
+
+The browser incrementally reads frames, checks the exact project/revision,
+descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
+limits and completion counters, then displays the complete scene in a WebGL 2
+viewport. It supports orbit, zoom, label search and element highlighting. GPU
+buffers are not drawn until the complete marker and end of stream are verified;
+incomplete scenes are discarded. The selected revision and declared units,
+coordinate system, identity coverage and geometry coverage remain visible.
+The browser currently renders coordinates as supplied by the provider; the
+provider must emit geometry in the viewer's declared coordinate convention.
 
 ## User-facing result
 
-The optional browser view should let a designer inspect a selected model
-revision, compare two exact revisions visually, and select an element to read
-its adapter-provided description. Added, removed and modified elements should
-be visibly distinct. A side-by-side or overlay comparison must identify both
-source revisions and keep unchanged geometry unobtrusive.
+The project home lists the model states available on each branch and any
+linked files exposed by the adapter. Selecting a model opens a dedicated
+viewer bound to that branch's exact revision. The viewer should let a designer
+inspect the model, compare two exact revisions visually, and select an element
+to read its adapter-provided description. Added, removed and modified elements
+should be visibly distinct. A side-by-side or overlay comparison must identify
+both source revisions and keep unchanged geometry unobtrusive. Until an adapter
+provides geometry or linked-file metadata, the interface reports their absence
+instead of inferring them from stored record addresses.
 
 Raw addresses and content hashes remain available as technical details, but
 they are not the primary explanation of a model change. When an adapter cannot
@@ -116,17 +135,15 @@ exact revision guards as other repository reads.
 
 ## Delivery order
 
-1. Define a bounded browser transport over the portable scene API, independently
-   from persisted workflow bytes.
-2. Add a test scene provider and a browser viewport with camera controls,
-   element selection, revision labels, and explicit unavailable/partial states.
-3. Implement a BIMopen host provider using host-owned geometry generation,
+1. Connect an authorized format host provider and add a synthetic test provider
+   for browser integration coverage.
+2. Implement a BIMopen host provider using host-owned geometry generation,
    stable element GUIDs, and the host's generated reference/identity schema.
    GitB must not invent these values or make its current evolving file layout a
    permanent viewer contract.
-4. Add exact-revision, stale-scene, missing-identity, malformed-geometry,
+3. Add exact-revision, stale-scene, missing-identity, malformed-geometry,
    cancellation, size-limit, and comparison-coverage tests.
-5. Measure rendering and scene-generation time and peak memory on representative
+4. Measure rendering and scene-generation time and peak memory on representative
    models, including large object counts, before claiming scale support.
 
 The BIMopen provider and any shared cross-format viewer format still require

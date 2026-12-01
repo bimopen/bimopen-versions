@@ -4,7 +4,13 @@
 
 use clap::Args;
 use gitb_core::{
-    ContentId, ProjectId, Repository, TransactionId, review::Anchor, revision_graph::GraphLimits,
+    ContentId, ProjectId, Repository, TransactionId,
+    adapter::{
+        Clock, NeverCancelled, OperationContext, OperationLimits,
+        scene::{SceneLimits, SceneProvider, wire::write_scene},
+    },
+    review::Anchor,
+    revision_graph::GraphLimits,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,6 +33,8 @@ const MAX_REVIEW_PAGE: u16 = 50;
 const MAX_REVISION_COUNT: usize = 100_000;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
+const SCENE_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
+const SCENE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const BAD_REQUEST: u16 = 400;
 
 #[derive(Args)]
@@ -102,6 +110,9 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
         repo,
         session,
         history_index: None,
+        // The generic CLI currently has no format host capable of producing
+        // geometry. BIM hosts can inject their provider through this boundary.
+        scene_provider: None,
     };
     for incoming in listener.incoming() {
         match incoming {
@@ -120,6 +131,7 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
 struct WebService {
     repo: Repository,
     session: WebSession,
+    scene_provider: Option<Arc<dyn SceneProvider>>,
     /// Keep one bounded graph order so paging does not repeat the full DAG walk.
     history_index: Option<HistoryIndex>,
 }
@@ -133,6 +145,9 @@ impl WebService {
             Ok(request) => self.respond(&request),
             Err(status) => Response::text(status, "Bad request"),
         };
+        if response.scene.is_some() {
+            stream.set_write_timeout(Some(SCENE_WRITE_TIMEOUT))?;
+        }
         write_response(&mut stream, response)
     }
 
@@ -166,12 +181,32 @@ impl WebService {
                 include_str!("webui/app.js"),
             );
         }
+        if request.target == "/model_viewer.js" {
+            return Response::asset(
+                200,
+                "text/javascript; charset=utf-8",
+                include_str!("webui/model_viewer.js"),
+            );
+        }
         if request.target == "/style.css" {
             return Response::asset(
                 200,
                 "text/css; charset=utf-8",
                 include_str!("webui/style.css"),
             );
+        }
+        if request.target.starts_with("/api/scene?") {
+            let revision = match scene_query(&request.target) {
+                Ok(revision) => revision,
+                Err(message) => return Response::text(400, &message),
+            };
+            let Some(provider) = self.scene_provider.clone() else {
+                return Response::text(
+                    503,
+                    "No format adapter can generate a scene for this revision.",
+                );
+            };
+            return Response::scene(provider, self.repo.project(), revision);
         }
         if !request.target.starts_with("/api/") {
             return Response::text(404, "Not found");
@@ -568,6 +603,21 @@ fn comparison_query(target: &str) -> Result<(ContentId, ContentId), String> {
     ))
 }
 
+fn scene_query(target: &str) -> Result<ContentId, String> {
+    let (_, query) = target.split_once('?').ok_or("scene revision is missing")?;
+    let mut revision = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid scene query")?;
+        match name {
+            "revision" if revision.is_none() => {
+                revision = Some(value.parse().map_err(|_| "invalid scene revision")?)
+            }
+            _ => return Err("unknown or duplicate scene query field".into()),
+        }
+    }
+    revision.ok_or_else(|| "scene revision is missing".into())
+}
+
 fn reviews_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
     let Some((_, query)) = target.split_once('?') else {
         return Ok((None, MAX_REVIEW_PAGE));
@@ -723,6 +773,13 @@ struct Response {
     content_type: &'static str,
     body: Vec<u8>,
     extra_headers: Vec<(&'static str, String)>,
+    scene: Option<SceneResponse>,
+}
+
+struct SceneResponse {
+    provider: Arc<dyn SceneProvider>,
+    project: ProjectId,
+    revision: ContentId,
 }
 
 impl Response {
@@ -732,6 +789,7 @@ impl Response {
             content_type,
             body: body.as_bytes().to_vec(),
             extra_headers: Vec::new(),
+            scene: None,
         }
     }
     fn json(status: u16, body: Vec<u8>) -> Self {
@@ -748,9 +806,22 @@ impl Response {
         self.extra_headers.push((name, value.to_owned()));
         self
     }
+    fn scene(provider: Arc<dyn SceneProvider>, project: ProjectId, revision: ContentId) -> Self {
+        Self {
+            status: 200,
+            content_type: "application/vnd.gitb.scene; version=1",
+            body: Vec::new(),
+            extra_headers: Vec::new(),
+            scene: Some(SceneResponse {
+                provider,
+                project,
+                revision,
+            }),
+        }
+    }
 }
 
-fn write_response(stream: &mut TcpStream, response: Response) -> io::Result<()> {
+fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()> {
     let reason = match response.status {
         200 => "OK",
         201 => "Created",
@@ -762,29 +833,181 @@ fn write_response(stream: &mut TcpStream, response: Response) -> io::Result<()> 
         405 => "Method Not Allowed",
         414 => "URI Too Long",
         421 => "Misdirected Request",
+        503 => "Service Unavailable",
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     };
     write!(
         stream,
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n",
-        response.status,
-        reason,
-        response.content_type,
-        response.body.len()
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n",
+        response.status, reason, response.content_type
     )?;
+    if response.scene.is_some() {
+        stream.write_all(b"Transfer-Encoding: chunked\r\n")?;
+    } else {
+        write!(stream, "Content-Length: {}\r\n", response.body.len())?;
+    }
     for (name, value) in response.extra_headers {
         write!(stream, "{name}: {value}\r\n")?;
     }
     stream.write_all(b"\r\n")?;
-    stream.write_all(&response.body)?;
-    stream.flush()
+    if let Some(scene) = response.scene {
+        let limits = SceneLimits::default();
+        let operation_limits = OperationLimits {
+            max_output_bytes: limits.max_scene_bytes,
+            max_duration: SCENE_WRITE_TIMEOUT,
+            ..OperationLimits::default()
+        };
+        let clock = WebClock(Instant::now());
+        let mut context = OperationContext::new(operation_limits, &clock, &NeverCancelled)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut writer = HttpChunkedWriter::new(stream);
+        write_scene(
+            scene.provider.as_ref(),
+            scene.project,
+            scene.revision,
+            &mut writer,
+            limits,
+            &mut context,
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        writer.finish().map(|_| ())
+    } else {
+        stream.write_all(&response.body)?;
+        stream.flush()
+    }
+}
+
+struct WebClock(Instant);
+
+impl Clock for WebClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+struct HttpChunkedWriter<W> {
+    stream: W,
+    buffer: [u8; SCENE_HTTP_BUFFER_BYTES],
+    used: usize,
+}
+
+impl<W: Write> HttpChunkedWriter<W> {
+    fn new(stream: W) -> Self {
+        Self {
+            stream,
+            buffer: [0; SCENE_HTTP_BUFFER_BYTES],
+            used: 0,
+        }
+    }
+
+    fn flush_chunk(&mut self) -> io::Result<()> {
+        if self.used == 0 {
+            return Ok(());
+        }
+        write!(self.stream, "{:X}\r\n", self.used)?;
+        self.stream.write_all(&self.buffer[..self.used])?;
+        self.stream.write_all(b"\r\n")?;
+        self.used = 0;
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<W> {
+        self.flush_chunk()?;
+        self.stream.write_all(b"0\r\n\r\n")?;
+        self.stream.flush()?;
+        Ok(self.stream)
+    }
+}
+
+impl<W: Write> Write for HttpChunkedWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut written = 0;
+        while written < data.len() {
+            let count = (self.buffer.len() - self.used).min(data.len() - written);
+            self.buffer[self.used..self.used + count]
+                .copy_from_slice(&data[written..written + count]);
+            self.used += count;
+            written += count;
+            if self.used == self.buffer.len() {
+                self.flush_chunk()?;
+            }
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_chunk()?;
+        self.stream.flush()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gitb_core::adapter::scene::{
+        Bounds3, GeometryCoverage, IdentityCoverage, SCENE_PROTOCOL_VERSION, SceneDescriptor,
+        SceneObjectRef, SceneSink,
+    };
     use std::io::{BufReader, Cursor};
+
+    struct OneTriangleScene {
+        fail_during_stream: bool,
+    }
+
+    impl SceneProvider for OneTriangleScene {
+        fn describe_scene(
+            &self,
+            project: ProjectId,
+            revision: ContentId,
+            _: &mut OperationContext<'_>,
+        ) -> gitb_core::Result<SceneDescriptor> {
+            Ok(SceneDescriptor {
+                protocol_version: SCENE_PROTOCOL_VERSION,
+                project,
+                revision,
+                adapter_declaration: ContentId::hash(b"test adapter"),
+                scene_id: ContentId::hash(b"test scene"),
+                generator_id: "org.gitb.web-test".into(),
+                generator_version: "1".into(),
+                coordinate_system: "test-world".into(),
+                units: "m".into(),
+                geometry_scope: "whole_model".into(),
+                bounds: Bounds3 {
+                    min: [0.0, 0.0, 0.0],
+                    max: [1.0, 1.0, 1.0],
+                },
+                object_count: 1,
+                identity_coverage: IdentityCoverage::Permanent,
+                geometry_coverage: GeometryCoverage::Complete,
+            })
+        }
+
+        fn stream_scene(
+            &self,
+            _: &SceneDescriptor,
+            sink: &mut dyn SceneSink,
+            cx: &mut OperationContext<'_>,
+        ) -> gitb_core::Result<()> {
+            if self.fail_during_stream {
+                return Err(gitb_core::Error::Invalid(
+                    "test provider stream failure".into(),
+                ));
+            }
+            let vertices = [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]];
+            let indices = [0_u32, 1, 2];
+            sink.object(
+                SceneObjectRef {
+                    object_key: b"wall-1",
+                    label: "South wall",
+                    color_rgba: [48, 132, 210, 255],
+                    vertices: &vertices,
+                    indices: &indices,
+                },
+                cx,
+            )
+        }
+    }
 
     #[test]
     fn branch_query_decodes_names_and_enforces_bounded_pages() {
@@ -798,6 +1021,96 @@ mod tests {
         assert!(history_query("/api/history?branch=main&other=1").is_err());
         assert!(history_query("/api/history?branch=main&offset=0&offset=1").is_err());
         assert!(history_query("/api/history?branch=main&limit=1&limit=2").is_err());
+    }
+
+    #[test]
+    fn scene_query_requires_one_exact_revision() {
+        let revision = ContentId::hash(b"scene revision");
+        assert_eq!(
+            scene_query(&format!("/api/scene?revision={revision}")).unwrap(),
+            revision
+        );
+        assert!(scene_query("/api/scene").is_err());
+        assert!(
+            scene_query(&format!(
+                "/api/scene?revision={revision}&revision={revision}"
+            ))
+            .is_err()
+        );
+        assert!(scene_query(&format!("/api/scene?revision={revision}&project=other")).is_err());
+        assert!(scene_query("/api/scene?revision=not-a-content-id").is_err());
+    }
+
+    #[test]
+    fn scene_http_writer_emits_bounded_valid_chunks_and_terminal_marker() {
+        let payload = vec![0x5a; SCENE_HTTP_BUFFER_BYTES + 17];
+        let mut writer = HttpChunkedWriter::new(Cursor::new(Vec::new()));
+        writer.write_all(&payload).unwrap();
+        let encoded = writer.finish().unwrap().into_inner();
+        let mut cursor = Cursor::new(encoded);
+        let mut decoded = Vec::new();
+        loop {
+            let mut line = Vec::new();
+            loop {
+                let mut byte = [0; 1];
+                cursor.read_exact(&mut byte).unwrap();
+                line.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            let size =
+                usize::from_str_radix(std::str::from_utf8(&line).unwrap().trim(), 16).unwrap();
+            if size == 0 {
+                let mut ending = [0; 2];
+                cursor.read_exact(&mut ending).unwrap();
+                assert_eq!(&ending, b"\r\n");
+                break;
+            }
+            let start = decoded.len();
+            decoded.resize(start + size, 0);
+            cursor.read_exact(&mut decoded[start..]).unwrap();
+            let mut ending = [0; 2];
+            cursor.read_exact(&mut ending).unwrap();
+            assert_eq!(&ending, b"\r\n");
+            assert!(size <= SCENE_HTTP_BUFFER_BYTES);
+        }
+        assert_eq!(decoded, payload);
+        assert_eq!(cursor.position(), cursor.get_ref().len() as u64);
+    }
+
+    #[test]
+    fn scene_response_streams_a_complete_revision_bound_scene() {
+        let project = ProjectId::from_bytes([32; 16]);
+        let revision = ContentId::hash(b"selected revision");
+        let provider: Arc<dyn SceneProvider> = Arc::new(OneTriangleScene {
+            fail_during_stream: false,
+        });
+        let response = Response::scene(provider, project, revision);
+        let mut output = Cursor::new(Vec::new());
+        write_response(&mut output, response).unwrap();
+        let bytes = output.into_inner();
+        let response = String::from_utf8_lossy(&bytes);
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("Transfer-Encoding: chunked\r\n"));
+        assert!(!response.contains("Content-Length:"));
+        assert!(bytes.windows(4).any(|window| window == b"GBSC"));
+        assert!(bytes.ends_with(b"0\r\n\r\n"));
+    }
+
+    #[test]
+    fn failed_scene_provider_does_not_send_a_successful_http_terminator() {
+        let project = ProjectId::from_bytes([32; 16]);
+        let revision = ContentId::hash(b"selected revision");
+        let provider: Arc<dyn SceneProvider> = Arc::new(OneTriangleScene {
+            fail_during_stream: true,
+        });
+        let mut output = Cursor::new(Vec::new());
+        assert!(write_response(&mut output, Response::scene(provider, project, revision)).is_err());
+        let bytes = output.into_inner();
+        assert!(bytes.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(bytes.ends_with(b"\r\n\r\n"));
+        assert!(!bytes.ends_with(b"0\r\n\r\n"));
     }
 
     #[test]
@@ -1020,6 +1333,7 @@ mod tests {
             repo,
             session,
             history_index: None,
+            scene_provider: None,
         };
         let host = service.session.host.clone();
         let token = service.session.token;
@@ -1040,6 +1354,8 @@ mod tests {
         assert!(page.contains("Branches and history"));
         assert!(page.contains("Model view"));
         assert!(page.contains("id=\"model-panel\""));
+        assert!(page.contains("/model_viewer.js"));
+        assert!(page.contains("id=\"model-canvas\""));
 
         let request = Request {
             method: "GET".into(),
@@ -1067,6 +1383,16 @@ mod tests {
         assert!(app.contains("appendComparisonOverview"));
         assert!(app.contains("Show technical revision details"));
 
+        let viewer_request = Request {
+            target: "/model_viewer.js".into(),
+            ..request.clone()
+        };
+        let viewer = service.respond(&viewer_request);
+        assert_eq!(viewer.status, 200);
+        let viewer = String::from_utf8(viewer.body).unwrap();
+        assert!(viewer.contains("parseScene"));
+        assert!(viewer.contains("drawElements"));
+
         let style_request = Request {
             target: "/style.css".into(),
             ..request.clone()
@@ -1077,6 +1403,18 @@ mod tests {
             String::from_utf8(style.body)
                 .unwrap()
                 .contains(".model-viewport")
+        );
+
+        let scene_request = Request {
+            target: format!("/api/scene?revision={}", ContentId::hash(b"missing scene")),
+            ..request.clone()
+        };
+        let scene = service.respond(&scene_request);
+        assert_eq!(scene.status, 503);
+        assert!(
+            String::from_utf8(scene.body)
+                .unwrap()
+                .contains("No format adapter")
         );
 
         let project_request = Request {
@@ -1166,6 +1504,7 @@ mod tests {
                 token: [85; 32],
             },
             history_index: None,
+            scene_provider: None,
         };
         let target = format!("/api/compare?before={base}&after={changed}");
         let request = Request {
@@ -1276,6 +1615,7 @@ mod tests {
                 token: [66; 32],
             },
             history_index: None,
+            scene_provider: None,
         };
 
         let first = service
@@ -1403,6 +1743,7 @@ mod tests {
                 token: [86; 32],
             },
             history_index: None,
+            scene_provider: None,
         };
 
         let first = service.reviews("/api/reviews?limit=1").unwrap();
@@ -1436,6 +1777,7 @@ mod tests {
                 token: [92; 32],
             },
             history_index: None,
+            scene_provider: None,
         };
 
         let first = service.branches("/api/branches?limit=1").unwrap();
@@ -1491,6 +1833,7 @@ mod tests {
             repo,
             session,
             history_index: None,
+            scene_provider: None,
         };
 
         let page = service

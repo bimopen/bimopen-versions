@@ -21,11 +21,13 @@ an unattributed local comment. The write route requires the per-run bearer
 token, an exact same-origin header, JSON content and a bounded request body;
 the core checks the exact review head and transaction ID. Reusing the same
 request after a lost reply is idempotent. Branches, model history and review
-proposals remain read-only in the browser. The UI does not verify the
-commenter's identity, render model geometry or semantic comparison overlays,
-accept remote connections, or synchronize replicas. A Model view tab identifies
-the selected branch and exact head, but clearly reports that no 3D scene is
-available until a format adapter supplies geometry.
+proposals remain read-only in the browser. The home page lists saved model
+states by branch and linked files when the format adapter exposes them.
+Selecting a saved model opens its dedicated read-only 3D viewer, bound to that
+branch's exact head. The current CLI has no geometry provider, so it reports
+that no 3D scene is available. The UI does not verify the commenter's identity,
+render semantic comparison overlays, accept remote connections, or synchronize
+replicas.
 
 The history pane can compare the exact heads of two non-empty loaded branches.
 It reports raw record-key additions, removals and modifications with a visual

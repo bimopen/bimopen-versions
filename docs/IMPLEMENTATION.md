@@ -1509,16 +1509,17 @@ editor's bounded raw-record diff (4,096 changes, 100,000 node reads, 16 MiB of
 encoded nodes, and 400,000 work units). A visual count summary leads the result;
 record and blob IDs are available under technical details. It does not fetch
 payloads, verify complete closure, or validate BIM semantics. The Model view
-tab identifies the selected branch head and explains that geometry is
-unavailable until a format adapter supplies a bounded scene.
+has a WebGL 2 renderer and bounded scene transport, but the standalone CLI has
+no geometry provider and reports that geometry is unavailable until a format
+host supplies a bounded scene.
 Expanded revision details expose the full revision ID and an accessible
 clipboard action; if clipboard access is unavailable, the ID remains selectable.
 
 This is a local-only starting point, not a complete web collaboration
 product. It does not expose a LAN/WAN endpoint, write branches or review
-proposals, render model geometry or synchronize participants. The service owns the
-repository while running; richer editor integration and multi-user web flows
-remain later work.
+proposals, provide geometry without a host scene provider or synchronize
+participants. The service owns the repository while running; richer editor
+integration and multi-user web flows remain later work.
 
 ## Remaining implementation sequence
 
@@ -1566,9 +1567,13 @@ The default caps are 100,000 objects, 10 million vertices, 30 million indices,
 and 512 MiB of scene output for one generated scene; the object cap is not a
 limit on the complete project's record count. These are admission limits, not
 performance or capacity claims. Incomplete streams and descriptors for another
-project or revision are refused. The local web interface has a marked viewer
-placeholder and human-readable record-count overview, but no browser scene
-transport, rendered model viewport, geometry provider, or rendering benchmark.
+project or revision are refused. The local web interface now has bounded
+chunked HTTP scene delivery and a WebGL 2 viewport with orbit, zoom, element
+label search and highlighting. The standalone CLI still has no geometry
+provider, so it explicitly reports that model geometry is unavailable. The
+browser validates the exact project/revision, frame sizes, geometry bounds and
+completion counters before drawing. HTTP delivery uses a fixed 64 KiB buffer;
+failed provider streams do not emit a successful terminal chunk.
 
 Six focused tests cover descriptor/version/bounds checks, exact-revision
 binding, complete object count, triangle validation, duplicate identities,
@@ -1579,7 +1584,8 @@ and disconnected receivers. The complete
 failed, 11 ignored**, and every integration-test target passed. Strict
 all-target core Clippy passes. The no-default-features WebAssembly core check
 also passes; it reports the existing unused `with_encoded_record` helper in
-`adapter/codec.rs`. Binary scene wire encoding is implemented, but no HTTP
-streaming bridge, rendered viewport, BIMopen geometry provider, or large-model
-rendering benchmark exists yet. See the [viewer
-design](WEB-MODEL-VIEWER.md).
+`adapter/codec.rs`. The viewer transport and renderer are implemented, but no
+test scene provider, BIMopen geometry provider, or large-model rendering
+benchmark exists yet. The generic CLI therefore cannot display an actual BIM
+model until an authorized host supplies a scene provider. See the
+[viewer design](WEB-MODEL-VIEWER.md).

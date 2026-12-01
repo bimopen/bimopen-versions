@@ -1,0 +1,476 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+(() => {
+  "use strict";
+
+  const MAX_SCENE_BYTES = 512 * 1024 * 1024;
+  const MAX_OBJECTS = 100_000;
+  const MAX_VERTICES = 10_000_000;
+  const MAX_INDICES = 30_000_000;
+  const MAX_LABEL_BYTES = 1024;
+  const MAX_KEY_BYTES = 4096;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+
+  class SceneReader {
+    constructor(reader) {
+      this.reader = reader;
+      this.chunks = [];
+      this.offset = 0;
+      this.received = 0;
+      this.done = false;
+    }
+
+    async readExact(length) {
+      if (!Number.isSafeInteger(length) || length < 0 || length > MAX_SCENE_BYTES) {
+        throw new Error("The scene contains an invalid frame size.");
+      }
+      const output = new Uint8Array(length);
+      let written = 0;
+      while (written < length) {
+        if (this.chunks.length === 0) {
+          if (this.done) throw new Error("The scene ended before its completion marker.");
+          const next = await this.reader.read();
+          if (next.done) {
+            this.done = true;
+            throw new Error("The scene ended before its completion marker.");
+          }
+          this.received += next.value.byteLength;
+          if (this.received > MAX_SCENE_BYTES) throw new Error("The scene exceeds the 512 MiB browser limit.");
+          this.chunks.push(next.value);
+        }
+        const chunk = this.chunks[0];
+        const count = Math.min(length - written, chunk.byteLength - this.offset);
+        output.set(chunk.subarray(this.offset, this.offset + count), written);
+        written += count;
+        this.offset += count;
+        if (this.offset === chunk.byteLength) {
+          this.chunks.shift();
+          this.offset = 0;
+        }
+      }
+      return output;
+    }
+
+    async assertEnd() {
+      if (this.chunks.length !== 0 || this.offset !== 0) throw new Error("The scene has unexpected trailing bytes.");
+      if (!this.done) {
+        const next = await this.reader.read();
+        if (!next.done) throw new Error("The scene has unexpected trailing bytes.");
+        this.done = true;
+      }
+    }
+  }
+
+  function u32be(bytes, offset = 0) {
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset, false);
+  }
+
+  function createRenderer(canvas) {
+    const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
+    if (!gl) throw new Error("This browser does not support WebGL 2.");
+    const vertexSource = `#version 300 es
+      in vec3 position;
+      in vec4 color;
+      uniform vec3 center;
+      uniform float scale;
+      uniform float yaw;
+      uniform float pitch;
+      uniform float zoom;
+      uniform float aspect;
+      out vec4 surfaceColor;
+      void main() {
+        vec3 p = (position - center) * scale;
+        float cx = cos(yaw); float sx = sin(yaw);
+        float cp = cos(pitch); float sp = sin(pitch);
+        float x = p.x * cx + p.z * sx;
+        float z = -p.x * sx + p.z * cx;
+        float y = p.y * cp - z * sp;
+        z = p.y * sp + z * cp;
+        gl_Position = vec4(x * zoom / aspect, y * zoom, z * 0.18, 1.0);
+        surfaceColor = color;
+      }`;
+    const fragmentSource = `#version 300 es
+      precision highp float;
+      in vec4 surfaceColor;
+      out vec4 outputColor;
+      void main() { outputColor = vec4(surfaceColor.rgb, 1.0); }`;
+    const shader = (type, source) => {
+      const item = gl.createShader(type);
+      gl.shaderSource(item, source);
+      gl.compileShader(item);
+      if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(item) || "Unable to initialize the model view.");
+      return item;
+    };
+    const program = gl.createProgram();
+    gl.attachShader(program, shader(gl.VERTEX_SHADER, vertexSource));
+    gl.attachShader(program, shader(gl.FRAGMENT_SHADER, fragmentSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "Unable to initialize the model view.");
+    gl.useProgram(program);
+
+    const locations = {
+      position: gl.getAttribLocation(program, "position"),
+      color: gl.getAttribLocation(program, "color"),
+      center: gl.getUniformLocation(program, "center"),
+      scale: gl.getUniformLocation(program, "scale"),
+      yaw: gl.getUniformLocation(program, "yaw"),
+      pitch: gl.getUniformLocation(program, "pitch"),
+      zoom: gl.getUniformLocation(program, "zoom"),
+      aspect: gl.getUniformLocation(program, "aspect"),
+    };
+    const vao = gl.createVertexArray();
+    const state = {
+      gl, program, locations, vao,
+      positionBuffer: null, colorBuffer: null, indexBuffer: null,
+      positionCapacity: 0, colorCapacity: 0, indexCapacity: 0,
+      positionBytes: 0, colorBytes: 0, indexBytes: 0,
+      indexCount: 0, objects: [], descriptor: null, selected: -1,
+      yaw: -0.55, pitch: 0.45, zoom: 1.4,
+    };
+    gl.bindVertexArray(vao);
+    gl.enableVertexAttribArray(locations.position);
+    gl.enableVertexAttribArray(locations.color);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.clearColor(0.055, 0.075, 0.10, 1);
+
+    const grow = (old, capacity, required, used, target) => {
+      if (required <= capacity) return [old, capacity];
+      let nextCapacity = Math.max(4096, capacity);
+      while (nextCapacity < required) nextCapacity = Math.min(MAX_SCENE_BYTES, Math.max(required, Math.ceil(nextCapacity * 1.5)));
+      if (nextCapacity < required) throw new Error("The scene exceeds the browser GPU buffer limit.");
+      const next = gl.createBuffer();
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, next);
+      gl.bufferData(gl.COPY_WRITE_BUFFER, nextCapacity, gl.DYNAMIC_DRAW);
+      if (gl.getError() !== gl.NO_ERROR) {
+        gl.deleteBuffer(next);
+        throw new Error("This browser ran out of graphics memory for the model scene.");
+      }
+      if (old) {
+        gl.bindBuffer(gl.COPY_READ_BUFFER, old);
+        gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, used);
+        gl.deleteBuffer(old);
+      }
+      gl.bindBuffer(target, next);
+      return [next, nextCapacity];
+    };
+
+    state.add = (vertices, colors, indices, label) => {
+      const vertexStart = state.positionBytes / 12;
+      if (vertexStart + vertices.length / 3 > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
+      if (state.indexCount + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
+      for (let i = 0; i < indices.length; i += 1) {
+        const absolute = indices[i] + vertexStart;
+        if (absolute > 0xffffffff) throw new Error("This scene contains an unsupported mesh index.");
+        indices[i] = absolute;
+      }
+
+      [state.positionBuffer, state.positionCapacity] = grow(state.positionBuffer, state.positionCapacity, state.positionBytes + vertices.byteLength, state.positionBytes, gl.ARRAY_BUFFER);
+      gl.bindBuffer(gl.ARRAY_BUFFER, state.positionBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, state.positionBytes, vertices);
+      gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
+      state.positionBytes += vertices.byteLength;
+
+      [state.colorBuffer, state.colorCapacity] = grow(state.colorBuffer, state.colorCapacity, state.colorBytes + colors.byteLength, state.colorBytes, gl.ARRAY_BUFFER);
+      gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, state.colorBytes, colors);
+      gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      const object = { label, start: vertexStart, count: vertices.length / 3, color: colors.slice(0, 4) };
+      state.colorBytes += colors.byteLength;
+
+      [state.indexBuffer, state.indexCapacity] = grow(state.indexBuffer, state.indexCapacity, state.indexBytes + indices.byteLength, state.indexBytes, gl.ELEMENT_ARRAY_BUFFER);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, state.indexBytes, indices);
+      state.indexBytes += indices.byteLength;
+      state.indexCount += indices.length;
+      state.objects.push(object);
+      return object;
+    };
+
+    state.select = (index) => {
+      if (state.selected >= 0) setObjectColor(state, state.objects[state.selected], state.objects[state.selected].color);
+      state.selected = index;
+      if (index >= 0) setObjectColor(state, state.objects[index], [255, 190, 36, 255]);
+      draw(state, canvas);
+    };
+    state.dispose = () => {
+      gl.deleteBuffer(state.positionBuffer);
+      gl.deleteBuffer(state.colorBuffer);
+      gl.deleteBuffer(state.indexBuffer);
+      gl.deleteVertexArray(state.vao);
+      gl.deleteProgram(state.program);
+    };
+    return state;
+  }
+
+  function setObjectColor(state, object, color) {
+    const { gl } = state;
+    const bytes = new Uint8Array(object.count * 4);
+    for (let i = 0; i < object.count; i += 1) bytes.set(color, i * 4);
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, object.start * 4, bytes);
+  }
+
+  function draw(state, canvas) {
+    const { gl, locations, descriptor } = state;
+    if (!descriptor || gl.isContextLost()) return;
+    const width = Math.max(1, canvas.clientWidth);
+    const height = Math.max(1, canvas.clientHeight);
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(height * ratio);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    gl.viewport(0, 0, pixelWidth, pixelHeight);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(state.program);
+    gl.bindVertexArray(state.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.positionBuffer);
+    gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+    gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
+    const min = descriptor.bounds.min;
+    const max = descriptor.bounds.max;
+    const center = min.map((v, i) => (v + max[i]) / 2);
+    const radius = Math.max(...max.map((v, i) => (v - min[i]) / 2), 1e-6);
+    gl.uniform3fv(locations.center, center);
+    gl.uniform1f(locations.scale, 1 / radius);
+    gl.uniform1f(locations.yaw, state.yaw);
+    gl.uniform1f(locations.pitch, state.pitch);
+    gl.uniform1f(locations.zoom, state.zoom);
+    gl.uniform1f(locations.aspect, pixelWidth / pixelHeight);
+    gl.drawElements(gl.TRIANGLES, state.indexCount, gl.UNSIGNED_INT, 0);
+  }
+
+  async function parseScene(response, project, revision, renderer) {
+    if (!response.body) throw new Error("This browser cannot stream the model scene.");
+    const reader = new SceneReader(response.body.getReader());
+    const header = await reader.readExact(6);
+    if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || new DataView(header.buffer).getUint16(4, false) !== 1) {
+      throw new Error("The adapter returned an unsupported scene format.");
+    }
+    let descriptor = null;
+    let objects = 0;
+    let verticesTotal = 0;
+    let indicesTotal = 0;
+    let logicalBytes = 0;
+    let complete = false;
+    while (!complete) {
+      const frameHeader = await reader.readExact(5);
+      const kind = frameHeader[0];
+      const length = u32be(frameHeader, 1);
+      if (kind === 1) {
+        if (descriptor || length > 64 * 1024) throw new Error("The scene descriptor is invalid or too large.");
+        descriptor = JSON.parse(decoder.decode(await reader.readExact(length)));
+        if (descriptor.protocol_version !== 1 || descriptor.project !== project || descriptor.revision !== revision) {
+          throw new Error("The adapter returned geometry for a different project or revision.");
+        }
+        if (!Number.isSafeInteger(descriptor.object_count) || descriptor.object_count < 0 || descriptor.object_count > MAX_OBJECTS) {
+          throw new Error("The model exceeds the browser object limit.");
+        }
+        for (let axis = 0; axis < 3; axis += 1) {
+          if (!Number.isFinite(descriptor.bounds?.min?.[axis]) || !Number.isFinite(descriptor.bounds?.max?.[axis]) || descriptor.bounds.min[axis] > descriptor.bounds.max[axis]) {
+            throw new Error("The adapter returned invalid model bounds.");
+          }
+        }
+        renderer.descriptor = descriptor;
+      } else if (kind === 2) {
+        if (!descriptor || length < 20) throw new Error("A model object appeared before its descriptor.");
+        const metadata = await reader.readExact(20);
+        const keyBytes = u32be(metadata, 0);
+        const labelBytes = u32be(metadata, 4);
+        const vertexCount = u32be(metadata, 8);
+        const indexCount = u32be(metadata, 12);
+        const color = metadata.subarray(16, 20);
+        const geometryBytes = vertexCount * 12 + indexCount * 4;
+        if (keyBytes < 1 || keyBytes > MAX_KEY_BYTES || labelBytes < 1 || labelBytes > MAX_LABEL_BYTES ||
+            vertexCount < 1 || vertexCount > 2_000_000 || indexCount < 3 || indexCount > 6_000_000 || indexCount % 3 !== 0 ||
+            20 + keyBytes + labelBytes + geometryBytes !== length) {
+          throw new Error("The adapter returned an invalid mesh frame.");
+        }
+        const key = await reader.readExact(keyBytes);
+        if (key.length === 0) throw new Error("The adapter returned an empty element key.");
+        const label = decoder.decode(await reader.readExact(labelBytes));
+        const vertexRaw = await reader.readExact(vertexCount * 12);
+        const vertexView = new DataView(vertexRaw.buffer, vertexRaw.byteOffset, vertexRaw.byteLength);
+        const positions = new Float32Array(vertexCount * 3);
+        const bounds = descriptor.bounds;
+        for (let i = 0; i < positions.length; i += 1) {
+          const value = vertexView.getFloat32(i * 4, true);
+          if (!Number.isFinite(value)) throw new Error("The adapter returned a non-finite vertex.");
+          positions[i] = value;
+          const axis = i % 3;
+          if (value < bounds.min[axis] || value > bounds.max[axis]) throw new Error("The adapter returned geometry outside its declared bounds.");
+        }
+        const indexRaw = await reader.readExact(indexCount * 4);
+        const indexView = new DataView(indexRaw.buffer, indexRaw.byteOffset, indexRaw.byteLength);
+        const indices = new Uint32Array(indexCount);
+        for (let i = 0; i < indexCount; i += 1) {
+          const value = indexView.getUint32(i * 4, true);
+          if (value >= vertexCount) throw new Error("The adapter returned an out-of-range mesh index.");
+          indices[i] = value;
+        }
+        const colors = new Uint8Array(vertexCount * 4);
+        for (let i = 0; i < vertexCount; i += 1) colors.set(color, i * 4);
+        renderer.add(positions, colors, indices, label);
+        objects += 1;
+        verticesTotal += vertexCount;
+        indicesTotal += indexCount;
+        logicalBytes += keyBytes + labelBytes + vertexCount * 12 + indexCount * 4 + 4;
+        if (objects > MAX_OBJECTS || verticesTotal > MAX_VERTICES || indicesTotal > MAX_INDICES || logicalBytes > MAX_SCENE_BYTES) {
+          throw new Error("The scene exceeds a browser resource limit.");
+        }
+      } else if (kind === 3) {
+        if (!descriptor || length !== 32) throw new Error("The scene completion marker is invalid.");
+        const counters = await reader.readExact(32);
+        const view = new DataView(counters.buffer, counters.byteOffset, counters.byteLength);
+        const received = [0, 1, 2, 3].map((i) => Number(view.getBigUint64(i * 8, false)));
+        if (received.some((value, i) => value !== [objects, verticesTotal, indicesTotal, logicalBytes][i]) || objects !== descriptor.object_count) {
+          throw new Error("The scene ended with incomplete or inconsistent object data.");
+        }
+        complete = true;
+      } else {
+        throw new Error("The adapter returned an unknown scene frame.");
+      }
+    }
+    await reader.assertEnd();
+    return { descriptor, objects: renderer.objects };
+  }
+
+  function mount({ token }) {
+    const canvas = document.querySelector("#model-canvas");
+    const viewport = document.querySelector(".model-viewport");
+    const message = document.querySelector("#model-viewport-message");
+    const messageTitle = document.querySelector("#model-view-title");
+    const messageText = message.querySelector("p");
+    const status = document.querySelector("#model-scene-status");
+    const search = document.querySelector("#model-object-search");
+    const results = document.querySelector("#model-object-results");
+    const description = document.querySelector("#model-scene-description");
+    let active = false;
+    let revision = null;
+    let project = null;
+    let branch = "";
+    let controller = null;
+    let renderer = null;
+    let objects = [];
+    let drag = null;
+
+    function clear(title, detail, state = "Unavailable") {
+      if (renderer) {
+        renderer.dispose();
+      }
+      renderer = null;
+      objects = [];
+      results.replaceChildren();
+      viewport.classList.remove("has-scene");
+      status.textContent = state;
+      messageTitle.textContent = title;
+      messageText.textContent = detail;
+      description.hidden = true;
+    }
+
+    async function load() {
+      if (!active || !revision || !project) return;
+      controller?.abort();
+      controller = new AbortController();
+      const current = revision;
+      clear("Loading revision…", "Reading the adapter scene for this exact saved revision.", "Loading");
+      status.textContent = "Loading";
+      try {
+        const response = await fetch(`/api/scene?revision=${encodeURIComponent(current)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: "omit", cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) {
+          const detail = await response.text();
+          if (response.status === 503) throw new Error("This project has no geometry adapter connected yet. GitB keeps its records without guessing the shape of the model.");
+          throw new Error(detail || `Scene request failed (${response.status}).`);
+        }
+        renderer = createRenderer(canvas);
+        const loaded = await parseScene(response, project, current, renderer);
+        if (controller.signal.aborted || revision !== current) return;
+        objects = loaded.objects;
+        renderer.descriptor = loaded.descriptor;
+        viewport.classList.add("has-scene");
+        status.textContent = loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
+        messageTitle.textContent = "Model scene ready";
+        messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
+        description.textContent = `${loaded.descriptor.coordinate_system} coordinates · ${loaded.descriptor.identity_coverage} identity coverage · ${loaded.descriptor.geometry_coverage} geometry coverage`;
+        description.hidden = false;
+        search.disabled = objects.length === 0;
+        renderMatches();
+        draw(renderer, canvas);
+      } catch (error) {
+        if (error.name === "AbortError") return;
+        clear("3D scene unavailable", error.message, "Unavailable");
+      }
+    }
+
+    function renderMatches() {
+      const query = search.value.trim().toLocaleLowerCase();
+      const matches = [];
+      for (let i = 0; i < objects.length && matches.length < 30; i += 1) {
+        if (!query || objects[i].label.toLocaleLowerCase().includes(query)) matches.push(i);
+      }
+      results.replaceChildren();
+      for (const index of matches) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = objects[index].label;
+        button.title = objects[index].label;
+        button.setAttribute("aria-pressed", String(renderer?.selected === index));
+        button.addEventListener("click", () => {
+          renderer?.select(index);
+          for (const item of results.querySelectorAll("button")) item.setAttribute("aria-pressed", String(item === button));
+        });
+        results.append(button);
+      }
+      if (query && matches.length === 0) results.append(document.createTextNode("No matching element in this scene."));
+      else if (matches.length === 30) results.append(document.createTextNode("Showing up to 30 matches; refine the search to narrow the list."));
+    }
+
+    search.addEventListener("input", renderMatches);
+    canvas.addEventListener("pointerdown", (event) => {
+      if (!renderer) return;
+      drag = { x: event.clientX, y: event.clientY };
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener("pointermove", (event) => {
+      if (!drag || !renderer) return;
+      renderer.yaw += (event.clientX - drag.x) * 0.008;
+      renderer.pitch = Math.max(-1.45, Math.min(1.45, renderer.pitch + (event.clientY - drag.y) * 0.008));
+      drag = { x: event.clientX, y: event.clientY };
+      draw(renderer, canvas);
+    });
+    canvas.addEventListener("pointerup", () => { drag = null; });
+    canvas.addEventListener("pointercancel", () => { drag = null; });
+    canvas.addEventListener("wheel", (event) => {
+      if (!renderer) return;
+      event.preventDefault();
+      renderer.zoom = Math.max(0.35, Math.min(8, renderer.zoom * Math.exp(-event.deltaY * 0.001)));
+      draw(renderer, canvas);
+    }, { passive: false });
+    new ResizeObserver(() => { if (renderer) draw(renderer, canvas); }).observe(viewport);
+
+    return {
+      selectRevision(projectId, revisionId, branchName) {
+        project = projectId;
+        revision = revisionId;
+        branch = branchName;
+        document.querySelector("#model-branch-label").textContent = `Branch: ${branch || "—"}`;
+        document.querySelector("#model-revision-label").textContent = revision ? `Revision: ${revision.slice(0, 12)}` : "Revision: —";
+        document.querySelector("#model-revision-title").textContent = branch || "Select a branch";
+        controller?.abort();
+        if (active) load();
+        else clear("Choose a revision to view", "The viewer displays geometry supplied by the format adapter for that exact saved revision.", "Waiting");
+      },
+      activate() { active = true; load(); },
+    };
+  }
+
+  window.GitBModelViewer = { mount };
+})();
