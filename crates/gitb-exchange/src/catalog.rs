@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -66,6 +67,7 @@ enum Record {
     Header { profile: u16, project: ProjectId },
     Advertisement { value: Advertisement },
 }
+#[derive(Clone)]
 struct Catalog {
     head: ContentId,
     ads: BTreeMap<ContentId, Advertisement>,
@@ -78,6 +80,34 @@ struct Catalog {
     tree_reads: u64,
     tree_bytes: u64,
     staging_bytes: u64,
+    max_record_bytes: usize,
+}
+
+struct CatalogCacheEntry {
+    epoch: gitb_core::RepositoryCacheEpoch,
+    catalog: Arc<Catalog>,
+}
+
+#[derive(Clone, Copy)]
+struct AppendAuditDelta {
+    work: usize,
+    tree_work: u64,
+    tree_reads: u64,
+    tree_bytes: u64,
+}
+
+struct AppendCacheUpdate {
+    expected_head: Option<ContentId>,
+    before_epoch: Option<gitb_core::RepositoryCacheEpoch>,
+    delta: AppendAuditDelta,
+}
+
+// One bounded entry keeps memory predictable. The epoch is process-local and
+// changes after every native write; reopening a repository cannot reuse it.
+static CATALOG_CACHE: OnceLock<Mutex<Option<CatalogCacheEntry>>> = OnceLock::new();
+
+fn catalog_cache() -> &'static Mutex<Option<CatalogCacheEntry>> {
+    CATALOG_CACHE.get_or_init(|| Mutex::new(None))
 }
 fn key(domain: &[u8], id: Option<ContentId>) -> ElementId {
     let mut hash = Sha256::new();
@@ -94,14 +124,16 @@ fn key(domain: &[u8], id: Option<ContentId>) -> ElementId {
 const MAX_TREE_NODE_BYTES: u64 = 128;
 // A Compare task can expose one depth-bounded search spine in each tree.
 const MAX_TREE_NODES_PER_TASK: u64 = 2 * (tree::MAX_DEPTH as u64 + 1);
-// Reserve sixteen maximum tree depths per newly appended row for comparison,
-// pivot and emission tasks before making the catalog transition durable.
-const MAX_TREE_TASKS_PER_ADVERTISEMENT: u64 = 4096;
+// Hard ceiling for historical tree-comparison work. Each new append is
+// measured exactly with the core's prospective-tree preview before commit.
+const MAX_TREE_TASKS_PER_HISTORY_WORK: u64 = 4096;
 // Conservative logical charges for the retained maps, B-tree nodes and values.
 const ROW_INDEX_ENTRY_BYTES: u64 = 96;
 const ADVERTISEMENT_INDEX_ENTRY_BYTES: u64 = 96;
 const ADVERTISEMENT_VALUE_OVERHEAD_BYTES: u64 = 256;
 const HISTORY_INDEX_ENTRY_BYTES: u64 = 64;
+const MAX_CACHED_CATALOG_BYTES: usize = 32 << 20;
+const MAX_CACHED_CATALOG_STAGING_BYTES: u64 = 64 << 20;
 fn header_key() -> ElementId {
     key(b"gitb/exchange/catalog/header/v1\0", None)
 }
@@ -154,7 +186,7 @@ impl Audit {
     fn new(limits: ExchangeLimits) -> Self {
         let structural = u64::try_from(limits.catalog.max_history_work)
             .unwrap_or(u64::MAX)
-            .saturating_mul(MAX_TREE_TASKS_PER_ADVERTISEMENT);
+            .saturating_mul(MAX_TREE_TASKS_PER_HISTORY_WORK);
         let tree_reads = structural.saturating_mul(MAX_TREE_NODES_PER_TASK);
         Self {
             start: Instant::now(),
@@ -313,6 +345,7 @@ fn snapshot(
         tree_reads: 0,
         tree_bytes: 0,
         staging_bytes: 0,
+        max_record_bytes: 0,
     };
     let mut header = false;
     repo.visit_records(
@@ -363,6 +396,7 @@ fn snapshot(
                 .bytes
                 .checked_add(value.len())
                 .ok_or(Error::Limit("catalog bytes"))?;
+            catalog.max_record_bytes = catalog.max_record_bytes.max(value.len());
             catalog.rows.insert(element, Repository::blob_id(value));
             Ok(())
         },
@@ -375,8 +409,49 @@ fn snapshot(
 /// Inspect the latest complete catalog and then audit each changed catalog row
 /// along its retained first-parent history. Historical append-only checks read
 /// only the previous values of changed rows.
-fn load(repo: &Repository, head: ContentId, limits: ExchangeLimits) -> Result<Catalog> {
+fn cache_fits(catalog: &Catalog, limits: ExchangeLimits) -> bool {
+    let tree_work_limit = u64::try_from(limits.catalog.max_history_work)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(MAX_TREE_TASKS_PER_HISTORY_WORK);
+    let tree_read_limit = tree_work_limit.saturating_mul(MAX_TREE_NODES_PER_TASK);
+    let scratch_required = u64::try_from(limits.catalog.max_record_bytes)
+        .unwrap_or(u64::MAX)
+        .checked_add(catalog.staging_bytes)
+        .and_then(|bytes| {
+            let children = staging_bytes_for(catalog.ads.len(), 64)
+                .ok()?
+                .checked_add(staging_bytes_for(catalog.rows.len(), ROW_INDEX_ENTRY_BYTES).ok()?)?
+                .checked_add(
+                    staging_bytes_for(catalog.row_ads.len(), ADVERTISEMENT_INDEX_ENTRY_BYTES)
+                        .ok()?,
+                )?;
+            bytes.checked_add(children)
+        });
+    catalog.bytes <= MAX_CACHED_CATALOG_BYTES
+        && catalog.staging_bytes <= MAX_CACHED_CATALOG_STAGING_BYTES
+        && catalog.ads.len() <= limits.catalog.max_advertisements
+        && catalog.bytes <= limits.catalog.max_catalog_bytes
+        && catalog.max_record_bytes <= limits.catalog.max_record_bytes
+        && catalog.work <= limits.catalog.max_history_work
+        && catalog.tree_work <= tree_work_limit
+        && catalog.tree_reads <= tree_read_limit
+        && catalog.tree_bytes <= tree_read_limit.saturating_mul(MAX_TREE_NODE_BYTES)
+        && scratch_required.is_some_and(|required| required <= limits.maintenance.max_scratch_bytes)
+}
+
+fn load(repo: &Repository, head: ContentId, limits: ExchangeLimits) -> Result<Arc<Catalog>> {
     native(repo)?;
+    let epoch = repo.cache_epoch();
+    if let Some(epoch) = &epoch
+        && let Ok(cache) = catalog_cache().lock()
+        && let Some(entry) = cache.as_ref()
+        && entry.epoch == *epoch
+        && entry.catalog.head == head
+        && cache_fits(&entry.catalog, limits)
+        && repo.cache_epoch().as_ref() == Some(epoch)
+    {
+        return Ok(Arc::clone(&entry.catalog));
+    }
     let mut audit = Audit::new(limits);
     audit.charge_temporary_staging(
         u64::try_from(limits.catalog.max_record_bytes).unwrap_or(u64::MAX),
@@ -502,13 +577,15 @@ fn load(repo: &Repository, head: ContentId, limits: ExchangeLimits) -> Result<Ca
     latest.tree_reads = audit.tree_reads;
     latest.tree_bytes = audit.tree_bytes;
     latest.staging_bytes = audit.catalog_staging;
-    Ok(latest)
+    Ok(Arc::new(latest))
 }
 fn preflight_append(
+    repo: &Repository,
     current: &Catalog,
     request: &CommitRequest,
     limits: ExchangeLimits,
-) -> Result<()> {
+    start: Instant,
+) -> Result<AppendAuditDelta> {
     let work = current
         .work
         .checked_add(
@@ -525,25 +602,173 @@ fn preflight_append(
     }
     let tree_limit = u64::try_from(limits.catalog.max_history_work)
         .unwrap_or(u64::MAX)
-        .saturating_mul(MAX_TREE_TASKS_PER_ADVERTISEMENT);
-    let next_tree_work = u64::try_from(request.changes.len())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(MAX_TREE_TASKS_PER_ADVERTISEMENT)
-        .saturating_add(2);
-    if current.tree_work.saturating_add(next_tree_work) > tree_limit {
-        return Err(Error::Limit("catalog history tree work"));
-    }
+        .saturating_mul(MAX_TREE_TASKS_PER_HISTORY_WORK);
     let read_limit = tree_limit.saturating_mul(MAX_TREE_NODES_PER_TASK);
-    let next_tree_reads = next_tree_work.saturating_mul(MAX_TREE_NODES_PER_TASK);
-    if current.tree_reads.saturating_add(next_tree_reads) > read_limit {
-        return Err(Error::Limit("catalog history tree reads"));
-    }
     let byte_limit = read_limit.saturating_mul(MAX_TREE_NODE_BYTES);
-    let next_tree_bytes = next_tree_reads.saturating_mul(MAX_TREE_NODE_BYTES);
-    if current.tree_bytes.saturating_add(next_tree_bytes) > byte_limit {
-        return Err(Error::Limit("catalog history tree bytes"));
+    let remaining_work = tree_limit
+        .checked_sub(current.tree_work)
+        .ok_or(Error::Limit("catalog history tree work"))?;
+    let remaining_reads = read_limit
+        .checked_sub(current.tree_reads)
+        .ok_or(Error::Limit("catalog history tree reads"))?;
+    let remaining_bytes = byte_limit
+        .checked_sub(current.tree_bytes)
+        .ok_or(Error::Limit("catalog history tree bytes"))?;
+    let staging_remaining = limits
+        .maintenance
+        .max_scratch_bytes
+        .checked_sub(current.staging_bytes)
+        .ok_or(Error::Limit("catalog staging bytes"))?;
+    let report = repo.preview_commit_changes(
+        request,
+        tree::ChangeLimits {
+            max_node_reads: remaining_reads,
+            max_read_bytes: remaining_bytes,
+            max_changes: request.changes.len(),
+            max_pending_work: 2048,
+            max_work: remaining_work,
+        },
+        staging_remaining,
+        remaining(limits, start)?.maintenance.max_duration,
+    )?;
+    current
+        .tree_work
+        .checked_add(report.work)
+        .filter(|value| *value <= tree_limit)
+        .ok_or(Error::Limit("catalog history tree work"))?;
+    current
+        .tree_reads
+        .checked_add(report.nodes_read)
+        .filter(|value| *value <= read_limit)
+        .ok_or(Error::Limit("catalog history tree reads"))?;
+    current
+        .tree_bytes
+        .checked_add(report.node_bytes)
+        .filter(|value| *value <= byte_limit)
+        .ok_or(Error::Limit("catalog history tree bytes"))?;
+    Ok(AppendAuditDelta {
+        work: request
+            .changes
+            .len()
+            .checked_mul(2)
+            .and_then(|work| work.checked_add(1))
+            .ok_or(Error::Limit("catalog history work"))?,
+        tree_work: report.work,
+        tree_reads: report.nodes_read,
+        tree_bytes: report.node_bytes,
+    })
+}
+
+/// Advance only a cache entry that was fully audited at the immediately prior
+/// generation. A fresh, preflighted append has a complete deterministic delta;
+/// ambiguous receipts, intervening writes, or shared references fall back to a
+/// cold audit on the next operation.
+fn advance_catalog_cache(
+    repo: &Repository,
+    catalog_handle: &mut Arc<Catalog>,
+    additions: &[Advertisement],
+    receipt: &Receipt,
+    update: AppendCacheUpdate,
+    limits: ExchangeLimits,
+) {
+    if receipt.replayed || update.expected_head != Some(catalog_handle.head) || additions.is_empty()
+    {
+        return;
     }
-    Ok(())
+    let Some(after_epoch) = repo.cache_epoch() else {
+        return;
+    };
+    if current_head(repo).ok() != Some(receipt.revision) {
+        return;
+    }
+    let Ok(mut cache) = catalog_cache().lock() else {
+        return;
+    };
+    let was_cached = cache.as_ref().is_some_and(|entry| {
+        Some(entry.epoch.clone()) == update.before_epoch
+            && Arc::ptr_eq(&entry.catalog, catalog_handle)
+    });
+    if !was_cached {
+        return;
+    }
+    drop(cache.take());
+    let Some(catalog) = Arc::get_mut(catalog_handle) else {
+        return;
+    };
+    let mut added_bytes = 0usize;
+    let mut added_staging = HISTORY_INDEX_ENTRY_BYTES;
+    for ad in additions {
+        let id = ad.id();
+        if catalog.ads.contains_key(&id) || ad.validate().is_err() {
+            return;
+        }
+        let element = ad_key(id);
+        if catalog.rows.contains_key(&element) {
+            return;
+        }
+        let Ok(value) = encode(&Record::Advertisement { value: ad.clone() }) else {
+            return;
+        };
+        let Some(overhead) = u64::try_from(ad.name.len())
+            .ok()
+            .and_then(|name| ADVERTISEMENT_VALUE_OVERHEAD_BYTES.checked_add(name))
+        else {
+            return;
+        };
+        let Some(staging) = ROW_INDEX_ENTRY_BYTES
+            .checked_add(ADVERTISEMENT_INDEX_ENTRY_BYTES)
+            .and_then(|bytes| bytes.checked_add(overhead))
+        else {
+            return;
+        };
+        let Some(next_bytes) = added_bytes.checked_add(value.len()) else {
+            return;
+        };
+        let Some(next_staging) = added_staging.checked_add(staging) else {
+            return;
+        };
+        added_bytes = next_bytes;
+        added_staging = next_staging;
+        catalog.max_record_bytes = catalog.max_record_bytes.max(value.len());
+        catalog.rows.insert(element, Repository::blob_id(&value));
+        catalog.row_ads.insert(element, id);
+        catalog.ads.insert(id, ad.clone());
+    }
+    let Some(total_bytes) = catalog.bytes.checked_add(added_bytes) else {
+        return;
+    };
+    let Some(staging_bytes) = catalog.staging_bytes.checked_add(added_staging) else {
+        return;
+    };
+    let Some(work) = catalog.work.checked_add(update.delta.work) else {
+        return;
+    };
+    let Some(tree_work) = catalog.tree_work.checked_add(update.delta.tree_work) else {
+        return;
+    };
+    let Some(tree_reads) = catalog.tree_reads.checked_add(update.delta.tree_reads) else {
+        return;
+    };
+    let Some(tree_bytes) = catalog.tree_bytes.checked_add(update.delta.tree_bytes) else {
+        return;
+    };
+    if !catalog.history.insert(receipt.revision) {
+        return;
+    }
+    catalog.head = receipt.revision;
+    catalog.bytes = total_bytes;
+    catalog.staging_bytes = staging_bytes;
+    catalog.work = work;
+    catalog.tree_work = tree_work;
+    catalog.tree_reads = tree_reads;
+    catalog.tree_bytes = tree_bytes;
+    if !cache_fits(catalog, limits) || repo.cache_epoch().as_ref() != Some(&after_epoch) {
+        return;
+    }
+    *cache = Some(CatalogCacheEntry {
+        epoch: after_epoch,
+        catalog: Arc::clone(catalog_handle),
+    });
 }
 fn status(repo: &Repository, catalog: &Catalog) -> CatalogStatus {
     CatalogStatus {
@@ -552,8 +777,40 @@ fn status(repo: &Repository, catalog: &Catalog) -> CatalogStatus {
         advertisements: catalog.ads.len() as u64,
     }
 }
-fn aliases(repo: &Repository, catalog: &Catalog, limits: ExchangeLimits) -> Result<()> {
-    advertisement_aliases(repo, &catalog.ads, limits)
+fn aliases(repo: &Repository, catalog: &Arc<Catalog>, limits: ExchangeLimits) -> Result<()> {
+    let epoch = repo.cache_epoch();
+    if let (Some(epoch), Ok(cache)) = (epoch.as_ref(), catalog_cache().lock())
+        && cache
+            .as_ref()
+            .is_some_and(|entry| entry.epoch == *epoch && Arc::ptr_eq(&entry.catalog, catalog))
+        && repo.cache_epoch().as_ref() == Some(epoch)
+    {
+        return Ok(());
+    }
+    advertisement_aliases(repo, &catalog.ads, limits)?;
+    if let Some(epoch) = epoch.filter(|epoch| repo.cache_epoch().as_ref() == Some(epoch))
+        && let Ok(mut cache) = catalog_cache().lock()
+    {
+        *cache = Some(CatalogCacheEntry {
+            epoch,
+            catalog: Arc::clone(catalog),
+        });
+    }
+    Ok(())
+}
+fn cached_alias_epoch(
+    repo: &Repository,
+    catalog: &Arc<Catalog>,
+    limits: ExchangeLimits,
+) -> Option<gitb_core::RepositoryCacheEpoch> {
+    let epoch = repo.cache_epoch()?;
+    if !cache_fits(catalog, limits) {
+        return None;
+    }
+    let cache = catalog_cache().lock().ok()?;
+    cache.as_ref().and_then(|entry| {
+        (entry.epoch == epoch && Arc::ptr_eq(&entry.catalog, catalog)).then_some(epoch)
+    })
 }
 fn advertisement_aliases(
     repo: &Repository,
@@ -563,17 +820,25 @@ fn advertisement_aliases(
     let start = Instant::now();
     for (id, ad) in advertisements {
         deadline(limits, start)?;
-        match repo.head(&tracking_ref(*id)) {
-            Ok(head) if head != ad.head => {
-                return Err(Error::Integrity(
-                    "tracking reference disagrees with catalog".into(),
-                ));
-            }
-            Ok(_) | Err(Error::BranchMissing(_)) => {}
-            Err(error) => return Err(error),
-        }
+        advertisement_alias(repo, *id, ad, limits, start)?;
     }
     Ok(())
+}
+fn advertisement_alias(
+    repo: &Repository,
+    id: ContentId,
+    ad: &Advertisement,
+    limits: ExchangeLimits,
+    start: Instant,
+) -> Result<()> {
+    deadline(limits, start)?;
+    match repo.head(&tracking_ref(id)) {
+        Ok(head) if head != ad.head => Err(Error::Integrity(
+            "tracking reference disagrees with catalog".into(),
+        )),
+        Ok(_) | Err(Error::BranchMissing(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 fn deadline(limits: ExchangeLimits, start: Instant) -> Result<()> {
     if start.elapsed() >= limits.maintenance.max_duration {
@@ -626,19 +891,43 @@ fn request(
     message: &str,
     limits: ExchangeLimits,
 ) -> Result<Option<CommitRequest>> {
+    let additions = all
+        .iter()
+        .filter(|(id, _)| !base.ads.contains_key(id))
+        .map(|(_, advertisement)| advertisement.clone())
+        .collect::<Vec<_>>();
+    request_additions(base, &additions, transaction, message, limits)
+}
+fn request_additions(
+    base: &Catalog,
+    additions: &[Advertisement],
+    transaction: TransactionId,
+    message: &str,
+    limits: ExchangeLimits,
+) -> Result<Option<CommitRequest>> {
+    if additions.len()
+        > limits
+            .catalog
+            .max_advertisements
+            .saturating_sub(base.ads.len())
+    {
+        return Err(Error::Limit("catalog advertisements"));
+    }
     let mut changes = Vec::new();
     let mut bytes = base.bytes;
-    let mut keys = base
-        .rows
-        .keys()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>();
-    for (id, ad) in all {
-        if base.ads.contains_key(id) {
-            continue;
+    let mut new_ids = BTreeSet::new();
+    let mut new_elements = BTreeSet::new();
+    for ad in additions {
+        ad.validate()?;
+        if ad.project != additions[0].project {
+            return Err(Error::Invalid("mixed projects in catalog additions".into()));
         }
-        let element = ad_key(*id);
-        if !keys.insert(element) {
+        let id = ad.id();
+        if base.ads.contains_key(&id) || !new_ids.insert(id) {
+            return Err(Error::Integrity("duplicate catalog addition".into()));
+        }
+        let element = ad_key(id);
+        if base.rows.contains_key(&element) || !new_elements.insert(element) {
             return Err(Error::Integrity("catalog record identity collision".into()));
         }
         let value = encode(&Record::Advertisement { value: ad.clone() })?;
@@ -668,7 +957,7 @@ fn request(
         message: message.into(),
     };
     gitb_core::draft::request_bytes(
-        all.values().next().expect("nonempty additions").project,
+        additions.first().expect("nonempty additions").project,
         &request,
         draft_limits(limits)?,
     )?;
@@ -693,6 +982,39 @@ fn guard(
             ));
         }
         if all.iter().any(|(id, ad)| current.ads.get(id) != Some(ad)) {
+            return Err(Error::Integrity(
+                "catalog replay lost advertisements".into(),
+            ));
+        }
+        Ok(Some(receipt))
+    } else {
+        if request.expected_head != Some(current.head) {
+            return Err(Error::HeadChanged);
+        }
+        Ok(None)
+    }
+}
+
+fn guard_additions(
+    repo: &Repository,
+    current: &Catalog,
+    request: &CommitRequest,
+    additions: &[Advertisement],
+    limits: ExchangeLimits,
+    start: Instant,
+) -> Result<Option<Receipt>> {
+    if let Some(receipt) = repo.retained_draft_receipt(request)? {
+        repo.verify_draft_revision(receipt.revision, request, draft_limits(limits)?)?;
+        deadline(limits, start)?;
+        if !current.history.contains(&receipt.revision) {
+            return Err(Error::Integrity(
+                "catalog receipt is not in local catalog history".into(),
+            ));
+        }
+        if additions
+            .iter()
+            .any(|ad| current.ads.get(&ad.id()) != Some(ad))
+        {
             return Err(Error::Integrity(
                 "catalog replay lost advertisements".into(),
             ));
@@ -783,8 +1105,9 @@ pub fn publish(
 ) -> Result<PublishReport> {
     let start = Instant::now();
     deadline(limits, start)?;
-    let current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
+    let mut current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     aliases(repo, &current, remaining(limits, start)?)?;
+    let verified_alias_epoch = cached_alias_epoch(repo, &current, limits);
     let alternate_base = if current.head == input.expected_catalog_head {
         None
     } else {
@@ -795,6 +1118,7 @@ pub fn publish(
         )?)
     };
     let base = alternate_base.as_ref().unwrap_or(&current);
+    let base_staging_bytes = base.staging_bytes;
     let ad = Advertisement {
         project: repo.project(),
         origin: input.origin,
@@ -806,33 +1130,109 @@ pub fn publish(
     if let Some(head) = ad.head {
         repo.bounded_revision_envelope(head)?;
     }
-    let all = merged(base, std::slice::from_ref(&ad), limits)?;
-    // Validate new aliases as well as the current catalog before the writer.
-    // Otherwise a pre-existing mismatched alias could make post-ACK catalog
-    // inspection fail after this publication had already become durable.
-    advertisement_aliases(repo, &all, remaining(limits, start)?)?;
-    let request = request(
-        base,
-        &all,
-        input.transaction,
-        "Publish offline branch observation v1",
-        limits,
-    )?;
+    let same_base = alternate_base.is_none();
+    let additions = if same_base {
+        match current.ads.get(&ad.id()) {
+            Some(existing) if existing == &ad => Vec::new(),
+            Some(_) => return Err(Error::Integrity("advertisement identity collision".into())),
+            None => vec![ad.clone()],
+        }
+    } else {
+        Vec::new()
+    };
+    let all = if same_base {
+        None
+    } else {
+        Some(merged(base, std::slice::from_ref(&ad), limits)?)
+    };
+    let changes = if same_base {
+        if !additions.is_empty() {
+            let before_alias_check = repo.cache_epoch();
+            if verified_alias_epoch.is_some() && before_alias_check == verified_alias_epoch {
+                advertisement_alias(repo, ad.id(), &ad, limits, start)?;
+                if repo.cache_epoch() != verified_alias_epoch {
+                    return Err(Error::HeadChanged);
+                }
+            } else {
+                let mut candidate = current.ads.clone();
+                candidate.insert(ad.id(), ad.clone());
+                advertisement_aliases(repo, &candidate, remaining(limits, start)?)?;
+            }
+        }
+        request_additions(
+            base,
+            &additions,
+            input.transaction,
+            "Publish offline branch observation v1",
+            limits,
+        )?
+    } else {
+        let all = all.as_ref().expect("stale base has merged catalog");
+        advertisement_aliases(repo, all, remaining(limits, start)?)?;
+        request(
+            base,
+            all,
+            input.transaction,
+            "Publish offline branch observation v1",
+            limits,
+        )?
+    };
     repo.set_limits(draft_limits(limits)?)?;
     // This is a validated captured observation, not a promise that concurrent
     // publication cannot advance the catalog before the caller receives it.
     let mut observed_catalog = status(repo, &current);
-    let next_advertisements = all.len() as u64;
-    let receipt = if let Some(request) = request {
-        if let Some(receipt) = guard(repo, &current, &request, &all, limits, start)? {
+    let next_advertisements = if same_base {
+        current.ads.len().saturating_add(additions.len()) as u64
+    } else {
+        all.as_ref().expect("stale base has merged catalog").len() as u64
+    };
+    let receipt = if let Some(request) = changes {
+        let retained = if same_base {
+            guard_additions(repo, &current, &request, &additions, limits, start)?
+        } else {
+            guard(
+                repo,
+                &current,
+                &request,
+                all.as_ref().expect("stale base has merged catalog"),
+                limits,
+                start,
+            )?
+        };
+        if let Some(receipt) = retained {
             Some(receipt)
         } else {
             if repo.head(&input.branch)? != input.expected_head {
                 return Err(Error::HeadChanged);
             }
-            preflight_append(&current, &request, limits)?;
+            let before_epoch = repo.cache_epoch();
+            let append_delta = preflight_append(repo, &current, &request, limits, start)?;
             deadline(limits, start)?;
             let receipt = repo.commit(&request)?;
+            if !receipt.replayed {
+                let additions = if same_base {
+                    additions.clone()
+                } else {
+                    all.as_ref()
+                        .expect("stale base has merged catalog")
+                        .values()
+                        .filter(|ad| current.ads.get(&ad.id()) != Some(*ad))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                advance_catalog_cache(
+                    repo,
+                    &mut current,
+                    &additions,
+                    &receipt,
+                    AppendCacheUpdate {
+                        expected_head: request.expected_head,
+                        before_epoch,
+                        delta: append_delta,
+                    },
+                    limits,
+                );
+            }
             if receipt.replayed {
                 // A concurrent exact publication can win after our first
                 // retained lookup. Its acknowledgment is historical, so prove
@@ -840,7 +1240,7 @@ pub fn publish(
                 // returning any retained success. Fresh ACKs never enter here.
                 let occupied_staging = current
                     .staging_bytes
-                    .checked_add(base.staging_bytes)
+                    .checked_add(base_staging_bytes)
                     .ok_or(Error::Limit("catalog staging bytes"))?;
                 let current = load(
                     repo,
@@ -848,10 +1248,21 @@ pub fn publish(
                     staging_remaining(remaining(limits, start)?, occupied_staging)?,
                 )?;
                 aliases(repo, &current, remaining(limits, start)?)?;
-                let verified =
-                    guard(repo, &current, &request, &all, limits, start)?.ok_or_else(|| {
-                        Error::Integrity("raced catalog receipt is no longer retained".into())
-                    })?;
+                let verified = (if same_base {
+                    guard_additions(repo, &current, &request, &additions, limits, start)?
+                } else {
+                    guard(
+                        repo,
+                        &current,
+                        &request,
+                        all.as_ref().expect("stale base has merged catalog"),
+                        limits,
+                        start,
+                    )?
+                })
+                .ok_or_else(|| {
+                    Error::Integrity("raced catalog receipt is no longer retained".into())
+                })?;
                 if verified.revision != receipt.revision {
                     return Err(Error::Integrity("raced catalog receipt changed".into()));
                 }
@@ -914,7 +1325,7 @@ pub fn import(
             "unexpected exchange bundle checksum".into(),
         ));
     }
-    let current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
+    let mut current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     aliases(repo, &current, remaining(limits, start)?)?;
     let base = load(
         repo,
@@ -951,9 +1362,16 @@ pub fn import(
         limits,
     )?;
     repo.set_limits(draft_limits(limits)?)?;
+    let mut append_update = None;
     if let Some(request) = &request {
         if guard(repo, &current, request, &all, limits, start)?.is_none() {
-            preflight_append(&current, request, limits)?;
+            let before_epoch = repo.cache_epoch();
+            let delta = preflight_append(repo, &current, request, limits, start)?;
+            append_update = Some(AppendCacheUpdate {
+                expected_head: request.expected_head,
+                before_epoch,
+                delta,
+            });
         }
     } else if current.head != input.expected_catalog_head {
         return Err(Error::HeadChanged);
@@ -979,6 +1397,16 @@ pub fn import(
         request.as_ref(),
         intake_limits,
     )?;
+    if let (Some(receipt), Some(update)) = (&intake.catalog, append_update)
+        && !receipt.replayed
+    {
+        let additions = all
+            .values()
+            .filter(|ad| current.ads.get(&ad.id()) != Some(*ad))
+            .cloned()
+            .collect::<Vec<_>>();
+        advance_catalog_cache(repo, &mut current, &additions, receipt, update, limits);
+    }
     let catalog = match &intake.catalog {
         Some(receipt) if !receipt.replayed => CatalogStatus {
             project: observed_catalog.project,

@@ -599,20 +599,142 @@ fn catalog_history_audit_scales_with_changed_rows_across_many_publications() {
 
     for seed in 1..=80u8 {
         let origin = NodeId::from_bytes([seed; 16]);
-        let advertisement = Advertisement {
-            project: repository.project(),
-            origin,
-            branch: branch_identity(repository.project(), origin, "main"),
-            name: "main".into(),
-            head: None,
-        };
-        insert_ad(&repository, &advertisement, head, 100 + seed);
-        head = repository.head(CATALOG_BRANCH).unwrap().unwrap();
+        let expected_head = repository.head("main").unwrap();
+        let published = publish(
+            &mut repository,
+            &PublishRequest {
+                branch: "main".into(),
+                origin,
+                expected_head,
+                expected_catalog_head: head,
+                transaction: tx(100 + seed),
+            },
+            limits,
+        )
+        .unwrap();
+        assert_eq!(published.advertisement.origin, origin);
+        head = published.catalog.head;
     }
 
     let status = catalog_status(&repository, limits).unwrap();
     assert_eq!(status.head, head);
     assert_eq!(status.advertisements, 80);
+}
+
+#[test]
+fn same_head_publish_rejects_mismatched_incoming_alias_without_catalog_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut repository = create(&dir.path().join("repo"), 1);
+    let first = setup_publish(&mut repository, 10);
+    let base_head = repository.head(CATALOG_BRANCH).unwrap().unwrap();
+    let main_head = repository.head("main").unwrap().unwrap();
+    repository
+        .create_branch("incoming", Some(main_head))
+        .unwrap();
+    let incoming_head = repository
+        .commit(&CommitRequest {
+            branch: "incoming".into(),
+            transaction: tx(50),
+            expected_head: Some(main_head),
+            message: "Advance incoming branch".into(),
+            changes: vec![Change {
+                element: ElementId::from_bytes([50; 16]),
+                expected: None,
+                value: Some(vec![50]),
+            }],
+        })
+        .unwrap()
+        .revision;
+    let origin = NodeId::from_bytes([51; 16]);
+    let incoming = Advertisement {
+        project: repository.project(),
+        origin,
+        branch: branch_identity(repository.project(), origin, "incoming"),
+        name: "incoming".into(),
+        head: Some(incoming_head),
+    };
+    repository
+        .create_branch(&tracking_ref(incoming.id()), Some(main_head))
+        .unwrap();
+
+    assert!(matches!(
+        publish(
+            &mut repository,
+            &PublishRequest {
+                branch: "incoming".into(),
+                origin,
+                expected_head: Some(incoming_head),
+                expected_catalog_head: base_head,
+                transaction: tx(52),
+            },
+            ExchangeLimits::default(),
+        ),
+        Err(Error::Integrity(_))
+    ));
+    assert_eq!(repository.head(CATALOG_BRANCH).unwrap(), Some(base_head));
+    assert_eq!(
+        repository.head(&tracking_ref(incoming.id())).unwrap(),
+        Some(main_head)
+    );
+    assert_ne!(first.head, incoming.head);
+}
+
+#[test]
+fn cached_catalog_rechecks_limits_and_ref_only_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut repository = create(&dir.path().join("repository"), 1);
+    let model_head = repository.head("main").unwrap().unwrap();
+    let initialized = initialize(&mut repository, tx(10), ExchangeLimits::default()).unwrap();
+    let published = publish(
+        &mut repository,
+        &PublishRequest {
+            branch: "main".into(),
+            origin: NodeId::from_bytes([7; 16]),
+            expected_head: Some(model_head),
+            expected_catalog_head: initialized.head,
+            transaction: tx(11),
+        },
+        ExchangeLimits::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        catalog_status(&repository, ExchangeLimits::default())
+            .unwrap()
+            .head,
+        published.catalog.head
+    );
+    let mut tighter = ExchangeLimits::default();
+    tighter.catalog.max_history_work = 1;
+    assert!(matches!(
+        catalog_status(&repository, tighter),
+        Err(Error::Limit("catalog history work"))
+    ));
+
+    repository.create_branch("other", Some(model_head)).unwrap();
+    let other = repository
+        .commit(&CommitRequest {
+            branch: "other".into(),
+            transaction: tx(12),
+            expected_head: Some(model_head),
+            message: "Advance a separate model branch".into(),
+            changes: vec![Change {
+                element: ElementId::from_bytes([80; 16]),
+                expected: None,
+                value: Some(vec![80]),
+            }],
+        })
+        .unwrap();
+    repository
+        .create_branch(
+            &tracking_ref(published.advertisement.id()),
+            Some(other.revision),
+        )
+        .unwrap();
+    assert!(matches!(
+        catalog_status(&repository, ExchangeLimits::default()),
+        Err(Error::Integrity(_))
+    ));
 }
 
 #[test]
@@ -658,6 +780,7 @@ fn catalog_history_indexes_share_the_existing_maintenance_scratch_budget() {
     let dir = tempfile::tempdir().unwrap();
     let mut repository = create(&dir.path().join("repository"), 1);
     initialize(&mut repository, tx(10), ExchangeLimits::default()).unwrap();
+    catalog_status(&repository, ExchangeLimits::default()).unwrap();
 
     let mut limits = ExchangeLimits::default();
     limits.maintenance.max_scratch_bytes = 2303;

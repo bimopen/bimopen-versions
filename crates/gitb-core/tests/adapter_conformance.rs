@@ -3,16 +3,18 @@
 //! Independent literal structured/opaque fixtures and deliberately broken
 //! adapters exercise the public reusable suite, without any application codec.
 use gitb_core::{
-    ContentId, Error, Result,
+    ContentId, Error, ProjectId, Result, TransactionId,
     adapter::{
         AdapterDescriptor, ByteSink, ByteSource, Cancellation, Clock, DecompositionReport, EdgeRef,
-        EdgeSink, FileAdapter, IdentityClaim, IdentityKind, ModelAdapter, NeverCancelled,
-        OperationContext, OperationLimits, ReconstructionKind, ReconstructionReport,
-        RecordAddressRef, RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceSchema,
-        ReferenceTargetRef,
+        EdgeSink, FileAdapter, IdentityClaim, IdentityKind, IncrementalAdapter, ModelAdapter,
+        NeverCancelled, OperationContext, OperationLimits, ReconstructionKind,
+        ReconstructionReport, RecordAddress, RecordAddressRef, RecordBatch, RecordChange,
+        RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceSchema,
+        ReferenceTargetRef, ValidationOutcome,
         conformance::{
             CheckResult, Fixture, RecordExpectation, RecordReconstructionOracle, SkipReason,
-            check_file_case, check_file_case_with_oracle, check_source_case,
+            check_file_case, check_file_case_with_oracle, check_incremental_validation_case,
+            check_source_case,
         },
     },
 };
@@ -87,6 +89,68 @@ struct Still;
 impl Clock for Still {
     fn now(&self) -> Duration {
         Duration::ZERO
+    }
+}
+
+struct IncrementalFixture {
+    descriptor: AdapterDescriptor,
+    outcome: ValidationOutcome,
+    calls: Cell<usize>,
+}
+impl ModelAdapter for IncrementalFixture {
+    fn descriptor(&self) -> &AdapterDescriptor {
+        &self.descriptor
+    }
+    fn references(
+        &self,
+        record: RecordRef<'_>,
+        out: &mut dyn EdgeSink,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<ReferenceCoverage> {
+        cx.check()?;
+        if record.address == A && record.value.first() == Some(&0xa1) {
+            for edge in LINKS {
+                out.edge(*edge, cx)?;
+            }
+        }
+        Ok(ReferenceCoverage::Partial)
+    }
+}
+impl IncrementalAdapter for IncrementalFixture {
+    fn validate_batch(
+        &self,
+        _base: &dyn RecordSource,
+        _batch: &RecordBatch,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<ValidationOutcome> {
+        cx.check()?;
+        self.calls.set(self.calls.get() + 1);
+        Ok(self.outcome.clone())
+    }
+}
+fn incremental_descriptor() -> AdapterDescriptor {
+    let mut descriptor = descriptor();
+    descriptor.incremental = true;
+    descriptor.candidate_validation = true;
+    descriptor.incremental_validation = true;
+    descriptor
+}
+fn batch_fixture() -> RecordBatch {
+    RecordBatch {
+        project: ProjectId::from_bytes([1; 16]),
+        branch: "main".into(),
+        base: ContentId::from_bytes([2; 32]),
+        declaration: ContentId::from_bytes([3; 32]),
+        transaction: TransactionId::from_bytes([4; 16]),
+        changes: vec![RecordChange {
+            address: RecordAddress {
+                namespace: b"e".to_vec(),
+                key: vec![1],
+            },
+            expected_blob: Some(ContentId::from_bytes([5; 32])),
+            value: Some(vec![0xa2]),
+        }],
+        message: "fixture batch".into(),
     }
 }
 struct CancelFlag(Cell<bool>);
@@ -657,6 +721,148 @@ fn in_memory_records_need_no_file_codec_and_unexercised_capabilities_are_explici
         CheckResult::Skipped(SkipReason::NotExercised)
     );
     assert_eq!(report.work.staging_bytes, 0);
+}
+
+#[test]
+fn incremental_validation_preserves_not_validated_as_a_diagnostic_outcome() {
+    let adapter = IncrementalFixture {
+        descriptor: incremental_descriptor(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+    };
+    let expected = adapter.descriptor.clone();
+    let batch = batch_fixture();
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let report = check_incremental_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &batch,
+        &ValidationOutcome::NotValidated,
+        &mut cx,
+    )
+    .unwrap();
+    assert_eq!(report.check, CheckResult::Passed);
+    assert_eq!(report.baseline_records, EXPECTED.len());
+    assert_eq!(report.batch_changes, 1);
+    assert_eq!(report.outcome, Some(ValidationOutcome::NotValidated));
+    assert_eq!(adapter.calls.get(), 1);
+    assert_eq!(cx.work().staging_bytes, 0);
+}
+
+#[test]
+fn incremental_validation_matches_exact_invalid_diagnostic_and_rejects_mismatch() {
+    let expected_outcome = ValidationOutcome::Invalid {
+        diagnostic: "fixture rejection".into(),
+    };
+    let adapter = IncrementalFixture {
+        descriptor: incremental_descriptor(),
+        outcome: expected_outcome.clone(),
+        calls: Cell::new(0),
+    };
+    let expected = adapter.descriptor.clone();
+    let batch = batch_fixture();
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let report = check_incremental_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &batch,
+        &expected_outcome,
+        &mut cx,
+    )
+    .unwrap();
+    assert_eq!(report.outcome, Some(expected_outcome.clone()));
+
+    let mismatch_adapter = IncrementalFixture {
+        descriptor: incremental_descriptor(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+    };
+    let mismatch_expected = mismatch_adapter.descriptor.clone();
+    let mut mismatch_cx =
+        OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let error = check_incremental_validation_case(
+        &mismatch_adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&mismatch_expected),
+        &batch,
+        &expected_outcome,
+        &mut mismatch_cx,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("outcome differs"));
+    assert_eq!(mismatch_adapter.calls.get(), 1);
+    assert_eq!(mismatch_cx.work().staging_bytes, 0);
+}
+
+#[test]
+fn incremental_validation_respects_remaining_record_budget_before_callback() {
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut reached_batch_limit = false;
+    for maximum in EXPECTED.len() * 2..40 {
+        let adapter = IncrementalFixture {
+            descriptor: incremental_descriptor(),
+            outcome: ValidationOutcome::NotValidated,
+            calls: Cell::new(0),
+        };
+        let expected = adapter.descriptor.clone();
+        let limits = OperationLimits {
+            max_records: maximum,
+            ..OperationLimits::default()
+        };
+        let mut cx = OperationContext::new(limits, &clock, &cancel).unwrap();
+        let error = check_incremental_validation_case(
+            &adapter,
+            &LiteralSource(EXPECTED),
+            &fixture(&expected),
+            &batch_fixture(),
+            &ValidationOutcome::NotValidated,
+            &mut cx,
+        )
+        .unwrap_err();
+        if error.to_string().contains("batch changes") {
+            assert_eq!(adapter.calls.get(), 0);
+            assert_eq!(cx.work().staging_bytes, 0);
+            reached_batch_limit = true;
+            break;
+        }
+    }
+    assert!(
+        reached_batch_limit,
+        "fixture should exhaust records in batch preflight"
+    );
+}
+
+#[test]
+fn undeclared_incremental_validation_is_explicitly_skipped() {
+    let adapter = IncrementalFixture {
+        descriptor: descriptor(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+    };
+    let expected = adapter.descriptor.clone();
+    let batch = batch_fixture();
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let report = check_incremental_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &batch,
+        &ValidationOutcome::NotValidated,
+        &mut cx,
+    )
+    .unwrap();
+    assert_eq!(report.check, CheckResult::Skipped(SkipReason::NotSupported));
+    assert_eq!(report.outcome, None);
+    assert_eq!(adapter.calls.get(), 0);
 }
 #[test]
 fn duplicate_or_unsorted_independent_oracles_are_rejected_before_import() {

@@ -157,8 +157,8 @@ pub mod record_history;
 pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use repository::{
-    BranchHead, BranchPage, MAX_BRANCH_PAGE_ROWS, Receipt, Repository, RepositoryProfile,
-    WriteStats,
+    BranchHead, BranchPage, MAX_BRANCH_PAGE_ROWS, Receipt, Repository, RepositoryCacheEpoch,
+    RepositoryProfile, WriteStats,
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use revert::{

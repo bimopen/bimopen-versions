@@ -1808,6 +1808,18 @@ The final import inserts zero objects, transactions or refs and creates no catal
 
 One exploratory synthetic run, ordinary caches, short histories and small payloads do not establish native BIM capacity, geometry/semantic correctness, sender authentication, network synchronization, power-loss durability or 10M exchange performance. The separate two-record smoke run passed. Full source/executable hashes, exact phase reports, verification counts, configured limits and timing boundaries are retained in the JSON.
 
+## Exact catalog preflight across 80 publications (2026-12-01)
+
+Source: [catalog-preflight JSON](benchmarks/catalog-preflight-2026-12-01.json). This release-mode integration scenario runs the actual `publish` API 80 times on one local repository, growing the catalog to 80 advertisements under `max_history_work = 300`. Each publication preflights the exact tree transition in an abort-only writer transaction before durable publication.
+
+Before the cache change, the full history audit ran on every append: two test-process observations took 1.76 and 1.79 seconds. The bounded process-local catalog cache now advances only after a fresh append whose exact tree delta and prospective alias set were verified. It is tied to an open-handle scope and write generation, invalidates around every native commit, checks the caller's current limits, and uses the existing shared maintenance scratch budget. Reopening forces a cold audit. After the change, two observations took 0.45 and 0.43 seconds with 11,160 and 11,296 KiB peak RSS: about 4.03 times faster for this test, with no meaningful RSS change at this size.
+
+The comparison uses two single-process observations per version on a shared machine; it is not a latency distribution or a 10,000-advertisement test. It measures sequential local publication only and does not establish production exchange capacity, concurrent-writer behavior or real BIM performance. The source and executable were measured from the uncommitted working tree based on `3ea9d93`; hashes are recorded in the report, and the measurements do not match a signed implementation commit.
+
+### Same-head incremental publish follow-up (2026-12-01)
+
+After the catalog-cache measurements above, the ordinary same-head `publish` path was tightened to avoid cloning/scanning the full advertisement and row-key maps, and to check only the incoming tracking reference when the cached alias audit remains valid for the same repository epoch. The stale-base path retains its full candidate and alias validation. The same 80-publication release regression then measured 0.16 and 0.16 seconds, with 11,276 and 11,316 KiB peak RSS. These two observations are about 2.75 times faster than the immediately preceding cached implementation (0.44 seconds mean); they are a follow-up measurement, not an idle-host or 10,000-advertisement qualification. See [the raw follow-up report](benchmarks/catalog-publish-fast-path-2026-12-01.json) for the source and executable hashes, workload and limitations.
+
 Reproduce with a new destination directory:
 
 ```sh

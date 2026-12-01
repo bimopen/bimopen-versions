@@ -10,9 +10,9 @@
 //! caller; this module charges its own retained observations and output.
 use super::{
     AdapterDescriptor, ByteSink, ByteSource, DecompositionReport, EdgeRef, EdgeSink, FileAdapter,
-    IdentityKind, ModelAdapter, OperationContext, OperationScope, OperationWork,
-    ReconstructionKind, Record, RecordAddress, RecordAddressRef, RecordRef, RecordSink,
-    RecordSource, ReferenceCoverage, ReferenceTargetRef,
+    IdentityKind, IncrementalAdapter, ModelAdapter, OperationContext, OperationScope,
+    OperationWork, ReconstructionKind, Record, RecordAddress, RecordAddressRef, RecordBatch,
+    RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceTargetRef, ValidationOutcome,
 };
 use crate::{Error, Result};
 use std::{cell::Cell, cmp::Ordering, mem::size_of};
@@ -68,6 +68,18 @@ pub struct ConformanceReport {
     pub field_merge_proposals: CheckResult,
     pub retained_history: CheckResult,
     /// Original caller context's cumulative counters, including earlier work.
+    pub work: OperationWork,
+}
+/// Result of exercising an adapter's incremental candidate validator.
+/// `outcome` is the adapter's diagnostic outcome verbatim. In particular,
+/// `NotValidated` remains `NotValidated`; a matching fixture expectation is
+/// not evidence that the candidate is valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncrementalValidationReport {
+    pub baseline_records: usize,
+    pub batch_changes: usize,
+    pub check: CheckResult,
+    pub outcome: Option<ValidationOutcome>,
     pub work: OperationWork,
 }
 fn invalid(message: &'static str) -> Error {
@@ -743,6 +755,94 @@ pub fn check_source_case(
     }
     cx.check()?;
     Ok(report(fixture.descriptor, fixture.records.len(), cx))
+}
+
+/// Exercise incremental validation with an independently checked baseline and
+/// a caller-supplied batch. The expected outcome is an exact diagnostic
+/// oracle; matching `NotValidated` never upgrades the adapter's result to
+/// validated. Unsupported declarations are reported as skipped and do not
+/// invoke the callback. Baseline traversal, batch accounting and validation
+/// share the original bounded operation context.
+pub fn check_incremental_validation_case(
+    adapter: &(impl IncrementalAdapter + ?Sized),
+    baseline: &dyn RecordSource,
+    fixture: &Fixture<'_>,
+    batch: &RecordBatch,
+    expected_outcome: &ValidationOutcome,
+    cx: &mut OperationContext<'_>,
+) -> Result<IncrementalValidationReport> {
+    let descriptor = fixture.descriptor;
+    if !descriptor.incremental_validation {
+        // Verify the exact baseline and descriptor even when the optional
+        // capability is absent; the batch callback is intentionally untouched.
+        check_source_case(adapter, baseline, fixture, cx)?;
+        return Ok(IncrementalValidationReport {
+            baseline_records: fixture.records.len(),
+            batch_changes: batch.changes.len(),
+            check: CheckResult::Skipped(SkipReason::NotSupported),
+            outcome: None,
+            work: cx.work(),
+        });
+    }
+
+    check_source_case(adapter, baseline, fixture, cx)?;
+    if batch.changes.len() > cx.remaining_records() {
+        return Err(Error::Limit("adapter conformance batch changes"));
+    }
+    let metadata = batch
+        .branch
+        .len()
+        .checked_add(batch.message.len())
+        .and_then(|n| n.checked_add(96)) // project, base, declaration and transaction IDs
+        .ok_or(Error::Limit("adapter conformance batch metadata"))?;
+    cx.charge_metadata(metadata)?;
+    cx.charge_work(1)?;
+    let mut previous: Option<RecordAddressRef<'_>> = None;
+    for change in &batch.changes {
+        let address = change.address.as_ref();
+        if previous.is_some_and(|prior| prior >= address) {
+            return Err(invalid(
+                "incremental batch fixture must be strictly ordered and unique",
+            ));
+        }
+        previous = Some(address);
+        let value_len = change.value.as_ref().map_or(0, Vec::len);
+        cx.charge_record(address.namespace.len(), address.key.len(), value_len)?;
+        if change.expected_blob.is_some() {
+            cx.charge_metadata(32)?;
+        }
+        let bytes = address
+            .namespace
+            .len()
+            .checked_add(address.key.len())
+            .and_then(|n| n.checked_add(value_len))
+            .and_then(|n| n.checked_add(32)) // address and payload reference work
+            .and_then(|n| n.checked_add(1))
+            .ok_or(Error::Limit("adapter conformance batch work"))?;
+        cx.charge_work(bytes)?;
+    }
+    let expected_scope = cx.scope();
+    let staging_before = cx.work().staging_bytes;
+    let result = adapter.validate_batch(baseline, batch, cx);
+    scope(cx, &expected_scope)?;
+    if cx.work().staging_bytes != staging_before {
+        return Err(invalid(
+            "incremental validator left unbalanced staging reservations",
+        ));
+    }
+    let outcome = result?;
+    if &outcome != expected_outcome {
+        return Err(invalid(
+            "incremental validation outcome differs from independent fixture",
+        ));
+    }
+    Ok(IncrementalValidationReport {
+        baseline_records: fixture.records.len(),
+        batch_changes: batch.changes.len(),
+        check: CheckResult::Passed,
+        outcome: Some(outcome),
+        work: cx.work(),
+    })
 }
 /// Run two imports and an adapter-only recompose/reimport diagnostic.
 ///

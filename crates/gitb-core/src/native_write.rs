@@ -117,6 +117,41 @@ fn uncertain() -> Error {
 fn quarantine(reason: &str) -> Error {
     Error::StorageQuarantined(reason.into())
 }
+
+/// A write epoch invalidates process-local read caches around every native
+/// commit. Odd generations mean a commit is in progress; the guard always
+/// returns the generation to even, including on an uncertain commit result.
+struct CacheEpochWrite {
+    generation: Arc<Mutex<u64>>,
+}
+impl CacheEpochWrite {
+    fn begin(generation: Arc<Mutex<u64>>) -> Result<Self> {
+        let mut current = generation
+            .lock()
+            .map_err(|_| Error::Storage("repository cache epoch lock poisoned".into()))?;
+        if *current & 1 != 0 {
+            return Err(Error::Integrity(
+                "overlapping repository cache write epochs".into(),
+            ));
+        }
+        *current = current
+            .checked_add(1)
+            .filter(|_| current.checked_add(2).is_some())
+            .ok_or(Error::Limit("repository cache generation"))?;
+        drop(current);
+        Ok(Self { generation })
+    }
+}
+impl Drop for CacheEpochWrite {
+    fn drop(&mut self) {
+        if let Ok(mut generation) = self.generation.lock() {
+            debug_assert_eq!(*generation & 1, 1, "cache write epoch must be odd");
+            if let Some(next) = generation.checked_add(1) {
+                *generation = next;
+            }
+        }
+    }
+}
 fn validate_witness(guard: &GuardContext, expected: &Floor) -> Result<()> {
     let witness = guard
         .files
@@ -235,6 +270,8 @@ pub(crate) struct NativeDatabase {
     healthy: Arc<AtomicBool>,
     initializing: Arc<AtomicBool>,
     shape_cache: Arc<HeightCache>,
+    cache_scope: Arc<()>,
+    write_generation: Arc<Mutex<u64>>,
     read_only: bool,
     #[cfg(test)]
     observer: Observer,
@@ -254,6 +291,8 @@ impl NativeDatabase {
             healthy: Arc::new(AtomicBool::new(true)),
             initializing: Arc::new(AtomicBool::new(initializing)),
             shape_cache: HeightCache::new(shape_capacity),
+            cache_scope: Arc::new(()),
+            write_generation: Arc::new(Mutex::new(0)),
             read_only,
             #[cfg(test)]
             observer: Default::default(),
@@ -398,6 +437,7 @@ impl NativeDatabase {
             self.limits,
             self.database.clone(),
             Arc::clone(&self.shape_cache),
+            Arc::clone(&self.write_generation),
         )?;
         write.guard = self.guard.clone();
         write.prior = prior;
@@ -408,6 +448,10 @@ impl NativeDatabase {
             write.observer = Some(self.observer.clone());
         }
         Ok(write)
+    }
+    pub(crate) fn cache_epoch(&self) -> Option<(Arc<()>, u64)> {
+        let generation = *self.write_generation.lock().ok()?;
+        (generation & 1 == 0).then(|| (Arc::clone(&self.cache_scope), generation))
     }
     #[cfg(test)]
     pub(crate) fn capture_count(&self) -> u64 {
@@ -433,6 +477,7 @@ pub(crate) struct NativeWrite {
     healthy: Arc<AtomicBool>,
     initializing: Arc<AtomicBool>,
     shape_cache: Arc<HeightCache>,
+    write_generation: Arc<Mutex<u64>>,
     shape_stage: RefCell<HeightStage>,
     #[cfg(test)]
     observer: Option<Observer>,
@@ -443,6 +488,7 @@ impl NativeWrite {
         limits: MutationLimits,
         database: Arc<Database>,
         shape_cache: Arc<HeightCache>,
+        write_generation: Arc<Mutex<u64>>,
     ) -> Result<Self> {
         let mut names = BTreeSet::new();
         for table in transaction.list_tables()? {
@@ -463,6 +509,7 @@ impl NativeWrite {
             initializing: Arc::new(AtomicBool::new(false)),
             shape_stage: RefCell::new(HeightStage::new(Arc::clone(&shape_cache), DEFAULT_CAPACITY)),
             shape_cache,
+            write_generation,
             #[cfg(test)]
             observer: None,
         })
@@ -563,6 +610,7 @@ impl NativeWrite {
         let shape_snapshot = shape_stage.into_snapshot();
         let (tape, report) = self.recorder.into_inner().finish()?;
         let mut raw = self.transaction.take().expect("live native transaction");
+        let _cache_epoch = CacheEpochWrite::begin(Arc::clone(&self.write_generation))?;
         if let Some(guard) = &self.guard {
             let mut current = guard.floor.lock().map_err(|_| uncertain())?;
             if !self.healthy.load(Ordering::Acquire) {

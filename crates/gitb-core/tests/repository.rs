@@ -94,6 +94,117 @@ fn precondition_failure_and_stale_head_leave_no_partial_changes() {
         .unwrap();
     assert_ne!(good.revision, a.revision);
 }
+
+#[test]
+fn preview_measures_exact_transition_without_publishing() {
+    let (_t, r) = repo();
+    let base = r
+        .commit(&request(
+            40,
+            None,
+            vec![
+                add(1, b"wall"),
+                add(2, b"window"),
+                add(3, b"door"),
+                add(4, b"tile"),
+            ],
+        ))
+        .unwrap();
+    let q = request(
+        41,
+        Some(base.revision),
+        vec![
+            Change {
+                element: id(2),
+                expected: Some(Repository::blob_id(b"window")),
+                value: Some(b"window-v2".to_vec()),
+            },
+            Change {
+                element: id(3),
+                expected: Some(Repository::blob_id(b"door")),
+                value: None,
+            },
+            add(5, b"new row"),
+        ],
+    );
+    let limits = gitb_core::tree::ChangeLimits::default();
+    let preview = r
+        .preview_commit_changes(&q, limits, 1 << 20, std::time::Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(r.head("main").unwrap(), Some(base.revision));
+
+    let receipt = r.commit(&q).unwrap();
+    let parent = r.revision(receipt.revision).unwrap().parent;
+    let actual = r
+        .visit_changes_preflight(parent.unwrap(), receipt.revision, limits, |_| Ok(()))
+        .unwrap();
+    assert_eq!(preview, actual);
+    assert_eq!(preview.changes, 3);
+    assert!(preview.work > 0);
+}
+
+#[test]
+fn preview_respects_shared_staging_cap_and_does_not_consume_transaction() {
+    let (_t, r) = repo();
+    let base = r.commit(&request(42, None, vec![add(1, b"base")])).unwrap();
+    let q = request(43, Some(base.revision), vec![add(2, b"new object")]);
+    let error = r
+        .preview_commit_changes(
+            &q,
+            gitb_core::tree::ChangeLimits::default(),
+            0,
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::Limit("preview staging bytes")));
+    assert_eq!(r.head("main").unwrap(), Some(base.revision));
+    assert!(!r.commit(&q).unwrap().replayed);
+}
+
+#[test]
+fn preview_deadline_refuses_and_aborts_the_candidate_write() {
+    let (_t, r) = repo();
+    let base = r.commit(&request(44, None, vec![add(1, b"base")])).unwrap();
+    let q = request(45, Some(base.revision), vec![add(2, b"candidate")]);
+    let error = r
+        .preview_commit_changes(
+            &q,
+            gitb_core::tree::ChangeLimits::default(),
+            1 << 20,
+            std::time::Duration::ZERO,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::Limit("preview duration")));
+    assert_eq!(r.head("main").unwrap(), Some(base.revision));
+    assert!(!r.commit(&q).unwrap().replayed);
+}
+
+#[test]
+fn repository_cache_epoch_is_handle_scoped_and_commit_invalidated() {
+    let (_ta, a) = repo();
+    let (_tb, b) = repo();
+    let a_epoch = a.cache_epoch().unwrap();
+    let b_epoch = b.cache_epoch().unwrap();
+    assert_ne!(a_epoch, b_epoch);
+
+    let preview = request(46, None, vec![add(1, b"preview")]);
+    a.preview_commit_changes(
+        &preview,
+        gitb_core::tree::ChangeLimits::default(),
+        1 << 20,
+        std::time::Duration::from_secs(30),
+    )
+    .unwrap();
+    assert_eq!(a.cache_epoch().unwrap(), a_epoch);
+
+    a.commit(&preview).unwrap();
+    let committed_epoch = a.cache_epoch().unwrap();
+    assert_ne!(committed_epoch, a_epoch);
+    let committed_head = a.head("main").unwrap().unwrap();
+    a.create_branch("secondary", Some(committed_head)).unwrap();
+    assert_ne!(a.cache_epoch().unwrap(), committed_epoch);
+    assert_eq!(b.cache_epoch().unwrap(), b_epoch);
+}
 #[test]
 fn canonical_request_order_and_empty_value_are_unambiguous() {
     let (_t, r) = repo();

@@ -16,6 +16,7 @@ use std::{
     fs::{self, OpenOptions},
     ops::Bound::{Excluded, Included, Unbounded},
     path::Path,
+    time::{Duration, Instant},
 };
 
 mod staged_draft;
@@ -81,6 +82,13 @@ enum ModelAdmission {
     Fresh { head: Option<ContentId>, dag: bool },
 }
 
+#[derive(Clone, Copy, Default)]
+struct ModelWriteOptions<'a> {
+    budget: Option<&'a crate::rebase_writer_limits::WriterBudget>,
+    staging_limit: Option<u64>,
+    deadline: Option<(Instant, Duration)>,
+}
+
 pub(crate) use crate::revision::Revision;
 
 struct ReadObjects<T> {
@@ -108,32 +116,69 @@ struct WriteObjects<'a> {
     table: LoggedTable<'a, &'static [u8]>,
     stats: WriteStats,
     budget: Option<crate::rebase_writer_limits::WriterBudget>,
+    staging_limit: Option<u64>,
+    staged_bytes: u64,
+    deadline: Option<(Instant, Duration)>,
 }
 impl WriteObjects<'_> {
+    fn check_deadline(&self) -> Result<()> {
+        if self
+            .deadline
+            .is_some_and(|(start, duration)| start.elapsed() >= duration)
+        {
+            return Err(Error::Limit("preview duration"));
+        }
+        Ok(())
+    }
+
+    fn stage_new_object(&mut self, bytes: usize) -> Result<()> {
+        self.check_deadline()?;
+        if let Some(limit) = self.staging_limit {
+            let bytes = u64::try_from(bytes).map_err(|_| Error::Limit("preview staging bytes"))?;
+            self.staged_bytes = self
+                .staged_bytes
+                .checked_add(bytes)
+                .filter(|total| *total <= limit)
+                .ok_or(Error::Limit("preview staging bytes"))?;
+        }
+        Ok(())
+    }
+
     /// Only the private hashing module can mint this borrowed-byte proof.
     /// Native lookup, collision comparison, logging and statistics stay here.
     fn put_prehashed_blob(&mut self, blob: &HashedBlob<'_>) -> Result<ContentId> {
+        self.check_deadline()?;
         if let Some(budget) = &self.budget {
             budget.delta_work(1)?;
             budget.fetch(0)?;
         }
-        let mut bytes = codec::header(codec::BLOB);
-        bytes
-            .try_reserve_exact(blob.value().len())
-            .map_err(|_| Error::Limit("parallel BLOB buffer allocation"))?;
-        bytes.extend_from_slice(blob.value());
         let id = blob.id();
+        let header = codec::header(codec::BLOB);
         if let Some(old) = self.table.get(id.as_bytes().as_slice())? {
             if let Some(budget) = &self.budget {
                 budget.immutable_bytes(old.value().len() as u64)?;
             }
-            if old.value() != bytes {
+            let old_bytes = old.value();
+            if old_bytes.len() != header.len() + blob.value().len()
+                || !old_bytes.starts_with(&header)
+                || &old_bytes[header.len()..] != blob.value()
+            {
                 return Err(Error::Integrity(
                     "content collision or storage corruption".into(),
                 ));
             }
             return Ok(id);
         }
+        let length = header
+            .len()
+            .checked_add(blob.value().len())
+            .ok_or(Error::Limit("parallel BLOB buffer allocation"))?;
+        self.stage_new_object(length)?;
+        let mut bytes = header;
+        bytes
+            .try_reserve_exact(blob.value().len())
+            .map_err(|_| Error::Limit("parallel BLOB buffer allocation"))?;
+        bytes.extend_from_slice(blob.value());
         if let Some(budget) = &self.budget {
             budget.rows(1)?;
             budget.immutable_bytes(bytes.len() as u64)?;
@@ -147,6 +192,7 @@ impl WriteObjects<'_> {
 }
 impl Objects for WriteObjects<'_> {
     fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        self.check_deadline()?;
         self.stats.objects_read += 1;
         if let Some(budget) = &self.budget {
             budget.fetch(0)?;
@@ -170,6 +216,7 @@ impl Objects for WriteObjects<'_> {
         Ok(bytes.to_vec())
     }
     fn put(&mut self, bytes: &[u8]) -> Result<ContentId> {
+        self.check_deadline()?;
         if let Some(budget) = &self.budget {
             budget.delta_work(1)?;
             budget.fetch(0)?;
@@ -190,6 +237,7 @@ impl Objects for WriteObjects<'_> {
             budget.rows(1)?;
             budget.immutable_bytes(bytes.len() as u64)?;
         }
+        self.stage_new_object(bytes.len())?;
         self.table.insert(id.as_bytes().as_slice(), bytes)?;
         self.stats.objects_inserted += 1;
         self.stats.bytes_inserted += bytes.len() as u64;
@@ -237,6 +285,22 @@ pub struct Repository {
     pub(crate) cpu_execution: CpuExecution,
     pub(crate) authority_cache: std::sync::Mutex<crate::authority_store::AuthorityCache>,
 }
+
+/// Process-local generation token for caches derived from one open repository
+/// handle. It is not persistent identity, project identity or authorization.
+/// Every native commit makes the token unavailable while writing and changes
+/// it when the operation completes.
+#[derive(Clone, Debug)]
+pub struct RepositoryCacheEpoch {
+    scope: std::sync::Arc<()>,
+    generation: u64,
+}
+impl PartialEq for RepositoryCacheEpoch {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.scope, &other.scope) && self.generation == other.generation
+    }
+}
+impl Eq for RepositoryCacheEpoch {}
 
 pub(crate) fn read_head(bytes: &[u8]) -> Result<Option<ContentId>> {
     match bytes.len() {
@@ -417,6 +481,15 @@ impl Repository {
     }
     pub fn project(&self) -> ProjectId {
         self.project
+    }
+    /// Return a process-local token for caches derived from this open handle.
+    /// `None` means a native write is in progress. Reopening the same repository
+    /// creates a different scope; callers must never persist or treat this as
+    /// trusted content evidence.
+    pub fn cache_epoch(&self) -> Option<RepositoryCacheEpoch> {
+        self.db
+            .cache_epoch()
+            .map(|(scope, generation)| RepositoryCacheEpoch { scope, generation })
     }
     /// Copy this handle's local-draft admission limits. This is configuration,
     /// not a storage-health, supported-profile or permission check.
@@ -623,6 +696,101 @@ impl Repository {
     pub fn commit(&self, request: &CommitRequest) -> Result<Receipt> {
         self.commit_for_profile(request, false, None, None)
     }
+
+    /// Preview the exact model-tree transition produced by a draft request.
+    /// The request is applied inside a write transaction that is always
+    /// dropped without committing. Newly encoded immutable objects are charged
+    /// against `max_staging_bytes` before insertion. This performs the same
+    /// tree writer and comparison traversal as a later commit/audit, but it is
+    /// advisory: callers must still rely on the writer's head/precondition CAS.
+    pub fn preview_commit_changes(
+        &self,
+        request: &CommitRequest,
+        limits: tree::ChangeLimits,
+        max_staging_bytes: u64,
+        max_duration: Duration,
+    ) -> Result<tree::ChangeReport> {
+        let start = Instant::now();
+        let fingerprint = self.fingerprint(request)?;
+        let tx = self.db.begin_write()?;
+        self.check_draft_writer(&tx, request.transaction, false, None, None)?;
+        let profile = crate::schema::write_profile(&tx)?;
+        let parent_root = match request.expected_head {
+            Some(parent) => {
+                let objects = tx.open_table(OBJECTS)?;
+                let envelope = crate::merge_store::envelope(&objects, parent, profile.has_dag())?;
+                if envelope.project() != self.project {
+                    return Err(Error::Integrity("foreign project revision".into()));
+                }
+                envelope.root()
+            }
+            None => None,
+        };
+        let mut shape_budget = tree::EditBudget::default();
+        let shape = limits;
+        let receipt = self.model_in_transaction_preview(
+            &tx,
+            request,
+            fingerprint,
+            &mut shape_budget,
+            max_staging_bytes,
+            (start, max_duration),
+        )?;
+        if receipt.replayed {
+            return Err(Error::Invalid(
+                "cannot preview an already committed draft".into(),
+            ));
+        }
+        let objects = tx.open_table(OBJECTS)?;
+        let envelope = crate::merge_store::envelope(&objects, receipt.revision, profile.has_dag())?;
+        if envelope.project() != self.project
+            || envelope.parents().first().copied() != request.expected_head
+        {
+            return Err(Error::Integrity("preview revision parent mismatch".into()));
+        }
+        let mut store = ReadObjects {
+            table: objects,
+            stats: WriteStats::default(),
+        };
+        let report = tree::visit_changes_preflight(
+            &mut store,
+            parent_root,
+            envelope.root(),
+            shape,
+            |_, _| {
+                if start.elapsed() >= max_duration {
+                    return Err(Error::Limit("preview duration"));
+                }
+                Ok(())
+            },
+        )?;
+        drop(store);
+        drop(tx);
+        Ok(report)
+    }
+
+    fn model_in_transaction_preview(
+        &self,
+        tx: &NativeWrite,
+        request: &CommitRequest,
+        fingerprint: ContentId,
+        shape_budget: &mut tree::EditBudget,
+        max_staging_bytes: u64,
+        deadline: (Instant, Duration),
+    ) -> Result<Receipt> {
+        self.model_in_transaction_inner(
+            tx,
+            request.into(),
+            fingerprint,
+            None,
+            shape_budget,
+            ModelWriteOptions {
+                budget: None,
+                staging_limit: Some(max_staging_bytes),
+                deadline: Some(deadline),
+            },
+        )
+    }
     /// Save a local draft only while the repository still has the LocalDraft
     /// profile. Check the profile inside the same native writer transaction as
     /// the edit, including retries, so an external upgrade cannot race a prior
@@ -737,7 +905,11 @@ impl Repository {
             fingerprint,
             None,
             shape_budget,
-            Some(budget),
+            ModelWriteOptions {
+                budget: Some(budget),
+                staging_limit: None,
+                deadline: None,
+            },
         )
     }
 
@@ -756,7 +928,11 @@ impl Repository {
             fingerprint,
             Some(parents),
             shape,
-            Some(budget),
+            ModelWriteOptions {
+                budget: Some(budget),
+                staging_limit: None,
+                deadline: None,
+            },
         )
     }
 
@@ -768,7 +944,14 @@ impl Repository {
         merge_parents: Option<&[ContentId]>,
         shape_budget: &mut tree::EditBudget,
     ) -> Result<Receipt> {
-        self.model_in_transaction_inner(tx, request, fingerprint, merge_parents, shape_budget, None)
+        self.model_in_transaction_inner(
+            tx,
+            request,
+            fingerprint,
+            merge_parents,
+            shape_budget,
+            ModelWriteOptions::default(),
+        )
     }
     fn model_in_transaction_inner(
         &self,
@@ -777,21 +960,29 @@ impl Repository {
         fingerprint: ContentId,
         merge_parents: Option<&[ContentId]>,
         shape_budget: &mut tree::EditBudget,
-        budget: Option<&crate::rebase_writer_limits::WriterBudget>,
+        options: ModelWriteOptions<'_>,
     ) -> Result<Receipt> {
-        let (head, dag) =
-            match self.admit_model_write(tx, request, fingerprint, merge_parents, budget)? {
-                ModelAdmission::Replay(receipt) => return Ok(receipt),
-                ModelAdmission::Fresh { head, dag } => (head, dag),
-            };
+        let (head, dag) = match self.admit_model_write(
+            tx,
+            request,
+            fingerprint,
+            merge_parents,
+            options.budget,
+        )? {
+            ModelAdmission::Replay(receipt) => return Ok(receipt),
+            ModelAdmission::Fresh { head, dag } => (head, dag),
+        };
         let (revision_id, stats) = {
             let mut shape_proofs = tx.shape_context();
             let mut store = WriteObjects {
                 table: tx.open_table(OBJECTS)?,
                 stats: WriteStats::default(),
-                budget: budget.cloned(),
+                budget: options.budget.cloned(),
+                staging_limit: options.staging_limit,
+                staged_bytes: 0,
+                deadline: options.deadline,
             };
-            let mut root = self.model_parent_root(&mut store, head, dag, budget)?;
+            let mut root = self.model_parent_root(&mut store, head, dag, options.budget)?;
             for change in request.changes {
                 if tree::get(&mut store, root, change.element)? != change.expected {
                     return Err(Error::Precondition(change.element.to_string()));
@@ -810,7 +1001,7 @@ impl Repository {
                 } else {
                     0
                 };
-                if let Some(budget) = budget {
+                if let Some(budget) = options.budget {
                     budget.checkpoint()?;
                     if scratch != 0 {
                         budget.reserve(scratch)?;
@@ -820,7 +1011,7 @@ impl Repository {
                 if let Some(batch) = &hashed {
                     store.stats.cpu_hashing.merge(batch.stats())?;
                 }
-                if let Some(budget) = budget {
+                if let Some(budget) = options.budget {
                     budget.checkpoint()?;
                 }
                 for (index, change) in chunk.iter().enumerate() {
@@ -864,7 +1055,7 @@ impl Repository {
                     }
                 }
                 drop(hashed);
-                if let Some(budget) = budget
+                if let Some(budget) = options.budget
                     && scratch != 0
                 {
                     budget.release(scratch)?;
@@ -895,7 +1086,7 @@ impl Repository {
             };
             (store.put(&encoded)?, store.stats)
         };
-        Self::finish_model_write(tx, request, fingerprint, revision_id, stats, budget)
+        Self::finish_model_write(tx, request, fingerprint, revision_id, stats, options.budget)
     }
 
     fn model_parent_root(

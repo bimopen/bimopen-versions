@@ -207,6 +207,9 @@ impl Repository {
                 table: tx.open_table(OBJECTS)?,
                 stats: WriteStats::default(),
                 budget: None,
+                staging_limit: None,
+                staged_bytes: 0,
+                deadline: None,
             };
             let mut root = self.model_parent_root(&mut store, head, dag, None)?;
             changes.visit(&mut |id, change| {
