@@ -273,6 +273,9 @@ pub(crate) enum WorkflowCommand {
     },
 }
 
+#[cfg(test)]
+mod tests;
+
 impl WorkflowCommand {
     fn limits(&self) -> &WorkflowLimits {
         match self {
@@ -375,6 +378,7 @@ pub(crate) fn start_selected(
 
 struct Model<'a> {
     selection: ModelSelection,
+    branch: String,
     session: RecordEditSession<'a>,
     base: NativeRecordSnapshot<'a>,
     incoming: NativeRecordSnapshot<'a>,
@@ -436,6 +440,50 @@ impl<'repo> ModelCache<'repo> {
         }) {
             return Ok(self.model.as_mut().expect("matched model"));
         }
+        let can_advance_replay = self.model.as_ref().is_some_and(|model| {
+            let (
+                Step::LinearReplay {
+                    source_index: previous_index,
+                    original_revision: previous_revision,
+                    ..
+                },
+                Step::LinearReplay {
+                    source_index,
+                    original_parent,
+                    mapped_parent,
+                    ..
+                },
+            ) = (model.selection.step, inspection.step)
+            else {
+                return false;
+            };
+            model.selection.genesis == inspection.at.genesis
+                && model.selection.context == inspection.context
+                && previous_index.checked_add(1) == Some(source_index)
+                && previous_revision == original_parent
+                && model.incoming.revision() == original_parent
+                && model.incoming.declaration_id() == description.declaration
+                && model.branch == description.model_branch
+                && model.session.revision() == mapped_parent
+                && model.session.declaration_id() == description.declaration
+                && !model.session.is_retired()
+        });
+        if can_advance_replay {
+            let Step::LinearReplay {
+                original_revision, ..
+            } = inspection.step
+            else {
+                unreachable!("roll-forward requires LinearReplay")
+            };
+            let incoming = NativeRecordSnapshot::open(self.repo, original_revision, cx)?;
+            if incoming.declaration_id() != description.declaration {
+                return Err(invalid("workflow replay adapter declaration changed"));
+            }
+            let model = self.model.as_mut().expect("roll-forward model exists");
+            model.base = std::mem::replace(&mut model.incoming, incoming);
+            model.selection = selection;
+            return Ok(model);
+        }
         self.clear();
         let (session, base, incoming) = RecordEditSession::open_merge(
             self.repo,
@@ -452,6 +500,7 @@ impl<'repo> ModelCache<'repo> {
         )?;
         Ok(self.model.insert(Model {
             selection,
+            branch: description.model_branch.clone(),
             session,
             base,
             incoming,
@@ -945,9 +994,6 @@ fn replay_run(
                 limits,
                 cx,
             )?;
-            if receipt.model.as_ref().is_some_and(|model| !model.replayed) {
-                models.clear();
-            }
             Ok(receipt)
         })?;
     let result = match outcome {
