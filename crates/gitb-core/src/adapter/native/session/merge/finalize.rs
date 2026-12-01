@@ -4,8 +4,9 @@
 use super::candidate::MergeCandidateParts;
 use super::*;
 use crate::adapter::native::RecordBatchReceipt;
+use crate::adapter::native::{NativeRecordSnapshot, RecordMergeCandidateLimits, RecordMergeLimits};
 use crate::adapter::session::{FixedRevisionFollowup, RevisionSlot, followup};
-use crate::{MergeParentLimits, Receipt};
+use crate::{MergeParentLimits, Receipt, workflow::WorkflowCandidateLimits};
 
 /// One privately bound model/completion pair. Host frame interpretation and
 /// protected workflow state remain outside this ordinary LocalDraft helper.
@@ -238,6 +239,68 @@ impl RecordEditSession<'_> {
 }
 
 impl RecordEditSession<'_> {
+    /// Plan, prepare, and atomically complete one generic W-01 record step.
+    /// Integration and LinearReplay retain distinct typed state transitions;
+    /// both use the same checked whole-record candidate path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_workflow_step(
+        &mut self,
+        repository: &crate::Repository,
+        at: crate::workflow::WorkspaceAt,
+        base: &NativeRecordSnapshot<'_>,
+        incoming: &NativeRecordSnapshot<'_>,
+        transactions: (crate::TransactionId, crate::TransactionId),
+        message: &str,
+        allow_unvalidated: bool,
+        plan_limits: RecordMergeLimits,
+        model_limits: RecordMergeCandidateLimits,
+        limits: crate::workflow::WorkflowIntegrationLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<crate::workflow::WorkflowStepReceipt> {
+        let plan = self.plan_merge(base, incoming, plan_limits, cx)?;
+        let prepared = repository.prepare_workflow_candidate(
+            at,
+            &plan,
+            transactions.0,
+            message,
+            WorkflowCandidateLimits {
+                history: limits.history,
+                model: model_limits,
+            },
+            cx,
+        )?;
+        drop(plan);
+        let choices = prepared.choice_digest();
+        let completion = match prepared.workspace().state {
+            crate::workflow::State::Integration(_) => {
+                crate::workflow::WorkflowStepCompletion::Integration(
+                    self.finalize_workflow_integration(
+                        &prepared,
+                        transactions.1,
+                        allow_unvalidated,
+                        limits,
+                        cx,
+                    )?,
+                )
+            }
+            crate::workflow::State::LinearReplay(_) => {
+                crate::workflow::WorkflowStepCompletion::LinearReplay(
+                    self.advance_workflow_replay(
+                        &prepared,
+                        transactions.1,
+                        allow_unvalidated,
+                        limits.history,
+                        cx,
+                    )?,
+                )
+            }
+        };
+        Ok(crate::workflow::WorkflowStepReceipt {
+            choices,
+            completion,
+        })
+    }
+
     /// Publish a checked W-01 integration and its workspace completion together.
     /// This uses the same live owner as candidate preparation.
     pub fn finalize_workflow_integration(

@@ -21,8 +21,9 @@ pub use native::{
     WORKFLOW_REFERENCE_PREFIX, WorkflowCandidateLimits, WorkflowGenesisFormat,
     WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
     WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowReplayRunFailure,
-    WorkflowReplayRunOutcome, WorkflowReplayRunProgress, WorkflowWorkspaceDescription,
-    WorkflowWorkspaceInspection, WorkflowWorkspacePage, WorkspaceAt,
+    WorkflowReplayRunOutcome, WorkflowReplayRunProgress, WorkflowStepCompletion,
+    WorkflowStepReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection,
+    WorkflowWorkspacePage, WorkspaceAt,
 };
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

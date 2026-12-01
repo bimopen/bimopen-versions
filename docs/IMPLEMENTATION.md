@@ -1443,6 +1443,30 @@ replica. The CLI stages new files and refuses replacement. Transfer
 handles one exact comment against an existing review prefix and
 known policy. See [offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-signed-comment-offline).
 
+## Unified generic W-01 record step
+
+`RecordEditSession::apply_workflow_step` now owns the common structured-record
+path for one W-01 step: it plans a bounded whole-record merge, prepares the
+choice-bound candidate against the exact workspace checkpoint, and dispatches
+to the existing atomic Integration or LinearReplay writer according to the
+audited typed state. The CLI `workflow finish` path and every `workflow
+replay-run` step use this API. Receipts stay typed, validation remains
+explicitly absent, transaction pairs and publish separation are unchanged,
+and the API adds no persisted codec or migration. Existing historical readers
+and profile-specific handlers remain intact.
+
+Verification on this source: `cargo check -p gitb-core -p gitb-cli`, strict
+all-target Clippy for those two packages, and the complete `cargo test
+-p gitb-core` package run passed. The core library reported **675 passed, 0
+failed, 11 ignored**; all executing core integration suites passed. CLI
+`workflow_list` passed **3/3**, including stop/resume of batch replay; the
+structured-workflow suite passed **5 tests** when excluding its transfer case.
+That remaining test reaches an existing receiver-cache ancestor check before
+its workflow assertion and fails in this environment because `/home` is owned
+by UID 65534; its protected-cache policy was not weakened. No new performance
+claim is made. A timed multi-step replay measurement at 10 million records and
+host/editor integration remain open.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.

@@ -17,19 +17,21 @@ use gitb_core::{
         Clock, NeverCancelled, OperationContext, OperationLimits, RecordAddressRef, codec,
         merge::{Choice, Conflict, Decision},
         native::{
-            NativeRecordSnapshot, RecordEditSession, RecordMergeContext, RecordMergeLimits,
-            RecordMergePlan,
+            NativeRecordSnapshot, RecordEditSession, RecordMergeCandidateLimits,
+            RecordMergeContext, RecordMergeLimits,
         },
         session::SessionPendingLimits,
     },
     revision_graph::GraphLimits,
     workflow::{
         self, Context, Inputs, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState,
-        Roles, Selection, State, Step, WorkflowCandidateLimits, WorkflowIntegrationLimits,
-        WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowReplayRunOutcome,
-        WorkflowWorkspaceDescription, WorkspaceAt,
+        Roles, Selection, State, Step, WorkflowIntegrationLimits, WorkflowIntegrationReceipt,
+        WorkflowPreviewSelection, WorkflowReplayRunOutcome, WorkflowStepCompletion,
+        WorkflowStepReceipt, WorkflowWorkspaceDescription, WorkspaceAt,
     },
 };
+#[cfg(test)]
+use gitb_core::{adapter::native::RecordMergePlan, workflow::WorkflowCandidateLimits};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -398,6 +400,14 @@ pub(crate) struct ModelCache<'repo> {
     model: Option<Model<'repo>>,
 }
 
+#[cfg(test)]
+impl<'a> Model<'a> {
+    fn plan(&self, cx: &mut OperationContext<'_>) -> gitb_core::Result<RecordMergePlan<'_, 'a>> {
+        self.session
+            .plan_merge(&self.base, &self.incoming, RecordMergeLimits::default(), cx)
+    }
+}
+
 impl<'repo> ModelCache<'repo> {
     pub(crate) fn new(repo: &'repo Repository) -> Self {
         Self { repo, model: None }
@@ -505,13 +515,6 @@ impl<'repo> ModelCache<'repo> {
             base,
             incoming,
         }))
-    }
-}
-
-impl<'a> Model<'a> {
-    fn plan(&self, cx: &mut OperationContext<'_>) -> gitb_core::Result<RecordMergePlan<'_, 'a>> {
-        self.session
-            .plan_merge(&self.base, &self.incoming, RecordMergeLimits::default(), cx)
     }
 }
 
@@ -884,59 +887,11 @@ fn integration_finished(
     }
 }
 
-pub(crate) fn finish(
-    models: &mut ModelCache<'_>,
-    description: &WorkflowWorkspaceDescription,
-    transactions: (TransactionId, TransactionId),
-    message: &str,
-    allow_unvalidated: bool,
-    limits: MaintenanceLimits,
-    cx: &mut OperationContext<'_>,
-) -> gitb_core::Result<Finished> {
-    let at = description.inspection.at;
-    let repo = models.repo;
-    let candidate_limits = WorkflowCandidateLimits {
-        history: limits,
-        ..WorkflowCandidateLimits::default()
-    };
-    if allow_unvalidated && matches!(description.inspection.state, State::Integration(_)) {
-        match repo.retained_workflow_integration(at, transactions, message, candidate_limits, cx) {
-            Ok(Some((receipt, choices))) => return Ok(integration_finished(at, choices, receipt)),
-            Ok(None) | Err(Error::Limit(_)) => cx.check()?,
-            Err(error) => return Err(error),
-        }
-    }
-    let model = models.open(description, cx)?;
-    let plan = model.plan(cx)?;
-    let prepared =
-        repo.prepare_workflow_candidate(at, &plan, transactions.0, message, candidate_limits, cx)?;
-    drop(plan);
-    let choices = prepared.choice_digest();
-    let finished = match description.inspection.state {
-        State::Integration(_) => {
-            let receipt = model.session.finalize_workflow_integration(
-                &prepared,
-                transactions.1,
-                allow_unvalidated,
-                WorkflowIntegrationLimits {
-                    history: limits,
-                    parents: MergeParentLimits {
-                        graph: graph_limits(limits),
-                        closure: limits,
-                    },
-                },
-                cx,
-            )?;
-            integration_finished(at, choices, receipt)
-        }
-        State::LinearReplay(_) => {
-            let receipt = model.session.advance_workflow_replay(
-                &prepared,
-                transactions.1,
-                allow_unvalidated,
-                limits,
-                cx,
-            )?;
+fn step_finished(at: WorkspaceAt, receipt: WorkflowStepReceipt) -> Finished {
+    let choices = receipt.choices;
+    match receipt.completion {
+        WorkflowStepCompletion::Integration(receipt) => integration_finished(at, choices, receipt),
+        WorkflowStepCompletion::LinearReplay(receipt) => {
             let outcome = if receipt.model.is_some() {
                 "applied"
             } else {
@@ -949,7 +904,58 @@ pub(crate) fn finish(
                       "model_receipt": receipt.model, "workspace_receipt": receipt.workspace}),
             }
         }
+    }
+}
+
+pub(crate) fn finish(
+    models: &mut ModelCache<'_>,
+    description: &WorkflowWorkspaceDescription,
+    transactions: (TransactionId, TransactionId),
+    message: &str,
+    allow_unvalidated: bool,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> gitb_core::Result<Finished> {
+    let at = description.inspection.at;
+    let repo = models.repo;
+    let integration_limits = WorkflowIntegrationLimits {
+        history: limits,
+        parents: MergeParentLimits {
+            graph: graph_limits(limits),
+            closure: limits,
+        },
     };
+    if allow_unvalidated && matches!(description.inspection.state, State::Integration(_)) {
+        match repo.retained_workflow_integration(
+            at,
+            transactions,
+            message,
+            gitb_core::workflow::WorkflowCandidateLimits {
+                history: limits,
+                model: RecordMergeCandidateLimits::default(),
+            },
+            cx,
+        ) {
+            Ok(Some((receipt, choices))) => return Ok(integration_finished(at, choices, receipt)),
+            Ok(None) | Err(Error::Limit(_)) => cx.check()?,
+            Err(error) => return Err(error),
+        }
+    }
+    let model = models.open(description, cx)?;
+    let receipt = model.session.apply_workflow_step(
+        repo,
+        at,
+        &model.base,
+        &model.incoming,
+        transactions,
+        message,
+        allow_unvalidated,
+        RecordMergeLimits::default(),
+        RecordMergeCandidateLimits::default(),
+        integration_limits,
+        cx,
+    )?;
+    let finished = step_finished(at, receipt);
     if finished.model_changed {
         models.clear();
     }
@@ -966,35 +972,35 @@ fn replay_run(
     cx: &mut OperationContext<'_>,
 ) -> gitb_core::Result<Value> {
     let repo = models.repo;
-    let candidate_limits = WorkflowCandidateLimits {
-        history: limits,
-        ..WorkflowCandidateLimits::default()
-    };
     let outcome =
         repo.run_workflow_replay(at, transactions, limits, cx, |description, pair, cx| {
             let Step::LinearReplay { source_index, .. } = description.inspection.step else {
                 return Err(invalid("workflow checkpoint is not a replay step"));
             };
             let model = models.open(description, cx)?;
-            let plan = model.plan(cx)?;
             let message = format!("{message} (replay source {})", source_index + 1);
-            let prepared = repo.prepare_workflow_candidate(
+            let receipt = model.session.apply_workflow_step(
+                repo,
                 description.inspection.at,
-                &plan,
-                pair.0,
+                &model.base,
+                &model.incoming,
+                pair,
                 &message,
-                candidate_limits,
-                cx,
-            )?;
-            drop(plan);
-            let receipt = model.session.advance_workflow_replay(
-                &prepared,
-                pair.1,
                 allow_unvalidated,
-                limits,
+                RecordMergeLimits::default(),
+                RecordMergeCandidateLimits::default(),
+                WorkflowIntegrationLimits {
+                    history: limits,
+                    parents: MergeParentLimits::default(),
+                },
                 cx,
             )?;
-            Ok(receipt)
+            match receipt.completion {
+                WorkflowStepCompletion::LinearReplay(receipt) => Ok(receipt),
+                WorkflowStepCompletion::Integration(_) => {
+                    Err(invalid("workflow checkpoint is not a replay step"))
+                }
+            }
         })?;
     let result = match outcome {
         WorkflowReplayRunOutcome::Ready(progress) => json!({

@@ -26,8 +26,8 @@ pub use workspace::{
     WorkflowCandidateLimits, WorkflowGenesisFormat, WorkflowIntegrationLimits,
     WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowReplayPublicationReceipt,
     WorkflowReplayReceipt, WorkflowReplayRunFailure, WorkflowReplayRunOutcome,
-    WorkflowReplayRunProgress, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection,
-    WorkflowWorkspacePage, WorkspaceAt,
+    WorkflowReplayRunProgress, WorkflowStepCompletion, WorkflowStepReceipt,
+    WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkflowWorkspacePage, WorkspaceAt,
 };
 
 pub(crate) use workspace::verify_workflow_reference_event;

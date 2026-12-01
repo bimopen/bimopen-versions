@@ -27,6 +27,7 @@ mod integration;
 mod model_points;
 mod preview;
 mod replay;
+mod step;
 pub use candidate::{PreparedWorkflowCandidate, WorkflowCandidateLimits};
 pub use integration::{WorkflowIntegrationLimits, WorkflowIntegrationReceipt};
 pub use preview::WorkflowPreviewSelection;
@@ -35,6 +36,7 @@ pub use replay::{
     WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowReplayRunFailure,
     WorkflowReplayRunOutcome, WorkflowReplayRunProgress,
 };
+pub use step::{WorkflowStepCompletion, WorkflowStepReceipt};
 
 const CHOICE_MESSAGE: &str = "Select workflow record ";
 const REVISION_SCRATCH: u64 = (4 * MAX_REVISION_BYTES) as u64;
