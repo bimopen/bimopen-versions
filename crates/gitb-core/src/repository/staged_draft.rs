@@ -176,6 +176,8 @@ impl Repository {
         draft::validate_header(request.branch, request.message, changes.len(), self.limits)?;
         let mut total = 0usize;
         changes.visit(&mut |_, change| {
+            cx.check()?;
+            cx.charge_work(1)?;
             if let Some(value) = change.value {
                 if value.len > self.limits.max_value_bytes {
                     return Err(Error::Limit("element value bytes"));

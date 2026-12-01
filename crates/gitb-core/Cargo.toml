@@ -69,3 +69,7 @@ required-features = ["native-store"]
 [[example]]
 name = "generic_record_merge_scale"
 required-features = ["native-store"]
+
+[[example]]
+name = "staged_record_import_scale"
+required-features = ["native-store"]

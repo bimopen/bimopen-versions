@@ -7,6 +7,58 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Disk-backed staged import and full replacement (2026-12-01)
+
+The release example `gitb-core/examples/staged_record_import_scale.rs`
+measured a synthetic exact-record adapter on an Intel Core i9-9880H
+(8 cores / 16 threads), Linux x86-64, with temporary data and the repository
+on the local NVMe ext4 filesystem. Each run used one sample, an 8-GiB
+logical operation-staging budget, a separate 8-GiB payload-spool cap, and
+up to 3,600 seconds per operation. The logical budget does not cap aggregate
+physical temporary usage or redb overhead. The workload
+contains small opaque records; it has no BIM geometry, network traffic or
+editor process. Initial import includes record staging. Replacement timings
+include staging the complete projection; the exact replay also verifies the
+complete retained projection. Snapshot opening traverses the complete model.
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB | Repository bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 2.48 | 0.53 | 1.56 | 1.57 | 2.81 | 67 | 33,689,600 |
+| 1,000,000 | 29.99 | 6.31 | 21.45 | 21.48 | 36.51 | 500 | 538,972,160 |
+| 10,000,000 | 423.03 | 126.63 | 339.21 | 345.36 | 630.65 | 2,285 | 4,294,971,392 |
+
+All runs verified three sampled values and the branch head; the ten-million
+run also verified exact replay. The observed one-record replacement still
+scans the full staged projection and snapshot, so its time grows with model
+size. The bounded disk indexes keep peak RSS substantially below a full
+in-memory record map, at the cost of heavy temporary disk traffic. GNU
+`time -v` reported 485,963,536 filesystem output blocks (512 bytes each),
+about 232 GiB or 58 times the final repository file size, across the complete
+ten-million run. This is a process-wide kernel counter, not an estimate of
+persistent repository growth. These are single-run
+observations, not a performance qualification across operating systems,
+storage devices or production BIM models.
+
+Release example SHA-256
+`2ed679e92e81895cff92f0af1e16ee7471c82e163ce08b6c283d40856cd2ee7f`.
+
+The table above is the baseline before the follow-up that replaced separate
+redb duplicate lookups and inserts with one insert that inspects any replaced
+row, and added persistent row-count checks. The updated code was remeasured
+at one million records on the same filesystem:
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000,000 | 29.67 | 6.35 | 20.94 | 21.13 | 36.49 | 500 |
+
+The 10-million result above therefore qualifies the preceding implementation
+checkpoint, not this small follow-up. The updated code has passed the full
+core unit suite and targeted 4,100-record multi-batch replacement test; a
+fresh 10-million run after the follow-up remains outstanding.
+
+Updated release example SHA-256
+`b92a37cad6f0ed96ddd78bb73a9e4a8c1ce8a947f5f08325a1c89462877c2c47`.
+
 ## Compare a selected view (2026-11-14)
 
 The Linux x86-64 release build used the [retained edit fixtures](#recover-a-retained-incremental-editor-save-2026-11-14)

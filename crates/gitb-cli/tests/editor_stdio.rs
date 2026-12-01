@@ -7,7 +7,7 @@ use gitb_core::{
         AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
         OperationContext, OperationLimits, ReconstructionKind, RecordAddressRef, RecordRef,
         RecordSink, RecordSource, ReferenceCoverage, ReferenceSchema, codec,
-        native::{ImportModel, import_new_model},
+        native::{ImportModel, NativeRecordSnapshot, StagedRecordSave, import_new_model},
     },
 };
 use serde_json::{Value, json};
@@ -439,6 +439,209 @@ fn staged_initial_import_flushes_multiple_disk_index_batches() {
             Some(records[index as usize].clone())
         );
     }
+
+    let snapshot = NativeRecordSnapshot::open(&repo, revision, &mut context()).unwrap();
+    let mut cx = context();
+    let mut replacement = StagedRecordSave::new(&fixture.path, 1 << 20, 4100, &cx).unwrap();
+    for index in 0..4100u32 {
+        replacement
+            .record(
+                RecordRef {
+                    address: RecordAddressRef {
+                        namespace: b"elements",
+                        key: &index.to_be_bytes(),
+                    },
+                    value: &(index + 1).to_be_bytes(),
+                },
+                &mut cx,
+            )
+            .unwrap();
+    }
+    let replaced = replacement
+        .replace(
+            &snapshot,
+            "bulk",
+            TransactionId::from_bytes([65; 16]),
+            "Replace all staged records",
+            &mut cx,
+        )
+        .unwrap()
+        .unwrap();
+    for index in [0u32, 4095, 4096, 4099] {
+        let address = RecordAddressRef {
+            namespace: b"elements",
+            key: &index.to_be_bytes(),
+        };
+        let element = codec::record_id(address, &mut context()).unwrap();
+        let value = codec::encode_record(
+            RecordRef {
+                address,
+                value: &(index + 1).to_be_bytes(),
+            },
+            &mut context(),
+        )
+        .unwrap();
+        assert_eq!(repo.value(replaced.revision, element).unwrap(), Some(value));
+    }
+}
+
+#[test]
+fn staged_replace_builds_a_sparse_disk_delta_and_replays_it_exactly() {
+    let fixture = Fixture::new(true);
+    let repository = Repository::open(&fixture.path).unwrap();
+    let removed = codec::record_id(address(b"remove"), &mut context()).unwrap();
+    let base = repository
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            transaction: TransactionId::from_bytes([62; 16]),
+            expected_head: Some(fixture.base),
+            changes: vec![Change {
+                element: removed,
+                expected: None,
+                value: Some(
+                    codec::encode_record(
+                        RecordRef {
+                            address: address(b"remove"),
+                            value: b"remove me",
+                        },
+                        &mut context(),
+                    )
+                    .unwrap(),
+                ),
+            }],
+            message: "Add a replace fixture record".into(),
+        })
+        .unwrap()
+        .revision;
+    let snapshot = NativeRecordSnapshot::open(&repository, base, &mut context()).unwrap();
+
+    let mut cx = context();
+    let mut unchanged = StagedRecordSave::new(&fixture.path, 1 << 20, 2, &cx).unwrap();
+    unchanged
+        .record(
+            RecordRef {
+                address: address(b"base"),
+                value: b"original",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    unchanged
+        .record(
+            RecordRef {
+                address: address(b"remove"),
+                value: b"remove me",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    assert!(
+        unchanged
+            .replace(
+                &snapshot,
+                "main",
+                TransactionId::from_bytes([64; 16]),
+                "No-op replacement",
+                &mut cx,
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    let mut cx = context();
+    let mut staged = StagedRecordSave::new(&fixture.path, 1 << 20, 2, &cx).unwrap();
+    staged
+        .record(
+            RecordRef {
+                address: address(b"base"),
+                value: b"updated",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    staged
+        .record(
+            RecordRef {
+                address: address(b"added"),
+                value: b"new value",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    let transaction = TransactionId::from_bytes([63; 16]);
+    let receipt = staged
+        .replace(
+            &snapshot,
+            "main",
+            transaction,
+            "Replace the complete model projection",
+            &mut cx,
+        )
+        .unwrap()
+        .unwrap();
+    let expected_head = receipt.revision;
+    let new = codec::record_id(address(b"added"), &mut context()).unwrap();
+    let base_id = codec::record_id(address(b"base"), &mut context()).unwrap();
+    assert_eq!(
+        repository.value(expected_head, base_id).unwrap(),
+        Some(
+            codec::encode_record(
+                RecordRef {
+                    address: address(b"base"),
+                    value: b"updated",
+                },
+                &mut context(),
+            )
+            .unwrap()
+        )
+    );
+    assert!(repository.value(expected_head, removed).unwrap().is_none());
+    assert_eq!(
+        repository.value(expected_head, new).unwrap(),
+        Some(
+            codec::encode_record(
+                RecordRef {
+                    address: address(b"added"),
+                    value: b"new value",
+                },
+                &mut context(),
+            )
+            .unwrap()
+        )
+    );
+
+    let mut cx = context();
+    let mut replay = StagedRecordSave::new(&fixture.path, 1 << 20, 2, &cx).unwrap();
+    replay
+        .record(
+            RecordRef {
+                address: address(b"base"),
+                value: b"updated",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    replay
+        .record(
+            RecordRef {
+                address: address(b"added"),
+                value: b"new value",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    let replayed = replay
+        .replace(
+            &snapshot,
+            "main",
+            transaction,
+            "Replace the complete model projection",
+            &mut cx,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(replayed.replayed);
+    assert_eq!(replayed.revision, expected_head);
 }
 
 #[test]

@@ -8,12 +8,15 @@ use crate::{
     repository::{DraftSpool, StagedChange, StagedChanges, StagedValue},
 };
 use redb::{
-    Database, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition,
+    Database, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
+    ReadableTableMetadata, TableDefinition,
 };
 use std::{collections::BTreeMap, path::Path};
 
 const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("staged_records");
+const CHANGES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("staged_changes");
 const INDEX_HEADER: usize = 1 + 4 + 4 + 8 + 8 + 32;
+const CHANGE_HEADER: usize = 1 + 1 + 32 + 8 + 8 + 32;
 const INDEX_BATCH: usize = 4096;
 
 struct Incoming {
@@ -39,19 +42,17 @@ struct DiskIndexReader {
     table: ReadOnlyTable<&'static [u8], &'static [u8]>,
 }
 
-impl DiskIndexReader {
-    fn get(&self, id: ElementId) -> Result<Option<Incoming>> {
-        match self.table.get(id.as_bytes().as_slice())? {
-            Some(value) => DiskIndex::decode(value.value()).map(Some),
-            None => Ok(None),
-        }
-    }
-}
-
 impl DiskIndex {
     fn new(parent: &Path) -> Result<Self> {
         let directory = private_temp::directory("gitb-record-index-", Some(parent))?;
         let database = Database::create(directory.path().join("records.redb"))?;
+        {
+            let write = database.begin_write()?;
+            {
+                let _table = write.open_table(INDEX)?;
+            }
+            write.commit()?;
+        }
         Ok(Self {
             database,
             _directory: directory,
@@ -114,9 +115,23 @@ impl DiskIndex {
         })
     }
 
+    fn decode_row(key: &[u8], value: &[u8]) -> Result<(ElementId, Incoming)> {
+        let key: [u8; 16] = key
+            .try_into()
+            .map_err(|_| Error::Integrity("invalid staged record index key".into()))?;
+        Ok((ElementId::from_bytes(key), Self::decode(value)?))
+    }
+
     fn reader(&self) -> Result<DiskIndexReader> {
         let transaction = self.database.begin_read()?;
         let table = transaction.open_table(INDEX)?;
+        let expected =
+            u64::try_from(self.count).map_err(|_| Error::Limit("staged adapter records"))?;
+        if table.len()? != expected {
+            return Err(Error::Integrity(
+                "staged record index row count mismatch".into(),
+            ));
+        }
         Ok(DiskIndexReader {
             _transaction: transaction,
             table,
@@ -167,16 +182,6 @@ impl DiskIndex {
             for (&id, incoming) in &self.pending {
                 cx.check()?;
                 let key = id.as_bytes();
-                if let Some(existing) = table.get(key.as_slice())? {
-                    let existing = Self::decode(existing.value())?;
-                    let same = existing.address.namespace == incoming.address.namespace
-                        && existing.address.key == incoming.address.key;
-                    return Err(invalid(if same {
-                        "duplicate staged record address"
-                    } else {
-                        "colliding staged record addresses"
-                    }));
-                }
                 let encoded_len = add(
                     INDEX_HEADER,
                     add(incoming.address.namespace.len(), incoming.address.key.len())?,
@@ -184,7 +189,16 @@ impl DiskIndex {
                 cx.reserve_staging(encoded_len)?;
                 let inserted: Result<()> = (|| {
                     let value = Self::encode(incoming)?;
-                    table.insert(key.as_slice(), value.as_slice())?;
+                    if let Some(existing) = table.insert(key.as_slice(), value.as_slice())? {
+                        let existing = Self::decode(existing.value())?;
+                        let same = existing.address.namespace == incoming.address.namespace
+                            && existing.address.key == incoming.address.key;
+                        return Err(invalid(if same {
+                            "duplicate staged record address"
+                        } else {
+                            "colliding staged record addresses"
+                        }));
+                    }
                     Ok(())
                 })();
                 let released = cx.release_staging(encoded_len);
@@ -200,22 +214,211 @@ impl DiskIndex {
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(ElementId, Incoming) -> Result<()>) -> Result<()> {
-        let read = self.database.begin_read()?;
-        let table = read.open_table(INDEX)?;
-        for row in table.iter()? {
+        let index = self.reader()?;
+        for row in index.table.iter()? {
             let (key, value) = row?;
-            let key: [u8; 16] = key
-                .value()
-                .try_into()
-                .map_err(|_| Error::Integrity("invalid staged record index key".into()))?;
-            visitor(ElementId::from_bytes(key), Self::decode(value.value())?)?;
+            let (id, incoming) = Self::decode_row(key.value(), value.value())?;
+            visitor(id, incoming)?;
         }
         Ok(())
     }
 
     fn finish(&mut self, cx: &mut OperationContext<'_>) -> Result<()> {
         self.flush(cx)?;
+        drop(self.reader()?);
         cx.check()
+    }
+}
+
+/// Disk-backed sparse delta produced when replacing a complete model
+/// projection. Only changed/deleted records occupy this second index.
+struct DiskChanges {
+    database: Database,
+    _directory: tempfile::TempDir,
+    count: usize,
+    pending: BTreeMap<ElementId, StagedChange>,
+    pending_bytes: usize,
+}
+
+impl DiskChanges {
+    fn new(parent: &Path) -> Result<Self> {
+        let directory = private_temp::directory("gitb-change-index-", Some(parent))?;
+        let database = Database::create(directory.path().join("changes.redb"))?;
+        {
+            let write = database.begin_write()?;
+            {
+                let _table = write.open_table(CHANGES)?;
+            }
+            write.commit()?;
+        }
+        Ok(Self {
+            database,
+            _directory: directory,
+            count: 0,
+            pending: BTreeMap::new(),
+            pending_bytes: 0,
+        })
+    }
+
+    fn encode(change: StagedChange) -> Result<Vec<u8>> {
+        if change.expected.is_none() && change.value.is_none() {
+            return Err(invalid("staged change cannot be an absent-to-absent no-op"));
+        }
+        let mut bytes = Vec::with_capacity(CHANGE_HEADER);
+        bytes.push(1);
+        let flags = u8::from(change.expected.is_some()) | (u8::from(change.value.is_some()) << 1);
+        bytes.push(flags);
+        bytes.extend_from_slice(
+            change
+                .expected
+                .map_or([0; 32], |id| *id.as_bytes())
+                .as_slice(),
+        );
+        if let Some(value) = change.value {
+            let len =
+                u64::try_from(value.len).map_err(|_| Error::Limit("staged change value bytes"))?;
+            bytes.extend_from_slice(&value.offset.to_be_bytes());
+            bytes.extend_from_slice(&len.to_be_bytes());
+            bytes.extend_from_slice(value.digest.as_bytes());
+        } else {
+            bytes.extend_from_slice(&[0; 48]);
+        }
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<StagedChange> {
+        if bytes.len() != CHANGE_HEADER || bytes[0] != 1 || bytes[1] & !3 != 0 || bytes[1] == 0 {
+            return Err(Error::Integrity("invalid staged change index row".into()));
+        }
+        let expected_bytes: [u8; 32] = bytes[2..34].try_into().expect("fixed slice");
+        let expected = if bytes[1] & 1 != 0 {
+            Some(ContentId::from_bytes(expected_bytes))
+        } else {
+            if expected_bytes != [0; 32] {
+                return Err(Error::Integrity("invalid staged change preimage".into()));
+            }
+            None
+        };
+        let value_bytes = &bytes[34..];
+        let value = if bytes[1] & 2 != 0 {
+            Some(StagedValue {
+                offset: u64::from_be_bytes(value_bytes[..8].try_into().expect("fixed slice")),
+                len: usize::try_from(u64::from_be_bytes(
+                    value_bytes[8..16].try_into().expect("fixed slice"),
+                ))
+                .map_err(|_| Error::Integrity("staged change length exceeds platform".into()))?,
+                digest: ContentId::from_bytes(value_bytes[16..48].try_into().expect("fixed slice")),
+            })
+        } else {
+            if value_bytes != [0; 48] {
+                return Err(Error::Integrity("invalid staged change value".into()));
+            }
+            None
+        };
+        Ok(StagedChange { expected, value })
+    }
+
+    fn insert(
+        &mut self,
+        id: ElementId,
+        change: StagedChange,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<()> {
+        if self.pending.contains_key(&id) {
+            return Err(invalid("duplicate staged change identity"));
+        }
+        cx.reserve_staging(CHANGE_HEADER)?;
+        let pending_bytes = size_of::<StagedChange>() + size_of::<ElementId>() + 64;
+        cx.reserve_staging(pending_bytes)?;
+        self.pending_bytes = self
+            .pending_bytes
+            .checked_add(pending_bytes)
+            .ok_or(Error::Limit("staged change index bytes"))?;
+        self.pending.insert(id, change);
+        self.count = self
+            .count
+            .checked_add(1)
+            .ok_or(Error::Limit("staged adapter changes"))?;
+        if self.pending.len() >= INDEX_BATCH {
+            self.flush(cx)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, cx: &mut OperationContext<'_>) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(CHANGES)?;
+            for (&id, &change) in &self.pending {
+                cx.check()?;
+                let key = id.as_bytes();
+                cx.reserve_staging(CHANGE_HEADER)?;
+                let encoded: Result<()> = (|| {
+                    let value = Self::encode(change)?;
+                    if table.insert(key.as_slice(), value.as_slice())?.is_some() {
+                        return Err(invalid("duplicate staged change identity"));
+                    }
+                    Ok(())
+                })();
+                let released = cx.release_staging(CHANGE_HEADER);
+                encoded?;
+                released?;
+            }
+        }
+        write.commit()?;
+        let released = std::mem::take(&mut self.pending_bytes);
+        self.pending.clear();
+        cx.release_staging(released)?;
+        Ok(())
+    }
+
+    fn finish(&mut self, cx: &mut OperationContext<'_>) -> Result<()> {
+        self.flush(cx)?;
+        self.verify_count()?;
+        cx.check()
+    }
+
+    fn verify_count(&self) -> Result<()> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(CHANGES)?;
+        let expected =
+            u64::try_from(self.count).map_err(|_| Error::Limit("staged adapter changes"))?;
+        if table.len()? != expected {
+            return Err(Error::Integrity(
+                "staged change index row count mismatch".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl StagedChanges for DiskChanges {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(CHANGES)?;
+        let expected =
+            u64::try_from(self.count).map_err(|_| Error::Limit("staged adapter changes"))?;
+        if table.len()? != expected {
+            return Err(Error::Integrity(
+                "staged change index row count mismatch".into(),
+            ));
+        }
+        for row in table.iter()? {
+            let (key, value) = row?;
+            let key: [u8; 16] = key
+                .value()
+                .try_into()
+                .map_err(|_| Error::Integrity("invalid staged change index key".into()))?;
+            visitor(ElementId::from_bytes(key), Self::decode(value.value())?)?;
+        }
+        Ok(())
     }
 }
 
@@ -388,34 +591,90 @@ impl StagedRecordSave {
     ) -> Result<Option<Receipt>> {
         self.ready(cx)?;
         snapshot.ready(cx)?;
-        let mut changes = self.additions(cx)?;
+        self.index.finish(cx)?;
+        let mut changes = DiskChanges::new(self.index._directory.path())?;
         let index_reader = self.index.reader()?;
+        let mut rows = index_reader.table.iter()?;
+        let mut next_index = || -> Result<Option<(ElementId, Incoming)>> {
+            let Some(row) = rows.next() else {
+                return Ok(None);
+            };
+            let (key, value) = row?;
+            DiskIndex::decode_row(key.value(), value.value()).map(Some)
+        };
+        let mut staged_row = next_index()?;
         self.spool.with_buffer(cx, |spool, buffer, cx| {
             snapshot.visit_encoded(cx, |id, record, bytes, cx| {
                 cx.charge_work(bytes.len())?;
+                while staged_row
+                    .as_ref()
+                    .is_some_and(|(staged_id, _)| *staged_id < id)
+                {
+                    cx.check()?;
+                    let (staged_id, incoming) = staged_row.take().expect("row was checked");
+                    changes.insert(
+                        staged_id,
+                        StagedChange {
+                            expected: None,
+                            value: Some(incoming.value),
+                        },
+                        cx,
+                    )?;
+                    staged_row = next_index()?;
+                }
+                let incoming = if staged_row
+                    .as_ref()
+                    .is_some_and(|(staged_id, _)| *staged_id == id)
+                {
+                    let (_, incoming) = staged_row.take().expect("row was checked");
+                    staged_row = next_index()?;
+                    if incoming.address.as_ref() != record.address {
+                        return Err(invalid("staged adapter address collision"));
+                    }
+                    Some(incoming)
+                } else {
+                    None
+                };
                 let digest = crate::draft::blob_id(bytes);
-                let value = index_reader.get(id)?.and_then(|incoming| {
-                    (incoming.address.as_ref() == record.address).then_some(incoming.value)
-                });
-                if let Some(value) = value {
-                    if spool.matches(value, bytes, digest, buffer)? {
-                        changes.remove(&id);
+                if let Some(incoming) = incoming {
+                    if spool.matches(incoming.value, bytes, digest, buffer)? {
                         return Ok(());
                     }
+                    changes.insert(
+                        id,
+                        StagedChange {
+                            expected: Some(digest),
+                            value: Some(incoming.value),
+                        },
+                        cx,
+                    )?;
                 } else {
-                    cx.reserve_staging(CHANGE_BYTES)?;
+                    changes.insert(
+                        id,
+                        StagedChange {
+                            expected: Some(digest),
+                            value: None,
+                        },
+                        cx,
+                    )?;
                 }
-                changes.insert(
-                    id,
-                    StagedChange {
-                        expected: Some(digest),
-                        value,
-                    },
-                );
                 Ok(())
             })
         })?;
-        if changes.is_empty() {
+        while let Some((id, incoming)) = staged_row.take() {
+            cx.check()?;
+            changes.insert(
+                id,
+                StagedChange {
+                    expected: None,
+                    value: Some(incoming.value),
+                },
+                cx,
+            )?;
+            staged_row = next_index()?;
+        }
+        changes.finish(cx)?;
+        if changes.len() == 0 {
             return Ok(None);
         }
         let repository = snapshot.repository;
@@ -438,34 +697,6 @@ impl StagedRecordSave {
         Ok(Some(receipt))
     }
 
-    fn additions(
-        &mut self,
-        cx: &mut OperationContext<'_>,
-    ) -> Result<BTreeMap<ElementId, StagedChange>> {
-        self.index.finish(cx)?;
-        let count = add(self.index.len(), 1)?;
-        cx.reserve_staging(
-            count
-                .checked_mul(CHANGE_BYTES)
-                .ok_or(Error::Limit("staged adapter changes"))?,
-        )?;
-        cx.charge_work(count)?;
-        let mut changes = BTreeMap::new();
-        self.index.visit(&mut |id, incoming| {
-            cx.check()?;
-            cx.charge_work(1)?;
-            changes.insert(
-                id,
-                StagedChange {
-                    expected: None,
-                    value: Some(incoming.value),
-                },
-            );
-            Ok(())
-        })?;
-        Ok(changes)
-    }
-
     fn verify_replay(
         &mut self,
         repository: &Repository,
@@ -478,18 +709,44 @@ impl StagedRecordSave {
             return Err(Error::Integrity("staged replay projection mismatch".into()));
         }
         let index_reader = self.index.reader()?;
-        self.spool.with_buffer(cx, |spool, buffer, cx| {
-            actual.visit_encoded(cx, |id, record, bytes, cx| {
-                cx.charge_work(bytes.len())?;
-                if let Some(incoming) = index_reader.get(id)?
-                    && incoming.address.as_ref() == record.address
-                    && spool.matches(incoming.value, bytes, crate::draft::blob_id(bytes), buffer)?
-                {
-                    return Ok(());
-                }
-                Err(Error::Integrity("staged replay record mismatch".into()))
+        let mut rows = index_reader.table.iter()?;
+        let mut next_index = || -> Result<Option<(ElementId, Incoming)>> {
+            let Some(row) = rows.next() else {
+                return Ok(None);
+            };
+            let (key, value) = row?;
+            DiskIndex::decode_row(key.value(), value.value()).map(Some)
+        };
+        let mut staged_row = next_index()?;
+        self.spool
+            .with_buffer(cx, |spool, buffer, cx| {
+                actual.visit_encoded(cx, |id, record, bytes, cx| {
+                    cx.charge_work(bytes.len())?;
+                    let Some((staged_id, incoming)) = staged_row.take() else {
+                        return Err(Error::Integrity("staged replay record missing".into()));
+                    };
+                    if staged_id != id
+                        || incoming.address.as_ref() != record.address
+                        || !spool.matches(
+                            incoming.value,
+                            bytes,
+                            crate::draft::blob_id(bytes),
+                            buffer,
+                        )?
+                    {
+                        return Err(Error::Integrity("staged replay record mismatch".into()));
+                    }
+                    staged_row = next_index()?;
+                    Ok(())
+                })
             })
-        })
+            .and_then(|()| {
+                if staged_row.is_some() {
+                    Err(Error::Integrity("staged replay has extra records".into()))
+                } else {
+                    Ok(())
+                }
+            })
     }
 }
 
@@ -634,5 +891,25 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn disk_indexes_reject_persisted_row_count_mismatches() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cx = context(OperationLimits::default());
+
+        let mut records = DiskIndex::new(directory.path()).unwrap();
+        records.count = 1;
+        assert!(matches!(
+            records.finish(&mut cx),
+            Err(Error::Integrity(message)) if message.contains("row count")
+        ));
+
+        let mut changes = DiskChanges::new(directory.path()).unwrap();
+        changes.count = 1;
+        assert!(matches!(
+            changes.finish(&mut cx),
+            Err(Error::Integrity(message)) if message.contains("row count")
+        ));
     }
 }
