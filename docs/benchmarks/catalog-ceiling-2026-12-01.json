@@ -1,0 +1,49 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-01",
+  "profile": "offline-catalog-default-ceiling-v1",
+  "implementation_commit": "e0b4632687226da526a37597f8bf6129a32a4ad3",
+  "implementation_commit_signature_verified": true,
+  "source_changed_during_measurement": false,
+  "source_sha256": {
+    "Cargo.lock": "d8f84293c9e31c7a661a2c98d8666da84ca410684e8564878e4a45b4e4305855",
+    "Cargo.toml": "3a0d8ecad203701007d8fd94bbd5663b9f4268c35ba6c8ef8b9b1deafd9aabea",
+    "crates/gitb-core/src/lib.rs": "5da53b8bad8f7a8dd77ee1b560eec871e94979c9a88a761c513e551c6112be36",
+    "crates/gitb-core/src/native_write.rs": "5460c52246e08e1c132f71f283ac12d3c0c1bd883efedbf2956e304209134715",
+    "crates/gitb-core/src/repository.rs": "43765db17d4139beaf730a0792f3471f713afa83368006c43830b03b9f282de0",
+    "crates/gitb-exchange/src/catalog.rs": "f7f2bc2c288ea3c35e387d531128b36d156f04bfa762345cbf6dfbb8e05007dd",
+    "crates/gitb-exchange/tests/catalog_scale.rs": "093e2e988e595407b1bf70336e0fd2c95e697330f7d316206e8fd66fd87edabd"
+  },
+  "executable_sha256": "d757d15f4e0f4da8318973d47279cba8942d793301982cc5d8c4b968832a45fd",
+  "build": "Rust 1.99.0 release profile, Linux x86-64",
+  "environment": {
+    "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "logical_cpus": 16,
+    "cache_and_load": "Ordinary repository and operating-system caches; no exclusive CPU scheduling. Exact overlap with other host workloads is unknown."
+  },
+  "methodology": {
+    "test": "publishes_the_default_advertisement_ceiling",
+    "invocation": "cargo test --release -p gitb-exchange --test catalog_scale -- --ignored --exact publishes_the_default_advertisement_ceiling",
+    "timer": "GNU time wall time of the cargo invocation; the reported test duration is the Rust harness time and excludes the incremental test-binary compile.",
+    "catalog_advertisements": 10000,
+    "catalog_history_work_limit": 100000,
+    "default_catalog_advertisement_limit": 10000,
+    "page_size": 1000,
+    "runs": 1
+  },
+  "result": {
+    "test_elapsed_seconds": 23.25,
+    "cargo_process_elapsed_seconds": 23.88,
+    "peak_rss_kib": 213400,
+    "exit_code": 0,
+    "advertisements_retained_and_compared": 10000,
+    "overflow_publication_refused_without_catalog_head_change": true
+  },
+  "boundaries": [
+    "One run does not establish a latency distribution, controlled idle-host result or stable throughput.",
+    "The fixture uses one local repository, one unchanged model head and 10,000 synthetic origins; it does not exercise concurrent writers or heterogeneous BIM files.",
+    "The measurement is catalog publication and paged listing, not model import/export, missing-object negotiation, LAN/WAN transfer or semantic validation.",
+    "Peak RSS is for the complete Cargo process and test process, not an isolated production steady-state memory bound."
+  ]
+}

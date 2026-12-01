@@ -1820,6 +1820,10 @@ The comparison uses two single-process observations per version on a shared mach
 
 After the catalog-cache measurements above, the ordinary same-head `publish` path was tightened to avoid cloning/scanning the full advertisement and row-key maps, and to check only the incoming tracking reference when the cached alias audit remains valid for the same repository epoch. The stale-base path retains its full candidate and alias validation. The same 80-publication release regression then measured 0.16 and 0.16 seconds, with 11,276 and 11,316 KiB peak RSS. These two observations are about 2.75 times faster than the immediately preceding cached implementation (0.44 seconds mean); they are a follow-up measurement, not an idle-host or 10,000-advertisement qualification. See [the raw follow-up report](benchmarks/catalog-publish-fast-path-2026-12-01.json) for the source and executable hashes, workload and limitations.
 
+### Declared catalog ceiling: 10,000 advertisements (2026-12-01)
+
+The ignored release qualification `publishes_the_default_advertisement_ceiling` uses the public `publish` API for 10,000 unique advertisements under the default catalog limits, rejects the 10,001st without moving the catalog head, then reads all 10,000 advertisements through ten bounded pages and compares the complete result with the independently retained expected map. It passed in 23.25 seconds with 213,400 KiB peak process RSS on the same host. This is one synthetic local run; it validates the declared catalog ceiling and exercises its path, but it does not establish a latency distribution, concurrent-writer behavior, real BIM scale, or production performance. See [the raw report](benchmarks/catalog-ceiling-2026-12-01.json) for hashes and boundaries.
+
 Reproduce with a new destination directory:
 
 ```sh
