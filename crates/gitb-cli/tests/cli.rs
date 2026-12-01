@@ -71,6 +71,88 @@ fn cli_end_to_end_draft_retry_and_error_channels() {
         false
     );
 }
+
+#[test]
+fn branch_delete_uses_exact_head_and_keeps_history_readable() {
+    let t = tempfile::TempDir::new().unwrap();
+    let repo = t.path().join("repo");
+    let path = repo.to_str().unwrap();
+    result(&call(&[
+        "init",
+        path,
+        "--project",
+        "00000000000000000000000000000001",
+    ]));
+    let request = t.path().join("request.json");
+    std::fs::write(
+        &request,
+        serde_json::to_vec(&json!({
+            "branch":"main",
+            "transaction":"00000000000000000000000000000002",
+            "expected_head":null,
+            "message":"Create retained wall",
+            "changes":[{"element":"00000000000000000000000000000003","expected":null,"value":[119,97,108,108]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let revision = result(&call(&[
+        "commit",
+        path,
+        "--request",
+        request.to_str().unwrap(),
+    ]))["result"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    result(&call(&["branch", path, "proposal", "--from", &revision]));
+
+    let stale = call(&[
+        "branch-delete",
+        path,
+        "proposal",
+        "--expected-head",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    ]);
+    assert!(!stale.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stale.stderr).unwrap()["error"],
+        "branch head changed; no changes were applied"
+    );
+    assert_eq!(
+        result(&call(&["head", path, "--branch", "proposal"]))["result"]["head"],
+        revision
+    );
+
+    let deleted = result(&call(&[
+        "branch-delete",
+        path,
+        "proposal",
+        "--expected-head",
+        &revision,
+    ]));
+    assert_eq!(deleted["result"]["history_retained"], true);
+    assert_eq!(deleted["result"]["objects_deleted"], false);
+    assert!(
+        !result(&call(&["branches", path]))["result"]["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["name"] == "proposal")
+    );
+    assert_eq!(
+        result(&call(&[
+            "get",
+            path,
+            &revision,
+            "00000000000000000000000000000003",
+        ]))["result"]["value"],
+        json!([119, 97, 108, 108])
+    );
+
+    result(&call(&["branch", path, "empty"]));
+    result(&call(&["branch-delete", path, "empty", "--expected-empty"]));
+}
 #[test]
 fn malformed_or_unknown_request_fields_do_not_advance_a_branch() {
     let t = tempfile::TempDir::new().unwrap();

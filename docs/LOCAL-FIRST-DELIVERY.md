@@ -126,6 +126,25 @@ explicitly. The source branch keeps its own history. If either branch
 advances, inspect or cancel the old workspace and start a new one with
 the updated heads.
 
+## Close a local branch
+
+Remove an ordinary LocalDraft branch name only after confirming its exact
+head. For a nonempty branch, supply that revision:
+
+```sh
+gitb head repository --branch design/option-b
+gitb branch-delete repository design/option-b --expected-head "$HEAD"
+```
+
+For an empty branch, use `--expected-empty`. The operation removes the
+reference and retains its revisions, objects and transaction history; it
+does not run garbage collection. A later branch can be created at any
+retained revision. This command can remove `main` as well, so restore that
+name explicitly if the project expects it. Managed `received/`, `exchange/`,
+`review/`, `workflow/` and `rebase/` references, and all non-LocalDraft
+repositories, require their owning workflow or policy-authorized operation.
+The expected-head check and reference removal occur in one durable write.
+
 ## Undo a revision
 
 The [editor protocol](EDITOR-STDIO.md#revert-a-local-revision) exposes

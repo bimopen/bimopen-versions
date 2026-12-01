@@ -579,6 +579,43 @@ impl Repository {
     pub fn create_branch(&self, branch: &str, from: Option<ContentId>) -> Result<()> {
         self.create_branch_for_capabilities(branch, from, None)
     }
+
+    /// Remove one ordinary LocalDraft branch name after an exact head check.
+    /// Immutable revisions, objects and transaction receipts remain retained.
+    pub fn delete_branch(&self, branch: &str, expected_head: Option<ContentId>) -> Result<()> {
+        branch_name(branch)?;
+        if matches!(
+            branch.split('/').next(),
+            Some("received" | "exchange" | "review" | "workflow" | "rebase")
+        ) {
+            return Err(Error::Invalid(
+                "managed branch references require their owning workflow".into(),
+            ));
+        }
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        let profile = crate::schema::write_profile(&tx)?;
+        if profile.base() != crate::schema::Profile::Draft {
+            return Err(Error::Invalid(
+                "logical branch deletion requires a LocalDraft repository".into(),
+            ));
+        }
+        let mut refs = tx.open_table(REFS)?;
+        let current = refs
+            .get(branch)?
+            .ok_or_else(|| Error::BranchMissing(branch.into()))?;
+        if read_head(current.value())? != expected_head {
+            return Err(Error::HeadChanged);
+        }
+        drop(current);
+        if refs.remove(branch)?.is_none() {
+            return Err(Error::HeadChanged);
+        }
+        drop(refs);
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Create a branch only under the observed complete local format.
     pub fn create_branch_in_local_draft_capabilities(
         &self,

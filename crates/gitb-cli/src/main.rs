@@ -244,6 +244,20 @@ enum Command {
         #[arg(long)]
         from: Option<ContentId>,
     },
+    /// Remove a LocalDraft branch name after an exact-head check; retain its history.
+    BranchDelete {
+        path: PathBuf,
+        name: String,
+        #[arg(
+            long,
+            required_unless_present = "expected_empty",
+            conflicts_with = "expected_empty"
+        )]
+        expected_head: Option<ContentId>,
+        /// Assert that the branch exists and is empty.
+        #[arg(long)]
+        expected_empty: bool,
+    },
     /// Inspect revision metadata.
     Revision {
         path: PathBuf,
@@ -706,6 +720,20 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         Command::Branch { path, name, from } => {
             Repository::open(path)?.create_branch(&name, from)?;
             json!({"branch":name,"head":from})
+        }
+        Command::BranchDelete {
+            path,
+            name,
+            expected_head,
+            expected_empty,
+        } => {
+            let expected = if expected_empty {
+                None
+            } else {
+                Some(expected_head.ok_or("--expected-head is required")?)
+            };
+            Repository::open(path)?.delete_branch(&name, expected)?;
+            json!({"branch":name,"deleted":true,"history_retained":true,"objects_deleted":false})
         }
         Command::Revision {
             path,

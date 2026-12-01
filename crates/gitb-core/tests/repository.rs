@@ -3,7 +3,8 @@
 #![cfg(all(feature = "native-store", not(target_family = "wasm")))]
 
 use gitb_core::{
-    Change, CommitRequest, ContentId, ElementId, Error, ProjectId, Repository, TransactionId,
+    Change, CommitRequest, ContentId, ElementId, Error, MaintenanceLimits, ProjectId, Repository,
+    TransactionId,
 };
 use tempfile::TempDir;
 
@@ -58,6 +59,82 @@ fn persistent_history_branch_isolation_and_portable_folder() {
     let r = Repository::open(t.path().join("moved")).unwrap();
     assert_eq!(r.head("proposal").unwrap(), Some(b.revision));
     assert_eq!(r.value(b.revision, id(2)).unwrap().unwrap(), b"window");
+}
+
+#[test]
+fn logical_branch_deletion_retains_revisions_objects_and_backup_history() {
+    let (t, r) = repo();
+    let first = r.commit(&request(1, None, vec![add(1, b"wall")])).unwrap();
+    r.create_branch("proposal", Some(first.revision)).unwrap();
+    let second = r
+        .commit(&CommitRequest {
+            branch: "proposal".into(),
+            transaction: TransactionId::from_bytes(2u128.to_be_bytes()),
+            expected_head: Some(first.revision),
+            changes: vec![add(2, b"window")],
+            message: "Add a window on proposal".into(),
+        })
+        .unwrap();
+
+    assert!(matches!(
+        r.delete_branch("proposal", Some(first.revision)),
+        Err(Error::HeadChanged)
+    ));
+    assert_eq!(r.head("proposal").unwrap(), Some(second.revision));
+    r.delete_branch("proposal", Some(second.revision)).unwrap();
+    assert!(matches!(
+        r.head("proposal"),
+        Err(Error::BranchMissing(name)) if name == "proposal"
+    ));
+    assert_eq!(r.head("main").unwrap(), Some(first.revision));
+    assert_eq!(
+        r.value(first.revision, id(1)).unwrap().as_deref(),
+        Some(&b"wall"[..])
+    );
+    assert_eq!(
+        r.value(second.revision, id(2)).unwrap().as_deref(),
+        Some(&b"window"[..])
+    );
+    assert_eq!(r.revision(second.revision).unwrap().project, r.project());
+    assert!(
+        r.branch_page(None, 128)
+            .unwrap()
+            .branches
+            .iter()
+            .all(|branch| branch.name != "proposal")
+    );
+
+    let backup_path = t.path().join("after-delete.gbbak");
+    let backup = r
+        .export_backup(&backup_path, MaintenanceLimits::default())
+        .unwrap();
+    let (restored, restored_backup) = Repository::restore_backup(
+        &backup_path,
+        t.path().join("restored"),
+        Some(backup.snapshot),
+        MaintenanceLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(restored_backup.snapshot, backup.snapshot);
+    assert!(matches!(
+        restored.head("proposal"),
+        Err(Error::BranchMissing(_))
+    ));
+    assert_eq!(
+        restored.value(second.revision, id(2)).unwrap().as_deref(),
+        Some(&b"window"[..])
+    );
+}
+
+#[test]
+fn branch_deletion_requires_local_draft_and_rejects_managed_namespaces() {
+    let (_t, r) = repo();
+    r.create_branch("received/transfer", None).unwrap();
+    assert!(matches!(
+        r.delete_branch("received/transfer", None),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(r.head("received/transfer").unwrap(), None);
 }
 #[test]
 fn retry_after_later_commits_is_idempotent_and_reuse_is_rejected() {

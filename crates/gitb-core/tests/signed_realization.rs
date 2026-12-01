@@ -63,6 +63,7 @@ impl Fixture {
             branch,
         }
     }
+
     fn edit(
         &mut self,
         n: u128,
@@ -148,6 +149,18 @@ impl Fixture {
         self.policy.apply(record).unwrap();
     }
 }
+
+#[test]
+fn signed_realization_branch_deletion_requires_a_protected_control_event() {
+    let fixture = Fixture::new();
+    let before = fixture.repo.head("main").unwrap();
+    assert!(matches!(
+        fixture.repo.delete_branch("main", before),
+        Err(gitb_core::Error::Invalid(_))
+    ));
+    assert_eq!(fixture.repo.head("main").unwrap(), before);
+}
+
 fn resources() -> Vec<Resource> {
     let blob = Resource {
         kind: ResourceKind::Blob,
