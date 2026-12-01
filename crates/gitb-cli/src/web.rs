@@ -3,7 +3,7 @@
 //! Read-only, loopback-only browser view of one explicitly selected repository.
 
 use clap::Args;
-use gitb_core::{ContentId, ProjectId, Repository, revision_graph::GraphLimits};
+use gitb_core::{ContentId, ProjectId, Repository, TransactionId, revision_graph::GraphLimits};
 use serde::Serialize;
 use std::{
     io::{self, Read, Write},
@@ -153,6 +153,9 @@ impl WebService {
         let result = match request.target.as_str() {
             "/api/branches" => self.branches(),
             "/api/reviews" => self.reviews(),
+            _ if request.target.starts_with("/api/review-history?") => {
+                self.review_history(&request.target)
+            }
             _ if request.target.starts_with("/api/history?") => self.history(&request.target),
             _ => return Response::text(404, "Not found"),
         };
@@ -174,6 +177,15 @@ impl WebService {
         let page = self
             .repo
             .local_review_list(None, 50)
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&page).map_err(|error| error.to_string())
+    }
+
+    fn review_history(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (review, start, limit) = review_history_query(target)?;
+        let page = self
+            .repo
+            .local_review_history(review, start, usize::from(limit))
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
@@ -391,6 +403,36 @@ fn history_query(target: &str) -> Result<(String, usize, u16), String> {
     Ok((branch, offset, limit))
 }
 
+fn review_history_query(target: &str) -> Result<(TransactionId, Option<ContentId>, u16), String> {
+    let (_, query) = target
+        .split_once('?')
+        .ok_or("review history query is missing")?;
+    let mut review = None;
+    let mut start = None;
+    let mut limit = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid review history query")?;
+        match name {
+            "review" if review.is_none() => {
+                review = Some(value.parse().map_err(|_| "invalid review ID")?)
+            }
+            "start" if start.is_none() => {
+                start = Some(value.parse().map_err(|_| "invalid review history cursor")?)
+            }
+            "limit" if limit.is_none() => {
+                limit = Some(value.parse().map_err(|_| "invalid review history limit")?)
+            }
+            _ => return Err("unknown review history query field".into()),
+        }
+    }
+    let review = review.ok_or("review ID is missing")?;
+    let limit = limit.unwrap_or(30);
+    if !(1..=MAX_HISTORY).contains(&limit) {
+        return Err("review history limit must be from 1 to 64".into());
+    }
+    Ok((review, start, limit))
+}
+
 fn percent_decode(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
@@ -560,6 +602,36 @@ mod tests {
     }
 
     #[test]
+    fn review_history_query_accepts_exact_ids_and_rejects_unbounded_or_ambiguous_pages() {
+        let review = TransactionId::from_bytes([71; 16]);
+        let cursor = ContentId::hash(b"review event");
+        let target = format!("/api/review-history?review={review}&start={cursor}&limit=12");
+        assert_eq!(
+            review_history_query(&target).unwrap(),
+            (review, Some(cursor), 12)
+        );
+        assert_eq!(
+            review_history_query(&format!("/api/review-history?review={review}")).unwrap(),
+            (review, None, 30)
+        );
+        assert!(
+            review_history_query(&format!("/api/review-history?review={review}&limit=65")).is_err()
+        );
+        assert!(
+            review_history_query(&format!(
+                "/api/review-history?review={review}&review={review}"
+            ))
+            .is_err()
+        );
+        assert!(
+            review_history_query(&format!(
+                "/api/review-history?review={review}&start=not-a-content-id"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn bearer_comparison_accepts_exact_length_and_rejects_mismatch() {
         assert!(constant_time_eq(b"Bearer abc", b"Bearer abc"));
         assert!(!constant_time_eq(b"Bearer abC", b"Bearer abc"));
@@ -690,6 +762,91 @@ mod tests {
         let mut unauthorized = request;
         unauthorized.authorization = None;
         assert_eq!(service.respond(&unauthorized).status, 403);
+    }
+
+    #[test]
+    fn review_history_endpoint_reads_bounded_comment_events_without_mutating_refs() {
+        use gitb_core::{Change, CommitRequest, ElementId, review::Anchor, review::Proposal};
+
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("project"),
+            ProjectId::from_bytes([61; 16]),
+        )
+        .unwrap();
+        let element = ElementId::from_bytes([62; 16]);
+        let base = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([63; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element,
+                    expected: None,
+                    value: Some(b"model".to_vec()),
+                }],
+                message: "Initial model".into(),
+            })
+            .unwrap()
+            .revision;
+        repo.create_branch("topic", Some(base)).unwrap();
+        let review = TransactionId::from_bytes([64; 16]);
+        let opened = repo
+            .open_local_review(
+                review,
+                Proposal {
+                    source_branch: "topic".into(),
+                    source: base,
+                    destination_branch: "main".into(),
+                    destination: base,
+                    base,
+                    candidate: None,
+                    title: "Review a model change".into(),
+                },
+                GraphLimits::default(),
+            )
+            .unwrap();
+        repo.comment_local_review(
+            review,
+            opened.revision,
+            TransactionId::from_bytes([65; 16]),
+            Anchor::Project,
+            "Please check the room layout.".into(),
+        )
+        .unwrap();
+        let head_before = repo.head(&format!("review/{review}")).unwrap();
+        let service = WebService {
+            repo,
+            session: WebSession {
+                host: "127.0.0.1:1234".into(),
+                token: [66; 32],
+            },
+            history_index: None,
+        };
+
+        let first = service
+            .review_history(&format!("/api/review-history?review={review}&limit=1"))
+            .unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        assert_eq!(first["events"].as_array().unwrap().len(), 1);
+        assert_eq!(first["events"][0]["event"]["kind"], "comment");
+        assert_eq!(
+            first["events"][0]["event"]["data"]["text"],
+            "Please check the room layout."
+        );
+        let cursor = first["next"].as_str().unwrap();
+        let older = service
+            .review_history(&format!(
+                "/api/review-history?review={review}&start={cursor}&limit=1"
+            ))
+            .unwrap();
+        let older: serde_json::Value = serde_json::from_slice(&older).unwrap();
+        assert_eq!(older["events"][0]["event"]["kind"], "open");
+        assert!(older["next"].is_null());
+        assert_eq!(
+            service.repo.head(&format!("review/{review}")).unwrap(),
+            head_before
+        );
     }
 
     #[test]

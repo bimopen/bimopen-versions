@@ -1487,6 +1487,13 @@ and serves no mutation or synchronization routes. Its HTTP parser,
 authorization, history-cache invalidation and local branch response have
 focused tests. See the [local web view guide](LOCAL-WEB.md).
 
+Reviews now open a bounded read-only detail page showing the recorded branch
+revisions and immutable event history, including comment text and declared
+anchors. The server uses the core review-history reader and strict cursor
+parsing; the browser inserts event text as text content. This still does not
+provide verified user identities, shared discussion, mutations, remote access,
+or synchronization.
+
 This is a local read-only starting point, not a complete web collaboration
 product. It does not expose a LAN/WAN endpoint, write branches or comments,
 render model geometry or synchronize participants. The service owns the

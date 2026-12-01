@@ -13,9 +13,11 @@ The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
 the printed link in a browser on the same computer. The page shows local
 branches, bounded pages from retained revision history, and local review
-summaries. The first page supports browsing only; edits, comparison overlays,
-comment threads, remote access, and synchronization are not exposed by this
-interface.
+summaries. A review can be opened to inspect its observed branch revisions
+and bounded, newest-first immutable event history, including comments and
+their declared anchors. The interface remains read-only: it does not create
+reviews or comments, edit branches, show comparison overlays, accept remote
+connections, or synchronize replicas.
 
 The browser assets are embedded in the binary and make no external requests.
 The listener rejects non-loopback peers, requests for another Host, request
@@ -31,6 +33,12 @@ are requested; selecting another branch or observing a new tip replaces that
 index. The initial request still walks the complete bounded graph, up to the
 core default of 100,000 revisions, and this limit is not a process-memory or
 latency guarantee.
+
+Review event pages use the core's bounded immutable review-history reader.
+The selected review ID and optional exact event cursor are parsed strictly;
+each response contains at most 64 events. The browser renders stored text as
+text content and does not interpret it as HTML. Local review history is not
+an authenticated shared discussion or evidence of verified user identity.
 
 This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide

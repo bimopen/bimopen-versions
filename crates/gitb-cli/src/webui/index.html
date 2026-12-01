@@ -43,8 +43,18 @@
         </div>
       </section>
       <section id="reviews-panel" class="panel" hidden>
-        <div class="section-title"><div><p class="eyebrow">LOCAL DISCUSSION</p><h2>Reviews</h2></div></div>
-        <div id="reviews" class="review-list"></div>
+        <div id="review-list-view">
+          <div class="section-title"><div><p class="eyebrow">LOCAL DISCUSSION</p><h2>Reviews</h2></div></div>
+          <div id="reviews" class="review-list"></div>
+        </div>
+        <section id="review-detail" class="review-detail" aria-labelledby="review-detail-title" hidden>
+          <button id="reviews-back" class="back-button" type="button">← All reviews</button>
+          <div class="section-title"><div><p class="eyebrow">LOCAL REVIEW</p><h2 id="review-detail-title">Review</h2></div><span id="review-status" class="status-pill"></span></div>
+          <div id="review-proposal" class="proposal-card"></div>
+          <div class="section-title"><div><p class="eyebrow">IMMUTABLE EVENTS</p><h3>Discussion history</h3></div></div>
+          <div id="review-events" class="review-events"></div>
+          <button id="review-older" class="older" type="button" hidden>Load older events</button>
+        </section>
       </section>
       <footer>GitB is showing records retained by this local repository. This view does not synchronize with other computers.</footer>
     </main>

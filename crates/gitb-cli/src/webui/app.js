@@ -8,6 +8,8 @@
   const olderButton = document.querySelector("#older");
   let selectedBranch = "";
   let nextOffset = null;
+  let selectedReview = "";
+  let nextReviewEvent = null;
 
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
@@ -76,16 +78,30 @@
       if (replace) historyList.replaceChildren();
       document.querySelector("#history-count").textContent = `${data.total_revisions} revisions`;
       for (const revision of data.revisions) {
-        const card = el("article", "revision");
-        const heading = el("div", "revision-heading");
+        const card = el("details", "revision");
+        const heading = el("span", "revision-heading");
         heading.append(el("code", "revision-id", revision.revision.slice(0, 16)));
         heading.append(el("span", "parent-count", `${revision.parents.length} parent${revision.parents.length === 1 ? "" : "s"}`));
-        card.append(heading);
-        card.append(el("p", "message", revision.message || "(no message)"));
+        const summary = el("summary", "revision-summary");
+        summary.append(heading);
+        summary.append(el("span", "message", revision.message || "(no message)"));
+        card.append(summary);
         const meta = el("div", "revision-meta");
-        meta.append(el("span", "", `Transaction ${revision.transaction.slice(0, 12)}`));
+        meta.append(el("span", "", "Transaction"));
+        meta.append(el("code", "full-id", revision.transaction));
+        meta.append(el("span", "", "Revision"));
         meta.append(el("code", "full-id", revision.revision));
+        if (revision.root) {
+          meta.append(el("span", "", "Model root"));
+          meta.append(el("code", "full-id", revision.root));
+        }
         card.append(meta);
+        if (revision.parents.length > 0) {
+          const parents = el("div", "revision-parents");
+          parents.append(el("span", "", "Parent revisions"));
+          for (const parent of revision.parents) parents.append(el("code", "full-id", parent));
+          card.append(parents);
+        }
         historyList.append(card);
       }
       if (replace && data.revisions.length === 0) historyList.append(el("p", "empty", "This branch has no revisions."));
@@ -101,6 +117,8 @@
   async function loadReviews() {
     const container = document.querySelector("#reviews");
     container.replaceChildren();
+    document.querySelector("#review-list-view").hidden = false;
+    document.querySelector("#review-detail").hidden = true;
     try {
       const data = await api("/api/reviews");
       if (data.reviews.length === 0) {
@@ -109,12 +127,16 @@
       }
       for (const review of data.reviews) {
         const card = el("article", "review-card");
-        const top = el("div", "revision-heading");
-        top.append(el("h3", "", review.title));
+        const open = el("button", "review-open");
+        open.type = "button";
+        const top = el("span", "revision-heading");
+        top.append(el("strong", "", review.title));
         top.append(el("span", "status-pill", review.status));
-        card.append(top);
+        open.append(top);
+        open.addEventListener("click", () => openReview(review));
+        card.append(open);
         card.append(el("p", "muted", `${review.source_branch} → ${review.destination_branch}`));
-        card.append(el("code", "full-id", review.head));
+        card.append(el("code", "full-id", review.review));
         container.append(card);
       }
     } catch (error) {
@@ -122,9 +144,106 @@
     }
   }
 
+  async function openReview(review) {
+    selectedReview = review.review;
+    nextReviewEvent = null;
+    document.querySelector("#review-list-view").hidden = true;
+    document.querySelector("#review-detail").hidden = false;
+    document.querySelector("#review-detail-title").textContent = review.title;
+    const statusPill = document.querySelector("#review-status");
+    statusPill.textContent = review.status;
+    statusPill.className = `status-pill status-${review.status}`;
+    document.querySelector("#review-events").replaceChildren();
+    await loadReviewEvents(null, true);
+  }
+
+  function renderReviewProposal(page) {
+    const proposal = document.querySelector("#review-proposal");
+    proposal.replaceChildren();
+    proposal.append(el("p", "eyebrow", "PROPOSED CHANGE"));
+    proposal.append(el("p", "proposal-branches", `${page.proposal.source_branch} → ${page.proposal.destination_branch}`));
+    const fields = [
+      ["Proposed source revision", page.proposal.source],
+      ["Proposed destination revision", page.proposal.destination],
+      ["Merge base", page.proposal.base],
+      ["Current source branch head", page.observed_source],
+      ["Current destination branch head", page.observed_destination],
+    ];
+    if (page.proposal.candidate) fields.push(["Recorded candidate", page.proposal.candidate]);
+    for (const [label, value] of fields) {
+      proposal.append(el("span", "muted", label));
+      proposal.append(el("code", "full-id", value ?? "No current branch head"));
+    }
+    proposal.append(el("span", "muted", "Current branch heads match proposal"));
+    proposal.append(el("strong", "", page.heads_match_proposal ? "Yes" : "No"));
+  }
+
+  function eventSummary(item) {
+    const kind = item.event.kind;
+    const data = item.event.data ?? {};
+    if (kind === "open") return { title: "Review opened", text: data.title ?? "Proposal recorded" };
+    if (kind === "open_replacement") return { title: "Replacement review opened", text: data.proposal?.title ?? "Proposal recorded" };
+    if (kind === "comment" || kind === "signed_comment") return { title: kind === "signed_comment" ? "Signed comment" : "Comment", text: data.text ?? "" };
+    if (kind === "close") return { title: "Review closed", text: data.reason ?? "" };
+    if (kind === "supersede") return { title: "Review superseded", text: data.reason ?? "" };
+    if (kind === "import_attribution") return { title: "Comment import recorded", text: "Import attribution retained in this event." };
+    return { title: "Review event", text: "An event was retained." };
+  }
+
+  async function loadReviewEvents(start, replace) {
+    const events = document.querySelector("#review-events");
+    const reviewId = selectedReview;
+    try {
+      const query = new URLSearchParams({ review: reviewId, limit: "30" });
+      if (start) query.set("start", start);
+      const page = await api(`/api/review-history?${query}`);
+      if (reviewId !== selectedReview) return;
+      if (replace) events.replaceChildren();
+      if (replace) {
+        document.querySelector("#review-detail-title").textContent = page.proposal.title;
+        const statusPill = document.querySelector("#review-status");
+        statusPill.textContent = page.status;
+        statusPill.className = `status-pill status-${page.status}`;
+        renderReviewProposal(page);
+      }
+      for (const item of page.events) {
+        const card = el("article", "review-event");
+        const summary = eventSummary(item);
+        const heading = el("div", "revision-heading");
+        heading.append(el("strong", "", summary.title));
+        heading.append(el("code", "full-id", item.revision));
+        card.append(heading);
+        if (summary.text) card.append(el("p", "event-text", summary.text));
+        if (item.event.data?.anchor) {
+          const anchor = item.event.data.anchor;
+          const label = anchor.kind === "property" ? `${anchor.kind}: ${anchor.path}` : anchor.kind;
+          card.append(el("p", "event-anchor", `Anchor: ${label}`));
+        }
+        events.append(card);
+      }
+      if (replace && page.events.length === 0) events.append(el("p", "empty", "This review has no retained events."));
+      nextReviewEvent = page.next;
+      document.querySelector("#review-older").hidden = nextReviewEvent === null;
+      status.textContent = "Connected. Review history is read-only and stored locally.";
+      status.classList.remove("error");
+    } catch (error) {
+      if (reviewId !== selectedReview) return;
+      if (replace) events.replaceChildren();
+      events.append(el("p", "error", error.message));
+      document.querySelector("#review-older").hidden = true;
+    }
+  }
+
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
   olderButton.addEventListener("click", () => {
     if (nextOffset !== null) loadHistory(nextOffset, false);
+  });
+  document.querySelector("#reviews-back").addEventListener("click", () => {
+    document.querySelector("#review-detail").hidden = true;
+    document.querySelector("#review-list-view").hidden = false;
+  });
+  document.querySelector("#review-older").addEventListener("click", () => {
+    if (nextReviewEvent !== null) loadReviewEvents(nextReviewEvent, false);
   });
   for (const tab of document.querySelectorAll(".tab")) {
     tab.addEventListener("click", () => {
