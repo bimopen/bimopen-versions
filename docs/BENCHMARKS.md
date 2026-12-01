@@ -125,6 +125,33 @@ were not captured in this run.
 Release example SHA-256
 `6acd64f2ca4868b491c78d888c5fe267dd6844a4d1a9d2054018f80a462b49b9`.
 
+### Current-source run after shared-staging accounting (2026-12-01)
+
+The current release example was rebuilt from commit
+`6e10d4485a0b221cb36a03fd054a0f51fa8ab131` and run on the same local NVMe
+ext4 filesystem, with its private temporary repository under the repository's
+`target` directory because `/tmp` is a tmpfs with only 7.8 GiB free. No other
+build process was active at the start. The 8-GiB operation-staging cap and
+separate 8-GiB payload-spool cap were unchanged. The run checked three samples, the
+branch head and exact replay.
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB | Repository bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10,000,000 | 342.12 | 121.54 | 263.08 | 267.08 | 530.57 | 2,193 | 4,294,971,392 |
+
+The complete process took 1,525.38 seconds (25 minutes 25.38 seconds) and
+reported 83,565,664 filesystem output blocks of 512 bytes, or 39.85 GiB. A
+few temporary-directory spot checks reached 6.9 GB; that is not a continuous
+peak-disk measurement. This confirms that the updated shared-staging code can
+complete the synthetic 10M path on this Linux/NVMe host, with similar peak
+RSS and phase times to the older run. It remains one exact-record fixture,
+not BIM geometry, editor interaction, multi-user load, cross-platform or
+production-capacity qualification. Full staging/import and replay still take
+minutes, and a one-record replacement scans the full projection.
+
+Release example SHA-256
+`c18dba7aee010b7ae0a4f4fd40f0efbffeaa324c9a6945eaec8555606d99043f`.
+
 ## Compare a selected view (2026-11-14)
 
 The Linux x86-64 release build used the [retained edit fixtures](#recover-a-retained-incremental-editor-save-2026-11-14)
