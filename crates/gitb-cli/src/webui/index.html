@@ -13,7 +13,7 @@
   <body>
     <header class="topbar">
       <span class="brand" aria-label="GitB local project">gitb</span>
-      <span class="local-label"><span class="dot"></span>Local read-only view</span>
+      <span class="local-label"><span class="dot"></span>Local project view</span>
       <button id="refresh" type="button">Refresh</button>
     </header>
     <main>
@@ -72,6 +72,12 @@
           <div class="section-title"><div><p class="eyebrow">IMMUTABLE EVENTS</p><h3>Discussion history</h3></div></div>
           <div id="review-events" class="review-events"></div>
           <button id="review-older" class="older" type="button" hidden>Load older events</button>
+          <form id="comment-form" class="comment-form" hidden>
+            <label for="comment-text">Add a local comment</label>
+            <textarea id="comment-text" rows="4" maxlength="8192" required></textarea>
+            <p class="muted">Stored on this computer without verified user attribution.</p>
+            <button id="comment-submit" class="older" type="submit">Add comment</button>
+          </form>
         </section>
       </section>
       <footer>GitB is showing records retained by this local repository. This view does not synchronize with other computers.</footer>

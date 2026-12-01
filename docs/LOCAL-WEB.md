@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Local web view
 
-GitB can serve a read-only browser view for one repository selected when the
+GitB can serve a browser view for one repository selected when the
 command starts:
 
 ```sh
@@ -16,10 +16,14 @@ project ID without revealing the local repository path. The page shows local
 branches in name-ordered pages of at most 64, bounded pages from retained
 revision history, and local review summaries. A review can be opened to inspect
 its observed branch revisions and bounded, newest-first immutable event
-history, including comments and their declared anchors. The interface remains
-read-only: it does not create reviews or comments, edit branches, show
-model geometry or semantic comparison overlays, accept remote connections, or
-synchronize replicas.
+history, including comments and their declared anchors. An open review accepts
+an unattributed local comment. The write route requires the per-run bearer
+token, an exact same-origin header, JSON content and a bounded request body;
+the core checks the exact review head and transaction ID. Reusing the same
+request after a lost reply is idempotent. Branches, model history and review
+proposals remain read-only in the browser. The UI does not verify the
+commenter's identity, show model geometry or semantic comparison overlays,
+accept remote connections, or synchronize replicas.
 
 The history pane can compare the exact heads of two non-empty loaded branches.
 It reports raw record-key additions, removals and modifications with the
@@ -29,6 +33,10 @@ encoded nodes, and 400,000 units of traversal work. The response is all-or-error
 it never displays a partial diff. The browser renders at most 50 rows at a time
 and includes the exact revision IDs used by the comparison.
 
+Branch names can be filtered case-insensitively among the pages already loaded
+in the browser. The result count identifies how many loaded entries match; it
+does not search branches that have not yet been loaded.
+
 This is an advisory record diff. It does not read record payloads or establish
 complete revision closure, integrity of skipped equal subtrees, stable identity
 across adapters, BIM semantics, or merge validity. Equal content-addressed
@@ -36,11 +44,12 @@ subtrees are skipped by the core comparison.
 
 The browser assets are embedded in the binary and make no external requests.
 The listener rejects non-loopback peers, requests for another Host, request
-bodies, cross-origin API calls, and API requests without the per-run random
-bearer token. The token is placed in the URL fragment, which browsers do not
-send in HTTP requests. API calls require the token and, when present, an exact
-same-origin Origin header. Responses disable caching and framing. Request
-lines, headers, history pages, and graph work use explicit limits.
+bodies on read routes, cross-origin API calls, and API requests without the
+per-run random bearer token. Comment writes require an exact same-origin Origin
+header and accept at most 12 KiB of JSON. The token is placed in the URL
+fragment, which browsers do not send in HTTP requests. Responses disable
+caching and framing. Request lines, headers, body size, history pages, and
+graph work use explicit limits.
 
 History uses the core's bounded all-parent ordering. The service retains at
 most one ordered index for the selected branch tip and reuses it as older pages
@@ -58,7 +67,9 @@ The review list also follows the core's exclusive transaction-ID cursor, with
 at most 50 proposals per request, so older reviews remain reachable without
 one unbounded response.
 Branch paging uses the core's exclusive branch-name cursor; slash-containing
-names are URL-decoded before the core validates the cursor.
+names are URL-decoded before the core validates the cursor. The name filter
+searches only branches already loaded into the browser; it does not fetch or
+scan the entire branch catalog.
 
 This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide

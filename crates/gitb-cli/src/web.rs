@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Read-only, loopback-only browser view of one explicitly selected repository.
+//! Loopback-only browser view of one selected repository with bounded local review comments.
 
 use clap::Args;
-use gitb_core::{ContentId, ProjectId, Repository, TransactionId, revision_graph::GraphLimits};
-use serde::Serialize;
+use gitb_core::{
+    ContentId, ProjectId, Repository, TransactionId, review::Anchor, revision_graph::GraphLimits,
+};
+use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
@@ -18,6 +20,7 @@ const MAX_HEADER_LINE: usize = 4096;
 const MAX_HEADER_BYTES: usize = 16 << 10;
 const MAX_HEADERS: usize = 32;
 const MAX_TARGET: usize = 2048;
+const MAX_BODY_BYTES: usize = 12 << 10;
 const MAX_BRANCH_PAGE: u16 = 64;
 const MAX_HISTORY: u16 = 64;
 const MAX_REVIEW_PAGE: u16 = 50;
@@ -47,8 +50,20 @@ struct Request {
     host: Option<String>,
     origin: Option<String>,
     authorization: Option<String>,
+    content_type: Option<String>,
     content_length: Option<usize>,
     transfer_encoding: bool,
+    body: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalCommentRequest {
+    review: TransactionId,
+    expected_head: ContentId,
+    transaction: TransactionId,
+    anchor: Option<Anchor>,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -80,7 +95,7 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
     let token_text = hex::encode(token);
     let session = WebSession { host, token };
     eprintln!(
-        "GitB read-only local web view: http://{}/#{}\nPress Ctrl-C to stop.",
+        "GitB local web view: http://{}/#{}\nPress Ctrl-C to stop.",
         session.host, token_text
     );
     let mut service = WebService {
@@ -122,11 +137,20 @@ impl WebService {
     }
 
     fn respond(&mut self, request: &Request) -> Response {
-        if request.method != "GET" {
-            return Response::text(405, "Method not allowed").header("Allow", "GET");
+        if !matches!(request.method.as_str(), "GET" | "POST") {
+            return Response::text(405, "Method not allowed").header("Allow", "GET, POST");
         }
         if let Err((status, message)) = validate_request(&self.session, request) {
             return Response::text(status, message);
+        }
+        if request.method == "POST" {
+            if request.target == "/api/review-comment" {
+                return match self.add_local_comment(&request.body) {
+                    Ok(bytes) => Response::json(200, bytes),
+                    Err(message) => Response::text(400, &message),
+                };
+            }
+            return Response::text(404, "Not found");
         }
         if request.target == "/" {
             return Response::asset(
@@ -201,6 +225,23 @@ impl WebService {
             .local_review_history(review, start, usize::from(limit))
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
+    }
+
+    fn add_local_comment(&self, body: &[u8]) -> Result<Vec<u8>, String> {
+        let request: LocalCommentRequest =
+            serde_json::from_slice(body).map_err(|_| "invalid review comment request")?;
+        let receipt = self
+            .repo
+            .comment_local_review(
+                request.review,
+                request.expected_head,
+                request.transaction,
+                request.anchor.unwrap_or(Anchor::Project),
+                request.text,
+            )
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&serde_json::json!({"review": request.review, "receipt": receipt}))
+            .map_err(|error| error.to_string())
     }
 
     fn compare(&self, target: &str) -> Result<Vec<u8>, String> {
@@ -295,10 +336,13 @@ fn read_request(stream: &mut impl Read) -> Result<Request, u16> {
         host: None,
         origin: None,
         authorization: None,
+        content_type: None,
         content_length: None,
         transfer_encoding: false,
+        body: Vec::new(),
     };
     let mut consumed = line.len();
+    let mut ended = false;
     for _ in 0..MAX_HEADERS {
         let bytes = read_line_bounded(stream, MAX_HEADER_LINE, deadline)?;
         consumed = consumed.checked_add(bytes.len()).ok_or(BAD_REQUEST)?;
@@ -306,7 +350,8 @@ fn read_request(stream: &mut impl Read) -> Result<Request, u16> {
             return Err(431);
         }
         if bytes == b"\r\n" || bytes == b"\n" {
-            return Ok(request);
+            ended = true;
+            break;
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| BAD_REQUEST)?;
         let (name, value) = text
@@ -324,6 +369,7 @@ fn read_request(stream: &mut impl Read) -> Result<Request, u16> {
             "host" => set_once(&mut request.host, value.to_owned())?,
             "origin" => set_once(&mut request.origin, value.to_owned())?,
             "authorization" => set_once(&mut request.authorization, value.to_owned())?,
+            "content-type" => set_once(&mut request.content_type, value.to_owned())?,
             "content-length" => {
                 let length = value.parse::<usize>().map_err(|_| BAD_REQUEST)?;
                 set_once(&mut request.content_length, length)?;
@@ -332,7 +378,54 @@ fn read_request(stream: &mut impl Read) -> Result<Request, u16> {
             _ => {}
         }
     }
-    Err(431)
+    if !ended {
+        return Err(431);
+    }
+    if request.transfer_encoding {
+        return Err(BAD_REQUEST);
+    }
+    let body_length = request.content_length.unwrap_or(0);
+    if body_length > MAX_BODY_BYTES {
+        return Err(413);
+    }
+    request.body = read_body_bounded(stream, body_length, deadline)?;
+    Ok(request)
+}
+
+fn read_body_bounded(
+    reader: &mut impl Read,
+    length: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, u16> {
+    let mut body = vec![0_u8; length];
+    let mut read = 0;
+    while read < length {
+        if Instant::now() >= deadline {
+            return Err(408);
+        }
+        match reader.read(&mut body[read..]) {
+            Ok(0) => return Err(BAD_REQUEST),
+            Ok(count) => read += count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && Instant::now() < deadline =>
+            {
+                continue;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(408);
+            }
+            Err(_) => return Err(BAD_REQUEST),
+        }
+    }
+    Ok(body)
 }
 
 fn read_line_bounded(
@@ -586,10 +679,17 @@ fn validate_request(session: &WebSession, request: &Request) -> Result<(), (u16,
     if request.host.as_deref() != Some(session.host.as_str()) {
         return Err((421, "Misdirected request"));
     }
-    if request.transfer_encoding || request.content_length.unwrap_or(0) != 0 {
-        return Err((400, "Request bodies are not accepted"));
+    if request.transfer_encoding
+        || request.body.len() > MAX_BODY_BYTES
+        || request.content_length.unwrap_or(0) != request.body.len()
+        || request.method == "GET" && !request.body.is_empty()
+    {
+        return Err((400, "Invalid request body"));
     }
     if !request.target.starts_with("/api/") {
+        if request.method != "GET" {
+            return Err((405, "Method not allowed"));
+        }
         return Ok(());
     }
     let expected_origin = format!("http://{}", session.host);
@@ -603,6 +703,13 @@ fn validate_request(session: &WebSession, request: &Request) -> Result<(), (u16,
         })
     {
         return Err((403, "Local web session authorization required"));
+    }
+    if request.method == "POST"
+        && (request.origin.as_deref() != Some(expected_origin.as_str())
+            || request.content_type.as_deref() != Some("application/json")
+            || request.content_length.unwrap_or(0) == 0)
+    {
+        return Err((400, "Local JSON request required"));
     }
     Ok(())
 }
@@ -646,8 +753,10 @@ impl Response {
 fn write_response(stream: &mut TcpStream, response: Response) -> io::Result<()> {
     let reason = match response.status {
         200 => "OK",
+        201 => "Created",
         400 => "Bad Request",
         408 => "Request Timeout",
+        413 => "Payload Too Large",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -784,6 +893,33 @@ mod tests {
     }
 
     #[test]
+    fn request_parser_bounds_json_bodies_and_rejects_truncation() {
+        let body = b"{}";
+        let request = format!(
+            "POST /api/review-comment HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut bytes = request.into_bytes();
+        bytes.extend_from_slice(body);
+        assert_eq!(read_request(&mut Cursor::new(bytes)).unwrap().body, body);
+
+        let oversized = format!(
+            "POST /api/review-comment HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        );
+        assert_eq!(
+            read_request(&mut Cursor::new(oversized)).err().unwrap(),
+            413
+        );
+
+        let truncated = b"POST /api/review-comment HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nContent-Length: 2\r\n\r\n{";
+        assert_eq!(
+            read_request(&mut Cursor::new(truncated)).err().unwrap(),
+            400
+        );
+    }
+
+    #[test]
     fn api_requests_require_exact_origin_token_and_host() {
         let session = WebSession {
             host: "127.0.0.1:1234".into(),
@@ -795,8 +931,10 @@ mod tests {
             host: Some(session.host.clone()),
             origin: Some(format!("http://{}", session.host)),
             authorization: Some(format!("Bearer {}", hex::encode(session.token))),
+            content_type: None,
             content_length: None,
             transfer_encoding: false,
+            body: Vec::new(),
         };
         assert!(validate_request(&session, &valid).is_ok());
         let mut no_origin = valid.clone();
@@ -824,6 +962,29 @@ mod tests {
         let mut changed = valid;
         changed.target = "/api/branches#token".into();
         assert_eq!(validate_request(&session, &changed).unwrap_err().0, 400);
+
+        let body = br#"{"review":"00000000000000000000000000000001","expected_head":"00000000000000000000000000000002","transaction":"00000000000000000000000000000003","text":"hello"}"#;
+        let post = Request {
+            method: "POST".into(),
+            target: "/api/review-comment".into(),
+            host: Some(session.host.clone()),
+            origin: Some(format!("http://{}", session.host)),
+            authorization: Some(format!("Bearer {}", hex::encode(session.token))),
+            content_type: Some("application/json".into()),
+            content_length: Some(body.len()),
+            transfer_encoding: false,
+            body: body.to_vec(),
+        };
+        assert!(validate_request(&session, &post).is_ok());
+        let mut changed = post.clone();
+        changed.origin = None;
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 400);
+        let mut changed = post.clone();
+        changed.content_type = Some("text/plain".into());
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 400);
+        let mut changed = post.clone();
+        changed.authorization = None;
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 403);
     }
 
     #[test]
@@ -869,8 +1030,10 @@ mod tests {
             host: Some(host.clone()),
             origin: None,
             authorization: None,
+            content_type: None,
             content_length: None,
             transfer_encoding: false,
+            body: Vec::new(),
         });
         assert_eq!(page.status, 200);
         assert!(
@@ -885,8 +1048,10 @@ mod tests {
             host: Some(host),
             origin: None,
             authorization: Some(format!("Bearer {}", hex::encode(token))),
+            content_type: None,
             content_length: None,
             transfer_encoding: false,
+            body: Vec::new(),
         };
         let response = service.respond(&request);
         assert_eq!(response.status, 200);
@@ -988,8 +1153,10 @@ mod tests {
             host: Some(service.session.host.clone()),
             origin: None,
             authorization: Some(format!("Bearer {}", hex::encode(service.session.token))),
+            content_type: None,
             content_length: None,
             transfer_encoding: false,
+            body: Vec::new(),
         };
         let response = service.respond(&request);
         assert_eq!(response.status, 200);
@@ -1081,7 +1248,7 @@ mod tests {
         )
         .unwrap();
         let head_before = repo.head(&format!("review/{review}")).unwrap();
-        let service = WebService {
+        let mut service = WebService {
             repo,
             session: WebSession {
                 host: "127.0.0.1:1234".into(),
@@ -1112,6 +1279,54 @@ mod tests {
         assert_eq!(
             service.repo.head(&format!("review/{review}")).unwrap(),
             head_before
+        );
+
+        let transaction = TransactionId::from_bytes([67; 16]);
+        let body = serde_json::to_vec(&serde_json::json!({
+            "review": review,
+            "expected_head": head_before,
+            "transaction": transaction,
+            "anchor": {"kind": "project"},
+            "text": "Added from the local browser."
+        }))
+        .unwrap();
+        let request = Request {
+            method: "POST".into(),
+            target: "/api/review-comment".into(),
+            host: Some(service.session.host.clone()),
+            origin: Some(format!("http://{}", service.session.host)),
+            authorization: Some(format!("Bearer {}", hex::encode(service.session.token))),
+            content_type: Some("application/json".into()),
+            content_length: Some(body.len()),
+            transfer_encoding: false,
+            body,
+        };
+        assert_eq!(service.respond(&request).status, 200);
+        let committed_head = service.repo.head(&format!("review/{review}")).unwrap();
+        assert_ne!(committed_head, head_before);
+        assert_eq!(service.respond(&request).status, 200);
+        assert_eq!(
+            service.repo.head(&format!("review/{review}")).unwrap(),
+            committed_head
+        );
+        let updated: serde_json::Value = serde_json::from_slice(
+            &service
+                .review_history(&format!("/api/review-history?review={review}&limit=10"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated["events"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            updated["events"][0]["event"]["data"]["text"],
+            "Added from the local browser."
+        );
+
+        let mut cross_origin = request;
+        cross_origin.origin = Some("http://localhost:1234".into());
+        assert_eq!(service.respond(&cross_origin).status, 403);
+        assert_eq!(
+            service.repo.head(&format!("review/{review}")).unwrap(),
+            committed_head
         );
     }
 

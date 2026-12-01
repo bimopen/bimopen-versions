@@ -103,7 +103,13 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .review-event::before { position: absolute; top: 20px; left: -21px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); content: ""; }
 .event-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .event-anchor { color: var(--muted); font-size: 12px; }
-.status-Closed, .status-Superseded { opacity: .8; }
+.comment-form { display: grid; gap: 8px; padding: 14px; margin: 18px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.comment-form label { font-size: 13px; font-weight: 650; }
+.comment-form textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--text); font: inherit; }
+.comment-form textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.comment-form p { margin: 0; }
+.comment-form .older { margin: 0; justify-self: start; }
+.status-closed, .status-superseded { opacity: .8; }
 .status-pill { padding: 3px 8px; border: 1px solid var(--border); border-radius: 20px; color: var(--muted); font-size: 11px; text-transform: capitalize; }
 footer { margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 @media (max-width: 720px) { .topbar { padding: 0 16px; } main { padding: 24px 12px; } .layout { grid-template-columns: 1fr; } .sidebar { max-height: 260px; overflow: auto; } .proposal-card { grid-template-columns: 1fr; gap: 5px; } }

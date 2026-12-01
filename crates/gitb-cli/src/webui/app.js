@@ -21,6 +21,7 @@
   let selectedReview = "";
   let nextReviewEvent = null;
   let nextReviewAfter = null;
+  let selectedReviewHead = null;
   let projectId = null;
 
   const el = (tag, className, value) => {
@@ -30,13 +31,20 @@
     return node;
   };
 
-  async function api(path) {
+  async function api(path, options = {}) {
+    const headers = { Authorization: `Bearer ${token}` };
+    if (options.body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(path, {
-      headers: { Authorization: `Bearer ${token}` },
+      ...options,
+      headers,
       credentials: "omit",
       cache: "no-store",
     });
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) {
+      const error = new Error(await response.text());
+      error.status = response.status;
+      throw error;
+    }
     return response.json();
   }
 
@@ -324,7 +332,7 @@
       }
       nextReviewAfter = data.next_after;
       document.querySelector("#reviews-older").hidden = nextReviewAfter === null;
-      status.textContent = "Connected. Review history is read-only and stored locally.";
+      status.textContent = "Connected. Review events are stored locally; comments are unattributed.";
       status.classList.remove("error");
     } catch (error) {
       container.append(el("p", "error", error.message));
@@ -333,7 +341,15 @@
   }
 
   async function openReview(review) {
+    if (selectedReview !== review.review) {
+      const form = document.querySelector("#comment-form");
+      delete form.dataset.transaction;
+      delete form.dataset.pendingText;
+      delete form.dataset.pendingReview;
+      delete form.dataset.pendingHead;
+    }
     selectedReview = review.review;
+    selectedReviewHead = null;
     nextReviewEvent = null;
     document.querySelector("#review-list-view").hidden = true;
     document.querySelector("#review-detail").hidden = false;
@@ -388,11 +404,13 @@
       if (reviewId !== selectedReview) return;
       if (replace) events.replaceChildren();
       if (replace) {
+        selectedReviewHead = page.head;
         document.querySelector("#review-detail-title").textContent = page.proposal.title;
         const statusPill = document.querySelector("#review-status");
         statusPill.textContent = page.status;
         statusPill.className = `status-pill status-${page.status}`;
         renderReviewProposal(page);
+        document.querySelector("#comment-form").hidden = page.status !== "open";
       }
       for (const item of page.events) {
         const card = el("article", "review-event");
@@ -412,7 +430,7 @@
       if (replace && page.events.length === 0) events.append(el("p", "empty", "This review has no retained events."));
       nextReviewEvent = page.next;
       document.querySelector("#review-older").hidden = nextReviewEvent === null;
-      status.textContent = "Connected. Review history is read-only and stored locally.";
+      status.textContent = "Connected. Review events are stored locally; comments are unattributed.";
       status.classList.remove("error");
     } catch (error) {
       if (reviewId !== selectedReview) return;
@@ -422,7 +440,71 @@
     }
   }
 
+  function newTransactionId() {
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function addLocalComment(event) {
+    event.preventDefault();
+    const form = document.querySelector("#comment-form");
+    const submit = document.querySelector("#comment-submit");
+    const text = document.querySelector("#comment-text").value;
+    if (!selectedReview || !selectedReviewHead || !text.trim()) return;
+    if (form.dataset.transaction && form.dataset.pendingText !== text) {
+      status.textContent = "Retry the unchanged comment after an uncertain reply; reload the review before editing it.";
+      status.classList.add("error");
+      return;
+    }
+    if (!form.dataset.transaction) {
+      try {
+        form.dataset.transaction = newTransactionId();
+        form.dataset.pendingText = text;
+        form.dataset.pendingReview = selectedReview;
+        form.dataset.pendingHead = selectedReviewHead;
+      } catch {
+        status.textContent = "Secure random IDs are unavailable; this browser cannot add a comment.";
+        status.classList.add("error");
+        return;
+      }
+    }
+    submit.disabled = true;
+    try {
+      await api("/api/review-comment", {
+        method: "POST",
+        body: JSON.stringify({
+          review: form.dataset.pendingReview,
+          expected_head: form.dataset.pendingHead,
+          transaction: form.dataset.transaction,
+          anchor: { kind: "project" },
+          text,
+        }),
+      });
+      document.querySelector("#comment-text").value = "";
+      delete form.dataset.transaction;
+      delete form.dataset.pendingText;
+      delete form.dataset.pendingReview;
+      delete form.dataset.pendingHead;
+      status.textContent = "Comment added to the local review without verified user attribution.";
+      status.classList.remove("error");
+      await loadReviewEvents(null, true);
+    } catch (error) {
+      if (error.status && error.status < 500) {
+        delete form.dataset.transaction;
+        delete form.dataset.pendingText;
+        delete form.dataset.pendingReview;
+        delete form.dataset.pendingHead;
+      }
+      status.textContent = `Unable to add local comment: ${error.message}`;
+      status.classList.add("error");
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
+  document.querySelector("#comment-form").addEventListener("submit", addLocalComment);
   branchFilter.addEventListener("input", applyBranchFilter);
   compareBefore.addEventListener("change", updateComparisonButton);
   compareAfter.addEventListener("change", updateComparisonButton);

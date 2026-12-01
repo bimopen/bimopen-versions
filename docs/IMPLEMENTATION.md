@@ -684,7 +684,7 @@ Genuinely fresh durable ACK adopts only precomputed revision/totals, without fur
 
 The twelve generic facade cases cover the independent full-model/literal-completion oracle, both actual parents, later-head replay without rewind, explicit opt-in and parent-budget/pre-writer refusal, completion-CAS rollback and retry, both partial directions without repair, exact/changed/format publication races, exact preparation/pending caps, malformed/foreign/no-DAG input, late cancellation/deadline cleanup, lease lifetime after owner destruction, unchanged-record merges, missing unchanged parent data and source-deleted backup/restore with original-input reconstruction.
 
-The completion frame is ordinary host-owned LocalDraft data. Hosts retain/reconstruct original inputs and define frame interpretation, restart/discovery and editor consumption. Protected workflow state still requires its own guarded API; this facade adds no durable generic workspace/decision format, recovery queue, legacy migration or CLI-default change. Typed generic orchestration, historical-reader normalization and unified rebase remain unfinished. The user authorized a local read-only WebUI slice, which now shows paginated branches and reviews with event history. Network editing, shared collaboration and cross-application interoperability remain deferred beyond this goal.
+The completion frame is ordinary host-owned LocalDraft data. Hosts retain/reconstruct original inputs and define frame interpretation, restart/discovery and editor consumption. Protected workflow state still requires its own guarded API; this facade adds no durable generic workspace/decision format, recovery queue, legacy migration or CLI-default change. Typed generic orchestration, historical-reader normalization and unified rebase remain unfinished. The local WebUI includes loaded-branch filtering and unattributed comments on open local reviews. Network editing, shared collaboration and cross-application interoperability remain deferred beyond this goal.
 
 ### Shared historical native replay
 
@@ -1473,8 +1473,8 @@ host/editor integration remain open.
 
 ## Initial local web view
 
-`gitb web <repository> --project <id>` starts an embedded read-only browser
-view for one selected repository. It binds an ephemeral IPv4 loopback port and
+`gitb web <repository> --project <id>` starts an embedded local browser view
+for one selected repository. It binds an ephemeral IPv4 loopback port and
 shows the project ID, bounded pages of local branches and revision history,
 and local review summaries. The service retains at most one bounded all-parent
 history index and reuses it as older pages load while the branch tip is
@@ -1482,22 +1482,28 @@ unchanged; a branch or tip change replaces that index. The initial graph walk
 still observes the core's 100,000-revision default, which is not an RSS or
 latency guarantee. The assets are embedded and
 do not load remote resources. Each run uses a random bearer token kept in the
-URL fragment; API requests also enforce the selected Host, reject request
-bodies and reject a mismatched Origin. The service accepts only loopback peers
-and serves no mutation or synchronization routes. Its HTTP parser,
-authorization, history-cache invalidation and local branch response have
-focused tests. See the [local web view guide](LOCAL-WEB.md).
+URL fragment; API requests also enforce the selected Host and reject a
+mismatched Origin. Reads accept no body. A single JSON mutation route can add
+an unattributed comment to an open local review, with a bounded body, required
+same-origin header and exact review-head/transaction guards. The service
+accepts only loopback peers and serves no branch, model or synchronization
+mutations. Its HTTP parser, authorization, history-cache invalidation and
+local branch response have focused tests; the comment route tests body
+truncation/limits, origin checks, exact retries and read-back of the retained
+event. See the [local web view guide](LOCAL-WEB.md).
 
-Reviews now open a bounded read-only detail page showing the recorded branch
-revisions and immutable event history, including comment text and declared
-anchors. The server uses the core review-history reader and strict cursor
-parsing; the browser inserts event text as text content. This still does not
-provide verified user identities, shared discussion, mutations, remote access,
-or synchronization.
+Reviews now open a bounded detail page showing the recorded branch revisions
+and immutable event history, including comment text and declared anchors. The
+server uses the core review-history reader and strict cursor parsing; the
+browser inserts event text as text content. An open review can receive local,
+unattributed comments; the browser retains the transaction ID for retry after
+an uncertain reply. This does not provide verified user identities, shared
+discussion, remote access, or synchronization.
 The review list follows the core's exclusive cursor in pages of at most 50,
 so the interface does not silently stop at its initial page.
 Branch lists likewise use the core's exclusive name cursor, with at most 64
-rows per response.
+rows per response; the browser can filter the currently loaded names without
+pretending to search unloaded pages.
 The WebUI compares exact heads of two loaded non-empty branches through the
 editor's bounded raw-record diff (4,096 changes, 100,000 node reads, 16 MiB of
 encoded nodes, and 400,000 work units). It shows exact revision and blob IDs;
@@ -1505,9 +1511,9 @@ it does not fetch payloads, verify complete closure, or validate BIM semantics.
 Expanded revision details expose the full revision ID and an accessible
 clipboard action; if clipboard access is unavailable, the ID remains selectable.
 
-This is a local read-only starting point, not a complete web collaboration
-product. It does not expose a LAN/WAN endpoint, write branches or comments,
-render model geometry or synchronize participants. The service owns the
+This is a local-only starting point, not a complete web collaboration
+product. It does not expose a LAN/WAN endpoint, write branches or review
+proposals, render model geometry or synchronize participants. The service owns the
 repository while running; richer editor integration and multi-user web flows
 remain later work.
 
@@ -1534,10 +1540,11 @@ that follow the working local path.
 
 Profiles 2/3 retain their legacy domain-local binding semantics. Explicit profile 4 adds permanent project-wide key-role/subject/device reservations, rejecting conflicting retained histories during migration. Independent host roots and remembered policy checkpoints are implemented as a separate local integration. Organization-wide identity, root rotation/disaster recovery, shared latest-policy ordering, shared audit anchors and further local model-floor/recovery qualification remain open AUT/AUD work. The delivered local model/history floor is separate from shared admission or audit ordering; domain signatures, account-state persistence and software-key storage do not establish those shared properties.
 
-The initial read-only local web view is implemented. Richer web editing and
-collaboration remain future work; cross-application interoperability remains
-deferred until this goal is reached. No shared cross-application schema,
-producer-compatibility rule or new adapter implementation is authorized by
-that discussion.
+The initial local web view is implemented. It remains loopback-only and
+single-repository, with browser writes limited to unattributed comments on
+open local reviews. Richer web editing and collaboration remain future work;
+cross-application interoperability remains deferred until this goal is
+reached. No shared cross-application schema, producer-compatibility rule or
+new adapter implementation is authorized by that discussion.
 
 The four C ambiguities and ten D contracts remain tracked in [Open questions](OPEN-QUESTIONS.md). The experimental [local draft profile](LOCAL-STORE-PROFILE.md) specifies only a subset of local foundations and must not silently become a public shared protocol.
