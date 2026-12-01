@@ -22,6 +22,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub(crate) enum ReviewCommand {
+    /// List local proposals and whether their source and destination heads moved.
+    List {
+        path: PathBuf,
+        /// Exclusive review ID cursor returned by the previous page.
+        #[arg(long)]
+        after: Option<TransactionId>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Open an unattributed proposal at exact source and destination heads.
     Open {
         path: PathBuf,
@@ -352,6 +361,10 @@ impl From<ProposalArgs> for Proposal {
 
 pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
     let result = match command {
+        ReviewCommand::List { path, after, limit } => {
+            let repo = Repository::open(path)?;
+            serde_json::to_value(repo.local_review_list(after, limit)?)?
+        }
         ReviewCommand::Open {
             path,
             transaction,

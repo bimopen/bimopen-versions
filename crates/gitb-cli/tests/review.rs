@@ -69,6 +69,135 @@ fn p(path: &Path) -> &str {
 }
 
 #[test]
+fn local_review_list_is_bounded_and_reports_status_and_head_freshness() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("model");
+    let repo = Repository::create(&path, ProjectId::from_bytes([11; 16])).unwrap();
+    let base = commit(&repo, "main", None, 1, 1, None, Some(b"base"));
+    repo.create_branch("feature", Some(base)).unwrap();
+    let source = commit(
+        &repo,
+        "feature",
+        Some(base),
+        2,
+        1,
+        Some(b"base"),
+        Some(b"proposal"),
+    );
+    drop(repo);
+
+    let empty = success(&["review", "list", p(&path)]);
+    assert!(
+        empty["local_review"]["reviews"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(empty["local_review"]["next_after"].is_null());
+
+    let first = tx(4).to_string();
+    let second = tx(5).to_string();
+    let source_id = source.to_string();
+    let base_id = base.to_string();
+    let path_arg = p(&path);
+    for review in [&first, &second] {
+        success(&[
+            "review",
+            "open",
+            path_arg,
+            "--source-branch",
+            "feature",
+            "--source",
+            &source_id,
+            "--destination-branch",
+            "main",
+            "--destination",
+            &base_id,
+            "--base",
+            &base_id,
+            "--transaction",
+            review,
+            "--title",
+            "Structural review",
+        ]);
+    }
+
+    let first_page = success(&["review", "list", p(&path), "--limit", "1"]);
+    assert_eq!(
+        first_page["local_review"]["reviews"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(first_page["local_review"]["reviews"][0]["review"], first);
+    assert_eq!(
+        first_page["local_review"]["reviews"][0]["title"],
+        "Structural review"
+    );
+    assert_eq!(first_page["local_review"]["reviews"][0]["status"], "open");
+    assert!(
+        first_page["local_review"]["reviews"][0]["heads_match_proposal"]
+            .as_bool()
+            .unwrap()
+    );
+    assert_eq!(first_page["local_review"]["next_after"], first);
+
+    let second_page = success(&[
+        "review",
+        "list",
+        p(&path),
+        "--after",
+        &first,
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(second_page["local_review"]["reviews"][0]["review"], second);
+    assert!(second_page["local_review"]["next_after"].is_null());
+
+    let repo = Repository::open(&path).unwrap();
+    let changed_destination = commit(
+        &repo,
+        "main",
+        Some(base),
+        6,
+        2,
+        None,
+        Some(b"destination changed"),
+    );
+    drop(repo);
+    let stale = success(&["review", "list", p(&path), "--limit", "1"]);
+    assert!(
+        !stale["local_review"]["reviews"][0]["heads_match_proposal"]
+            .as_bool()
+            .unwrap()
+    );
+    assert_eq!(
+        stale["local_review"]["reviews"][0]["observed_destination"],
+        changed_destination.to_string()
+    );
+
+    let first_head = stale["local_review"]["reviews"][0]["head"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    success(&[
+        "review",
+        "close",
+        p(&path),
+        &first,
+        "--expected-head",
+        &first_head,
+        "--transaction",
+        &tx(7).to_string(),
+        "--reason",
+        "Completed",
+    ]);
+    let closed = success(&["review", "list", p(&path), "--limit", "1"]);
+    assert_eq!(closed["local_review"]["reviews"][0]["status"], "closed");
+}
+
+#[test]
 fn local_review_pins_model_context_and_retains_comments_after_later_edits() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("model");

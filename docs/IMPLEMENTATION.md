@@ -1368,6 +1368,13 @@ archive command remains unmeasured.
 
 ### Local review proposals and discussion
 
+The paginated `review list` command discovers proposals from reserved local
+review refs and shows their immutable head, title, status and observed
+source/destination-head freshness. It fails closed on malformed refs encountered
+in the bounded page;
+the result is read-only and carries no authorship, approval or semantic
+validation claim.
+
 The `review` CLI binds an unattributed proposal to an exact source,
 destination and common base, with an optional existing candidate.
 The atomic opening creates a dedicated review ref only if the

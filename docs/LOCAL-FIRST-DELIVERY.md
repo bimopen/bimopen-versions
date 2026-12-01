@@ -209,6 +209,23 @@ comparison limits and the repository's changes-per-commit limit.
 
 ## Start a local review
 
+List retained proposals without first knowing their transaction IDs. The
+page is ordered by the local review reference name; pass `next_after` as the
+exclusive `--after` cursor to continue. Each row reports its immutable review
+head, title, status and whether the observed source and destination branch
+heads still match the proposal.
+
+```sh
+gitb review list repository --limit 20
+gitb review list repository --after "$NEXT_AFTER" --limit 20
+```
+
+The listing is read-only and local to this replica. A matching pair of model
+heads reports only that those refs matched when read; it is not an approval,
+authorship check, semantic validation or shared-review state. A malformed
+reference encountered in the bounded page fails the listing instead of being
+silently skipped.
+
 Open a proposal against the current source and destination heads. Use an
 explicit common ancestor as the base. The optional `--candidate` names
 an existing result that descends from the destination revision.

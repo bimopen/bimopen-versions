@@ -15,7 +15,10 @@ use crate::{
 };
 use redb::{Durability, ReadableTable};
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::{
+    ops::Bound::{Excluded, Included},
+    time::Instant,
+};
 
 mod approval;
 mod comment;
@@ -310,8 +313,48 @@ pub struct HistoryPage {
     pub next: Option<ContentId>,
 }
 
+/// A bounded summary of one retained local review proposal.
+#[derive(Debug, Serialize)]
+pub struct ReviewSummary {
+    pub review: TransactionId,
+    pub head: ContentId,
+    pub opening: ContentId,
+    pub title: String,
+    pub source_branch: String,
+    pub source: ContentId,
+    pub destination_branch: String,
+    pub destination: ContentId,
+    pub status: Status,
+    pub observed_source: Option<ContentId>,
+    pub observed_destination: Option<ContentId>,
+    pub heads_match_proposal: bool,
+}
+
+/// One name-ordered page of local review proposals.
+#[derive(Debug, Serialize)]
+pub struct ReviewListPage {
+    pub reviews: Vec<ReviewSummary>,
+    /// Exclusive cursor for the next page.
+    pub next_after: Option<TransactionId>,
+}
+
 fn branch(review: TransactionId) -> String {
     format!("review/{review}")
+}
+
+fn review_id_from_branch(name: &str) -> Result<TransactionId> {
+    let id = name
+        .strip_prefix("review/")
+        .ok_or_else(|| Error::Integrity("invalid local review reference name".into()))?;
+    let review = id
+        .parse::<TransactionId>()
+        .map_err(|_| Error::Integrity("invalid local review reference name".into()))?;
+    if branch(review) != name {
+        return Err(Error::Integrity(
+            "invalid local review reference name".into(),
+        ));
+    }
+    Ok(review)
 }
 fn request(
     project: ProjectId,
@@ -585,6 +628,84 @@ impl Repository {
         Ok(())
     }
 
+    /// List local review proposals in reference-name order. The cursor is an
+    /// exclusive review transaction ID; corrupt references encountered in
+    /// the bounded page fail closed instead of being silently omitted.
+    pub fn local_review_list(
+        &self,
+        after: Option<TransactionId>,
+        limit: usize,
+    ) -> Result<ReviewListPage> {
+        if limit == 0 || limit > MAX_PAGE {
+            return Err(invalid("review list limit must be between 1 and 100"));
+        }
+
+        const REVIEW_PREFIX: &str = "review/";
+        // '/' is immediately before '0' in ASCII, so this interval selects
+        // exactly the reserved review namespace in redb's lexical ordering.
+        let after_name = after.map(branch);
+        let start = after_name
+            .as_deref()
+            .map_or(Included(REVIEW_PREFIX), Excluded);
+        let read = self.db.begin_read()?;
+        let refs = read.open_table(REFS)?;
+        let rows = refs.range::<&str>((start, Excluded("review0")))?;
+        let mut indexed = Vec::with_capacity(limit.saturating_add(1));
+        for row in rows.take(limit.saturating_add(1)) {
+            let (key, value) = row?;
+            let name = key.value();
+            let review = review_id_from_branch(name)?;
+            let head = read_head(value.value())?
+                .ok_or_else(|| Error::Integrity("empty local review reference".into()))?;
+            indexed.push((review, head));
+        }
+        let has_more = indexed.len() > limit;
+        if has_more {
+            indexed.pop();
+        }
+
+        let mut reviews = Vec::with_capacity(indexed.len());
+        for (review, head) in indexed {
+            let (tip, _) = self.review_event(review, head)?;
+            let opening = tip.opening();
+            let (proposal, replaces) = self.review_proposal(review, opening)?;
+            self.check_review_links(review, opening, &tip, replaces)?;
+            let observed = |name: &str| -> Result<Option<ContentId>> {
+                refs.get(name)?
+                    .map(|row| read_head(row.value()))
+                    .transpose()
+                    .map(Option::flatten)
+            };
+            let observed_source = observed(&proposal.source_branch)?;
+            let observed_destination = observed(&proposal.destination_branch)?;
+            let heads_match_proposal = observed_source == Some(proposal.source)
+                && observed_destination == Some(proposal.destination);
+            reviews.push(ReviewSummary {
+                review,
+                head,
+                opening,
+                title: proposal.title,
+                source_branch: proposal.source_branch,
+                source: proposal.source,
+                destination_branch: proposal.destination_branch,
+                destination: proposal.destination,
+                status: tip.event.status(),
+                observed_source,
+                observed_destination,
+                heads_match_proposal,
+            });
+        }
+        let next_after = if has_more {
+            reviews.last().map(|summary| summary.review)
+        } else {
+            None
+        };
+        Ok(ReviewListPage {
+            reviews,
+            next_after,
+        })
+    }
+
     /// Read newest-first immutable proposal and comment history. The cursor is
     /// an inclusive retained revision of this same proposal.
     pub fn local_review_history(
@@ -644,5 +765,32 @@ impl Repository {
             events,
             next,
         })
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn local_review_list_fails_closed_on_malformed_reserved_reference() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = Repository::create(
+            directory.path().join("repo"),
+            ProjectId::from_bytes([91; 16]),
+        )
+        .unwrap();
+        let write = repository.db.begin_write().unwrap();
+        write
+            .open_table(REFS)
+            .unwrap()
+            .insert("review/not-a-transaction-id", &[][..])
+            .unwrap();
+        write.commit().unwrap();
+
+        assert!(matches!(
+            repository.local_review_list(None, 20),
+            Err(Error::Integrity(_))
+        ));
     }
 }
