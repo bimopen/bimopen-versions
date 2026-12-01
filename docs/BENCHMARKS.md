@@ -152,6 +152,33 @@ minutes, and a one-record replacement scans the full projection.
 Release example SHA-256
 `c18dba7aee010b7ae0a4f4fd40f0efbffeaa324c9a6945eaec8555606d99043f`.
 
+### Repeat at 10 million records (2026-12-01)
+
+A second release run was built from signed commit
+`d1a1c00693b9beeb21832cd8a7a57f0886a30e93`. The generic staging source is
+unchanged from the preceding current-source run. It used the same Intel
+i9-9880H and NVMe ext4 filesystem, with its private temporary repository under
+`target`; no Cargo build was active at the start. The workload and logical and
+spool limits are unchanged. The full process exited successfully after
+verifying three values, the branch head and exact replay.
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB | Repository bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10,000,000 | 349.77 | 124.43 | 270.95 | 271.98 | 540.82 | 2,193 | 4,294,971,392 |
+
+GNU `time -v` measured 1,558.96 seconds total and 86,866,208 process-wide
+filesystem output blocks of 512 bytes (41.42 GiB). Spot checks reached 6.9 GB
+of temporary files, but peak disk use was not continuously sampled. Compared
+with the preceding single run, phase times are about 2–3% higher with the same
+rounded peak RSS. Two samples do not establish repeatability or explain the
+filesystem-output difference. The result remains a synthetic exact-record
+probe, not production BIM geometry, editor, network, multi-user, cross-platform
+or power-loss qualification.
+
+Release executable SHA-256
+`b39e1f56cc0b2565244cec7555a3bc5dba9bfb60814308b2c74556527d5ec5ac`.
+Raw result and source fingerprints: [repeat report](benchmarks/staged-record-import-scale-10m-repeat-2026-12-01.json).
+
 ## Compare a selected view (2026-11-14)
 
 The Linux x86-64 release build used the [retained edit fixtures](#recover-a-retained-incremental-editor-save-2026-11-14)

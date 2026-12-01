@@ -1,0 +1,54 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-01",
+  "profile": "staged-record-import-scale-10m-shared-staging-repeat-v1",
+  "implementation_commit": "d1a1c00693b9beeb21832cd8a7a57f0886a30e93",
+  "implementation_commit_signature_verified": true,
+  "source_changed_during_measurement": false,
+  "source_sha256": {
+    "Cargo.lock": "e8c2eb981ed9ab18750d48dfb39a422de9aa352cef71e938022daa325f49d3ed",
+    "crates/gitb-core/examples/staged_record_import_scale.rs": "2427edb03f1ca85375ee90fd598090000aaa35c07a4386522de39a171ded5f4d",
+    "crates/gitb-core/src/adapter/native/staged.rs": "e4445c865e55ab7e59fa8b491cde5e68f3408ff2bab4a40c4a1211c8c316e5d9"
+  },
+  "executable_sha256": "b39e1f56cc0b2565244cec7555a3bc5dba9bfb60814308b2c74556527d5ec5ac",
+  "build": "Rust 1.99.0 release profile, Linux x86-64",
+  "environment": {
+    "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "logical_cpus": 16,
+    "storage": "Local NVMe ext4 filesystem; repository and private temporary directory on the same filesystem",
+    "cache_and_load": "Ordinary repository and operating-system caches; no exclusive CPU scheduling. Exact overlap with other host workloads is unknown."
+  },
+  "methodology": {
+    "invocation": "./target/release/examples/staged_record_import_scale 10000000",
+    "timer": "GNU time -v around the complete release executable; excludes compilation",
+    "records": 10000000,
+    "runs": 1,
+    "logical_operation_staging_limit_bytes": 8589934592,
+    "payload_spool_limit_bytes": 8589934592,
+    "operation_deadline_seconds": 3600,
+    "temporary_directory": "Repository target directory, selected via TMPDIR because /tmp had 7.8 GiB available",
+    "workload": "Synthetic exact generic records; no BIM geometry, network, or editor process"
+  },
+  "result": {
+    "initial_import_seconds": 349.76744994,
+    "snapshot_open_seconds": 124.432970914,
+    "unchanged_replace_seconds": 270.947806696,
+    "one_record_replace_seconds": 271.977442021,
+    "one_record_exact_replay_seconds": 540.823011338,
+    "peak_rss_kib": 2245612,
+    "filesystem_output_blocks_512_bytes": 86866208,
+    "whole_process_elapsed_seconds": 1558.96,
+    "database_bytes": 4294971392,
+    "sampled_values_verified": 3,
+    "exact_replay_verified": true,
+    "branch_head_verified": true,
+    "exit_status": 0
+  },
+  "limitations": [
+    "Single Linux run; not a cross-platform or production BIM qualification.",
+    "The fixture contains no geometry, live editor, network, or concurrent-user workload.",
+    "Temporary disk peak was not continuously sampled; observed spot checks reached 6.9 GB.",
+    "The one-record replacement scans and stages the complete projection; the exact replay verifies the complete projection."
+  ]
+}
