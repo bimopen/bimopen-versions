@@ -93,6 +93,19 @@ NVMe performance result, or cross-platform or production BIM qualification.
 The exact release executable SHA-256 was
 `bd3cff790fab593917f79a71d74eb96e182eee752a8cedfa554fdc7e7e50115f`.
 
+A follow-up run after the temporary index owners began releasing their exact
+staging reservations measured commit
+`3f9541efff9a247e94de999a9c1e322c11abb584`:
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB | Repository bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 2.038 | 0.494 | 1.243 | 1.251 | 2.384 | 76.7 | 33,689,600 |
+
+The follow-up again verified three samples, branch head and exact replay; it
+completed in 7.42 seconds wall time on the same `tmpfs` setup. The executable
+SHA-256 was
+`8cf7f102d05e37d7e2c3616c0e7ab5b3c8baaadbea9cf05664dd8a5dc37a72cf`.
+
 ## Ten-million-record repeat (2026-12-01)
 
 A later release run of the same synthetic workload completed all phases and
