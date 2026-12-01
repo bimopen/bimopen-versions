@@ -1013,6 +1013,8 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let domain = DomainId::from_bytes([42; 16]);
     let user = UserId::from_bytes([43; 16]);
     let mut signer = MemorySigner::from_seed([44; 32]);
+    let importer = UserId::from_bytes([53; 16]);
+    let mut importer_signer = MemorySigner::from_seed([54; 32]);
     let mut root = MemorySigner::from_seed([45; 32]);
     let credential = signer.public_key().credential_id();
     let anchor = TrustAnchor::new(project, domain, root.public_key());
@@ -1069,6 +1071,15 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             permissions: vec![Permission::Comment],
         },
     );
+    apply(
+        &repo,
+        &mut policy,
+        ControlChange::Enroll {
+            subject: Subject::User(importer),
+            public_key: importer_signer.public_key(),
+            permissions: vec![Permission::Import],
+        },
+    );
     repo.enable_signed_realization(
         &[
             ("main".into(), 46),
@@ -1091,6 +1102,8 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let root_text = anchor.root().to_string();
     let policy_text = policy.head().to_string();
     let user_text = user.to_string();
+    let importer_text = importer.to_string();
+    let importer_credential_text = importer_signer.public_key().credential_id().to_string();
     let credential_text = credential.to_string();
     let node = NodeId::from_bytes([49; 16]).to_string();
     let session = SessionId::from_bytes([50; 16]).to_string();
@@ -1254,6 +1267,118 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
     let remote_history = success(&["review", "history", p(&replica), &review]);
     assert_eq!(remote_history, history);
+
+    let attribution_tx = tx(55).to_string();
+    let importer_action = ActionId::from_bytes([56; 16]).to_string();
+    let prepare_import = [
+        "review",
+        "prepare-comment-import",
+        p(&late_replica),
+        p(&packet),
+        "--transaction",
+        &attribution_tx,
+        "--trust-store",
+        p(&recipient_trust),
+        "--project",
+        &project_text,
+        "--domain",
+        &domain_text,
+        "--trusted-root",
+        &root_text,
+        "--action",
+        &importer_action,
+        "--user",
+        &importer_text,
+        "--credential",
+        &importer_credential_text,
+        "--node",
+        &node,
+        "--session",
+        &session,
+    ];
+    let import_preparation = success(&prepare_import);
+    let importer_body: ActionBody =
+        serde_json::from_value(import_preparation["local_review"]["body"].clone()).unwrap();
+    let importer_digest = importer_body.digest().unwrap();
+    assert_eq!(
+        import_preparation["local_review"]["confirmation"],
+        importer_digest.to_string()
+    );
+    let importer_signed = sign_action(
+        importer_body,
+        &mut importer_signer,
+        SigningIntent::ExplicitConfirmation {
+            body_digest: importer_digest,
+        },
+    )
+    .unwrap();
+    let importer_file = temp.path().join("signed-importer-action.json");
+    fs::write(
+        &importer_file,
+        serde_json::to_vec(&importer_signed).unwrap(),
+    )
+    .unwrap();
+    let attributed_import = [
+        [
+            "review",
+            "import-comment-attributed",
+            p(&late_replica),
+            p(&packet),
+        ]
+        .as_slice(),
+        recipient_args.as_slice(),
+        &["--action", p(&importer_file)],
+    ]
+    .concat();
+    let late_witness = late_replica.join(".gitb-storage/witness.json");
+    let before_attributed_import = fs::read(&late_witness).unwrap();
+    let tampered_action_file = temp.path().join("tampered-importer-action.json");
+    let mut tampered_action: Value =
+        serde_json::from_slice(&fs::read(&importer_file).unwrap()).unwrap();
+    tampered_action["body"]["operation"]["data"]["source_revision"] =
+        json!(ContentId::hash(b"different source revision"));
+    fs::write(&tampered_action_file, tampered_action.to_string()).unwrap();
+    let mut tampered_import = attributed_import.clone();
+    *tampered_import.last_mut().unwrap() = p(&tampered_action_file);
+    refuse(&tampered_import, "signature");
+    assert_eq!(fs::read(&late_witness).unwrap(), before_attributed_import);
+    let imported_attributed = success(&attributed_import);
+    assert_eq!(imported_attributed["importer_attribution"], "signed");
+    assert_eq!(
+        imported_attributed["local_review"]["evidence"]["revision"],
+        revision
+    );
+    let attributed_history = success(&["review", "history", p(&late_replica), &review]);
+    assert_eq!(
+        attributed_history["local_review"]["events"][0]["event"]["kind"],
+        "import_attribution"
+    );
+    assert_eq!(
+        attributed_history["local_review"]["events"][0]["event"]["data"]["source_revision"],
+        revision
+    );
+    assert_eq!(
+        attributed_history["local_review"]["events"][0]["event"]["data"]["importer_action"],
+        importer_action
+    );
+    assert_eq!(
+        attributed_history["local_review"]["events"][0]["event"]["data"]["importer_content"],
+        importer_signed.content_id().unwrap().to_string()
+    );
+    assert_eq!(
+        attributed_history["local_review"]["events"][1]["revision"],
+        revision
+    );
+    assert_eq!(
+        attributed_history["local_review"]["events"][1]["event"],
+        remote_history["local_review"]["events"][0]["event"]
+    );
+    let after_attributed_import = fs::read(&late_witness).unwrap();
+    assert_eq!(
+        success(&attributed_import)["local_review"]["replayed"],
+        true
+    );
+    assert_eq!(fs::read(&late_witness).unwrap(), after_attributed_import);
 
     let next_tx = tx(5).to_string();
     let next_action = ActionId::from_bytes([52; 16]).to_string();

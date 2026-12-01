@@ -136,6 +136,28 @@ pub(crate) enum ReviewCommand {
         #[arg(long)]
         remembered_policy: Option<ContentId>,
     },
+    /// Prepare a recipient signature for importing one exact signed comment.
+    PrepareCommentImport {
+        path: PathBuf,
+        packet: PathBuf,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Import a signed comment and record its recipient's signed attribution.
+    ImportCommentAttributed {
+        path: PathBuf,
+        packet: PathBuf,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        action: PathBuf,
+    },
     /// Prepare an unsigned action and confirmation digest for the exact review candidate.
     PrepareApproval {
         path: PathBuf,
@@ -541,6 +563,59 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             return Ok(json!({
                 "local_review":receipt,"verified_user_identity":true,
                 "importer_attribution":"unattributed-local","shared_admission":false
+            }));
+        }
+        ReviewCommand::PrepareCommentImport {
+            path,
+            packet,
+            transaction,
+            authority,
+            actor,
+        } => {
+            let packet: SignedCommentPacket =
+                crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            let repo = Repository::open(path)?;
+            let preparation = repo.prepare_signed_comment_import(
+                &authority.anchor(&repo)?,
+                &packet,
+                transaction,
+            )?;
+            let mut body = actor.body(
+                repo.project(),
+                authority.domain,
+                packet.request.expected_policy,
+                preparation.operation.clone(),
+            );
+            body.sources = preparation.sources.clone();
+            json!({
+                "preparation": preparation,
+                "confirmation": body.digest()?,
+                "body": body
+            })
+        }
+        ReviewCommand::ImportCommentAttributed {
+            path,
+            packet,
+            authority,
+            remembered_policy,
+            action,
+        } => {
+            let packet: SignedCommentPacket =
+                crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            let action: SignedAction = crate::public_json(action, 64 << 10)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let receipt = gitb_trust::repository::import_signed_review_comment_attributed(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                &packet,
+                &action,
+            )?;
+            return Ok(json!({
+                "local_review":receipt,"verified_user_identity":true,
+                "importer_attribution":"signed","shared_admission":false
             }));
         }
         ReviewCommand::PrepareApproval {

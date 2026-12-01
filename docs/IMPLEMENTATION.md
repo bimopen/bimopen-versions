@@ -1439,9 +1439,13 @@ The signed-comment packet uses the original signed append path with an
 extra revision-ID equality check inside the native transaction. It
 carries typed text, anchor, parent, transaction and signature, and
 requires independently trusted authority evidence at the receiving
-replica. The CLI stages new files and refuses replacement. Transfer
-handles one exact comment against an existing review prefix and
-known policy. See [offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-signed-comment-offline).
+replica. The CLI stages new files and refuses replacement. The optional
+attributed import uses a v4 review event after the unchanged v3 signed
+comment event. Its signed `CommentImport` action requires `Import`
+permission and links the source revision and signed content. Both events
+and retained actions are committed atomically. Existing v1-v3 review event
+bytes and the unauthenticated `import-comment` path remain readable and
+available. See [offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-signed-comment-offline).
 
 ## Unified generic W-01 record step
 

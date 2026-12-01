@@ -360,10 +360,16 @@ revision.
 For a first import, the recipient must still be at the expected review
 head and policy. Divergence, missing predecessors or a later known
 policy prevent fresh activation. A packet from an older policy remains
-historical evidence. The importer has no verified attribution and
-the original author's signed identity remains intact. General signed
-replica synchronization, importer audit and conflict handling remain
-separate work.
+historical evidence. The legacy `import-comment` path records no verified
+importer attribution. When recipient accountability is needed,
+`prepare-comment-import` creates a separate action for a user with `Import`
+permission; sign it with the normal explicit-confirmation flow, then use
+`import-comment-attributed`. GitB appends the original comment and a distinct
+attribution event in one durable write. The original author signature and
+revision remain unchanged; the new event links the exact source revision and
+signed content to the recipient's signed action. Exact retries return the
+retained attribution. General signed replica synchronization and conflict
+handling remain separate work.
 
 ### Retain a signed approval
 

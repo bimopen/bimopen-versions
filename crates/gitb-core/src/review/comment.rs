@@ -7,7 +7,7 @@ use crate::{
     ActionId, BranchId, CredentialId, DomainId,
     authority_store::AuthorityWrite,
     identity::{
-        action::{Operation, SignedAction},
+        action::{CommentImportContext, Operation, SignedAction},
         dossier::PresentedPolicyDecision,
         policy::{Subject, TrustAnchor},
     },
@@ -71,6 +71,23 @@ pub struct CommentEvidence {
 #[derive(Debug, Serialize)]
 pub struct SignedCommentReceipt {
     pub evidence: CommentEvidence,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommentImportPreparation {
+    pub opening: ContentId,
+    pub review_branch: BranchId,
+    pub operation: Operation,
+    pub sources: Vec<ContentId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommentImportReceipt {
+    pub evidence: CommentEvidence,
+    pub attribution_revision: ContentId,
+    pub importer_action: ActionId,
+    pub importer_content: ContentId,
     pub replayed: bool,
 }
 
@@ -255,6 +272,205 @@ impl Repository {
             &packet.request,
             Some(packet.revision),
         )
+    }
+
+    /// Prepare a recipient signature for importing one exact signed comment.
+    pub fn prepare_signed_comment_import(
+        &self,
+        anchor: &TrustAnchor,
+        packet: &SignedCommentPacket,
+        import_transaction: TransactionId,
+    ) -> Result<CommentImportPreparation> {
+        if packet.version != PACKET_VERSION {
+            return Err(invalid("unsupported signed comment packet version"));
+        }
+        let input = &packet.request.input;
+        if import_transaction == input.transaction {
+            return Err(invalid(
+                "comment import requires a distinct local transaction",
+            ));
+        }
+        let (prepared, _) = self.prepare_comment(anchor.domain(), input)?;
+        let source_content = match_action(
+            &packet.request.action,
+            anchor,
+            packet.request.expected_policy,
+            &prepared.operation,
+        )?;
+        let review_branch = prepared.review_branch;
+        let context = CommentImportContext {
+            review: input.review,
+            review_branch,
+            opening: prepared.opening,
+            observed_head: input.expected_head,
+            source_revision: packet.revision,
+            source_action: packet.request.action.body.id,
+            source_content,
+            import_transaction,
+        };
+        let mut sources = vec![context.source_content, context.source_revision];
+        sources.sort_unstable();
+        sources.dedup();
+        Ok(CommentImportPreparation {
+            opening: prepared.opening,
+            review_branch,
+            operation: Operation::CommentImport(context),
+            sources,
+        })
+    }
+
+    /// Import the original signed comment and append a separate signed
+    /// recipient attribution in one durable repository transaction.
+    pub fn import_signed_review_comment_attributed(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+        importer: &SignedAction,
+    ) -> Result<CommentImportReceipt> {
+        let input = &packet.request.input;
+        let import_transaction = match &importer.body.operation {
+            Operation::CommentImport(context) => context.import_transaction,
+            _ => return Err(invalid("recipient action is not a comment import")),
+        };
+        let prepared_import =
+            self.prepare_signed_comment_import(anchor, packet, import_transaction)?;
+        let importer_content = match_action(
+            importer,
+            anchor,
+            importer.body.policy,
+            &prepared_import.operation,
+        )?;
+        let applied = packet.request.expected_policy;
+        let source_action = &packet.request.action;
+        let source_content = match_action(
+            source_action,
+            anchor,
+            applied,
+            &operation(
+                self.project(),
+                anchor.domain(),
+                prepared_import.review_branch,
+                prepared_import.opening,
+                input,
+            )?,
+        )?;
+        let (prepared, before) = self.prepare_comment(anchor.domain(), input)?;
+        let comment = comment_draft(
+            self.project(),
+            input,
+            before,
+            prepared.opening,
+            source_action,
+            source_content,
+        )?;
+        let comment_fingerprint = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &comment,
+            self.draft_limits(),
+        )?);
+        let comment_blob = Self::blob_id(
+            comment.changes[0]
+                .value
+                .as_deref()
+                .ok_or_else(|| Error::Integrity("signed comment event is missing".into()))?,
+        );
+        let import_context = match &prepared_import.operation {
+            Operation::CommentImport(context) => context,
+            _ => unreachable!("preparation always creates a comment import"),
+        };
+        let attribution_event = Event::ImportAttribution {
+            opening: prepared_import.opening,
+            source_revision: packet.revision,
+            source_action: source_action.body.id,
+            source_content,
+            importer_action: importer.body.id,
+            importer_content,
+            applied_policy: importer.body.policy,
+        };
+        let attribution = request(
+            self.project(),
+            input.review,
+            import_context.import_transaction,
+            Some(packet.revision),
+            Some(comment_blob),
+            attribution_event,
+        )?;
+        let attribution_fingerprint = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &attribution,
+            self.draft_limits(),
+        )?);
+
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        check_comment_binding(&tx, input.review, anchor.domain(), prepared.review_branch)?;
+        let mut shape = tree::EditBudget::default();
+        let comment_receipt =
+            self.draft_in_transaction(&tx, &comment, comment_fingerprint, &mut shape)?;
+        if comment_receipt.revision != packet.revision {
+            return Err(Error::Integrity(
+                "signed comment packet revision differs from reconstructed revision".into(),
+            ));
+        }
+        let attribution_receipt =
+            self.draft_in_transaction(&tx, &attribution, attribution_fingerprint, &mut shape)?;
+        let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
+        if comment_receipt.replayed {
+            recorded(&mut authority, &tx, source_action, applied)?;
+        } else if authority.head() != applied {
+            return Err(invalid("comment policy head changed"));
+        }
+        if !attribution_receipt.replayed && authority.head() != importer.body.policy {
+            return Err(invalid("importer policy head changed"));
+        }
+        let source_decision = authority.decision(&tx, source_action)?;
+        if let PresentedPolicyDecision::Denied { ref reason } = source_decision
+            && !comment_receipt.replayed
+        {
+            return Err(invalid(&format!(
+                "comment is ineligible under the observed policy: {reason}"
+            )));
+        }
+        let importer_decision = authority.decision(&tx, importer)?;
+        if let PresentedPolicyDecision::Denied { ref reason } = importer_decision
+            && !attribution_receipt.replayed
+        {
+            return Err(invalid(&format!(
+                "importer is ineligible under the observed policy: {reason}"
+            )));
+        }
+        if !comment_receipt.replayed {
+            authority.require_action_device(&tx, source_action)?;
+            authority.retain(&tx, source_action)?;
+        }
+        if !attribution_receipt.replayed {
+            authority.require_action_device(&tx, importer)?;
+            authority.retain(&tx, importer)?;
+        } else {
+            authority
+                .retained(&tx, importer)?
+                .ok_or_else(|| Error::Integrity("importer action was not retained".into()))?;
+        }
+        let evidence = evidence(
+            packet.revision,
+            source_action,
+            source_content,
+            applied,
+            &authority,
+            source_decision,
+        );
+        if !comment_receipt.replayed || !attribution_receipt.replayed {
+            tx.commit()?;
+        }
+        authority.finish();
+        Ok(CommentImportReceipt {
+            evidence,
+            attribution_revision: attribution_receipt.revision,
+            importer_action: importer.body.id,
+            importer_content,
+            replayed: comment_receipt.replayed && attribution_receipt.replayed,
+        })
     }
 
     fn append_signed_review_comment(

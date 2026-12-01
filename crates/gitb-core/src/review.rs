@@ -28,13 +28,15 @@ pub use approval::{ApprovalPreparation, ApprovalReceipt, ApprovalRequest, Approv
 pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
 
 pub use comment::{
-    CommentEvidence, CommentPreparation, MAX_SIGNED_COMMENT_PACKET_BYTES, SignedCommentExport,
-    SignedCommentInput, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
+    CommentEvidence, CommentImportPreparation, CommentImportReceipt, CommentPreparation,
+    MAX_SIGNED_COMMENT_PACKET_BYTES, SignedCommentExport, SignedCommentInput, SignedCommentPacket,
+    SignedCommentReceipt, SignedCommentRequest,
 };
 pub use publication::{PublicationEvidence, PublicationRequest, VerifiedReviewApproval};
 
 const PREFIX_V1: &[u8] = b"gitb/local-review-event/v1\0";
 const PREFIX_V3: &[u8] = b"gitb/local-review-event/v3\0";
+const PREFIX_V4: &[u8] = b"gitb/local-review-event/v4\0";
 const PREFIX_V2: &[u8] = b"gitb/local-review-event/v2\0";
 const EVENT: ElementId = ElementId::from_bytes(*b"GitBReviewEvent1");
 const MAX_EVENT: usize = 96 << 10;
@@ -198,6 +200,15 @@ pub enum Event {
         signed_content: ContentId,
         applied_policy: ContentId,
     },
+    ImportAttribution {
+        opening: ContentId,
+        source_revision: ContentId,
+        source_action: crate::ActionId,
+        source_content: ContentId,
+        importer_action: crate::ActionId,
+        importer_content: ContentId,
+        applied_policy: ContentId,
+    },
     Close {
         opening: ContentId,
         reason: String,
@@ -214,7 +225,8 @@ impl Event {
             Self::Open(_)
             | Self::OpenReplacement { .. }
             | Self::Comment { .. }
-            | Self::SignedComment { .. } => Status::Open,
+            | Self::SignedComment { .. }
+            | Self::ImportAttribution { .. } => Status::Open,
             Self::Close { .. } => Status::Closed,
             Self::Supersede { .. } => Status::Superseded,
         }
@@ -248,6 +260,7 @@ impl Stored {
                 text(body, 8192)?;
                 PREFIX_V3
             }
+            Event::ImportAttribution { .. } => PREFIX_V4,
             Event::OpenReplacement { proposal, .. } => {
                 proposal.validate()?;
                 PREFIX_V2
@@ -270,6 +283,7 @@ impl Stored {
             .strip_prefix(PREFIX_V1)
             .or_else(|| bytes.strip_prefix(PREFIX_V2))
             .or_else(|| bytes.strip_prefix(PREFIX_V3))
+            .or_else(|| bytes.strip_prefix(PREFIX_V4))
             .ok_or_else(|| invalid("unknown review event version"))?;
         let event: Self =
             serde_json::from_slice(body).map_err(|_| invalid("invalid review event"))?;
@@ -292,6 +306,7 @@ impl HistoryItem {
             Event::Open(_) | Event::OpenReplacement { .. } => self.revision,
             Event::Comment { opening, .. }
             | Event::SignedComment { opening, .. }
+            | Event::ImportAttribution { opening, .. }
             | Event::Close { opening, .. }
             | Event::Supersede { opening, .. } => opening,
         }
@@ -371,6 +386,7 @@ fn request(
         Event::Supersede { .. } => "Supersede local review",
         Event::Comment { .. } => "Add local review comment",
         Event::SignedComment { .. } => "Add signed review comment",
+        Event::ImportAttribution { .. } => "Record signed comment import",
     };
     Ok(CommitRequest {
         branch: branch(review),
@@ -535,6 +551,7 @@ impl Repository {
                 if parent.is_none() && envelope.transaction() == review => {}
             Event::Comment { .. }
             | Event::SignedComment { .. }
+            | Event::ImportAttribution { .. }
             | Event::Close { .. }
             | Event::Supersede { .. }
                 if parent.is_some() => {}

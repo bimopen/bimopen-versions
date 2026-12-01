@@ -44,6 +44,20 @@ pub struct ApprovalContext {
     pub validation_root: ContentId,
 }
 
+/// A recipient's signed attribution for importing one immutable review event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommentImportContext {
+    pub review: crate::TransactionId,
+    pub review_branch: BranchId,
+    pub opening: ContentId,
+    pub observed_head: ContentId,
+    pub source_revision: ContentId,
+    pub source_action: ActionId,
+    pub source_content: ContentId,
+    pub import_transaction: crate::TransactionId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -84,6 +98,7 @@ pub enum Operation {
         change_set: ContentId,
         resource_root: ContentId,
     },
+    CommentImport(CommentImportContext),
     WorkerResult {
         job: ContentId,
         input_root: ContentId,
@@ -104,6 +119,7 @@ impl Operation {
             Self::Deliver { .. } => Permission::Deliver,
             Self::Publish { .. } => Permission::Publish,
             Self::Import { .. } => Permission::Import,
+            Self::CommentImport(_) => Permission::Import,
             Self::WorkerResult { .. } => Permission::Compute,
         }
     }
@@ -116,6 +132,7 @@ impl Operation {
                 | Self::Approve(_)
                 | Self::Deliver { .. }
                 | Self::Publish { .. }
+                | Self::CommentImport(_)
         )
     }
 
@@ -192,6 +209,22 @@ impl Operation {
                 }
                 roots(out, &[*identity_mapping, *change_set, *resource_root]);
             }
+            Self::CommentImport(context) => {
+                out.push(10);
+                out.extend_from_slice(context.review.as_bytes());
+                out.extend_from_slice(context.review_branch.as_bytes());
+                out.extend_from_slice(context.import_transaction.as_bytes());
+                out.extend_from_slice(context.source_action.as_bytes());
+                roots(
+                    out,
+                    &[
+                        context.opening,
+                        context.observed_head,
+                        context.source_revision,
+                        context.source_content,
+                    ],
+                );
+            }
             Self::WorkerResult {
                 job,
                 input_root,
@@ -258,6 +291,16 @@ impl ActionBody {
             return Err(ActionError::Invalid(
                 "reapplication requires preserved source action references".into(),
             ));
+        }
+        if let Operation::CommentImport(context) = &self.operation {
+            let mut required = vec![context.source_content, context.source_revision];
+            required.sort_unstable();
+            required.dedup();
+            if self.sources != required {
+                return Err(ActionError::Invalid(
+                    "comment import must link its exact source revision and signed content".into(),
+                ));
+            }
         }
         match (&self.actor, &self.operation) {
             (Subject::User(_), Operation::WorkerResult { .. }) => {
@@ -906,10 +949,25 @@ mod tests {
                 manifest_root: root(3),
                 validation_root: root(4),
             },
+            Operation::CommentImport(CommentImportContext {
+                review: crate::TransactionId::from_bytes([12; 16]),
+                review_branch: BranchId::from_bytes([13; 16]),
+                opening: root(19),
+                observed_head: root(15),
+                source_revision: root(15),
+                source_action: ActionId::from_bytes([16; 16]),
+                source_content: root(17),
+                import_transaction: crate::TransactionId::from_bytes([18; 16]),
+            }),
         ];
         for operation in operations {
             let mut body = body(&policy, &signer, operation);
             body.sources = vec![root(99)];
+            if let Operation::CommentImport(context) = &body.operation {
+                body.sources = vec![context.source_content, context.source_revision];
+                body.sources.sort_unstable();
+                body.sources.dedup();
+            }
             assert!(sign_action(body.clone(), &mut signer, SigningIntent::Routine).is_err());
             assert!(
                 sign_action(
@@ -938,6 +996,45 @@ mod tests {
             verify_action(&action, &policy),
             Err(ActionError::Crypto(_))
         ));
+    }
+
+    #[test]
+    fn comment_import_action_binds_exact_sources_and_recipient_head() {
+        let (policy, mut signer, _) = fixture(user(), vec![Permission::Import]);
+        let source_revision = root(21);
+        let source_content = root(22);
+        let context = CommentImportContext {
+            review: crate::TransactionId::from_bytes([23; 16]),
+            review_branch: BranchId::from_bytes([24; 16]),
+            opening: root(25),
+            observed_head: root(26),
+            source_revision,
+            source_action: ActionId::from_bytes([27; 16]),
+            source_content,
+            import_transaction: crate::TransactionId::from_bytes([28; 16]),
+        };
+        let mut action_body = body(&policy, &signer, Operation::CommentImport(context));
+        action_body.sources = vec![source_revision, source_content];
+        action_body.sources.sort_unstable();
+        assert!(action_body.operation.requires_confirmation());
+        assert!(
+            sign_action(
+                action_body.clone(),
+                &mut signer,
+                SigningIntent::ExplicitConfirmation {
+                    body_digest: action_body.digest().unwrap(),
+                },
+            )
+            .is_ok()
+        );
+
+        let mut missing = action_body.clone();
+        missing.sources.clear();
+        assert!(missing.validate().is_err());
+        let mut substituted = action_body;
+        substituted.sources[0] = root(29);
+        substituted.sources.sort_unstable();
+        assert!(substituted.validate().is_err());
     }
 
     #[test]
@@ -1183,11 +1280,26 @@ mod tests {
                 change_set: root(4),
                 resource_root: root(5),
             },
+            Operation::CommentImport(CommentImportContext {
+                review: crate::TransactionId::from_bytes([12; 16]),
+                review_branch: BranchId::from_bytes([13; 16]),
+                opening: root(19),
+                observed_head: root(15),
+                source_revision: root(15),
+                source_action: ActionId::from_bytes([16; 16]),
+                source_content: root(17),
+                import_transaction: crate::TransactionId::from_bytes([18; 16]),
+            }),
         ];
         let mut digests = std::collections::BTreeSet::new();
         for operation in operations {
             let mut action = body(&policy, &signer, operation);
             action.sources = vec![root(99)];
+            if let Operation::CommentImport(context) = &action.operation {
+                action.sources = vec![context.source_revision, context.source_content];
+                action.sources.sort_unstable();
+                action.sources.dedup();
+            }
             assert!(digests.insert(action.digest().unwrap()));
         }
         let mut import = body(

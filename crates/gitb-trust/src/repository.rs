@@ -15,8 +15,9 @@ use gitb_core::{
         trust::{PolicyCheckpoint, TrustPin, TrustPinRecord, VerifiedCheckpointAdvance},
     },
     review::{
-        ApprovalReceipt, ApprovalRequest, CommentEvidence, PublicationEvidence, PublicationRequest,
-        SignedCommentExport, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
+        ApprovalReceipt, ApprovalRequest, CommentEvidence, CommentImportReceipt,
+        PublicationEvidence, PublicationRequest, SignedCommentExport, SignedCommentPacket,
+        SignedCommentReceipt, SignedCommentRequest,
     },
 };
 use serde::Serialize;
@@ -522,13 +523,26 @@ pub fn import_signed_review_comment(
     })
 }
 
-fn write_signed_comment(
+pub fn import_signed_review_comment_attributed(
     store: &TrustStore,
     repo: &Repository,
     anchor: &TrustAnchor,
     remembered: Option<ContentId>,
-    apply: impl FnOnce(Option<ContentId>) -> gitb_core::Result<SignedCommentReceipt>,
-) -> Result<SignedCommentReceipt> {
+    packet: &SignedCommentPacket,
+    importer: &SignedAction,
+) -> Result<CommentImportReceipt> {
+    write_signed_comment(store, repo, anchor, remembered, |floor| {
+        repo.import_signed_review_comment_attributed(anchor, floor, packet, importer)
+    })
+}
+
+fn write_signed_comment<T: Serialize>(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    apply: impl FnOnce(Option<ContentId>) -> gitb_core::Result<T>,
+) -> Result<T> {
     let guard = store.guard()?;
     let pin = observe(&guard, repo, anchor, remembered)?;
     let receipt = apply(Some(pin.checkpoint().head)).map_err(|error| {
