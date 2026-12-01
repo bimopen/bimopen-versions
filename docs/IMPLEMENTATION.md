@@ -1572,11 +1572,14 @@ transport, rendered model viewport, geometry provider, or rendering benchmark.
 
 Six focused tests cover descriptor/version/bounds checks, exact-revision
 binding, complete object count, triangle validation, duplicate identities,
-cumulative limits, and temporary-budget release. The complete
-`cargo test -p gitb-core --locked` run passes: **682 unit tests passed, zero
+cumulative limits, and temporary-budget release. Three additional wire tests
+check descriptor and geometry encoding, final completeness behavior, limits,
+and disconnected receivers. The complete
+`cargo test -p gitb-core --locked` run passes: **685 unit tests passed, zero
 failed, 11 ignored**, and every integration-test target passed. Strict
 all-target core Clippy passes. The no-default-features WebAssembly core check
 also passes; it reports the existing unused `with_encoded_record` helper in
-`adapter/codec.rs`. No browser wire transport, rendered viewport, BIMopen
-geometry provider, or large-model rendering benchmark exists yet. See the [viewer
+`adapter/codec.rs`. Binary scene wire encoding is implemented, but no HTTP
+streaming bridge, rendered viewport, BIMopen geometry provider, or large-model
+rendering benchmark exists yet. See the [viewer
 design](WEB-MODEL-VIEWER.md).

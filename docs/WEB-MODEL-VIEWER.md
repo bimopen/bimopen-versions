@@ -2,11 +2,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Web model viewer
 
-Status: **scene source API version 1 and a clearly marked Model view shell are
-implemented; web transport, rendered viewport, and format providers are not**.
-The local web view does not currently render model geometry. The branch diff
-also has a visual record-count summary, with hashes tucked into technical
-details. This does not claim semantic BIM comparison or a working 3D viewer.
+Status: **scene source API version 1, bounded binary wire encoder version 1,
+and a clearly marked Model view shell are implemented; HTTP streaming, a
+rendered viewport, and format providers are not**. The local web view does not
+currently render model geometry. The branch diff also has a visual record-count
+summary, with hashes tucked into technical details. This does not claim
+semantic BIM comparison or a working 3D viewer.
 
 The portable [`adapter::scene` Rust API](../crates/gitb-core/src/adapter/scene.rs)
 binds scene metadata to an exact project and revision, checks declared bounds,
@@ -15,8 +16,32 @@ byte, output, and work limits. Geometry coverage is explicitly scoped, and a
 scene identifier is not treated as a verified content hash. The default
 100,000-object limit applies to one generated/displayed scene, not the complete
 model's record count; a partial view must say which view or region it covers.
-The API is not a browser wire format, does not persist scene data, and does not
-provide a geometry generator.
+The API does not persist scene data or provide a geometry generator.
+
+## Binary scene wire format version 1
+
+`adapter::scene::wire::write_scene` writes frames directly to a caller-owned
+writer as the provider emits each object. It does not collect the complete
+encoded scene in memory. The stream begins with `GBSC` and a big-endian `u16`
+wire version. Each following frame has a one-byte kind and a big-endian `u32`
+payload length:
+
+- **Descriptor (kind 1):** bounded JSON descriptor, at most 64 KiB.
+- **Object (kind 2):** four big-endian `u32` lengths/counts (key bytes, UTF-8
+  label bytes, vertex count, index count), four RGBA bytes, key, label,
+  XYZ `f32` coordinates in little-endian order, then `u32` triangle indices
+  in little-endian order.
+- **Complete (kind 3):** exactly four big-endian `u64` counters: objects,
+  vertices, indices, and logical scene bytes.
+
+The complete frame is emitted only after the provider and checked scene sink
+finish successfully. A receiver must reject a stream with no final complete
+frame or mismatched counters. Output accounting includes the header, descriptor,
+frame overhead and footer; the configured scene byte limit applies to the
+entire wire stream. A fixed 64 KiB scratch buffer encodes numeric geometry.
+Provider and writer errors stop the stream immediately. The HTTP server does
+not use this encoder yet; browser delivery and its incremental parser remain
+next steps.
 
 ## User-facing result
 

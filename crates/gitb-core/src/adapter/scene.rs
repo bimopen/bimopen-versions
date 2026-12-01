@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 pub const SCENE_PROTOCOL_VERSION: u16 = 1;
+pub mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -194,9 +195,20 @@ pub fn read_scene<P: SceneProvider, S: SceneSink>(
             "scene descriptor names another revision".into(),
         ));
     }
-    let mut checked = CheckedSceneSink::from_descriptor(sink, limits, &descriptor, cx)?;
+    let sink = stream_checked_scene(provider, &descriptor, limits, sink, cx)?;
+    Ok((descriptor, sink))
+}
+
+fn stream_checked_scene<P: SceneProvider + ?Sized, S: SceneSink>(
+    provider: &P,
+    descriptor: &SceneDescriptor,
+    limits: SceneLimits,
+    sink: S,
+    cx: &mut OperationContext<'_>,
+) -> Result<S> {
+    let mut checked = CheckedSceneSink::from_descriptor(sink, limits, descriptor, cx)?;
     let scope = cx.scope();
-    if let Err(error) = provider.stream_scene(&descriptor, &mut checked, cx) {
+    if let Err(error) = provider.stream_scene(descriptor, &mut checked, cx) {
         if !cx.same_scope(&scope) {
             drop(checked);
             return Err(Error::Invalid("scene provider replaced its context".into()));
@@ -209,7 +221,7 @@ pub fn read_scene<P: SceneProvider, S: SceneSink>(
         return Err(Error::Invalid("scene provider replaced its context".into()));
     }
     let sink = checked.finish(cx)?;
-    Ok((descriptor, sink))
+    Ok(sink)
 }
 
 /// Validates each streamed mesh before passing it on, with one cumulative

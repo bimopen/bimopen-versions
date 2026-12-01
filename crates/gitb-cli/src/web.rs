@@ -1073,7 +1073,11 @@ mod tests {
         };
         let style = service.respond(&style_request);
         assert_eq!(style.status, 200);
-        assert!(String::from_utf8(style.body).unwrap().contains(".model-viewport"));
+        assert!(
+            String::from_utf8(style.body)
+                .unwrap()
+                .contains(".model-viewport")
+        );
 
         let project_request = Request {
             target: "/api/project".into(),
