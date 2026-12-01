@@ -1552,7 +1552,18 @@ fn nonempty_event_transfer_preserves_immutable_history_and_cumulative_publicatio
                     matches!(result, Err(gitb_core::Error::Limit(_))),
                     "axis {axis}: {result:?}"
                 );
-                assert_eq!(evidence(&bounded, &path), before);
+                let after = evidence(&bounded, &path);
+                // A failed bounded transaction may cause redb to extend its
+                // physical file. The portable backup captures the exact logical
+                // project state; that and the integrity witness must stay fixed.
+                assert_eq!(
+                    after.0, before.0,
+                    "axis {axis}: rejected publish changed project state"
+                );
+                assert_eq!(
+                    after.2, before.2,
+                    "axis {axis}: rejected publish changed integrity witness"
+                );
             } else {
                 let result = result.unwrap();
                 assert_eq!(result.import.intake.ref_events_inserted, 0);

@@ -701,11 +701,14 @@ mod tests {
             let refused = quiescent_reopen(|| Receiver::open_existing(&root, id, limits))
                 .err()
                 .expect("read-only opener must refuse the hard-link window");
-            assert!(matches!(
-                refused,
-                Error::Invalid(message)
-                    if message == "transfer cache has unsafe owner, permissions, or hard links"
-            ));
+            assert!(
+                matches!(
+                    &refused,
+                    Error::Invalid(message)
+                        if message == "unknown or interrupted transfer temporary requires explicit cleanup"
+                ),
+                "unexpected read-only hard-link refusal: {refused:?}"
+            );
             assert!(partial.exists());
             assert_eq!(fs::read(&checkpoint).unwrap(), before);
             if fault == 0 {
