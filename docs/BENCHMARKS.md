@@ -61,6 +61,11 @@ At ten million records, the process-wide output counter fell from about
 Peak RSS was 2,193 MiB. The complete `gitb-core` suite and the targeted
 4,100-record multi-batch replacement tests pass on this code. These are still
 single Linux measurements, not cross-platform or production BIM qualification.
+During the ten-million run, a spot check found 9.3 GiB under the benchmark's
+temporary root while initial import was still running; the maximum was not
+continuously sampled. This includes the repository database and temporary
+files, and shows why the 8-GiB logical staging budget is not an aggregate
+physical disk quota.
 
 Updated release example SHA-256
 `52ea8684416bb40e9ae7a578e9cec70498148580770a7e2591cb67398bee626e`.
