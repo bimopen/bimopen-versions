@@ -5,7 +5,10 @@
 //! Model results retain both source parent edges. Typed workspace history stays
 //! linear and all legacy workflow encodings remain unchanged. Results remain
 //! semantically unvalidated.
-use super::{FinalizationReceipt, FinalizeIntegration, ResolveIntegration, StartIntegration};
+use super::{
+    FinalizationReceipt, FinalizeIntegration, ResolveIntegration, StartIntegration,
+    preflight_request,
+};
 use crate::{
     Error, Result,
     delta_merge::{self, DeltaMergePlan},
@@ -222,14 +225,6 @@ fn workspace_limits(
         max_commit_bytes: limits.max_workspace_bytes.min(configured.max_commit_bytes),
         max_message_bytes: 4096.min(configured.max_message_bytes),
     })
-}
-fn preflight(
-    repository: &Repository,
-    request: &CommitRequest,
-    limits: gitb_core::Limits,
-) -> Result<()> {
-    gitb_core::draft::request_bytes(repository.project(), request, limits)?;
-    Ok(())
 }
 fn ancestry(
     repository: &Repository,
@@ -696,7 +691,7 @@ fn start_with_session(
         message: START_MESSAGE.into(),
     };
     let caps = workspace_limits(repository, limits)?;
-    preflight(repository, &commit, caps)?;
+    preflight_request(repository, &commit, caps)?;
     if let Some(receipt) = repository
         .retained_draft_receipt_capabilities(&commit, integration.session.capabilities())?
     {
@@ -847,7 +842,7 @@ fn resolve_with_session(
         message: resolution_message(request.conflict),
     };
     let caps = workspace_limits(repository, limits)?;
-    preflight(repository, &commit, caps)?;
+    preflight_request(repository, &commit, caps)?;
     if let Some(receipt) = repository
         .retained_draft_receipt_capabilities(&commit, integration.session.capabilities())?
     {
@@ -933,7 +928,7 @@ fn pair_preflight(
         target,
         repository.draft_limits(),
     )?;
-    preflight(repository, workspace, workspace_limits(repository, limits)?)?;
+    preflight_request(repository, workspace, workspace_limits(repository, limits)?)?;
     let caps = repository.draft_limits();
     if target
         .changes

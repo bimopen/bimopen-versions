@@ -29,6 +29,15 @@ const START_MESSAGE: &str = "Begin native integration draft";
 const RESOLVE_MESSAGE: &str = "Record native integration resolution";
 const FINAL_MESSAGE: &str = "Finalize native integration draft";
 
+fn preflight_request(
+    repository: &Repository,
+    request: &CommitRequest,
+    limits: gitb_core::Limits,
+) -> Result<()> {
+    gitb_core::draft::request_bytes(repository.project(), request, limits)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct IntegrationLimits {
     pub adapter: AdapterLimits,
