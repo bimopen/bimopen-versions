@@ -125,6 +125,49 @@ impl DiskIndex {
         Ok((ElementId::from_bytes(key), Self::decode(value)?))
     }
 
+    fn decode_row_charged(
+        key: &[u8],
+        value: &[u8],
+        cx: &mut OperationContext<'_>,
+        outstanding: &mut usize,
+    ) -> Result<(ElementId, Incoming, usize)> {
+        let address_bytes = value
+            .len()
+            .checked_sub(INDEX_HEADER)
+            .ok_or(Error::Integrity("invalid staged record index row".into()))?;
+        let charge = add(address_bytes, size_of::<Incoming>())?;
+        cx.reserve_staging(charge)?;
+        let next_outstanding = match outstanding.checked_add(charge) {
+            Some(value) => value,
+            None => {
+                cx.release_staging(charge)?;
+                return Err(Error::Limit("staged record index bytes"));
+            }
+        };
+        match Self::decode_row(key, value) {
+            Ok((id, incoming)) => {
+                *outstanding = next_outstanding;
+                Ok((id, incoming, charge))
+            }
+            Err(error) => {
+                cx.release_staging(charge)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn release_decoded_row(
+        charge: usize,
+        cx: &mut OperationContext<'_>,
+        outstanding: &mut usize,
+    ) -> Result<()> {
+        cx.release_staging(charge)?;
+        *outstanding = outstanding
+            .checked_sub(charge)
+            .ok_or(Error::Invalid("staged row reservation underflow".into()))?;
+        Ok(())
+    }
+
     fn reader(&self) -> Result<DiskIndexReader> {
         let transaction = self.database.begin_read()?;
         let table = transaction.open_table(INDEX)?;
@@ -144,13 +187,14 @@ impl DiskIndex {
     fn insert(
         &mut self,
         id: ElementId,
-        incoming: Incoming,
+        address: RecordAddressRef<'_>,
+        value: StagedValue,
         cx: &mut OperationContext<'_>,
     ) -> Result<()> {
         if self.pending.contains_key(&id) {
             return Err(invalid("duplicate or colliding staged record address"));
         }
-        let address_bytes = add(incoming.address.namespace.len(), incoming.address.key.len())?;
+        let address_bytes = add(address.namespace.len(), address.key.len())?;
         // The shared staging cap includes both the persistent logical index
         // size and the bounded in-memory batch used to write it.
         // Include both the encoded value and redb's 128-bit table key.
@@ -170,6 +214,15 @@ impl DiskIndex {
         // Admit the row and its pending in-memory representation together so
         // a cap refusal cannot leave a partial reservation in the operation.
         cx.reserve_staging(add(logical, pending)?)?;
+        // Copy caller-owned address bytes only after both their eventual index
+        // row and in-memory batch representation have passed the shared cap.
+        let incoming = Incoming {
+            address: RecordAddress {
+                namespace: address.namespace.into(),
+                key: address.key.into(),
+            },
+            value,
+        };
         self.pending_bytes = next_pending_bytes;
         self.pending.insert(id, incoming);
         self.count = next_count;
@@ -571,17 +624,7 @@ impl StagedRecordSave {
         codec::with_encoded_record(record, cx, |encoded, cx| {
             cx.charge_work(encoded.len())?;
             let value = self.spool.append(encoded)?;
-            self.index.insert(
-                id,
-                Incoming {
-                    address: RecordAddress {
-                        namespace: record.address.namespace.into(),
-                        key: record.address.key.into(),
-                    },
-                    value,
-                },
-                cx,
-            )?;
+            self.index.insert(id, record.address, value, cx)?;
             Ok(())
         })
     }
@@ -638,29 +681,61 @@ impl StagedRecordSave {
         message: &str,
         cx: &mut OperationContext<'_>,
     ) -> Result<Option<Receipt>> {
+        let mut outstanding_rows = 0;
+        let result = self.replace_inner(
+            snapshot,
+            branch,
+            transaction,
+            message,
+            cx,
+            &mut outstanding_rows,
+        );
+        let cleanup = cx.release_staging(outstanding_rows);
+        match result {
+            Ok(value) => {
+                cleanup?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = cleanup;
+                Err(error)
+            }
+        }
+    }
+
+    fn replace_inner(
+        &mut self,
+        snapshot: &NativeRecordSnapshot<'_>,
+        branch: &str,
+        transaction: TransactionId,
+        message: &str,
+        cx: &mut OperationContext<'_>,
+        outstanding_rows: &mut usize,
+    ) -> Result<Option<Receipt>> {
         self.ready(cx)?;
         snapshot.ready(cx)?;
         self.index.finish(cx)?;
         let mut changes = DiskChanges::new(self.index._directory.path())?;
         let index_reader = self.index.reader()?;
         let mut rows = index_reader.table.iter()?;
-        let mut next_index = || -> Result<Option<(ElementId, Incoming)>> {
-            let Some(row) = rows.next() else {
-                return Ok(None);
+        let mut next_index =
+            |cx: &mut OperationContext<'_>, outstanding: &mut usize| -> Result<Option<_>> {
+                let Some(row) = rows.next() else {
+                    return Ok(None);
+                };
+                let (key, value) = row?;
+                DiskIndex::decode_row_charged(key.value(), value.value(), cx, outstanding).map(Some)
             };
-            let (key, value) = row?;
-            DiskIndex::decode_row(key.value(), value.value()).map(Some)
-        };
-        let mut staged_row = next_index()?;
+        let mut staged_row = next_index(cx, outstanding_rows)?;
         self.spool.with_buffer(cx, |spool, buffer, cx| {
             snapshot.visit_encoded(cx, |id, record, bytes, cx| {
                 cx.charge_work(bytes.len())?;
                 while staged_row
                     .as_ref()
-                    .is_some_and(|(staged_id, _)| *staged_id < id)
+                    .is_some_and(|(staged_id, _, _)| *staged_id < id)
                 {
                     cx.check()?;
-                    let (staged_id, incoming) = staged_row.take().expect("row was checked");
+                    let (staged_id, incoming, charge) = staged_row.take().expect("row was checked");
                     changes.insert(
                         staged_id,
                         StagedChange {
@@ -669,24 +744,26 @@ impl StagedRecordSave {
                         },
                         cx,
                     )?;
-                    staged_row = next_index()?;
+                    DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                    staged_row = next_index(cx, outstanding_rows)?;
                 }
                 let incoming = if staged_row
                     .as_ref()
-                    .is_some_and(|(staged_id, _)| *staged_id == id)
+                    .is_some_and(|(staged_id, _, _)| *staged_id == id)
                 {
-                    let (_, incoming) = staged_row.take().expect("row was checked");
-                    staged_row = next_index()?;
+                    let (_, incoming, charge) = staged_row.take().expect("row was checked");
                     if incoming.address.as_ref() != record.address {
                         return Err(invalid("staged adapter address collision"));
                     }
-                    Some(incoming)
+                    Some((incoming, charge))
                 } else {
                     None
                 };
                 let digest = crate::draft::blob_id(bytes);
-                if let Some(incoming) = incoming {
+                if let Some((incoming, charge)) = incoming {
                     if spool.matches(incoming.value, bytes, digest, buffer)? {
+                        DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                        staged_row = next_index(cx, outstanding_rows)?;
                         return Ok(());
                     }
                     changes.insert(
@@ -697,6 +774,8 @@ impl StagedRecordSave {
                         },
                         cx,
                     )?;
+                    DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                    staged_row = next_index(cx, outstanding_rows)?;
                 } else {
                     changes.insert(
                         id,
@@ -710,7 +789,7 @@ impl StagedRecordSave {
                 Ok(())
             })
         })?;
-        while let Some((id, incoming)) = staged_row.take() {
+        while let Some((id, incoming, charge)) = staged_row.take() {
             cx.check()?;
             changes.insert(
                 id,
@@ -720,7 +799,8 @@ impl StagedRecordSave {
                 },
                 cx,
             )?;
-            staged_row = next_index()?;
+            DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+            staged_row = next_index(cx, outstanding_rows)?;
         }
         changes.finish(cx)?;
         if changes.len() == 0 {
@@ -753,39 +833,62 @@ impl StagedRecordSave {
         declaration: &AdapterDeclaration,
         cx: &mut OperationContext<'_>,
     ) -> Result<()> {
+        let mut outstanding_rows = 0;
+        let result =
+            self.verify_replay_inner(repository, revision, declaration, cx, &mut outstanding_rows);
+        let cleanup = cx.release_staging(outstanding_rows);
+        match result {
+            Ok(()) => cleanup,
+            Err(error) => {
+                let _ = cleanup;
+                Err(error)
+            }
+        }
+    }
+
+    fn verify_replay_inner(
+        &mut self,
+        repository: &Repository,
+        revision: ContentId,
+        declaration: &AdapterDeclaration,
+        cx: &mut OperationContext<'_>,
+        outstanding_rows: &mut usize,
+    ) -> Result<()> {
         let actual = NativeRecordSnapshot::open(repository, revision, cx)?;
         if &actual.declaration != declaration || actual.summary.records != self.index.len() {
             return Err(Error::Integrity("staged replay projection mismatch".into()));
         }
         let index_reader = self.index.reader()?;
         let mut rows = index_reader.table.iter()?;
-        let mut next_index = || -> Result<Option<(ElementId, Incoming)>> {
-            let Some(row) = rows.next() else {
-                return Ok(None);
+        let mut next_index =
+            |cx: &mut OperationContext<'_>, outstanding: &mut usize| -> Result<Option<_>> {
+                let Some(row) = rows.next() else {
+                    return Ok(None);
+                };
+                let (key, value) = row?;
+                DiskIndex::decode_row_charged(key.value(), value.value(), cx, outstanding).map(Some)
             };
-            let (key, value) = row?;
-            DiskIndex::decode_row(key.value(), value.value()).map(Some)
-        };
-        let mut staged_row = next_index()?;
+        let mut staged_row = next_index(cx, outstanding_rows)?;
         self.spool
             .with_buffer(cx, |spool, buffer, cx| {
                 actual.visit_encoded(cx, |id, record, bytes, cx| {
                     cx.charge_work(bytes.len())?;
-                    let Some((staged_id, incoming)) = staged_row.take() else {
+                    let Some((staged_id, incoming, charge)) = staged_row.take() else {
                         return Err(Error::Integrity("staged replay record missing".into()));
                     };
-                    if staged_id != id
-                        || incoming.address.as_ref() != record.address
-                        || !spool.matches(
+                    let matches = staged_id == id
+                        && incoming.address.as_ref() == record.address
+                        && spool.matches(
                             incoming.value,
                             bytes,
                             crate::draft::blob_id(bytes),
                             buffer,
-                        )?
-                    {
+                        )?;
+                    DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                    if !matches {
                         return Err(Error::Integrity("staged replay record mismatch".into()));
                     }
-                    staged_row = next_index()?;
+                    staged_row = next_index(cx, outstanding_rows)?;
                     Ok(())
                 })
             })
@@ -843,19 +946,28 @@ mod tests {
         }
     }
 
+    fn insert_test_row(
+        index: &mut DiskIndex,
+        id: ElementId,
+        incoming: Incoming,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<()> {
+        index.insert(id, incoming.address.as_ref(), incoming.value, cx)
+    }
+
     #[test]
     fn disk_index_scans_ordered_rows_across_batch_flushes() {
         let directory = tempfile::tempdir().unwrap();
         let mut index = DiskIndex::new(directory.path()).unwrap();
         let mut cx = context(OperationLimits::default());
         for n in 0..INDEX_BATCH + 2 {
-            index
-                .insert(
-                    ElementId::from_bytes((n as u128).to_be_bytes()),
-                    incoming((n as u64).to_be_bytes().to_vec()),
-                    &mut cx,
-                )
-                .unwrap();
+            insert_test_row(
+                &mut index,
+                ElementId::from_bytes((n as u128).to_be_bytes()),
+                incoming((n as u64).to_be_bytes().to_vec()),
+                &mut cx,
+            )
+            .unwrap();
         }
         index.finish(&mut cx).unwrap();
         let mut count = 0;
@@ -877,13 +989,13 @@ mod tests {
         let mut index = DiskIndex::new(directory.path()).unwrap();
         let mut build = context(OperationLimits::default());
         let address_bytes = b"test".len() + 1;
-        index
-            .insert(
-                ElementId::from_bytes(0u128.to_be_bytes()),
-                incoming(vec![0]),
-                &mut build,
-            )
-            .unwrap();
+        insert_test_row(
+            &mut index,
+            ElementId::from_bytes(0u128.to_be_bytes()),
+            incoming(vec![0]),
+            &mut build,
+        )
+        .unwrap();
         index.finish(&mut build).unwrap();
 
         let persistent = INDEX_HEADER + address_bytes + INDEX_KEY_BYTES;
@@ -926,26 +1038,69 @@ mod tests {
     }
 
     #[test]
+    fn direct_index_row_decode_obeys_shared_staging_and_releases_on_error() {
+        let value = DiskIndex::encode(&incoming(vec![0])).unwrap();
+        let key = ElementId::from_bytes(0u128.to_be_bytes());
+        let charge = b"test".len() + 1 + size_of::<Incoming>();
+
+        for cap in [charge - 1, charge] {
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
+            let mut outstanding = 0;
+            let result =
+                DiskIndex::decode_row_charged(key.as_bytes(), &value, &mut cx, &mut outstanding);
+            if cap == charge {
+                let (_, decoded, retained) = result.unwrap();
+                assert_eq!(decoded.address.namespace, b"test");
+                assert_eq!(retained, charge);
+                assert_eq!(outstanding, charge);
+                DiskIndex::release_decoded_row(retained, &mut cx, &mut outstanding).unwrap();
+                assert_eq!(cx.work().staging_bytes, 0);
+                assert_eq!(outstanding, 0);
+            } else {
+                assert!(matches!(result, Err(Error::Limit("adapter staging bytes"))));
+                assert_eq!(cx.work().staging_bytes, 0);
+                assert_eq!(cx.work().peak_staging_bytes, 0);
+                assert_eq!(outstanding, 0);
+            }
+        }
+
+        let mut cx = context(OperationLimits {
+            max_staging_bytes: charge,
+            ..OperationLimits::default()
+        });
+        let mut outstanding = 0;
+        assert!(matches!(
+            DiskIndex::decode_row_charged(b"bad", &value, &mut cx, &mut outstanding),
+            Err(Error::Integrity(_))
+        ));
+        assert_eq!(cx.work().staging_bytes, 0);
+        assert_eq!(outstanding, 0);
+    }
+
+    #[test]
     fn disk_index_rejects_duplicate_from_an_earlier_flushed_batch() {
         let directory = tempfile::tempdir().unwrap();
         let mut index = DiskIndex::new(directory.path()).unwrap();
         let mut cx = context(OperationLimits::default());
         for n in 0..INDEX_BATCH {
-            index
-                .insert(
-                    ElementId::from_bytes((n as u128).to_be_bytes()),
-                    incoming((n as u64).to_be_bytes().to_vec()),
-                    &mut cx,
-                )
-                .unwrap();
-        }
-        index
-            .insert(
-                ElementId::from_bytes(0u128.to_be_bytes()),
-                incoming(0u64.to_be_bytes().to_vec()),
+            insert_test_row(
+                &mut index,
+                ElementId::from_bytes((n as u128).to_be_bytes()),
+                incoming((n as u64).to_be_bytes().to_vec()),
                 &mut cx,
             )
             .unwrap();
+        }
+        insert_test_row(
+            &mut index,
+            ElementId::from_bytes(0u128.to_be_bytes()),
+            incoming(0u64.to_be_bytes().to_vec()),
+            &mut cx,
+        )
+        .unwrap();
         assert!(index.finish(&mut cx).is_err());
     }
 
@@ -955,21 +1110,21 @@ mod tests {
         let mut index = DiskIndex::new(directory.path()).unwrap();
         let mut cx = context(OperationLimits::default());
         for n in 0..INDEX_BATCH {
-            index
-                .insert(
-                    ElementId::from_bytes((n as u128).to_be_bytes()),
-                    incoming((n as u64).to_be_bytes().to_vec()),
-                    &mut cx,
-                )
-                .unwrap();
-        }
-        index
-            .insert(
-                ElementId::from_bytes(0u128.to_be_bytes()),
-                incoming(b"different-address".to_vec()),
+            insert_test_row(
+                &mut index,
+                ElementId::from_bytes((n as u128).to_be_bytes()),
+                incoming((n as u64).to_be_bytes().to_vec()),
                 &mut cx,
             )
             .unwrap();
+        }
+        insert_test_row(
+            &mut index,
+            ElementId::from_bytes(0u128.to_be_bytes()),
+            incoming(b"different-address".to_vec()),
+            &mut cx,
+        )
+        .unwrap();
         assert!(matches!(
             index.finish(&mut cx),
             Err(Error::Invalid(message)) if message.contains("colliding")
@@ -989,7 +1144,8 @@ mod tests {
                 max_staging_bytes: cap,
                 ..OperationLimits::default()
             });
-            let result = index.insert(
+            let result = insert_test_row(
+                &mut index,
                 ElementId::from_bytes(0u128.to_be_bytes()),
                 incoming(vec![0]),
                 &mut cx,
@@ -1090,13 +1246,13 @@ mod tests {
                 max_staging_bytes: cap,
                 ..OperationLimits::default()
             });
-            index
-                .insert(
-                    ElementId::from_bytes(0u128.to_be_bytes()),
-                    incoming(vec![0]),
-                    &mut cx,
-                )
-                .unwrap();
+            insert_test_row(
+                &mut index,
+                ElementId::from_bytes(0u128.to_be_bytes()),
+                incoming(vec![0]),
+                &mut cx,
+            )
+            .unwrap();
             let result = index.finish(&mut cx);
             if cap == required + logical {
                 result.unwrap();
