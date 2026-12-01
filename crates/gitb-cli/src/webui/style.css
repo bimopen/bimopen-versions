@@ -119,6 +119,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .viewer-controls label { font-size: 13px; font-weight: 650; }
 .viewer-controls input { min-width: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; }
 .viewer-object-results { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.viewer-controls .model-note { grid-column: 1 / -1; margin: 0; }
 .viewer-object-results button { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); cursor: pointer; }
 .viewer-object-results button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface)); }
 .model-viewport.has-scene .viewport-message { display: none; }

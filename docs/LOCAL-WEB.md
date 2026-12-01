@@ -13,6 +13,14 @@ Pass `--title "Project name" --model-name model.bpr` to label the browser
 view. These optional names apply to the session. They do not refer to files
 on the local filesystem.
 
+Attach scenes exported by the model host with
+`--scene-file original.gbsc --scene-file updated.gbsc`. Each scene is bound
+to one retained revision. The local service verifies the complete wire data
+and checks its project and adapter declaration before it starts listening.
+It accepts up to 16 files, up to 32 MiB each and 64 MiB total. Treat an
+attachment as a rendering supplied by the generating host. Geometry
+coverage is shown in the viewer.
+
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
 the printed link in a browser on the same computer. It displays the selected
@@ -29,9 +37,8 @@ proposals remain read-only in the browser. The home page has a branch selector
 above a single model entry. It reads the exact head's message without
 traversing the revision graph. Selecting the model opens its read-only viewer
 at that revision. Branch history allows opening an older revision and
-comparing a revision with its single parent. The current CLI has no geometry
-provider, so it reports
-that no 3D scene is available. The UI does not verify the commenter's identity,
+comparing a revision with its single parent. Saving a model revision does not
+automatically generate a scene. The UI does not verify the commenter's identity,
 render semantic comparison overlays, accept remote connections, or synchronize
 replicas.
 

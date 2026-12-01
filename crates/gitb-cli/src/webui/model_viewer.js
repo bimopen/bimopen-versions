@@ -78,6 +78,7 @@
       uniform float zoom;
       uniform float aspect;
       out vec4 surfaceColor;
+      out vec3 surfacePosition;
       void main() {
         vec3 p = (position - center) * scale;
         float cx = cos(yaw); float sx = sin(yaw);
@@ -86,14 +87,21 @@
         float z = -p.x * sx + p.z * cx;
         float y = p.y * cp - z * sp;
         z = p.y * sp + z * cp;
-        gl_Position = vec4(x * zoom / aspect, y * zoom, z * 0.18, 1.0);
+        vec2 fit = vec2(min(1.0, 1.0 / aspect), min(1.0, aspect));
+        gl_Position = vec4(vec2(x, y) * fit * zoom, z * 0.18, 1.0);
         surfaceColor = color;
+        surfacePosition = vec3(x, y, z);
       }`;
     const fragmentSource = `#version 300 es
       precision highp float;
       in vec4 surfaceColor;
+      in vec3 surfacePosition;
       out vec4 outputColor;
-      void main() { outputColor = vec4(surfaceColor.rgb, 1.0); }`;
+      void main() {
+        vec3 normal = normalize(cross(dFdx(surfacePosition), dFdy(surfacePosition)));
+        float light = 0.54 + 0.46 * abs(dot(normal, normalize(vec3(-0.45, 0.65, 0.65))));
+        outputColor = vec4(surfaceColor.rgb * light, 1.0);
+      }`;
     const shader = (type, source) => {
       const item = gl.createShader(type);
       gl.shaderSource(item, source);
@@ -138,7 +146,7 @@
       positionCapacity: 0, colorCapacity: 0, indexCapacity: 0,
       positionBytes: 0, colorBytes: 0, indexBytes: 0,
       indexCount: 0, objects: [], descriptor: null, selected: -1,
-      yaw: -0.55, pitch: 0.45, zoom: 1.4,
+      yaw: -0.65, pitch: -0.48, zoom: 1.0,
     };
     gl.bindVertexArray(vao);
     gl.enableVertexAttribArray(locations.position);
@@ -153,18 +161,20 @@
       while (nextCapacity < required) nextCapacity = Math.min(MAX_SCENE_BYTES, Math.max(required, Math.ceil(nextCapacity * 1.5)));
       if (nextCapacity < required) throw new Error("The scene exceeds the browser GPU buffer limit.");
       const next = gl.createBuffer();
-      gl.bindBuffer(gl.COPY_WRITE_BUFFER, next);
-      gl.bufferData(gl.COPY_WRITE_BUFFER, nextCapacity, gl.DYNAMIC_DRAW);
-      if (gl.getError() !== gl.NO_ERROR) {
-        gl.deleteBuffer(next);
-        throw new Error("This browser ran out of graphics memory for the model scene.");
-      }
+      gl.bindBuffer(target, next);
+      gl.bufferData(target, nextCapacity, gl.DYNAMIC_DRAW);
       if (old) {
         gl.bindBuffer(gl.COPY_READ_BUFFER, old);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, next);
         gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, used);
-        gl.deleteBuffer(old);
       }
-      gl.bindBuffer(target, next);
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) {
+        gl.deleteBuffer(next);
+        if (error === gl.OUT_OF_MEMORY) throw new Error("The browser ran out of graphics memory for this scene.");
+        throw new Error(`The browser refused a model graphics buffer (WebGL error ${error}).`);
+      }
+      if (old) gl.deleteBuffer(old);
       return [next, nextCapacity];
     };
 
@@ -247,10 +257,10 @@
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
     const min = descriptor.bounds.min;
     const max = descriptor.bounds.max;
-    const center = min.map((v, i) => (v + max[i]) / 2);
-    const radius = Math.max(...max.map((v, i) => (v - min[i]) / 2), 1e-6);
+    const center = min.map((v, i) => v / 2 + max[i] / 2);
+    const radius = Math.max(Math.hypot(...max.map((v, i) => v / 2 - min[i] / 2)), 1e-6);
     gl.uniform3fv(locations.center, center);
-    gl.uniform1f(locations.scale, 1 / radius);
+    gl.uniform1f(locations.scale, 0.92 / radius);
     gl.uniform1f(locations.yaw, state.yaw);
     gl.uniform1f(locations.pitch, state.pitch);
     gl.uniform1f(locations.zoom, state.zoom);
@@ -404,7 +414,7 @@
         signal.throwIfAborted();
         if (!response.ok) {
           const detail = await response.text();
-          if (response.status === 503) throw new Error("This project has no geometry adapter connected yet. GitB keeps its records without guessing the shape of the model.");
+          if (response.status === 503) throw new Error("No 3D geometry has been supplied for this saved revision.");
           throw new Error(detail || `Scene request failed (${response.status}).`);
         }
         candidate = createRenderer(canvas);
@@ -418,7 +428,7 @@
         status.textContent = loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
         messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
         messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
-        description.textContent = `${loaded.descriptor.coordinate_system} coordinates · ${loaded.descriptor.identity_coverage} identity coverage · ${loaded.descriptor.geometry_coverage} geometry coverage`;
+        description.textContent = `${objects.length.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
         description.hidden = false;
         search.disabled = objects.length === 0;
         renderMatches();

@@ -5,13 +5,13 @@
 
 use super::OperationContext;
 use crate::{ContentId, Error, ProjectId, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const SCENE_PROTOCOL_VERSION: u16 = 1;
 pub mod wire;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentityCoverage {
     Permanent,
@@ -20,7 +20,7 @@ pub enum IdentityCoverage {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeometryCoverage {
     Complete,
@@ -29,7 +29,7 @@ pub enum GeometryCoverage {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Bounds3 {
     pub min: [f64; 3],
     pub max: [f64; 3],
@@ -51,7 +51,8 @@ impl Bounds3 {
 
 /// Identifies the exact source and presentation pipeline for one derived scene.
 /// A matching label or generator version does not prove semantic validity.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneDescriptor {
     pub protocol_version: u16,
     pub project: ProjectId,

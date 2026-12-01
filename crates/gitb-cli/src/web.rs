@@ -36,6 +36,8 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
 const SCENE_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
 const SCENE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const BAD_REQUEST: u16 = 400;
+mod scene_files;
+use scene_files::LocalScenes;
 
 #[derive(Args)]
 pub(crate) struct WebArgs {
@@ -46,6 +48,9 @@ pub(crate) struct WebArgs {
     project: ProjectId,
     #[command(flatten)]
     presentation: ProjectPresentation,
+    /// Attach a host-exported GBSC scene. Repeat for different retained revisions.
+    #[arg(long = "scene-file")]
+    scene_files: Vec<PathBuf>,
 }
 
 #[derive(Args, Default)]
@@ -126,6 +131,7 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
         return Err("repository project does not match --project".into());
     }
     repo.check_storage_health()?;
+    let scene_files = LocalScenes::load(&repo, &args.scene_files)?;
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
     let host = address.to_string();
@@ -141,6 +147,7 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
         repo,
         session,
         presentation: args.presentation,
+        scene_files,
         history_index: None,
         // The generic CLI currently has no format host capable of producing
         // geometry. BIM hosts can inject their provider through this boundary.
@@ -164,6 +171,7 @@ struct WebService {
     repo: Repository,
     session: WebSession,
     presentation: ProjectPresentation,
+    scene_files: LocalScenes,
     scene_provider: Option<Arc<dyn SceneProvider>>,
     /// Keep one bounded graph order so paging does not repeat the full DAG walk.
     history_index: Option<HistoryIndex>,
@@ -233,6 +241,9 @@ impl WebService {
                 Ok(revision) => revision,
                 Err(message) => return Response::text(400, &message),
             };
+            if let Some(bytes) = self.scene_files.get(revision) {
+                return Response::scene_file(bytes);
+            }
             let Some(provider) = self.scene_provider.clone() else {
                 return Response::text(
                     503,
@@ -817,6 +828,7 @@ struct Response {
     body: Vec<u8>,
     extra_headers: Vec<(&'static str, String)>,
     scene: Option<SceneResponse>,
+    scene_file: Option<Arc<Vec<u8>>>,
 }
 
 struct SceneResponse {
@@ -833,6 +845,7 @@ impl Response {
             body: body.as_bytes().to_vec(),
             extra_headers: Vec::new(),
             scene: None,
+            scene_file: None,
         }
     }
     fn json(status: u16, body: Vec<u8>) -> Self {
@@ -855,6 +868,7 @@ impl Response {
             content_type: "application/vnd.gitb.scene; version=1",
             body: Vec::new(),
             extra_headers: Vec::new(),
+            scene_file: None,
             scene: Some(SceneResponse {
                 provider,
                 project,
@@ -862,9 +876,15 @@ impl Response {
             }),
         }
     }
+    fn scene_file(bytes: Arc<Vec<u8>>) -> Self {
+        let mut response = Self::asset(200, "application/vnd.gitb.scene; version=1", "");
+        response.scene_file = Some(bytes);
+        response
+    }
 }
 
 fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()> {
+    let body = response.scene_file.as_deref().unwrap_or(&response.body);
     let reason = match response.status {
         200 => "OK",
         201 => "Created",
@@ -888,7 +908,7 @@ fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()
     if response.scene.is_some() {
         stream.write_all(b"Transfer-Encoding: chunked\r\n")?;
     } else {
-        write!(stream, "Content-Length: {}\r\n", response.body.len())?;
+        write!(stream, "Content-Length: {}\r\n", body.len())?;
     }
     for (name, value) in response.extra_headers {
         write!(stream, "{name}: {value}\r\n")?;
@@ -916,7 +936,7 @@ fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()
         .map_err(|error| io::Error::other(error.to_string()))?;
         writer.finish().map(|_| ())
     } else {
-        stream.write_all(&response.body)?;
+        stream.write_all(body)?;
         stream.flush()
     }
 }
@@ -996,6 +1016,7 @@ mod tests {
 
     struct OneTriangleScene {
         fail_during_stream: bool,
+        adapter_declaration: Option<ContentId>,
     }
 
     impl SceneProvider for OneTriangleScene {
@@ -1009,7 +1030,9 @@ mod tests {
                 protocol_version: SCENE_PROTOCOL_VERSION,
                 project,
                 revision,
-                adapter_declaration: ContentId::hash(b"test adapter"),
+                adapter_declaration: self
+                    .adapter_declaration
+                    .unwrap_or_else(|| ContentId::hash(b"test adapter")),
                 scene_id: ContentId::hash(b"test scene"),
                 generator_id: "org.gitb.web-test".into(),
                 generator_version: "1".into(),
@@ -1128,6 +1151,7 @@ mod tests {
         let revision = ContentId::hash(b"selected revision");
         let provider: Arc<dyn SceneProvider> = Arc::new(OneTriangleScene {
             fail_during_stream: false,
+            adapter_declaration: None,
         });
         let response = Response::scene(provider, project, revision);
         let mut output = Cursor::new(Vec::new());
@@ -1147,6 +1171,7 @@ mod tests {
         let revision = ContentId::hash(b"selected revision");
         let provider: Arc<dyn SceneProvider> = Arc::new(OneTriangleScene {
             fail_during_stream: true,
+            adapter_declaration: None,
         });
         let mut output = Cursor::new(Vec::new());
         assert!(write_response(&mut output, Response::scene(provider, project, revision)).is_err());
@@ -1154,6 +1179,94 @@ mod tests {
         assert!(bytes.starts_with(b"HTTP/1.1 200 OK\r\n"));
         assert!(bytes.ends_with(b"\r\n\r\n"));
         assert!(!bytes.ends_with(b"0\r\n\r\n"));
+    }
+
+    #[test]
+    fn attached_scenes_require_exact_retained_declaration_and_local_authorization() {
+        use gitb_core::{
+            Change, CommitRequest,
+            adapter::{AdapterDeclaration, ModelAdapter, codec, opaque::OpaqueAdapter},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let project = ProjectId::from_bytes([32; 16]);
+        let repo = Repository::create(directory.path().join("repo"), project).unwrap();
+        let clock = WebClock(Instant::now());
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled).unwrap();
+        let manifest = codec::encode_declaration(
+            &AdapterDeclaration {
+                project,
+                lineage: Vec::new(),
+                descriptor: OpaqueAdapter::default().descriptor().clone(),
+            },
+            &mut cx,
+        )
+        .unwrap();
+        let commitment = ContentId::hash(&manifest);
+        let revision = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([8; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element: codec::manifest_id(),
+                    expected: None,
+                    value: Some(manifest),
+                }],
+                message: "Local scene test".into(),
+            })
+            .unwrap()
+            .revision;
+
+        let render = |declaration| {
+            let mut bytes = Vec::new();
+            let mut cx =
+                OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled).unwrap();
+            write_scene(
+                &OneTriangleScene {
+                    fail_during_stream: false,
+                    adapter_declaration: Some(declaration),
+                },
+                project,
+                revision,
+                &mut bytes,
+                SceneLimits::default(),
+                &mut cx,
+            )
+            .unwrap();
+            bytes
+        };
+        let path = directory.path().join("model.gbsc");
+        std::fs::write(&path, render(ContentId::hash(b"foreign declaration"))).unwrap();
+        assert!(LocalScenes::load(&repo, std::slice::from_ref(&path)).is_err());
+        let scene = render(commitment);
+        std::fs::write(&path, &scene).unwrap();
+        assert!(LocalScenes::load(&repo, &[path.clone(), path.clone()]).is_err());
+        let scene_files = LocalScenes::load(&repo, &[path]).unwrap();
+        let mut service = WebService {
+            repo,
+            session: WebSession {
+                host: "127.0.0.1:1234".into(),
+                token: [8; 32],
+            },
+            presentation: ProjectPresentation::default(),
+            scene_files,
+            history_index: None,
+            scene_provider: None,
+        };
+        let mut request = read_request(&mut Cursor::new(format!(
+            "GET /api/scene?revision={revision} HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
+        )))
+        .ok()
+        .unwrap();
+        assert_eq!(service.respond(&request).status, 403);
+        request.authorization = Some(format!("Bearer {}", hex::encode([8; 32])));
+        let mut response = Vec::new();
+        write_response(&mut response, service.respond(&request)).unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(response.ends_with(&scene));
+        request.target = format!("/api/scene?revision={}", ContentId::hash(b"other revision"));
+        assert_eq!(service.respond(&request).status, 503);
     }
 
     #[test]
@@ -1376,6 +1489,7 @@ mod tests {
             repo,
             session,
             presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1549,6 +1663,7 @@ mod tests {
                 token: [85; 32],
             },
             presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1661,6 +1776,7 @@ mod tests {
                 token: [66; 32],
             },
             presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1790,6 +1906,7 @@ mod tests {
                 token: [86; 32],
             },
             presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1825,6 +1942,7 @@ mod tests {
                 token: [92; 32],
             },
             presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1882,6 +2000,7 @@ mod tests {
             repo,
             session,
             presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
         };

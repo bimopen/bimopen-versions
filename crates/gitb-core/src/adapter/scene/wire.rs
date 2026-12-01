@@ -13,6 +13,8 @@ use std::io::Write;
 pub const SCENE_WIRE_MAGIC: [u8; 4] = *b"GBSC";
 pub const SCENE_WIRE_VERSION: u16 = 1;
 pub const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
+mod read;
+pub use read::verify_scene;
 const HEADER_BYTES: usize = 6;
 const FRAME_HEADER_BYTES: usize = 5;
 const OBJECT_METADATA_BYTES: usize = 20;
@@ -424,6 +426,19 @@ mod tests {
         assert_eq!(report.scene.objects, 1);
         assert_eq!(report.wire_bytes, bytes.len());
         assert!(has_terminal_complete_frame(&bytes));
+        assert_eq!(
+            verify_scene(&bytes, limits(), &mut context(4096)).unwrap(),
+            (descriptor, report),
+        );
+        for prefix in 0..bytes.len() {
+            assert!(verify_scene(&bytes[..prefix], limits(), &mut context(4096)).is_err());
+        }
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert!(verify_scene(&bytes, limits(), &mut context(4096)).is_err());
+        bytes[last] ^= 1;
+        bytes[footer - 4..footer].copy_from_slice(&3_u32.to_le_bytes());
+        assert!(verify_scene(&bytes, limits(), &mut context(4096)).is_err());
     }
 
     #[test]

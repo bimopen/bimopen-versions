@@ -2,11 +2,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Web model viewer
 
-Status: **scene source API version 1, bounded binary wire encoder version 1,
-chunked HTTP delivery, and a WebGL 2 model viewport are implemented; a
-format-specific geometry provider is not**. The standalone local web command
-therefore reports that geometry is unavailable until a host adapter is wired
-in. The branch diff has a visual record-count summary, with hashes tucked into
+Status: **scene source API version 1, bounded wire encoding and verification,
+chunked HTTP delivery, explicit local scene attachments, and a WebGL 2
+viewport are implemented**. A host can generate a scene outside the service
+and supply it via `gitb web --scene-file`. Automatic geometry generation
+through the BIMopen plugin remains open. The branch diff has a visual record-count summary, with hashes tucked into
 technical details. This does not claim semantic BIM comparison or qualified
 large-model rendering.
 
@@ -45,8 +45,12 @@ Provider and writer errors stop the stream immediately. The local HTTP endpoint
 transfer and a fixed 64 KiB output buffer. It binds the request to the selected
 project and exact retained revision. The terminal HTTP chunk is sent only after
 the provider emits a valid complete frame; errors leave an incomplete response
-that the browser rejects. Without a provider, the endpoint returns `503` with
-a readable explanation.
+that the browser rejects. The local web command also accepts explicitly
+supplied scene files. At startup it verifies the complete wire data, exact
+project, retained revision and retained adapter declaration, then holds the
+verified bytes for the session. It serves each attachment only for its
+declared revision. Without a scene for the requested revision, the endpoint
+returns `503` with a readable explanation.
 
 The browser incrementally reads frames, checks the exact project/revision,
 descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
