@@ -25,6 +25,13 @@ send in HTTP requests. API calls require the token and, when present, an exact
 same-origin Origin header. Responses disable caching and framing. Request
 lines, headers, history pages, and graph work use explicit limits.
 
+History uses the core's bounded all-parent ordering. The service retains at
+most one ordered index for the selected branch tip and reuses it as older pages
+are requested; selecting another branch or observing a new tip replaces that
+index. The initial request still walks the complete bounded graph, up to the
+core default of 100,000 revisions, and this limit is not a process-memory or
+latency guarantee.
+
 This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide
 GitHub-style review and branch protection. The single process owns the local

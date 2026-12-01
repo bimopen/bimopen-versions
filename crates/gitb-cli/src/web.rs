@@ -9,6 +9,7 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -57,6 +58,12 @@ struct HistoryRow {
     message: String,
 }
 
+struct HistoryIndex {
+    branch: String,
+    tip: ContentId,
+    graph: Arc<gitb_core::revision_graph::GraphResult<Vec<ContentId>>>,
+}
+
 pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
     let repo = Repository::open(args.path)?;
     if repo.project() != args.project {
@@ -74,7 +81,11 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
         "GitB read-only local web view: http://{}/#{}\nPress Ctrl-C to stop.",
         session.host, token_text
     );
-    let mut service = WebService { repo, session };
+    let mut service = WebService {
+        repo,
+        session,
+        history_index: None,
+    };
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
@@ -92,6 +103,8 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
 struct WebService {
     repo: Repository,
     session: WebSession,
+    /// Keep one bounded graph order so paging does not repeat the full DAG walk.
+    history_index: Option<HistoryIndex>,
 }
 
 impl WebService {
@@ -165,15 +178,37 @@ impl WebService {
         serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
 
-    fn history(&self, target: &str) -> Result<Vec<u8>, String> {
+    fn history(&mut self, target: &str) -> Result<Vec<u8>, String> {
         let (branch, offset, limit) = history_query(target)?;
-        let Some(head) = self.repo.head(&branch).map_err(|error| error.to_string())? else {
-            return Err("selected branch is empty".into());
+        let head = match self.repo.head(&branch) {
+            Ok(Some(head)) => head,
+            Ok(None) => {
+                self.history_index = None;
+                return Err("selected branch is empty".into());
+            }
+            Err(error) => return Err(error.to_string()),
         };
-        let graph = self
-            .repo
-            .topological_log(&[head], GraphLimits::default())
-            .map_err(|error| error.to_string())?;
+        let cached = self
+            .history_index
+            .as_ref()
+            .filter(|cached| cached.branch == branch && cached.tip == head);
+        if cached.is_none() {
+            self.history_index = None;
+            let graph = self
+                .repo
+                .topological_log(&[head], GraphLimits::default())
+                .map_err(|error| error.to_string())?;
+            self.history_index = Some(HistoryIndex {
+                branch: branch.clone(),
+                tip: head,
+                graph: Arc::new(graph),
+            });
+        }
+        let graph = &self
+            .history_index
+            .as_ref()
+            .expect("history index was loaded")
+            .graph;
         let total = graph.value.len();
         if total > MAX_REVISION_COUNT {
             return Err("history exceeds the local web view limit".into());
@@ -614,7 +649,11 @@ mod tests {
             host: "127.0.0.1:1234".into(),
             token: [8; 32],
         };
-        let mut service = WebService { repo, session };
+        let mut service = WebService {
+            repo,
+            session,
+            history_index: None,
+        };
         let host = service.session.host.clone();
         let token = service.session.token;
 
@@ -651,5 +690,79 @@ mod tests {
         let mut unauthorized = request;
         unauthorized.authorization = None;
         assert_eq!(service.respond(&unauthorized).status, 403);
+    }
+
+    #[test]
+    fn history_pages_reuse_one_bounded_index_until_the_branch_tip_changes() {
+        use gitb_core::{Change, CommitRequest, ElementId, TransactionId};
+
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("project"),
+            ProjectId::from_bytes([41; 16]),
+        )
+        .unwrap();
+        let element = ElementId::from_bytes([42; 16]);
+        let first = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([43; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element,
+                    expected: None,
+                    value: Some(b"first".to_vec()),
+                }],
+                message: "First local revision".into(),
+            })
+            .unwrap();
+        let session = WebSession {
+            host: "127.0.0.1:1234".into(),
+            token: [9; 32],
+        };
+        let mut service = WebService {
+            repo,
+            session,
+            history_index: None,
+        };
+
+        let page = service
+            .history("/api/history?branch=main&offset=0&limit=1")
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
+        assert_eq!(page["total_revisions"], 1);
+        let cached = service.history_index.as_ref().unwrap().graph.clone();
+
+        service
+            .history("/api/history?branch=main&offset=1&limit=1")
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &cached,
+            &service.history_index.as_ref().unwrap().graph
+        ));
+
+        service
+            .repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([44; 16]),
+                expected_head: Some(first.revision),
+                changes: vec![Change {
+                    element,
+                    expected: Some(Repository::blob_id(b"first")),
+                    value: Some(b"second".to_vec()),
+                }],
+                message: "Second local revision".into(),
+            })
+            .unwrap();
+        let updated = service
+            .history("/api/history?branch=main&offset=0&limit=2")
+            .unwrap();
+        let updated: serde_json::Value = serde_json::from_slice(&updated).unwrap();
+        assert_eq!(updated["total_revisions"], 2);
+        assert!(!Arc::ptr_eq(
+            &cached,
+            &service.history_index.as_ref().unwrap().graph
+        ));
     }
 }
