@@ -42,22 +42,28 @@ storage devices or production BIM models.
 Release example SHA-256
 `2ed679e92e81895cff92f0af1e16ee7471c82e163ce08b6c283d40856cd2ee7f`.
 
-The table above is the baseline before the follow-up that replaced separate
+The table above is the baseline before two follow-ups: replacing separate
 redb duplicate lookups and inserts with one insert that inspects any replaced
-row, and added persistent row-count checks. The updated code was remeasured
-at one million records on the same filesystem:
+row, and making temporary-index transactions non-durable. The latter is safe
+for these private disposable indexes: a process or power failure discards
+them before a repository publication can use them. The updated code was
+remeasured on the same filesystem:
 
 | Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1,000,000 | 29.67 | 6.35 | 20.94 | 21.13 | 36.49 | 500 |
+| 100,000 | 2.22 | 0.50 | 1.37 | 1.42 | 2.55 | 76 |
+| 1,000,000 | 25.90 | 6.33 | 17.29 | 17.28 | 32.33 | 1,066 |
+| 10,000,000 | 369.35 | 128.85 | 273.23 | 276.43 | 549.35 | 2,193 |
 
-The 10-million result above therefore qualifies the preceding implementation
-checkpoint, not this small follow-up. The updated code has passed the full
-core unit suite and targeted 4,100-record multi-batch replacement test; a
-fresh 10-million run after the follow-up remains outstanding.
+All three updated runs verified sampled values, branch heads and exact replay.
+At ten million records, the process-wide output counter fell from about
+232 GiB to 39.4 GiB; the repository file size stayed 4,294,971,392 bytes.
+Peak RSS was 2,193 MiB. The complete `gitb-core` suite and the targeted
+4,100-record multi-batch replacement tests pass on this code. These are still
+single Linux measurements, not cross-platform or production BIM qualification.
 
 Updated release example SHA-256
-`b92a37cad6f0ed96ddd78bb73a9e4a8c1ce8a947f5f08325a1c89462877c2c47`.
+`52ea8684416bb40e9ae7a578e9cec70498148580770a7e2591cb67398bee626e`.
 
 ## Compare a selected view (2026-11-14)
 

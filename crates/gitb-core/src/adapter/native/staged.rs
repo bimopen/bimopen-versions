@@ -8,7 +8,7 @@ use crate::{
     repository::{DraftSpool, StagedChange, StagedChanges, StagedValue},
 };
 use redb::{
-    Database, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
+    Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
     ReadableTableMetadata, TableDefinition,
 };
 use std::{collections::BTreeMap, path::Path};
@@ -47,7 +47,8 @@ impl DiskIndex {
         let directory = private_temp::directory("gitb-record-index-", Some(parent))?;
         let database = Database::create(directory.path().join("records.redb"))?;
         {
-            let write = database.begin_write()?;
+            let mut write = database.begin_write()?;
+            write.set_durability(Durability::None)?;
             {
                 let _table = write.open_table(INDEX)?;
             }
@@ -176,7 +177,11 @@ impl DiskIndex {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let write = self.database.begin_write()?;
+        let mut write = self.database.begin_write()?;
+        // This scratch database is private to the in-flight operation and is
+        // discarded on exit; transaction visibility is needed, crash
+        // durability is not.
+        write.set_durability(Durability::None)?;
         {
             let mut table = write.open_table(INDEX)?;
             for (&id, incoming) in &self.pending {
@@ -245,7 +250,8 @@ impl DiskChanges {
         let directory = private_temp::directory("gitb-change-index-", Some(parent))?;
         let database = Database::create(directory.path().join("changes.redb"))?;
         {
-            let write = database.begin_write()?;
+            let mut write = database.begin_write()?;
+            write.set_durability(Durability::None)?;
             {
                 let _table = write.open_table(CHANGES)?;
             }
@@ -349,7 +355,8 @@ impl DiskChanges {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let write = self.database.begin_write()?;
+        let mut write = self.database.begin_write()?;
+        write.set_durability(Durability::None)?;
         {
             let mut table = write.open_table(CHANGES)?;
             for (&id, &change) in &self.pending {
