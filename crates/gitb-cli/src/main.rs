@@ -50,7 +50,7 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
-    /// Serve a read-only project browser on an authenticated loopback listener.
+    /// Serve a loopback project browser with local review comments.
     Web(web::WebArgs),
     /// Keep a local repository open for one editor over inherited pipes.
     ServeStdio(editor_service::ServiceArgs),
