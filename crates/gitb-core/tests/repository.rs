@@ -118,6 +118,32 @@ fn canonical_request_order_and_empty_value_are_unambiguous() {
     assert_eq!(r.value(b.revision, id(2)).unwrap(), None);
     assert_eq!(r.value(a.revision, id(2)).unwrap(), Some(vec![]));
 }
+
+#[test]
+fn bounded_point_reads_refuse_oversized_values_and_preserve_empty_values() {
+    let (_t, repository) = repo();
+    let revision = repository
+        .commit(&request(1, None, vec![add(1, b"small"), add(2, b"")]))
+        .unwrap()
+        .revision;
+    assert!(matches!(
+        repository.value_with_limit(revision, id(1), 4),
+        Err(Error::Limit(_))
+    ));
+    assert_eq!(
+        repository.value_with_limit(revision, id(1), 5).unwrap(),
+        Some(b"small".to_vec())
+    );
+    assert_eq!(
+        repository.value_with_limit(revision, id(2), 0).unwrap(),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        repository.value_with_limit(revision, id(3), 0).unwrap(),
+        None
+    );
+}
+
 #[test]
 fn limits_duplicates_and_existing_paths_fail_safely() {
     let (t, mut r) = repo();

@@ -588,3 +588,87 @@ fn catalog_work_boundary_preflights_first_import_and_preserves_exact_retry() {
     let retry = import(&mut target, &bundle, dir.path(), &request, limits).unwrap();
     assert!(retry.intake.catalog.unwrap().replayed);
 }
+
+#[test]
+fn catalog_history_audit_scales_with_changed_rows_across_many_publications() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut repository = create(&dir.path().join("repository"), 1);
+    let mut limits = ExchangeLimits::default();
+    limits.catalog.max_history_work = 300;
+    let mut head = initialize(&mut repository, tx(10), limits).unwrap().head;
+
+    for seed in 1..=80u8 {
+        let origin = NodeId::from_bytes([seed; 16]);
+        let advertisement = Advertisement {
+            project: repository.project(),
+            origin,
+            branch: branch_identity(repository.project(), origin, "main"),
+            name: "main".into(),
+            head: None,
+        };
+        insert_ad(&repository, &advertisement, head, 100 + seed);
+        head = repository.head(CATALOG_BRANCH).unwrap().unwrap();
+    }
+
+    let status = catalog_status(&repository, limits).unwrap();
+    assert_eq!(status.head, head);
+    assert_eq!(status.advertisements, 80);
+}
+
+#[test]
+fn catalog_history_audit_rejects_an_advertisement_removed_and_readded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut repository = create(&dir.path().join("repository"), 1);
+    let advertisement = setup_publish(&mut repository, 10);
+    let (element, value) = record(&advertisement);
+    let initial_head = repository.head(CATALOG_BRANCH).unwrap().unwrap();
+    let removal = CommitRequest {
+        branch: CATALOG_BRANCH.into(),
+        transaction: tx(40),
+        expected_head: Some(initial_head),
+        message: "Corrupt catalog history by removing an advertisement".into(),
+        changes: vec![Change {
+            element,
+            expected: Some(Repository::blob_id(&value)),
+            value: None,
+        }],
+    };
+    let removed = repository.commit(&removal).unwrap().revision;
+    let readdition = CommitRequest {
+        branch: CATALOG_BRANCH.into(),
+        transaction: tx(41),
+        expected_head: Some(removed),
+        message: "Corrupt catalog history by readding an advertisement".into(),
+        changes: vec![Change {
+            element,
+            expected: None,
+            value: Some(value),
+        }],
+    };
+    repository.commit(&readdition).unwrap();
+
+    assert!(matches!(
+        catalog_status(&repository, ExchangeLimits::default()),
+        Err(Error::Integrity(_))
+    ));
+}
+
+#[test]
+fn catalog_history_indexes_share_the_existing_maintenance_scratch_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut repository = create(&dir.path().join("repository"), 1);
+    initialize(&mut repository, tx(10), ExchangeLimits::default()).unwrap();
+
+    let mut limits = ExchangeLimits::default();
+    limits.maintenance.max_scratch_bytes = 2303;
+    assert!(matches!(
+        catalog_status(&repository, limits),
+        Err(Error::Limit("catalog staging bytes"))
+    ));
+
+    limits.maintenance.max_scratch_bytes = 2304;
+    assert_eq!(
+        catalog_status(&repository, limits).unwrap().advertisements,
+        0
+    );
+}

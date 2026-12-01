@@ -5,9 +5,11 @@ use crate::{
     Advertisement, BundleReport, CATALOG_BRANCH, ExchangeLimits, branch_identity, stage_bundle,
     tracking_ref, write_bundle,
 };
+use gitb_core::record_read::RecordChangeEvent;
 use gitb_core::{
     Change, CommitRequest, ContentId, ElementId, Error, IncomingRef, IntakeReport, Limits, NodeId,
     ProjectId, Receipt, RecordReadLimits, Repository, RepositoryProfile, Result, TransactionId,
+    tree,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -67,10 +69,15 @@ enum Record {
 struct Catalog {
     head: ContentId,
     ads: BTreeMap<ContentId, Advertisement>,
-    rows: BTreeMap<ElementId, Vec<u8>>,
+    rows: BTreeMap<ElementId, ContentId>,
+    row_ads: BTreeMap<ElementId, ContentId>,
     bytes: usize,
     history: BTreeSet<ContentId>,
     work: usize,
+    tree_work: u64,
+    tree_reads: u64,
+    tree_bytes: u64,
+    staging_bytes: u64,
 }
 fn key(domain: &[u8], id: Option<ContentId>) -> ElementId {
     let mut hash = Sha256::new();
@@ -84,6 +91,17 @@ fn key(domain: &[u8], id: Option<ContentId>) -> ElementId {
             .expect("fixed digest length"),
     )
 }
+const MAX_TREE_NODE_BYTES: u64 = 128;
+// A Compare task can expose one depth-bounded search spine in each tree.
+const MAX_TREE_NODES_PER_TASK: u64 = 2 * (tree::MAX_DEPTH as u64 + 1);
+// Reserve sixteen maximum tree depths per newly appended row for comparison,
+// pivot and emission tasks before making the catalog transition durable.
+const MAX_TREE_TASKS_PER_ADVERTISEMENT: u64 = 4096;
+// Conservative logical charges for the retained maps, B-tree nodes and values.
+const ROW_INDEX_ENTRY_BYTES: u64 = 96;
+const ADVERTISEMENT_INDEX_ENTRY_BYTES: u64 = 96;
+const ADVERTISEMENT_VALUE_OVERHEAD_BYTES: u64 = 256;
+const HISTORY_INDEX_ENTRY_BYTES: u64 = 64;
 fn header_key() -> ElementId {
     key(b"gitb/exchange/catalog/header/v1\0", None)
 }
@@ -122,8 +140,38 @@ struct Audit {
     start: Instant,
     remaining: usize,
     used: usize,
+    tree_work_remaining: u64,
+    tree_reads_remaining: u64,
+    tree_bytes_remaining: u64,
+    tree_work: u64,
+    tree_reads: u64,
+    tree_bytes: u64,
+    staging_remaining: u64,
+    staging_used: u64,
+    catalog_staging: u64,
 }
 impl Audit {
+    fn new(limits: ExchangeLimits) -> Self {
+        let structural = u64::try_from(limits.catalog.max_history_work)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(MAX_TREE_TASKS_PER_ADVERTISEMENT);
+        let tree_reads = structural.saturating_mul(MAX_TREE_NODES_PER_TASK);
+        Self {
+            start: Instant::now(),
+            remaining: limits.catalog.max_history_work,
+            used: 0,
+            tree_work_remaining: structural,
+            tree_reads_remaining: tree_reads,
+            tree_bytes_remaining: tree_reads.saturating_mul(MAX_TREE_NODE_BYTES),
+            tree_work: 0,
+            tree_reads: 0,
+            tree_bytes: 0,
+            staging_remaining: limits.maintenance.max_scratch_bytes,
+            staging_used: 0,
+            catalog_staging: 0,
+        }
+    }
+
     fn charge(&mut self, limits: ExchangeLimits) -> Result<()> {
         deadline(limits, self.start)?;
         self.remaining = self
@@ -133,6 +181,119 @@ impl Audit {
         self.used += 1;
         Ok(())
     }
+
+    fn change_limits(&self) -> tree::ChangeLimits {
+        tree::ChangeLimits {
+            max_node_reads: self.tree_reads_remaining,
+            max_read_bytes: self.tree_bytes_remaining,
+            max_changes: self.remaining,
+            max_pending_work: 2048,
+            max_work: self.tree_work_remaining,
+        }
+    }
+
+    fn charge_tree(&mut self, report: tree::ChangeReport, limits: ExchangeLimits) -> Result<()> {
+        deadline(limits, self.start)?;
+        self.tree_work_remaining = self
+            .tree_work_remaining
+            .checked_sub(report.work)
+            .ok_or(Error::Limit("catalog history tree work"))?;
+        self.tree_reads_remaining = self
+            .tree_reads_remaining
+            .checked_sub(report.nodes_read)
+            .ok_or(Error::Limit("catalog history tree reads"))?;
+        self.tree_bytes_remaining = self
+            .tree_bytes_remaining
+            .checked_sub(report.node_bytes)
+            .ok_or(Error::Limit("catalog history tree bytes"))?;
+        self.tree_work = self
+            .tree_work
+            .checked_add(report.work)
+            .ok_or(Error::Limit("catalog history tree work"))?;
+        self.tree_reads = self
+            .tree_reads
+            .checked_add(report.nodes_read)
+            .ok_or(Error::Limit("catalog history tree reads"))?;
+        self.tree_bytes = self
+            .tree_bytes
+            .checked_add(report.node_bytes)
+            .ok_or(Error::Limit("catalog history tree bytes"))?;
+        Ok(())
+    }
+
+    fn charge_catalog_staging(&mut self, bytes: u64) -> Result<()> {
+        self.staging_remaining = self
+            .staging_remaining
+            .checked_sub(bytes)
+            .ok_or(Error::Limit("catalog staging bytes"))?;
+        self.staging_used = self
+            .staging_used
+            .checked_add(bytes)
+            .ok_or(Error::Limit("catalog staging bytes"))?;
+        self.catalog_staging = self
+            .catalog_staging
+            .checked_add(bytes)
+            .ok_or(Error::Limit("catalog staging bytes"))?;
+        Ok(())
+    }
+
+    fn charge_temporary_staging(&mut self, bytes: u64) -> Result<()> {
+        self.staging_remaining = self
+            .staging_remaining
+            .checked_sub(bytes)
+            .ok_or(Error::Limit("catalog staging bytes"))?;
+        self.staging_used = self
+            .staging_used
+            .checked_add(bytes)
+            .ok_or(Error::Limit("catalog staging bytes"))?;
+        Ok(())
+    }
+}
+
+fn staging_bytes_for(count: usize, per_entry: u64) -> Result<u64> {
+    u64::try_from(count)
+        .unwrap_or(u64::MAX)
+        .checked_mul(per_entry)
+        .ok_or(Error::Limit("catalog staging bytes"))
+}
+
+fn decode_row(
+    repo: &Repository,
+    element: ElementId,
+    value: &[u8],
+    max_record_bytes: usize,
+) -> Result<Record> {
+    if value.len() > max_record_bytes {
+        return Err(Error::Limit("catalog record bytes"));
+    }
+    let record: Record = serde_json::from_slice(value)
+        .map_err(|_| Error::Integrity("invalid exchange catalog record".into()))?;
+    if encode(&record)? != value {
+        return Err(Error::Integrity(
+            "noncanonical exchange catalog record".into(),
+        ));
+    }
+    match &record {
+        Record::Header { profile, project } => {
+            if element != header_key() || *profile != 1 || *project != repo.project() {
+                return Err(Error::Integrity(
+                    "incompatible exchange catalog header".into(),
+                ));
+            }
+        }
+        Record::Advertisement { value: ad } => {
+            ad.validate()?;
+            if ad.project != repo.project() || element != ad_key(ad.id()) {
+                return Err(Error::Integrity(
+                    "exchange catalog identity mismatch".into(),
+                ));
+            }
+            if let Some(head) = ad.head {
+                repo.bounded_revision_envelope(head)?;
+            }
+        }
+    }
+    Ok(record)
 }
 fn snapshot(
     repo: &Repository,
@@ -144,9 +305,14 @@ fn snapshot(
         head,
         ads: BTreeMap::new(),
         rows: BTreeMap::new(),
+        row_ads: BTreeMap::new(),
         bytes: 0,
         history: BTreeSet::new(),
         work: 0,
+        tree_work: 0,
+        tree_reads: 0,
+        tree_bytes: 0,
+        staging_bytes: 0,
     };
     let mut header = false;
     repo.visit_records(
@@ -162,20 +328,11 @@ fn snapshot(
         },
         |element, value| {
             audit.charge(limits)?;
-            let record: Record = serde_json::from_slice(value)
-                .map_err(|_| Error::Integrity("invalid exchange catalog record".into()))?;
-            if encode(&record)? != value {
-                return Err(Error::Integrity(
-                    "noncanonical exchange catalog record".into(),
-                ));
-            }
+            let record = decode_row(repo, element, value, limits.catalog.max_record_bytes)?;
             match record {
                 Record::Header { profile, project } => {
-                    if header
-                        || element != header_key()
-                        || profile != 1
-                        || project != repo.project()
-                    {
+                    audit.charge_catalog_staging(ROW_INDEX_ENTRY_BYTES)?;
+                    if header || profile != 1 || project != repo.project() {
                         return Err(Error::Integrity(
                             "incompatible exchange catalog header".into(),
                         ));
@@ -183,32 +340,30 @@ fn snapshot(
                     header = true;
                 }
                 Record::Advertisement { value: ad } => {
-                    ad.validate()?;
+                    let value_overhead = ADVERTISEMENT_VALUE_OVERHEAD_BYTES
+                        .checked_add(u64::try_from(ad.name.len()).unwrap_or(u64::MAX))
+                        .ok_or(Error::Limit("catalog staging bytes"))?;
+                    audit.charge_catalog_staging(
+                        ROW_INDEX_ENTRY_BYTES
+                            .checked_add(ADVERTISEMENT_INDEX_ENTRY_BYTES)
+                            .and_then(|bytes| bytes.checked_add(value_overhead))
+                            .ok_or(Error::Limit("catalog staging bytes"))?,
+                    )?;
                     let id = ad.id();
-                    if let Some(head) = ad.head {
-                        repo.bounded_revision_envelope(head)?;
-                    }
-                    if ad.project != repo.project()
-                        || element != ad_key(id)
-                        || element == header_key()
-                    {
-                        return Err(Error::Integrity(
-                            "exchange catalog identity mismatch".into(),
-                        ));
-                    }
                     if catalog.ads.len() >= limits.catalog.max_advertisements {
                         return Err(Error::Limit("catalog advertisements"));
                     }
                     if catalog.ads.insert(id, ad).is_some() {
                         return Err(Error::Integrity("duplicate catalog advertisement".into()));
                     }
+                    catalog.row_ads.insert(element, id);
                 }
             }
             catalog.bytes = catalog
                 .bytes
                 .checked_add(value.len())
                 .ok_or(Error::Limit("catalog bytes"))?;
-            catalog.rows.insert(element, value.to_vec());
+            catalog.rows.insert(element, Repository::blob_id(value));
             Ok(())
         },
     )?;
@@ -217,43 +372,136 @@ fn snapshot(
     }
     Ok(catalog)
 }
-/// Inspect every retained catalog transition within a shared record/revision
-/// budget. Full historical snapshots are currently scanned on root changes;
-/// this is deliberately bounded, not an incremental catalog-history algorithm.
+/// Inspect the latest complete catalog and then audit each changed catalog row
+/// along its retained first-parent history. Historical append-only checks read
+/// only the previous values of changed rows.
 fn load(repo: &Repository, head: ContentId, limits: ExchangeLimits) -> Result<Catalog> {
     native(repo)?;
-    let mut audit = Audit {
-        start: Instant::now(),
-        remaining: limits.catalog.max_history_work,
-        used: 0,
-    };
+    let mut audit = Audit::new(limits);
+    audit.charge_temporary_staging(
+        u64::try_from(limits.catalog.max_record_bytes).unwrap_or(u64::MAX),
+    )?;
     audit.charge(limits)?;
-    let mut revision = repo.bounded_revision(head)?;
+    let mut revision_id = head;
+    let mut revision = repo.bounded_revision(revision_id)?;
     let mut latest = snapshot(repo, head, limits, &mut audit)?;
+    audit.charge_catalog_staging(HISTORY_INDEX_ENTRY_BYTES)?;
     latest.history.insert(head);
-    let mut child = latest.ads.clone();
+    let child_set_bytes = staging_bytes_for(latest.ads.len(), 64)?;
+    let child_rows_bytes = staging_bytes_for(latest.rows.len(), ROW_INDEX_ENTRY_BYTES)?;
+    let child_row_ads_bytes =
+        staging_bytes_for(latest.row_ads.len(), ADVERTISEMENT_INDEX_ENTRY_BYTES)?;
+    let child_staging = child_set_bytes
+        .checked_add(child_rows_bytes)
+        .and_then(|bytes| bytes.checked_add(child_row_ads_bytes))
+        .ok_or(Error::Limit("catalog staging bytes"))?;
+    audit.charge_temporary_staging(child_staging)?;
+    let mut child = latest.ads.keys().copied().collect::<BTreeSet<_>>();
+    let mut child_rows = latest.rows.clone();
+    let mut child_row_ads = latest.row_ads.clone();
     while let Some(parent) = revision.parent {
         audit.charge(limits)?;
+        audit.charge_catalog_staging(HISTORY_INDEX_ENTRY_BYTES)?;
         if !latest.history.insert(parent) {
             return Err(Error::Integrity("cyclic catalog history".into()));
         }
         let older = repo.bounded_revision(parent)?;
         if older.root != revision.root {
-            let previous = snapshot(repo, parent, limits, &mut audit)?;
-            if previous
-                .ads
-                .iter()
-                .any(|(id, ad)| child.get(id) != Some(ad))
-            {
-                return Err(Error::Integrity(
-                    "catalog history removed or changed an advertisement".into(),
-                ));
-            }
-            child = previous.ads;
+            let changes = repo.visit_changes_preflight(
+                parent,
+                revision_id,
+                audit.change_limits(),
+                |event| match event {
+                    RecordChangeEvent::BeforeStructureHash { .. }
+                    | RecordChangeEvent::BeforeTask => deadline(limits, audit.start),
+                    RecordChangeEvent::Changed {
+                        element,
+                        before,
+                        after,
+                    } => {
+                        audit.charge(limits)?;
+                        let current = child_rows.get(&element);
+                        if current.copied() != after {
+                            return Err(Error::Integrity(
+                                "catalog transition child value mismatch".into(),
+                            ));
+                        }
+                        match before {
+                            Some(expected) => {
+                                let previous = repo
+                                    .value_with_limit(
+                                        parent,
+                                        element,
+                                        limits.catalog.max_record_bytes,
+                                    )?
+                                    .ok_or_else(|| {
+                                        Error::Integrity(
+                                            "catalog transition parent value is missing".into(),
+                                        )
+                                    })?;
+                                if Repository::blob_id(&previous) != expected {
+                                    return Err(Error::Integrity(
+                                        "catalog transition parent value mismatch".into(),
+                                    ));
+                                }
+                                match decode_row(
+                                    repo,
+                                    element,
+                                    &previous,
+                                    limits.catalog.max_record_bytes,
+                                )? {
+                                    Record::Header { .. } => {
+                                        if current.copied() != before {
+                                            return Err(Error::Integrity(
+                                                "catalog history changed its header".into(),
+                                            ));
+                                        }
+                                    }
+                                    Record::Advertisement { value: ad } => {
+                                        let id = ad.id();
+                                        if !child.contains(&id) || current.copied() != before {
+                                            return Err(Error::Integrity(
+                                                "catalog history removed or changed an advertisement".into(),
+                                            ));
+                                        }
+                                        child_row_ads.insert(element, id);
+                                    }
+                                }
+                                child_rows.insert(element, expected);
+                            }
+                            None => {
+                                if element == header_key() {
+                                    return Err(Error::Integrity(
+                                        "catalog history added a header after initialization".into(),
+                                    ));
+                                }
+                                let id = child_row_ads.remove(&element).ok_or_else(|| {
+                                    Error::Integrity(
+                                        "catalog history added a non-advertisement record".into(),
+                                    )
+                                })?;
+                                if !child.remove(&id) {
+                                    return Err(Error::Integrity(
+                                        "catalog history added an unknown advertisement".into(),
+                                    ));
+                                }
+                                child_rows.remove(&element);
+                            }
+                        }
+                        Ok(())
+                    }
+                },
+            )?;
+            audit.charge_tree(changes, limits)?;
         }
+        revision_id = parent;
         revision = older;
     }
     latest.work = audit.used;
+    latest.tree_work = audit.tree_work;
+    latest.tree_reads = audit.tree_reads;
+    latest.tree_bytes = audit.tree_bytes;
+    latest.staging_bytes = audit.catalog_staging;
     Ok(latest)
 }
 fn preflight_append(
@@ -263,12 +511,37 @@ fn preflight_append(
 ) -> Result<()> {
     let work = current
         .work
-        .checked_add(current.rows.len())
-        .and_then(|n| n.checked_add(request.changes.len()))
+        .checked_add(
+            request
+                .changes
+                .len()
+                .checked_mul(2)
+                .ok_or(Error::Limit("catalog history work"))?,
+        )
         .and_then(|n| n.checked_add(1))
         .ok_or(Error::Limit("catalog history work"))?;
     if work > limits.catalog.max_history_work {
         return Err(Error::Limit("catalog history work"));
+    }
+    let tree_limit = u64::try_from(limits.catalog.max_history_work)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(MAX_TREE_TASKS_PER_ADVERTISEMENT);
+    let next_tree_work = u64::try_from(request.changes.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(MAX_TREE_TASKS_PER_ADVERTISEMENT)
+        .saturating_add(2);
+    if current.tree_work.saturating_add(next_tree_work) > tree_limit {
+        return Err(Error::Limit("catalog history tree work"));
+    }
+    let read_limit = tree_limit.saturating_mul(MAX_TREE_NODES_PER_TASK);
+    let next_tree_reads = next_tree_work.saturating_mul(MAX_TREE_NODES_PER_TASK);
+    if current.tree_reads.saturating_add(next_tree_reads) > read_limit {
+        return Err(Error::Limit("catalog history tree reads"));
+    }
+    let byte_limit = read_limit.saturating_mul(MAX_TREE_NODE_BYTES);
+    let next_tree_bytes = next_tree_reads.saturating_mul(MAX_TREE_NODE_BYTES);
+    if current.tree_bytes.saturating_add(next_tree_bytes) > byte_limit {
+        return Err(Error::Limit("catalog history tree bytes"));
     }
     Ok(())
 }
@@ -310,6 +583,14 @@ fn deadline(limits: ExchangeLimits, start: Instant) -> Result<()> {
 }
 fn remaining(mut limits: ExchangeLimits, start: Instant) -> Result<ExchangeLimits> {
     limits.maintenance = crate::bundle::remaining_after(limits, start.elapsed())?;
+    Ok(limits)
+}
+fn staging_remaining(mut limits: ExchangeLimits, used: u64) -> Result<ExchangeLimits> {
+    limits.maintenance.max_scratch_bytes = limits
+        .maintenance
+        .max_scratch_bytes
+        .checked_sub(used)
+        .ok_or(Error::Limit("catalog staging bytes"))?;
     Ok(limits)
 }
 
@@ -504,11 +785,16 @@ pub fn publish(
     deadline(limits, start)?;
     let current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     aliases(repo, &current, remaining(limits, start)?)?;
-    let base = if current.head == input.expected_catalog_head {
-        load(repo, current.head, remaining(limits, start)?)?
+    let alternate_base = if current.head == input.expected_catalog_head {
+        None
     } else {
-        load(repo, input.expected_catalog_head, remaining(limits, start)?)?
+        Some(load(
+            repo,
+            input.expected_catalog_head,
+            staging_remaining(remaining(limits, start)?, current.staging_bytes)?,
+        )?)
     };
+    let base = alternate_base.as_ref().unwrap_or(&current);
     let ad = Advertisement {
         project: repo.project(),
         origin: input.origin,
@@ -520,13 +806,13 @@ pub fn publish(
     if let Some(head) = ad.head {
         repo.bounded_revision_envelope(head)?;
     }
-    let all = merged(&base, std::slice::from_ref(&ad), limits)?;
+    let all = merged(base, std::slice::from_ref(&ad), limits)?;
     // Validate new aliases as well as the current catalog before the writer.
     // Otherwise a pre-existing mismatched alias could make post-ACK catalog
     // inspection fail after this publication had already become durable.
     advertisement_aliases(repo, &all, remaining(limits, start)?)?;
     let request = request(
-        &base,
+        base,
         &all,
         input.transaction,
         "Publish offline branch observation v1",
@@ -552,7 +838,15 @@ pub fn publish(
                 // retained lookup. Its acknowledgment is historical, so prove
                 // its actual transition and current typed ancestry before
                 // returning any retained success. Fresh ACKs never enter here.
-                let current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
+                let occupied_staging = current
+                    .staging_bytes
+                    .checked_add(base.staging_bytes)
+                    .ok_or(Error::Limit("catalog staging bytes"))?;
+                let current = load(
+                    repo,
+                    current_head(repo)?,
+                    staging_remaining(remaining(limits, start)?, occupied_staging)?,
+                )?;
                 aliases(repo, &current, remaining(limits, start)?)?;
                 let verified =
                     guard(repo, &current, &request, &all, limits, start)?.ok_or_else(|| {
@@ -622,7 +916,11 @@ pub fn import(
     }
     let current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     aliases(repo, &current, remaining(limits, start)?)?;
-    let base = load(repo, input.expected_catalog_head, remaining(limits, start)?)?;
+    let base = load(
+        repo,
+        input.expected_catalog_head,
+        staging_remaining(remaining(limits, start)?, current.staging_bytes)?,
+    )?;
     let all = merged(&base, source.advertisements(), limits)?;
     let mut incoming = Vec::with_capacity(source.advertisements().len());
     for ad in source.advertisements() {

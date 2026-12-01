@@ -581,16 +581,23 @@ impl Repository {
         }
     }
     pub fn value(&self, revision: ContentId, element: ElementId) -> Result<Option<Vec<u8>>> {
+        self.value_with_limit(revision, element, usize::MAX.saturating_sub(4))
+    }
+    /// Read one opaque record while refusing an oversized stored value before
+    /// copying its payload into caller-owned memory.
+    pub fn value_with_limit(
+        &self,
+        revision: ContentId,
+        element: ElementId,
+        max_value_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
         let tx = self.db.begin_read()?;
-        let mut store = ReadObjects {
+        let profile = crate::schema::read_profile(&tx)?;
+        let mut store = crate::record_read::BoundedReadObjects {
             table: tx.open_table(OBJECTS)?,
-            stats: WriteStats::default(),
+            max_value_bytes,
         };
-        let rev = crate::merge_store::envelope(
-            &store.table,
-            revision,
-            crate::schema::read_profile(&tx)?.has_dag(),
-        )?;
+        let rev = crate::merge_store::envelope(&store.table, revision, profile.has_dag())?;
         if rev.project() != self.project {
             return Err(Error::Integrity("foreign project revision".into()));
         }
