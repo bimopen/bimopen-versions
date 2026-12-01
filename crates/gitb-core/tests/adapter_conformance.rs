@@ -1545,7 +1545,10 @@ mod native {
         Change, CommitRequest, ElementId, MaintenanceLimits, ProjectId, Repository, TransactionId,
         adapter::{
             AdapterDeclaration, Record, RecordAddress, RecordBatch, RecordChange, codec,
-            native::{ImportModel, NativeRecordSnapshot, import_new_model, prepare_record_batch},
+            native::{
+                FileImportOptions, ImportModel, NativeRecordSnapshot, import_file_model,
+                import_new_model, prepare_record_batch,
+            },
         },
     };
     use sha2::{Digest, Sha256};
@@ -1927,6 +1930,169 @@ mod native {
             cx,
         )
     }
+
+    struct FileBytes<'a> {
+        bytes: &'a [u8],
+        offset: usize,
+    }
+    impl ByteSource for FileBytes<'_> {
+        fn read(&mut self, buffer: &mut [u8], cx: &mut OperationContext<'_>) -> Result<usize> {
+            let count = buffer
+                .len()
+                .min(3)
+                .min(self.bytes.len().saturating_sub(self.offset));
+            cx.charge_input(count)?;
+            buffer[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn generic_file_import_stages_complete_projection_before_publication() {
+        let (directory, _path, repository, declaration) = empty_repository();
+        let adapter = Structured::new(Fault::None);
+        let mut input = FileBytes {
+            bytes: ORIGINAL,
+            offset: 0,
+        };
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let (receipt, report) = import_file_model(
+            &repository,
+            &adapter,
+            &mut input,
+            FileImportOptions {
+                scratch_directory: directory.path(),
+                max_spool_bytes: 1 << 20,
+                max_records: 100,
+            },
+            &ImportModel {
+                branch: "main",
+                transaction: transaction(249),
+                declaration: &declaration,
+                message: "Import structured file",
+            },
+            &mut cx,
+        )
+        .unwrap();
+        assert_eq!(report.records, EXPECTED.len());
+        assert_eq!(repository.head("main").unwrap(), Some(receipt.revision));
+        let mut reopening =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let snapshot =
+            NativeRecordSnapshot::open(&repository, receipt.revision, &mut reopening).unwrap();
+        assert_eq!(snapshot.summary().records, EXPECTED.len());
+        let mut expected = EXPECTED
+            .iter()
+            .map(|fixture| record(fixture.record.address, fixture.record.value))
+            .collect::<Vec<_>>();
+        expected.sort_by(|a, b| a.address.cmp(&b.address));
+        assert_eq!(rows(&repository, receipt.revision), expected);
+    }
+
+    #[test]
+    fn generic_file_import_refuses_false_decomposition_count_without_publishing() {
+        let (directory, _path, repository, declaration) = empty_repository();
+        let adapter = Structured::new(Fault::FalseCount);
+        let mut input = FileBytes {
+            bytes: ORIGINAL,
+            offset: 0,
+        };
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let result = import_file_model(
+            &repository,
+            &adapter,
+            &mut input,
+            FileImportOptions {
+                scratch_directory: directory.path(),
+                max_spool_bytes: 1 << 20,
+                max_records: 100,
+            },
+            &ImportModel {
+                branch: "main",
+                transaction: transaction(250),
+                declaration: &declaration,
+                message: "Reject false file report",
+            },
+            &mut cx,
+        );
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert_eq!(repository.head("main").unwrap(), None);
+        assert_eq!(cx.work().staging_bytes, 0);
+    }
+
+    #[test]
+    fn generic_file_import_requires_the_declared_adapter_descriptor() {
+        let (directory, _path, repository, mut declaration) = empty_repository();
+        declaration.descriptor.implementation_version = "different/2".into();
+        let adapter = Structured::new(Fault::None);
+        let mut input = FileBytes {
+            bytes: ORIGINAL,
+            offset: 0,
+        };
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let result = import_file_model(
+            &repository,
+            &adapter,
+            &mut input,
+            FileImportOptions {
+                scratch_directory: directory.path(),
+                max_spool_bytes: 1 << 20,
+                max_records: 100,
+            },
+            &ImportModel {
+                branch: "main",
+                transaction: transaction(252),
+                declaration: &declaration,
+                message: "Reject descriptor mismatch",
+            },
+            &mut cx,
+        );
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert_eq!(input.offset, 0);
+        assert_eq!(repository.head("main").unwrap(), None);
+        assert_eq!(cx.work().staging_bytes, 0);
+    }
+
+    #[test]
+    fn generic_file_import_releases_partial_staging_after_adapter_refusal() {
+        let (directory, _path, repository, declaration) = empty_repository();
+        let adapter = Structured::new(Fault::None);
+        let mut input = FileBytes {
+            bytes: ORIGINAL,
+            offset: 0,
+        };
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let result = import_file_model(
+            &repository,
+            &adapter,
+            &mut input,
+            FileImportOptions {
+                scratch_directory: directory.path(),
+                max_spool_bytes: 1 << 20,
+                max_records: 1,
+            },
+            &ImportModel {
+                branch: "main",
+                transaction: transaction(251),
+                declaration: &declaration,
+                message: "Refuse incomplete file import",
+            },
+            &mut cx,
+        );
+        assert!(matches!(result, Err(Error::Limit(_))));
+        assert_eq!(repository.head("main").unwrap(), None);
+        assert_eq!(cx.work().staging_bytes, 0);
+    }
+
     fn initialized() -> NativeFixture {
         let (directory, path, repository, declaration) = empty_repository();
         let clock = Still;

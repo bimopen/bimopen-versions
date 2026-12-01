@@ -6,8 +6,9 @@
 //! then inspect only selected records; they do not certify application semantics.
 //! Returned ordinary core requests still require the guarded native writer.
 use super::{
-    AdapterDeclaration, IdentityKind, OperationContext, OperationLimits, OperationScope,
-    ReconstructionKind, RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource, codec,
+    AdapterDeclaration, ByteSource, DecompositionReport, FileAdapter, IdentityKind,
+    OperationContext, OperationLimits, OperationScope, ReconstructionKind, RecordAddressRef,
+    RecordBatch, RecordRef, RecordSink, RecordSource, codec,
 };
 use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
@@ -527,6 +528,115 @@ impl ImportSink {
         Ok(())
     }
 }
+
+/// Decompose a file with a format adapter and publish its complete record
+/// projection as one initial model revision. The adapter descriptor must match
+/// the declaration that will be committed with that revision. This operation
+/// preserves structured records; it does not promise original container bytes
+/// or semantic validity. Opaque adapters may provide exact-file reconstruction.
+pub struct FileImportOptions<'a> {
+    pub scratch_directory: &'a std::path::Path,
+    /// Maximum bytes retained in the private payload spool on disk.
+    pub max_spool_bytes: usize,
+    pub max_records: usize,
+}
+
+pub fn import_file_model(
+    repository: &Repository,
+    adapter: &dyn FileAdapter,
+    input: &mut dyn ByteSource,
+    options: FileImportOptions<'_>,
+    request: &ImportModel<'_>,
+    cx: &mut OperationContext<'_>,
+) -> Result<(Receipt, DecompositionReport)> {
+    let scope = cx.scope();
+    let initial_staging = cx.work().staging_bytes;
+    let result = import_file_model_inner(repository, adapter, input, options, request, cx);
+    if cx.same_scope(&scope)
+        && let Some(reserved) = cx.work().staging_bytes.checked_sub(initial_staging)
+    {
+        // This cleanup must not turn a successful durable commit into an
+        // apparent failure; the owned import staging is already dropped.
+        let _ = cx.release_staging(reserved);
+    }
+    match result {
+        Ok(value) => Ok(value),
+        Err(_) if !cx.same_scope(&scope) => Err(invalid("file import operation context changed")),
+        Err(error) => Err(error),
+    }
+}
+
+fn import_file_model_inner(
+    repository: &Repository,
+    adapter: &dyn FileAdapter,
+    input: &mut dyn ByteSource,
+    options: FileImportOptions<'_>,
+    request: &ImportModel<'_>,
+    cx: &mut OperationContext<'_>,
+) -> Result<(Receipt, DecompositionReport)> {
+    cx.check()?;
+    repository.check_storage_health()?;
+    crate::draft::branch_name(request.branch)?;
+    if request.declaration.project != repository.project() {
+        return Err(invalid("adapter import project mismatch"));
+    }
+    request.declaration.validate(cx)?;
+    if adapter.descriptor() != &request.declaration.descriptor {
+        return Err(invalid(
+            "adapter descriptor does not match import declaration",
+        ));
+    }
+    if request.message.len() > repository.draft_limits().max_message_bytes {
+        return Err(Error::Limit("adapter commit message"));
+    }
+
+    let save = StagedRecordSave::new(
+        options.scratch_directory,
+        options.max_spool_bytes,
+        options.max_records,
+        cx,
+    )?;
+    let mut sink = FileImportSink {
+        save,
+        scope: cx.scope(),
+        records: 0,
+        failed: false,
+    };
+    let report = adapter.decompose(input, &mut sink, cx)?;
+    check_scope(cx, &sink.scope)?;
+    if sink.failed {
+        return Err(invalid("file adapter ignored a record staging refusal"));
+    }
+    if report.records != sink.records {
+        return Err(invalid("file adapter decomposition count mismatch"));
+    }
+    let receipt = sink.save.import(repository, request, cx)?;
+    Ok((receipt, report))
+}
+
+struct FileImportSink {
+    save: StagedRecordSave,
+    scope: OperationScope,
+    records: usize,
+    failed: bool,
+}
+impl RecordSink for FileImportSink {
+    fn record(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+        let result = (|| {
+            check_scope(cx, &self.scope)?;
+            let next = self
+                .records
+                .checked_add(1)
+                .ok_or(Error::Limit("file adapter record count"))?;
+            self.save.record(record, cx)?;
+            self.records = next;
+            Ok(())
+        })();
+        self.failed |= result.is_err();
+        result
+    }
+}
+
 /// Import a complete model into an empty branch, or acknowledge its exact retry.
 /// All records are staged before one ordinary atomic native commit. Retained
 /// request buffers remain charged for this operation's context lifetime.
