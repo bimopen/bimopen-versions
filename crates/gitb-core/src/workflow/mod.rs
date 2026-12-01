@@ -20,7 +20,8 @@ pub use native::{
     MAX_WORKFLOW_PAGE_REFS, PreparedWorkflowCandidate, PreparedWorkflowStart,
     WORKFLOW_REFERENCE_PREFIX, WorkflowCandidateLimits, WorkflowGenesisFormat,
     WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
-    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowWorkspaceDescription,
+    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowReplayRunFailure,
+    WorkflowReplayRunOutcome, WorkflowReplayRunProgress, WorkflowWorkspaceDescription,
     WorkflowWorkspaceInspection, WorkflowWorkspacePage, WorkspaceAt,
 };
 

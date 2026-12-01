@@ -7,8 +7,10 @@ use crate::workflow::{ReplayMapping, ReplayOutcome, ReplayPhase, ReplayState, en
 use std::mem::size_of;
 
 mod complete;
+mod driver;
 mod publish;
 pub use complete::WorkflowReplayReceipt;
+pub use driver::{WorkflowReplayRunFailure, WorkflowReplayRunOutcome, WorkflowReplayRunProgress};
 pub use publish::WorkflowReplayPublicationReceipt;
 pub(crate) use publish::verify_workflow_reference_event;
 

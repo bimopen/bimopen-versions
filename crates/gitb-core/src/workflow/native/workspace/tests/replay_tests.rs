@@ -5,7 +5,7 @@ use crate::{
     PreparedRecoveryLimits, RecoveryLimits,
     adapter::codec::{decode_record, record_id},
     workflow::{
-        PreparedWorkflowCandidate, ReplayPhase, State, WorkflowCandidateLimits,
+        PreparedWorkflowCandidate, ReplayPhase, ReplayState, State, WorkflowCandidateLimits,
         WorkflowReplayReceipt,
     },
 };
@@ -265,6 +265,185 @@ fn skips_then_applies_with_a_new_mapped_parent_and_retains_same_address_choices(
         State::LinearReplay(third_receipt.state)
     );
     assert_eq!(raw_value(&restored, final_model, 3), [3; 4]);
+}
+
+#[test]
+fn replay_driver_returns_a_resumable_checkpoint_and_stops_at_ready() {
+    let mut fixture = Fixture::structured();
+    fixture.activate(true);
+    let first = fixture.incoming;
+    let second = commit(&fixture.repo, "topic", 7, vec![model_change(4, 1)]);
+    fixture.target = commit(&fixture.repo, "main", 8, vec![model_change(3, 2)]);
+    let repo = &fixture.repo;
+    let at = start(&fixture, &[first, second]);
+    let transactions = [(id(30), id(31)), (id(32), id(33))];
+    let before = fixture.witness();
+    assert!(
+        repo.run_workflow_replay(
+            at,
+            &transactions[..1],
+            MaintenanceLimits::default(),
+            &mut cx(),
+            |_, _, _| panic!("a wrong transaction count must fail before callbacks"),
+        )
+        .is_err()
+    );
+    assert!(
+        repo.run_workflow_replay(
+            at,
+            &[(id(30), id(31)), (id(31), id(33))],
+            MaintenanceLimits::default(),
+            &mut cx(),
+            |_, _, _| panic!("duplicate transaction IDs must fail before callbacks"),
+        )
+        .is_err()
+    );
+    assert_eq!(fixture.witness(), before);
+    let mut session_owner = owner(repo, at);
+    let mut calls = 0;
+    let run = repo
+        .run_workflow_replay(
+            at,
+            &transactions,
+            MaintenanceLimits::default(),
+            &mut cx(),
+            |description, (model_transaction, workspace_transaction), cx| {
+                calls += 1;
+                if calls == 2 {
+                    return Err(Error::Invalid("simulated interruption".into()));
+                }
+                let Step::LinearReplay {
+                    original_parent,
+                    original_revision,
+                    ..
+                } = description.inspection.step
+                else {
+                    return Err(Error::Integrity("expected replay step".into()));
+                };
+                let base = NativeRecordSnapshot::open(repo, original_parent, cx)?;
+                let incoming = NativeRecordSnapshot::open(repo, original_revision, cx)?;
+                let plan =
+                    session_owner.plan_merge(&base, &incoming, RecordMergeLimits::default(), cx)?;
+                let mut step_at = description.inspection.at;
+                if matches!(
+                    description.inspection.state,
+                    State::LinearReplay(ReplayState { next_index: 0, .. })
+                ) {
+                    let choice = selected(
+                        description.inspection.context,
+                        description.inspection.step,
+                        step_at.checkpoint,
+                        &3,
+                        Selection::Choose(Choice::Ours),
+                    );
+                    step_at.checkpoint = repo
+                        .save_workflow_choice(
+                            step_at,
+                            id(40),
+                            &choice,
+                            &plan,
+                            MaintenanceLimits::default(),
+                            cx,
+                        )?
+                        .revision;
+                }
+                let prepared = repo.prepare_workflow_candidate(
+                    step_at,
+                    &plan,
+                    model_transaction,
+                    "Replay driver fixture",
+                    WorkflowCandidateLimits::default(),
+                    cx,
+                )?;
+                session_owner.advance_workflow_replay(
+                    &prepared,
+                    workspace_transaction,
+                    true,
+                    MaintenanceLimits::default(),
+                    cx,
+                )
+            },
+        )
+        .unwrap();
+    let WorkflowReplayRunOutcome::Failed(failure) = run else {
+        panic!("the injected second-step failure must be returned");
+    };
+    assert!(!failure.requires_reinspection);
+    assert!(failure.progress.checkpoint_confirmed);
+    assert_eq!(failure.progress.completed_steps, 1);
+    assert_eq!(failure.progress.applied_steps, 0);
+    assert_eq!(failure.progress.skipped_steps, 1);
+    assert_eq!(failure.progress.state.phase, ReplayPhase::Active);
+    assert_eq!(failure.progress.state.next_index, 1);
+    assert_eq!(
+        repo.describe_workflow_workspace(
+            failure.progress.at,
+            MaintenanceLimits::default(),
+            &mut cx()
+        )
+        .unwrap()
+        .remaining_replay_steps,
+        Some(1)
+    );
+    assert_eq!(repo.head("main").unwrap(), Some(fixture.target));
+
+    drop(session_owner);
+    let resumed_at = failure.progress.at;
+    let mut resumed_owner = owner(repo, resumed_at);
+    let resumed = repo
+        .run_workflow_replay(
+            resumed_at,
+            &transactions[1..],
+            MaintenanceLimits::default(),
+            &mut cx(),
+            |description, (model_transaction, workspace_transaction), cx| {
+                let Step::LinearReplay {
+                    original_parent,
+                    original_revision,
+                    ..
+                } = description.inspection.step
+                else {
+                    return Err(Error::Integrity("expected replay step".into()));
+                };
+                let base = NativeRecordSnapshot::open(repo, original_parent, cx)?;
+                let incoming = NativeRecordSnapshot::open(repo, original_revision, cx)?;
+                let plan =
+                    resumed_owner.plan_merge(&base, &incoming, RecordMergeLimits::default(), cx)?;
+                let prepared = repo.prepare_workflow_candidate(
+                    description.inspection.at,
+                    &plan,
+                    model_transaction,
+                    "Replay driver fixture",
+                    WorkflowCandidateLimits::default(),
+                    cx,
+                )?;
+                resumed_owner.advance_workflow_replay(
+                    &prepared,
+                    workspace_transaction,
+                    true,
+                    MaintenanceLimits::default(),
+                    cx,
+                )
+            },
+        )
+        .unwrap();
+    let WorkflowReplayRunOutcome::Ready(progress) = resumed else {
+        panic!("the resumed replay must reach Ready");
+    };
+    assert_eq!(progress.completed_steps, 1);
+    assert_eq!(progress.applied_steps, 1);
+    assert_eq!(progress.skipped_steps, 0);
+    assert_eq!(progress.state.phase, ReplayPhase::Ready);
+    assert_eq!(progress.state.next_index, 2);
+    assert_eq!(progress.at.genesis, at.genesis);
+    assert_eq!(
+        repo.describe_workflow_workspace(progress.at, MaintenanceLimits::default(), &mut cx())
+            .unwrap()
+            .remaining_replay_steps,
+        Some(0)
+    );
+    assert!(progress.checkpoint_confirmed);
+    assert_eq!(repo.head("main").unwrap(), Some(fixture.target));
 }
 
 #[test]

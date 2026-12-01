@@ -25,7 +25,8 @@ pub use workspace::{
     MAX_WORKFLOW_PAGE_REFS, PreparedWorkflowCandidate, WORKFLOW_REFERENCE_PREFIX,
     WorkflowCandidateLimits, WorkflowGenesisFormat, WorkflowIntegrationLimits,
     WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowReplayPublicationReceipt,
-    WorkflowReplayReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection,
+    WorkflowReplayReceipt, WorkflowReplayRunFailure, WorkflowReplayRunOutcome,
+    WorkflowReplayRunProgress, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection,
     WorkflowWorkspacePage, WorkspaceAt,
 };
 

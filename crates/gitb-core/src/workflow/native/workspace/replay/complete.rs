@@ -7,6 +7,11 @@ use crate::{adapter::session::followup, native_write::NativeWrite, workflow::Mod
 
 #[derive(Debug)]
 pub struct WorkflowReplayReceipt {
+    /// Model transaction assigned to the prepared candidate. It is not
+    /// recorded when the candidate is empty and the source is skipped.
+    pub model_transaction: TransactionId,
+    /// Workspace transaction that records the Apply/Skip mapping.
+    pub workspace_transaction: TransactionId,
     /// None for a verified empty step. The mapped model stays at its parent.
     pub model: Option<Receipt>,
     pub workspace: Receipt,
@@ -235,6 +240,8 @@ impl StepRequest<'_> {
         let state = transition.state;
         transition.release(store.budget)?;
         Ok(WorkflowReplayReceipt {
+            model_transaction: self.model.transaction,
+            workspace_transaction: self.transaction,
             model: model.map(|saved| replayed_receipt(saved.revision)),
             workspace: replayed_receipt(rows.workspace.1),
             state,
@@ -317,6 +324,8 @@ impl StepRequest<'_> {
         transition.release(budget)?;
         Ok((
             WorkflowReplayReceipt {
+                model_transaction: self.model.transaction,
+                workspace_transaction: self.transaction,
                 model,
                 workspace,
                 state,

@@ -31,7 +31,10 @@ pub use candidate::{PreparedWorkflowCandidate, WorkflowCandidateLimits};
 pub use integration::{WorkflowIntegrationLimits, WorkflowIntegrationReceipt};
 pub use preview::WorkflowPreviewSelection;
 pub(crate) use replay::verify_workflow_reference_event;
-pub use replay::{WorkflowReplayPublicationReceipt, WorkflowReplayReceipt};
+pub use replay::{
+    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowReplayRunFailure,
+    WorkflowReplayRunOutcome, WorkflowReplayRunProgress,
+};
 
 const CHOICE_MESSAGE: &str = "Select workflow record ";
 const REVISION_SCRATCH: u64 = (4 * MAX_REVISION_BYTES) as u64;
@@ -96,6 +99,9 @@ pub struct WorkflowWorkspaceDescription {
     pub model_branch: String,
     /// Branch advanced by the terminal action (finalize or publish).
     pub destination_branch: String,
+    /// Number of exact source steps still required by an active linear replay.
+    /// `None` for integration workspaces and terminal replay states.
+    pub remaining_replay_steps: Option<u32>,
 }
 
 struct Audit<'a> {
@@ -601,12 +607,30 @@ fn describe(audit: Audit<'_>) -> Result<WorkflowWorkspaceDescription> {
         Roles::Integration { target, .. } => target,
         Roles::LinearReplay { source, .. } => source,
     };
+    let remaining_replay_steps = match (audit.plan.inputs(), audit.inspection.state) {
+        (Inputs::LinearReplay(replay), State::LinearReplay(state))
+            if matches!(
+                state.phase,
+                crate::workflow::ReplayPhase::Active | crate::workflow::ReplayPhase::Ready
+            ) =>
+        {
+            let source_count = u32::try_from(replay.sources.len())
+                .map_err(|_| corrupt("workflow replay source count exceeds its index"))?;
+            Some(
+                source_count
+                    .checked_sub(state.next_index)
+                    .ok_or_else(|| corrupt("workflow replay cursor exceeds its source count"))?,
+            )
+        }
+        _ => None,
+    };
     Ok(WorkflowWorkspaceDescription {
         inspection: audit.inspection,
         declaration: audit.plan.context().declaration,
         workspace_branch: workspace(audit.plan).into(),
         model_branch: branch.into(),
         destination_branch: destination.into(),
+        remaining_replay_steps,
     })
 }
 
