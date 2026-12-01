@@ -9,10 +9,10 @@ GitB targets all operating systems and, wherever practical, the platforms suppor
 | Platform | Intended role | Current verification boundary |
 |---|---|---|
 | Linux x86-64 | Core, native repository, CLI, future service/worker | Local compilation, functional tests, process-termination recovery, and synthetic storage measurements. |
-| Windows x86-64 | Core, native repository, CLI, future service/worker | GNU target cross-check locally; native tests passed in the initial CI run. |
+| Windows x86-64 | Core, native repository, CLI, future service/worker | The exchange crate, including catalog history changes, cross-checked locally for GNU and MSVC; native tests passed in the initial CI run. |
 | macOS | Core, native repository, CLI, future service/worker | Native build and tests passed in the initial CI run; performance not measured locally. |
-| Android ARM64 | Embedded core and repository; constrained worker where useful | Cross-check locally; device filesystem, power-loss, background execution, and keystore tests still required. |
-| Browser WebAssembly | Portable model core; future persistent replica and editor integration | Core cross-check locally without native storage. No browser durable-replica backend yet. |
+| Android ARM64 | Embedded core and repository; constrained worker where useful | The exchange crate, including catalog history changes, cross-checked locally; device filesystem, power-loss, background execution, and keystore tests still required. |
+| Browser WebAssembly | Portable model core; future persistent replica and editor integration | Core and exchange crate cross-checked locally without native storage. No browser durable-replica backend yet. |
 | iOS ARM64 | Embedded library feasibility | Library cross-check passed in CI; device, credential, lifecycle, and distribution qualification pending. |
 | Other native Rust targets | Library and services where dependencies permit | FreeBSD cross-check passed in CI. Other architectures require declared evidence, not inferred support. |
 
