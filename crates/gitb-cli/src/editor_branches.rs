@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reference discovery and explicit local branch creation.
+//! Reference discovery and explicit local branch operations.
 use gitb_core::{BranchHead, BranchPage, ContentId, Error, Repository, Result};
 use serde::Serialize;
 
@@ -73,5 +73,30 @@ pub(super) fn create(repo: &Repository, name: String, from: ContentId) -> Result
         name,
         head: from,
         created,
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct Deleted {
+    name: String,
+    deleted: bool,
+    history_retained: bool,
+}
+
+pub(super) fn delete(
+    repo: &Repository,
+    name: String,
+    expected_head: Option<ContentId>,
+) -> Result<Deleted> {
+    if kind(&name) != Kind::Working {
+        return Err(Error::Invalid(
+            "editor branch uses a reserved namespace".into(),
+        ));
+    }
+    repo.delete_branch(&name, expected_head)?;
+    Ok(Deleted {
+        name,
+        deleted: true,
+        history_retained: true,
     })
 }

@@ -64,6 +64,9 @@ pub(crate) struct ServiceArgs {
     /// Allow explicit creation of ordinary local branches from retained revisions.
     #[arg(long)]
     allow_branch_create: bool,
+    /// Allow guarded deletion of ordinary LocalDraft branch names.
+    #[arg(long)]
+    allow_branch_delete: bool,
     /// Enable verified delta intake from this one private transfer cache.
     #[arg(long)]
     receive_cache: Option<PathBuf>,
@@ -113,6 +116,11 @@ enum Request {
     CreateBranch {
         name: String,
         from: ContentId,
+    },
+    DeleteBranch {
+        name: String,
+        #[serde(deserialize_with = "explicit_option")]
+        expected_head: Option<ContentId>,
     },
     History {
         tip: ContentId,
@@ -278,6 +286,9 @@ enum Reply {
     CreatedBranch {
         branch: branches::Created,
     },
+    DeletedBranch {
+        branch: branches::Deleted,
+    },
     History {
         history: history::Page,
     },
@@ -362,6 +373,7 @@ struct Service<'repo> {
     repo: &'repo Repository,
     edit_branch: Option<&'repo str>,
     allow_branch_create: bool,
+    allow_branch_delete: bool,
     intake: Option<Intake>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
@@ -526,6 +538,22 @@ impl<'repo> Service<'repo> {
                 }
                 Ok(Reply::CreatedBranch {
                     branch: branches::create(self.repo, name, from)?,
+                })
+            }
+            Request::DeleteBranch {
+                name,
+                expected_head,
+            } => {
+                if !self.allow_branch_delete {
+                    return Err(invalid(
+                        "editor was launched without branch deletion permission",
+                    ));
+                }
+                if self.edit_branch == Some(name.as_str()) {
+                    return Err(invalid("cannot delete the editor's configured edit branch"));
+                }
+                Ok(Reply::DeletedBranch {
+                    branch: branches::delete(self.repo, name, expected_head)?,
                 })
             }
             Request::History { tip, offset, limit } => Ok(Reply::History {
@@ -1000,7 +1028,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     let structured_replay = branch.is_some() && repo.supports_ref_events()?;
     let ready = json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
-            "edit_branch":branch, "branch_create":args.allow_branch_create,"shared_admission":false,
+            "edit_branch":branch, "branch_create":args.allow_branch_create,
+            "branch_delete":args.allow_branch_delete,"shared_admission":false,
             "delta_intake":delta_intake,
             "cached_delta_pages":delta_intake,
             "received_branch_pages":true,
@@ -1030,6 +1059,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             repo: &repo,
             edit_branch: branch,
             allow_branch_create: args.allow_branch_create,
+            allow_branch_delete: args.allow_branch_delete,
             intake,
             maintenance: native.maintenance,
             baseline_limits,

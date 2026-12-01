@@ -10,11 +10,11 @@ use gitb_core::{
         NeverCancelled, OperationContext, OperationLimits, ReconstructionKind,
         ReconstructionReport, RecordAddress, RecordAddressRef, RecordBatch, RecordChange,
         RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceSchema,
-        ReferenceTargetRef, ValidationOutcome,
+        ReferenceTargetRef, ValidationOutcome, ValidationReport, ValidationScope,
         conformance::{
             CheckResult, Fixture, RecordExpectation, RecordReconstructionOracle, SkipReason,
-            check_file_case, check_file_case_with_oracle, check_incremental_validation_case,
-            check_source_case,
+            check_candidate_validation_case, check_file_case, check_file_case_with_oracle,
+            check_incremental_validation_case, check_source_case,
         },
     },
 };
@@ -152,6 +152,47 @@ fn batch_fixture() -> RecordBatch {
         }],
         message: "fixture batch".into(),
     }
+}
+struct CandidateFixture {
+    descriptor: AdapterDescriptor,
+    outcome: ValidationOutcome,
+    calls: Cell<usize>,
+    work_charge: usize,
+    staging_reservation: usize,
+}
+impl ModelAdapter for CandidateFixture {
+    fn descriptor(&self) -> &AdapterDescriptor {
+        &self.descriptor
+    }
+    fn references(
+        &self,
+        record: RecordRef<'_>,
+        out: &mut dyn EdgeSink,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<ReferenceCoverage> {
+        cx.check()?;
+        if record.address == A && record.value.first() == Some(&0xa1) {
+            for edge in LINKS {
+                out.edge(*edge, cx)?;
+            }
+        }
+        Ok(ReferenceCoverage::Partial)
+    }
+    fn validate_candidate(
+        &self,
+        _records: &dyn RecordSource,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<ValidationOutcome> {
+        self.calls.set(self.calls.get() + 1);
+        cx.charge_work(self.work_charge)?;
+        cx.reserve_staging(self.staging_reservation)?;
+        Ok(self.outcome.clone())
+    }
+}
+fn candidate_descriptor() -> AdapterDescriptor {
+    let mut descriptor = descriptor();
+    descriptor.candidate_validation = true;
+    descriptor
 }
 struct CancelFlag(Cell<bool>);
 impl Cancellation for CancelFlag {
@@ -721,6 +762,205 @@ fn in_memory_records_need_no_file_codec_and_unexercised_capabilities_are_explici
         CheckResult::Skipped(SkipReason::NotExercised)
     );
     assert_eq!(report.work.staging_bytes, 0);
+}
+
+fn candidate_validation_outcomes() -> [ValidationOutcome; 3] {
+    [
+        ValidationOutcome::NotValidated,
+        ValidationOutcome::Invalid {
+            diagnostic: "candidate rejected".into(),
+        },
+        ValidationOutcome::Validated(Box::new(ValidationReport {
+            candidate: ContentId::from_bytes([8; 32]),
+            baseline: Some(ContentId::from_bytes([9; 32])),
+            declaration: ContentId::from_bytes([10; 32]),
+            validator: ContentId::from_bytes([11; 32]),
+            validator_version: 1,
+            reference_schema: Some(ContentId::from_bytes([7; 32])),
+            reference_schema_version: Some(1),
+            coverage: ReferenceCoverage::Partial,
+            scope: ValidationScope::WholeCandidate,
+        })),
+    ]
+}
+
+#[test]
+fn candidate_validation_reports_actual_and_expected_outcomes_without_promotion() {
+    let clock = Still;
+    let cancel = NeverCancelled;
+    for outcome in candidate_validation_outcomes() {
+        let adapter = CandidateFixture {
+            descriptor: candidate_descriptor(),
+            outcome: outcome.clone(),
+            calls: Cell::new(0),
+            work_charge: 3,
+            staging_reservation: 0,
+        };
+        let expected = adapter.descriptor.clone();
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let baseline_work = cx.work().work;
+        let report = check_candidate_validation_case(
+            &adapter,
+            &LiteralSource(EXPECTED),
+            &fixture(&expected),
+            &outcome,
+            &mut cx,
+        )
+        .unwrap();
+        assert_eq!(report.check, CheckResult::Passed);
+        assert_eq!(report.expected_outcome, Some(outcome.clone()));
+        assert_eq!(report.outcome, Some(outcome));
+        assert!(report.work.work >= baseline_work + 3);
+        assert_eq!(adapter.calls.get(), 1);
+        assert_eq!(cx.work().staging_bytes, 0);
+    }
+}
+
+#[test]
+fn candidate_validation_rejects_an_outcome_mismatch() {
+    let adapter = CandidateFixture {
+        descriptor: candidate_descriptor(),
+        outcome: ValidationOutcome::Invalid {
+            diagnostic: "actual rejection".into(),
+        },
+        calls: Cell::new(0),
+        work_charge: 0,
+        staging_reservation: 0,
+    };
+    let expected = adapter.descriptor.clone();
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let error = check_candidate_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &ValidationOutcome::NotValidated,
+        &mut cx,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("outcome differs"));
+    assert_eq!(adapter.calls.get(), 1);
+    assert_eq!(cx.work().staging_bytes, 0);
+}
+
+#[test]
+fn undeclared_candidate_validation_is_skipped_without_a_callback() {
+    let adapter = CandidateFixture {
+        descriptor: descriptor(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+        work_charge: 0,
+        staging_reservation: 0,
+    };
+    let expected = adapter.descriptor.clone();
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let report = check_candidate_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &ValidationOutcome::NotValidated,
+        &mut cx,
+    )
+    .unwrap();
+    assert_eq!(report.check, CheckResult::Skipped(SkipReason::NotSupported));
+    assert_eq!(report.expected_outcome, None);
+    assert_eq!(report.outcome, None);
+    assert_eq!(adapter.calls.get(), 0);
+}
+
+#[test]
+fn candidate_validation_uses_shared_work_and_checks_staging_balance() {
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let adapter = CandidateFixture {
+        descriptor: candidate_descriptor(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+        work_charge: usize::MAX,
+        staging_reservation: 0,
+    };
+    let expected = adapter.descriptor.clone();
+    let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let error = check_candidate_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &ValidationOutcome::NotValidated,
+        &mut cx,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("adapter work"));
+    assert_eq!(adapter.calls.get(), 1);
+    assert_eq!(cx.work().staging_bytes, 0);
+
+    let staging_adapter = CandidateFixture {
+        descriptor: candidate_descriptor(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+        work_charge: 0,
+        staging_reservation: 1,
+    };
+    let staging_expected = staging_adapter.descriptor.clone();
+    let mut staging_cx =
+        OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    let error = check_candidate_validation_case(
+        &staging_adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&staging_expected),
+        &ValidationOutcome::NotValidated,
+        &mut staging_cx,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unbalanced staging"));
+    assert_eq!(staging_cx.work().staging_bytes, 1);
+    staging_cx.release_staging(1).unwrap();
+    assert_eq!(staging_cx.work().staging_bytes, 0);
+}
+
+#[test]
+fn candidate_validation_outcome_copies_obey_the_shared_metadata_cap() {
+    let diagnostic = "bounded diagnostic";
+    let outcome = ValidationOutcome::Invalid {
+        diagnostic: diagnostic.into(),
+    };
+    let adapter = CandidateFixture {
+        descriptor: candidate_descriptor(),
+        outcome: outcome.clone(),
+        calls: Cell::new(0),
+        work_charge: 0,
+        staging_reservation: 0,
+    };
+    let expected = adapter.descriptor.clone();
+    let clock = Still;
+    let cancel = NeverCancelled;
+    let mut baseline = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    check_source_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &mut baseline,
+    )
+    .unwrap();
+    let retained = 2 * (std::mem::size_of::<ValidationOutcome>() + diagnostic.len());
+    let limits = OperationLimits {
+        max_metadata_bytes: baseline.work().metadata_bytes + retained - 1,
+        ..OperationLimits::default()
+    };
+    let mut cx = OperationContext::new(limits, &clock, &cancel).unwrap();
+    let error = check_candidate_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &outcome,
+        &mut cx,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("adapter metadata bytes"));
+    assert_eq!(adapter.calls.get(), 1);
+    assert_eq!(cx.work().metadata_bytes, baseline.work().metadata_bytes);
 }
 
 #[test]

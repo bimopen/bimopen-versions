@@ -18,6 +18,7 @@ The parent starts the executable with piped standard input and output and
 supplies the expected project ID from its own configuration. The command
 allows read requests by default. `--edit-branch` enables editor batches on
 one existing branch, `--allow-branch-create` enables creating ordinary
+local branches, `--allow-branch-delete` enables guarded deletion of ordinary
 local branches, and `--receive-cache` independently enables delta intake.
 The `received`, `exchange`, `review`, `workflow`, and `rebase` branch
 namespaces are reserved. The command uses inherited streams and the local
@@ -95,7 +96,7 @@ request and read a response before sending the next. A parent that captures
 standard error should drain it independently.
 
 The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
-(the physical replica ID), `edit_branch`, `branch_create`,
+(the physical replica ID), `edit_branch`, `branch_create`, `branch_delete`,
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
 `structured_integration`, `structured_replay`, `local_branch_integration`, `integration_preview`,
 `integration_workspace_pages`, `revision_declarations`,
@@ -307,6 +308,23 @@ if that branch already points to the requested revision. This is a
 current reference observation. If the name is occupied at another
 head, the request returns `branch_exists` and preserves the existing
 head. The protected native branch write supplies durability.
+
+With `branch_delete` enabled, send `delete_branch` with the exact branch
+name and an explicit `expected_head`. Supply the current revision ID for a
+nonempty branch, or JSON `null` only after confirming that the branch is
+empty. The field is required; omitting it is malformed. The owner refuses
+to delete its configured `edit_branch`. Success returns `branch` with
+`name`, `deleted: true` and `history_retained: true`. Only the branch
+reference is removed: immutable revisions, objects and transaction history
+remain available. This operation is limited to LocalDraft ordinary branch
+names; managed namespaces and protected profiles refuse it. A stale head
+returns `head_changed` without changing repository state. If a response is
+lost, list branches to determine whether deletion completed before retrying;
+an absent branch is reported as `branch_missing`.
+
+This operation is an additive request and greeting capability in protocol
+version 1. Clients must wait for `branch_delete: true` before sending it;
+older servers and clients can continue using their existing requests.
 
 ### Browse one immutable history
 

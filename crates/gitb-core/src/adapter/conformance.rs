@@ -13,6 +13,7 @@ use super::{
     IdentityKind, IncrementalAdapter, ModelAdapter, OperationContext, OperationScope,
     OperationWork, ReconstructionKind, Record, RecordAddress, RecordAddressRef, RecordBatch,
     RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceTargetRef, ValidationOutcome,
+    ValidationReport,
 };
 use crate::{Error, Result};
 use std::{cell::Cell, cmp::Ordering, mem::size_of};
@@ -82,6 +83,17 @@ pub struct IncrementalValidationReport {
     pub outcome: Option<ValidationOutcome>,
     pub work: OperationWork,
 }
+/// Result of exercising a whole-candidate validator. The actual diagnostic is
+/// returned verbatim and the independent expected diagnostic is retained for
+/// review; neither turns `NotValidated` into a validity claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateValidationReport {
+    pub candidate_records: usize,
+    pub check: CheckResult,
+    pub expected_outcome: Option<ValidationOutcome>,
+    pub outcome: Option<ValidationOutcome>,
+    pub work: OperationWork,
+}
 fn invalid(message: &'static str) -> Error {
     Error::Invalid(message.into())
 }
@@ -115,6 +127,15 @@ fn address_owned(address: RecordAddressRef<'_>) -> Result<RecordAddress> {
         namespace: owned(address.namespace)?,
         key: owned(address.key)?,
     })
+}
+fn validation_outcome_bytes(outcome: &ValidationOutcome) -> Result<usize> {
+    size_of::<ValidationOutcome>()
+        .checked_add(match outcome {
+            ValidationOutcome::Invalid { diagnostic } => diagnostic.len(),
+            ValidationOutcome::Validated(_) => size_of::<ValidationReport>(),
+            ValidationOutcome::NotValidated => 0,
+        })
+        .ok_or(Error::Limit("adapter validation outcome metadata"))
 }
 fn scope(cx: &OperationContext<'_>, expected: &OperationScope) -> Result<()> {
     if !cx.same_scope(expected) {
@@ -755,6 +776,55 @@ pub fn check_source_case(
     }
     cx.check()?;
     Ok(report(fixture.descriptor, fixture.records.len(), cx))
+}
+
+/// Exercise a declared whole-candidate validator against an exact independent
+/// candidate fixture. Candidate enumeration, validation and observations use
+/// the same bounded context. Unsupported declarations are skipped without
+/// calling the validator; expected and actual outcomes are compared exactly.
+pub fn check_candidate_validation_case(
+    adapter: &(impl ModelAdapter + ?Sized),
+    candidate: &dyn RecordSource,
+    fixture: &Fixture<'_>,
+    expected_outcome: &ValidationOutcome,
+    cx: &mut OperationContext<'_>,
+) -> Result<CandidateValidationReport> {
+    check_source_case(adapter, candidate, fixture, cx)?;
+    if !fixture.descriptor.candidate_validation {
+        return Ok(CandidateValidationReport {
+            candidate_records: fixture.records.len(),
+            check: CheckResult::Skipped(SkipReason::NotSupported),
+            expected_outcome: None,
+            outcome: None,
+            work: cx.work(),
+        });
+    }
+
+    let expected_scope = cx.scope();
+    let staging_before = cx.work().staging_bytes;
+    let result = adapter.validate_candidate(candidate, cx);
+    scope(cx, &expected_scope)?;
+    if cx.work().staging_bytes != staging_before {
+        return Err(invalid(
+            "candidate validator left unbalanced staging reservations",
+        ));
+    }
+    let outcome = result?;
+    let retained = validation_outcome_bytes(&outcome)?;
+    let expected_copy = validation_outcome_bytes(expected_outcome)?;
+    cx.charge_metadata(add(retained, expected_copy)?)?;
+    if &outcome != expected_outcome {
+        return Err(invalid(
+            "candidate validation outcome differs from independent fixture",
+        ));
+    }
+    Ok(CandidateValidationReport {
+        candidate_records: fixture.records.len(),
+        check: CheckResult::Passed,
+        expected_outcome: Some(expected_outcome.clone()),
+        outcome: Some(outcome),
+        work: cx.work(),
+    })
 }
 
 /// Exercise incremental validation with an independently checked baseline and

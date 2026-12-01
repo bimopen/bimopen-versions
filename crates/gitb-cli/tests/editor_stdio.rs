@@ -147,6 +147,7 @@ struct Editor {
     replica: Value,
     local_branch_integration: bool,
     structured_replay: bool,
+    branch_delete: bool,
 }
 impl Editor {
     fn start(fixture: &Fixture, extra: &[&str]) -> Self {
@@ -173,6 +174,7 @@ impl Editor {
             replica: ready["replica"].clone(),
             local_branch_integration: ready["local_branch_integration"].as_bool().unwrap(),
             structured_replay: ready["structured_replay"].as_bool().unwrap(),
+            branch_delete: ready["branch_delete"].as_bool().unwrap(),
         }
     }
 
@@ -1355,6 +1357,90 @@ fn branch_pages_and_guarded_creation_preserve_prepared_and_advanced_work() {
         reply["result"],
         json!({"branches":[{"name":"main","head":main}],"next_after":"main"})
     );
+}
+
+#[test]
+fn guarded_branch_deletion_requires_capability_and_retains_history() {
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.create_branch("draft/option", Some(fixture.base))
+        .unwrap();
+    repo.create_branch("empty", None).unwrap();
+    repo.create_branch("received/transfer", Some(fixture.base))
+        .unwrap();
+    drop(repo);
+
+    let mut read_only = Editor::start(&fixture, &[]);
+    assert!(!read_only.branch_delete);
+    read_only.refuse(
+        json!({"op":"delete_branch","name":"draft/option","expected_head":fixture.base}),
+        "invalid",
+    );
+    read_only.shutdown();
+
+    let mut editor = Editor::start(&fixture, &["--allow-branch-delete"]);
+    assert!(editor.branch_delete);
+    editor.refuse(
+        json!({
+            "op":"delete_branch",
+            "name":"draft/option",
+            "expected_head":ContentId::hash(b"stale")
+        }),
+        "head_changed",
+    );
+    let deleted = editor.ok(json!({
+        "op":"delete_branch",
+        "name":"draft/option",
+        "expected_head":fixture.base
+    }));
+    assert_eq!(
+        deleted["branch"],
+        json!({
+            "name":"draft/option", "deleted":true, "history_retained":true
+        })
+    );
+    editor.refuse(
+        json!({"op":"delete_branch","name":"draft/option","expected_head":fixture.base}),
+        "missing_branch",
+    );
+    editor.refuse(
+        json!({"op":"delete_branch","name":"empty","expected_head":fixture.base}),
+        "head_changed",
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"delete_branch","name":"empty","expected_head":null}))["branch"]["history_retained"],
+        true
+    );
+    editor.refuse(
+        json!({"op":"delete_branch","name":"received/transfer","expected_head":fixture.base}),
+        "invalid",
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    editor.shutdown();
+
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert!(matches!(
+        repo.head("draft/option"),
+        Err(gitb_core::Error::BranchMissing(_))
+    ));
+    assert_eq!(
+        repo.revision(fixture.base).unwrap().project,
+        fixture.project
+    );
+    drop(repo);
+
+    let mut owner = Editor::start(
+        &fixture,
+        &["--edit-branch", "main", "--allow-branch-delete"],
+    );
+    owner.refuse(
+        json!({"op":"delete_branch","name":"main","expected_head":fixture.base}),
+        "invalid",
+    );
+    owner.shutdown();
 }
 
 fn transfer(args: &[&str]) -> Value {
