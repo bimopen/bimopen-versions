@@ -83,28 +83,37 @@ the plan from the same immutable IDs and returns the original start
 receipt, including after the source advances. Hosts can still supply
 canonical files with `workflow start` to use their own branch names.
 
-## List canonical workspaces
+## List workspaces
 
 ```sh
 gitb workflow list project --limit 16
 gitb workflow list project --after "$CURSOR" --limit 16
+gitb workflow list project --include-custom --limit 16
+gitb workflow list project --include-custom --after "$CURSOR" --limit 16
 ```
 
-This read-only convenience lists only workspaces created by the canonical
-`start-integration` and `start-replay` commands, using
+By default, this read-only command lists only canonical workspaces created
+by `start-integration` and `start-replay`, using
 `workflow/integration/<operation-id>` and `workflow/replay/<operation-id>`
 refs with canonical operation IDs. A generic `workflow start` may use
-caller-selected role names and is not guaranteed to appear. Other refs
+caller-selected role names and is not included by default. Other refs
 under `workflow/`, including custom refs, editor refs, candidates and
 archives, are skipped as entries. A custom ref that happens to use an
 Integration or Replay prefix is still skipped unless its suffix is an exact
 canonical operation ID.
 
-The limit counts every ref scanned under the broad `workflow/` prefix, so
-skipped refs still advance the cursor. GitB may inspect one additional ref
-as a bounded lookahead to determine whether another page exists. A page may
-contain no workspaces and still return `next_after`; continue until it is
-`null`. Returned
+Pass `--include-custom` to scan all live refs in bounded pages. GitB probes
+the reserved W-01 context row, verifies that its recorded workspace role
+matches the ref, and audits valid matches with the typed reader. This also
+finds host-named workspaces outside `workflow/`; ordinary model branches and
+non-revision refs are skipped. The response scope changes to
+`all-w01-workspaces`. Keep the flag on every page request because it also
+changes the cursor's range and meaning.
+
+The limit counts every ref scanned under the selected range, so skipped refs
+still advance the cursor. GitB may inspect one additional ref as a bounded
+lookahead to determine whether another page exists. A page may contain no
+workspaces and still return `next_after`; continue until it is `null`. Returned
 entries include exact genesis and current checkpoint, kind, phase and
 branch roles. GitB audits each entry against one pinned repository view.
 A malformed canonical target or invalid workspace fails the listing

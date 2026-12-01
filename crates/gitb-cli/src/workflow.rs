@@ -176,15 +176,18 @@ pub(crate) enum WorkflowCommand {
         #[command(flatten)]
         selection: replay_start::ReplayArgs,
     },
-    /// Rediscover canonical CLI-managed Integration and LinearReplay workspaces.
+    /// Rediscover canonical Integration and LinearReplay workspaces.
     List {
         path: PathBuf,
-        /// Exclusive cursor over scanned workflow references.
+        /// Exclusive cursor over scanned branch refs.
         #[arg(long)]
         after: Option<String>,
-        /// Maximum workflow references scanned (including non-workspace refs).
+        /// Maximum branch refs scanned (including non-workspaces).
         #[arg(long, default_value_t = 16)]
         limit: u16,
+        /// Also scan bounded pages across all refs for host-named W-01 workspaces.
+        #[arg(long)]
+        include_custom: bool,
         #[command(flatten)]
         limits: WorkflowLimits,
     },
@@ -908,10 +911,20 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         WorkflowCommand::StartIntegration { selection } => selection.start(limits, &mut cx)?,
         WorkflowCommand::StartReplay { selection } => selection.start(limits, &mut cx)?,
         WorkflowCommand::List {
-            path, after, limit, ..
+            path,
+            after,
+            limit,
+            include_custom,
+            ..
         } => {
             let repo = Repository::open(path)?;
-            let page = repo.workflow_workspaces(after.as_deref(), limit, limits, &mut cx)?;
+            let page = repo.workflow_workspaces_with_custom(
+                after.as_deref(),
+                limit,
+                limits,
+                include_custom,
+                &mut cx,
+            )?;
             let workspaces = page
                 .workspaces
                 .into_iter()
@@ -922,7 +935,11 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
                 })
                 .collect::<Vec<_>>();
             json!({
-                "scope": "canonical-cli-managed-workflows",
+                "scope": if include_custom {
+                    "all-w01-workspaces"
+                } else {
+                    "canonical-cli-managed-workflows"
+                },
                 "workspaces": workspaces,
                 "next_after": page.next_after,
             })

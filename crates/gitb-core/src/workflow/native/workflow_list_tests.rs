@@ -90,6 +90,15 @@ fn start(
 fn integration(fixture: &Fixture, op: u8, transaction: u8) -> WorkspaceAt {
     let operation = operation(op);
     let workspace = format!("workflow/integration/{operation}");
+    integration_named(fixture, operation, &workspace, transaction)
+}
+
+fn integration_named(
+    fixture: &Fixture,
+    operation: WorkflowOperationId,
+    workspace: &str,
+    transaction: u8,
+) -> WorkspaceAt {
     start(
         fixture,
         operation,
@@ -101,7 +110,7 @@ fn integration(fixture: &Fixture, op: u8, transaction: u8) -> WorkspaceAt {
         Roles::Integration {
             target: "main",
             source: "topic",
-            workspace: &workspace,
+            workspace,
         },
         transaction,
     )
@@ -112,6 +121,24 @@ fn replay(fixture: &Fixture, op: u8, transaction: u8) -> WorkspaceAt {
     let workspace = format!("workflow/replay/{operation}");
     let candidate = format!("workflow/candidate/{operation}");
     let archive = format!("workflow/archive/{operation}");
+    replay_named(
+        fixture,
+        operation,
+        &workspace,
+        &candidate,
+        &archive,
+        transaction,
+    )
+}
+
+fn replay_named(
+    fixture: &Fixture,
+    operation: WorkflowOperationId,
+    workspace: &str,
+    candidate: &str,
+    archive: &str,
+    transaction: u8,
+) -> WorkspaceAt {
     let sources = [fixture.incoming];
     start(
         fixture,
@@ -127,9 +154,9 @@ fn replay(fixture: &Fixture, op: u8, transaction: u8) -> WorkspaceAt {
         }),
         Roles::LinearReplay {
             source: "topic",
-            candidate: &candidate,
-            archive: &archive,
-            workspace: &workspace,
+            candidate,
+            archive,
+            workspace,
         },
         transaction,
     )
@@ -202,8 +229,6 @@ fn workflow_workspace_pages_recover_canonical_active_and_terminal_workspaces_rea
         "workflow/candidate/unrelated",
         "workflow/custom/host-owned",
         "workflow/editor/unrelated",
-        "workflow/integration/host-owned",
-        "workflow/replay/host-owned",
     ] {
         fixture.repo.create_branch(name, None).unwrap();
     }
@@ -322,6 +347,92 @@ fn workflow_workspace_pages_recover_canonical_active_and_terminal_workspaces_rea
         ]
         .map(|branch| fixture.repo.head(branch).unwrap()),
         before_heads
+    );
+}
+
+#[test]
+fn custom_role_workspaces_are_opt_in_and_discovered_from_their_context() {
+    let fixture = Fixture::structured();
+    fixture.activate(true);
+    let ordinary_custom = integration_named(&fixture, operation(21), "host-review/integration", 91);
+    let reserved_prefix_custom = integration_named(
+        &fixture,
+        operation(22),
+        "workflow/integration/host-owned",
+        92,
+    );
+    let custom_replay = replay_named(
+        &fixture,
+        operation(23),
+        "host-review/replay",
+        "host-review/candidate",
+        "host-review/archive",
+        93,
+    );
+    let before_witness = fixture.witness();
+    let before_database =
+        std::fs::read(fixture.dir.path().join("project/repository.redb")).unwrap();
+
+    let default_page = fixture
+        .repo
+        .workflow_workspaces(
+            None,
+            MAX_WORKFLOW_PAGE_REFS,
+            MaintenanceLimits::default(),
+            &mut context(OperationLimits::default()),
+        )
+        .unwrap();
+    assert!(default_page.workspaces.is_empty());
+
+    let mut after = None;
+    let mut descriptions = Vec::new();
+    let mut saw_empty_continuation = false;
+    for _ in 0..16 {
+        let page = fixture
+            .repo
+            .workflow_workspaces_with_custom(
+                after.as_deref(),
+                2,
+                MaintenanceLimits::default(),
+                true,
+                &mut context(OperationLimits::default()),
+            )
+            .unwrap();
+        if page.workspaces.is_empty() && page.next_after.is_some() {
+            saw_empty_continuation = true;
+        }
+        descriptions.extend(page.workspaces);
+        after = page.next_after;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert!(after.is_none());
+    assert!(saw_empty_continuation);
+    assert_eq!(descriptions.len(), 3);
+    for (branch, at, kind) in [
+        ("host-review/integration", ordinary_custom, true),
+        (
+            "workflow/integration/host-owned",
+            reserved_prefix_custom,
+            true,
+        ),
+        ("host-review/replay", custom_replay, false),
+    ] {
+        let found = descriptions
+            .iter()
+            .find(|description| description.workspace_branch == branch)
+            .unwrap();
+        assert_eq!(found.inspection.at, at);
+        assert_eq!(
+            matches!(found.inspection.state, State::Integration(_)),
+            kind
+        );
+    }
+    assert_eq!(fixture.witness(), before_witness);
+    assert_eq!(
+        std::fs::read(fixture.dir.path().join("project/repository.redb")).unwrap(),
+        before_database
     );
 }
 

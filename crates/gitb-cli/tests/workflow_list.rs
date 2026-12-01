@@ -311,6 +311,9 @@ fn cli_lists_active_and_terminal_canonical_workflows_across_non_target_pages_rea
         page["workspaces"].as_array().unwrap().is_empty() && page["next_after"].is_string()
     }));
     assert_eq!(workspaces.len(), 2);
+    let custom_scan = success(&["workflow", "list", p(&fixture.path), "--include-custom"]);
+    assert_eq!(custom_scan["scope"], "all-w01-workspaces");
+    assert_eq!(custom_scan["workspaces"].as_array().unwrap().len(), 2);
     let integration = workspaces
         .iter()
         .find(|workspace| workspace["workspace_branch"] == integration_branch)
