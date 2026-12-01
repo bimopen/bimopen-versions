@@ -23,7 +23,9 @@ the core checks the exact review head and transaction ID. Reusing the same
 request after a lost reply is idempotent. Branches, model history and review
 proposals remain read-only in the browser. The UI does not verify the
 commenter's identity, show model geometry or semantic comparison overlays,
-accept remote connections, or synchronize replicas.
+accept remote connections, or synchronize replicas. The requested viewer
+direction and adapter boundary are recorded in the [web model viewer
+design](WEB-MODEL-VIEWER.md); no scene provider is implemented yet.
 
 The history pane can compare the exact heads of two non-empty loaded branches.
 It reports raw record-key additions, removals and modifications with the
