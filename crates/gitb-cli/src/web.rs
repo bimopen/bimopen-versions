@@ -1036,11 +1036,10 @@ mod tests {
             body: Vec::new(),
         });
         assert_eq!(page.status, 200);
-        assert!(
-            String::from_utf8(page.body)
-                .unwrap()
-                .contains("Branches and history")
-        );
+        let page = String::from_utf8(page.body).unwrap();
+        assert!(page.contains("Branches and history"));
+        assert!(page.contains("Model view"));
+        assert!(page.contains("id=\"model-panel\""));
 
         let request = Request {
             method: "GET".into(),
@@ -1057,6 +1056,24 @@ mod tests {
         assert_eq!(response.status, 200);
         let branches: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(branches["branches"][0]["name"], "main");
+
+        let app_request = Request {
+            target: "/app.js".into(),
+            ..request.clone()
+        };
+        let app = service.respond(&app_request);
+        assert_eq!(app.status, 200);
+        let app = String::from_utf8(app.body).unwrap();
+        assert!(app.contains("appendComparisonOverview"));
+        assert!(app.contains("Show technical revision details"));
+
+        let style_request = Request {
+            target: "/style.css".into(),
+            ..request.clone()
+        };
+        let style = service.respond(&style_request);
+        assert_eq!(style.status, 200);
+        assert!(String::from_utf8(style.body).unwrap().contains(".model-viewport"));
 
         let project_request = Request {
             target: "/api/project".into(),

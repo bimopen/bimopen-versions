@@ -72,15 +72,22 @@
       button.type = "button";
       button.setAttribute("aria-current", branch.name === selectedBranch ? "page" : "false");
       button.append(el("span", "branch-name", branch.name));
-      button.append(el("span", "branch-head", branch.head ? branch.head.slice(0, 12) : "empty"));
+      button.append(el("span", "branch-head", branch.head ? "Has saved revisions" : "No saved revision"));
       button.addEventListener("click", () => selectBranch(branch.name));
       item.append(button);
+      if (branch.head) {
+        const technical = el("details", "branch-technical");
+        technical.append(el("summary", "", "Current revision ID"));
+        technical.append(el("code", "full-id", branch.head));
+        item.append(technical);
+      }
       branchList.append(item);
     }
     applyBranchFilter();
     nextBranchAfter = data.next_after;
     document.querySelector("#branches-older").hidden = nextBranchAfter === null;
-    document.querySelector("#project-title").textContent = `Project ${projectId}`;
+    document.querySelector("#project-title").textContent = "Local model project";
+    document.querySelector("#project-id").textContent = projectId;
     const loadedBranches = [...branchList.querySelectorAll(".branch-name")].map((node) => node.textContent);
     if (!selectedBranch || !loadedBranches.includes(selectedBranch)) {
       selectedBranch = loadedBranches.includes("main") ? "main" : loadedBranches[0] ?? "";
@@ -125,6 +132,9 @@
       button.setAttribute("aria-current", button.querySelector(".branch-name").textContent === name ? "page" : "false");
     }
     document.querySelector("#history-title").textContent = name;
+    document.querySelector("#model-revision-title").textContent = name;
+    document.querySelector("#model-branch-label").textContent = `Branch: ${name}`;
+    document.querySelector("#model-revision-label").textContent = `Revision: ${branchHeads.get(name) ? "current branch head" : "empty branch"}`;
     await loadHistory(0, true);
   }
 
@@ -177,19 +187,63 @@
       const kind = change.before === null ? "Added" : change.after === null ? "Removed" : "Modified";
       const row = el("article", "comparison-row " + kind.toLowerCase());
       const heading = el("div", "revision-heading");
-      heading.append(el("strong", "", kind));
-      heading.append(el("code", "full-id", change.element));
+      heading.append(el("strong", "", `${kind} record`));
+      heading.append(el("span", "change-marker", kind === "Added" ? "+" : kind === "Removed" ? "−" : "↻"));
       row.append(heading);
+      row.append(el("p", "change-description", kind === "Added"
+        ? "A record exists in the selected revision but not in the base."
+        : kind === "Removed"
+          ? "A record exists in the base but not in the selected revision."
+          : "The record content differs between these revisions."));
+      const technical = el("details", "technical-change");
+      technical.append(el("summary", "", "Show technical record details"));
       const values = el("div", "comparison-values");
+      values.append(el("span", "muted", "Record address"));
+      values.append(el("code", "full-id", change.element));
       values.append(el("span", "muted", "Before"));
       values.append(el("code", "full-id", change.before ?? "—"));
       values.append(el("span", "muted", "After"));
       values.append(el("code", "full-id", change.after ?? "—"));
-      row.append(values);
+      technical.append(values);
+      row.append(technical);
       list.append(row);
     }
     const more = compareResults.querySelector(".compare-more");
     more.hidden = comparisonOffset >= comparisonRows.length;
+  }
+
+  function appendComparisonOverview(report) {
+    const total = Math.max(report.changes, 1);
+    const overview = el("section", "comparison-overview");
+    overview.setAttribute("aria-label", "Change overview");
+    for (const [label, value, kind] of [
+      ["Added", report.added, "added"],
+      ["Modified", report.modified, "modified"],
+      ["Removed", report.removed, "removed"],
+    ]) {
+      const card = el("div", `change-total ${kind}`);
+      card.append(el("strong", "change-total-value", String(value)));
+      card.append(el("span", "change-total-label", `${label} records`));
+      overview.append(card);
+    }
+    const bar = el("div", "change-bar");
+    bar.setAttribute("role", "img");
+    bar.setAttribute("aria-label", `${report.added} added, ${report.modified} modified, ${report.removed} removed records`);
+    for (const [value, kind, label] of [
+      [report.added, "added", "Added"],
+      [report.modified, "modified", "Modified"],
+      [report.removed, "removed", "Removed"],
+    ]) {
+      if (value === 0) continue;
+      const segment = el("span", `change-bar-segment ${kind}`);
+      segment.style.width = `${(value / total) * 100}%`;
+      segment.setAttribute("aria-hidden", "true");
+      segment.title = `${value} ${label.toLowerCase()}`;
+      bar.append(segment);
+    }
+    overview.append(bar);
+    overview.append(el("p", "change-disclaimer", "Counts refer to stored records. They do not identify BIM elements or prove semantic validity."));
+    compareResults.append(overview);
   }
 
   async function compareBranches() {
@@ -206,19 +260,17 @@
       const data = await api(`/api/compare?${query}`);
       compareResults.replaceChildren();
       compareResults.append(el("p", "comparison-title", beforeBranch + " → " + afterBranch));
-      const endpoints = el("div", "comparison-endpoints");
-      endpoints.append(el("span", "muted", "Before revision"));
-      endpoints.append(el("code", "full-id", before));
-      endpoints.append(el("span", "muted", "After revision"));
-      endpoints.append(el("code", "full-id", after));
+      const endpoints = el("details", "technical-change");
+      endpoints.append(el("summary", "", "Show exact revisions compared"));
+      const ids = el("div", "comparison-endpoints");
+      ids.append(el("span", "muted", "Before revision"));
+      ids.append(el("code", "full-id", before));
+      ids.append(el("span", "muted", "After revision"));
+      ids.append(el("code", "full-id", after));
+      endpoints.append(ids);
       compareResults.append(endpoints);
       const report = data.report;
-      compareResults.append(el(
-        "p",
-        "muted",
-        report.changes + " changed records: " + report.added + " added, " +
-          report.modified + " modified, " + report.removed + " removed."
-      ));
+      appendComparisonOverview(report);
       if (data.changes.length === 0) {
         compareResults.append(el("p", "empty", "The branch heads have identical record keys and values."));
         status.textContent = "Comparison complete. No semantic validation was performed.";
@@ -254,12 +306,13 @@
       for (const revision of data.revisions) {
         const card = el("details", "revision");
         const heading = el("span", "revision-heading");
-        heading.append(el("code", "revision-id", revision.revision.slice(0, 16)));
+        heading.append(el("strong", "revision-message", revision.message || "Saved revision"));
         heading.append(el("span", "parent-count", `${revision.parents.length} parent${revision.parents.length === 1 ? "" : "s"}`));
         const summary = el("summary", "revision-summary");
         summary.append(heading);
-        summary.append(el("span", "message", revision.message || "(no message)"));
         card.append(summary);
+        const technical = el("details", "revision-technical");
+        technical.append(el("summary", "", "Show technical revision details"));
         const meta = el("div", "revision-meta");
         meta.append(el("span", "", "Transaction"));
         meta.append(el("code", "full-id", revision.transaction));
@@ -282,13 +335,14 @@
           meta.append(el("span", "", "Model root"));
           meta.append(el("code", "full-id", revision.root));
         }
-        card.append(meta);
+        technical.append(meta);
         if (revision.parents.length > 0) {
           const parents = el("div", "revision-parents");
           parents.append(el("span", "", "Parent revisions"));
           for (const parent of revision.parents) parents.append(el("code", "full-id", parent));
-          card.append(parents);
+          technical.append(parents);
         }
+        card.append(technical);
         historyList.append(card);
       }
       if (replace && data.revisions.length === 0) historyList.append(el("p", "empty", "This branch has no revisions."));
@@ -528,8 +582,13 @@
   for (const tab of document.querySelectorAll(".tab")) {
     tab.addEventListener("click", () => {
       const panel = tab.dataset.panel;
-      document.querySelectorAll(".tab").forEach((item) => item.classList.toggle("selected", item === tab));
+      document.querySelectorAll(".tab").forEach((item) => {
+        const selected = item === tab;
+        item.classList.toggle("selected", selected);
+        item.setAttribute("aria-pressed", String(selected));
+      });
       document.querySelector("#code-panel").hidden = panel !== "code";
+      document.querySelector("#model-panel").hidden = panel !== "model";
       document.querySelector("#reviews-panel").hidden = panel !== "reviews";
       if (panel === "reviews") loadReviews();
     });

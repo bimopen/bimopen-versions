@@ -2,11 +2,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Web model viewer
 
-Status: **scene source API version 1 implemented; web transport, viewport, and
-format providers are not implemented**. The local web view does not currently
-render model geometry. This document records the remaining boundary and
-qualification; it does not claim that a viewer or a format scene provider
-exists.
+Status: **scene source API version 1 and a clearly marked Model view shell are
+implemented; web transport, rendered viewport, and format providers are not**.
+The local web view does not currently render model geometry. The branch diff
+also has a visual record-count summary, with hashes tucked into technical
+details. This does not claim semantic BIM comparison or a working 3D viewer.
 
 The portable [`adapter::scene` Rust API](../crates/gitb-core/src/adapter/scene.rs)
 binds scene metadata to an exact project and revision, checks declared bounds,

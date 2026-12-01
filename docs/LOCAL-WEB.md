@@ -22,18 +22,21 @@ token, an exact same-origin header, JSON content and a bounded request body;
 the core checks the exact review head and transaction ID. Reusing the same
 request after a lost reply is idempotent. Branches, model history and review
 proposals remain read-only in the browser. The UI does not verify the
-commenter's identity, show model geometry or semantic comparison overlays,
-accept remote connections, or synchronize replicas. The requested viewer
-direction and adapter boundary are recorded in the [web model viewer
-design](WEB-MODEL-VIEWER.md); no scene provider is implemented yet.
+commenter's identity, render model geometry or semantic comparison overlays,
+accept remote connections, or synchronize replicas. A Model view tab identifies
+the selected branch and exact head, but clearly reports that no 3D scene is
+available until a format adapter supplies geometry.
 
 The history pane can compare the exact heads of two non-empty loaded branches.
-It reports raw record-key additions, removals and modifications with the
-before/after blob IDs. The comparison uses the editor protocol's synchronous
+It reports raw record-key additions, removals and modifications with a visual
+count summary. Record addresses and before/after blob IDs are hidden under
+technical details. The comparison uses the editor protocol's synchronous
 tree-diff limits: at most 4,096 changed records, 100,000 node reads, 16 MiB of
 encoded nodes, and 400,000 units of traversal work. The response is all-or-error;
 it never displays a partial diff. The browser renders at most 50 rows at a time
-and includes the exact revision IDs used by the comparison.
+and includes the exact revision IDs used by the comparison. The count summary
+describes stored records, not BIM elements or semantic changes. The model-viewer
+direction and adapter boundary are recorded in the [viewer design](WEB-MODEL-VIEWER.md).
 
 Branch names can be filtered case-insensitively among the pages already loaded
 in the browser. The result count identifies how many loaded entries match; it

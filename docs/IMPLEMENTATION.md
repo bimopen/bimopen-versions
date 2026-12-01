@@ -1506,8 +1506,11 @@ rows per response; the browser can filter the currently loaded names without
 pretending to search unloaded pages.
 The WebUI compares exact heads of two loaded non-empty branches through the
 editor's bounded raw-record diff (4,096 changes, 100,000 node reads, 16 MiB of
-encoded nodes, and 400,000 work units). It shows exact revision and blob IDs;
-it does not fetch payloads, verify complete closure, or validate BIM semantics.
+encoded nodes, and 400,000 work units). A visual count summary leads the result;
+record and blob IDs are available under technical details. It does not fetch
+payloads, verify complete closure, or validate BIM semantics. The Model view
+tab identifies the selected branch head and explains that geometry is
+unavailable until a format adapter supplies a bounded scene.
 Expanded revision details expose the full revision ID and an accessible
 clipboard action; if clipboard access is unavailable, the ID remains selectable.
 
@@ -1563,7 +1566,9 @@ The default caps are 100,000 objects, 10 million vertices, 30 million indices,
 and 512 MiB of scene output for one generated scene; the object cap is not a
 limit on the complete project's record count. These are admission limits, not
 performance or capacity claims. Incomplete streams and descriptors for another
-project or revision are refused.
+project or revision are refused. The local web interface has a marked viewer
+placeholder and human-readable record-count overview, but no browser scene
+transport, rendered model viewport, geometry provider, or rendering benchmark.
 
 Six focused tests cover descriptor/version/bounds checks, exact-revision
 binding, complete object count, triangle validation, duplicate identities,
@@ -1572,6 +1577,6 @@ cumulative limits, and temporary-budget release. The complete
 failed, 11 ignored**, and every integration-test target passed. Strict
 all-target core Clippy passes. The no-default-features WebAssembly core check
 also passes; it reports the existing unused `with_encoded_record` helper in
-`adapter/codec.rs`. No browser wire transport, viewport, BIMopen geometry
-provider, or large-model rendering benchmark exists yet. See the [viewer
+`adapter/codec.rs`. No browser wire transport, rendered viewport, BIMopen
+geometry provider, or large-model rendering benchmark exists yet. See the [viewer
 design](WEB-MODEL-VIEWER.md).

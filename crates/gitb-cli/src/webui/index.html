@@ -20,11 +20,13 @@
       <section class="project-heading">
         <p class="eyebrow">PROJECT</p>
         <h1 id="project-title">Loading local repository…</h1>
+        <details class="project-technical"><summary>Technical project identifier</summary><code id="project-id" class="full-id">Loading…</code></details>
         <p id="status" role="status" aria-live="polite">Connecting to GitB on this computer.</p>
       </section>
       <nav class="tabs" aria-label="Project sections">
-        <button class="tab selected" data-panel="code" type="button">Branches and history</button>
-        <button class="tab" data-panel="reviews" type="button">Reviews</button>
+        <button class="tab selected" data-panel="code" type="button" aria-controls="code-panel" aria-pressed="true">Branches and history</button>
+        <button class="tab" data-panel="model" type="button" aria-controls="model-panel" aria-pressed="false">Model view</button>
+        <button class="tab" data-panel="reviews" type="button" aria-controls="reviews-panel" aria-pressed="false">Reviews</button>
       </nav>
       <section id="code-panel" class="panel">
         <div class="layout">
@@ -58,6 +60,23 @@
             <button id="older" class="older" type="button" hidden>Load older revisions</button>
           </section>
         </div>
+      </section>
+      <section id="model-panel" class="panel" hidden>
+        <div class="model-toolbar">
+          <div><p class="eyebrow">READ-ONLY REVISION</p><h2 id="model-revision-title">Select a branch</h2></div>
+          <span class="status-pill">Geometry unavailable</span>
+        </div>
+        <section class="model-viewport" aria-labelledby="model-view-title">
+          <div class="viewport-grid" aria-hidden="true"></div>
+          <div class="viewport-message">
+            <div class="model-glyph" aria-hidden="true"><span></span><span></span><span></span></div>
+            <h3 id="model-view-title">This revision has no 3D scene yet</h3>
+            <p>GitB can show the model here when a format adapter supplies geometry for this exact revision.</p>
+            <p class="muted">The repository currently provides versioned records and history. It does not contain a geometry generator, so this view will not invent a shape from record IDs.</p>
+          </div>
+          <div class="viewport-footer"><span id="model-branch-label">Branch: —</span><span id="model-revision-label">Revision: —</span></div>
+        </section>
+        <p class="model-note">The viewport is read-only. Geometry support requires a host adapter that supplies a bounded scene, units, coordinate system, and element descriptions.</p>
       </section>
       <section id="reviews-panel" class="panel" hidden>
         <div id="review-list-view">
