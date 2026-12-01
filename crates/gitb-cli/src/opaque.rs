@@ -8,7 +8,10 @@ use gitb_core::{
     adapter::{
         AdapterDeclaration, ByteSink, ByteSource, Clock, FileAdapter, ModelAdapter, NeverCancelled,
         OperationContext, OperationLimits,
-        native::{ImportModel, NativeRecordSnapshot, StagedRecordSave},
+        native::{
+            FileImportOptions, ImportModel, NativeRecordSnapshot, StagedRecordSave,
+            export_file_model, import_file_model,
+        },
         opaque::OpaqueAdapter,
         opaque_diff::{BinaryBlock, BinaryChunkChange, BinaryDiffSink, compare_files},
     },
@@ -139,21 +142,21 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
     let mut limits = repo.draft_limits();
     limits.max_commit_bytes = file_bytes + FRAMING_ALLOWANCE;
     repo.set_limits(limits)?;
-    let mut incoming = StagedRecordSave::new(
-        &args.path,
-        limits.max_commit_bytes,
-        limits.max_changes - 1,
-        cx,
-    )?;
-    let report = adapter.decompose(
-        &mut Input {
-            reader: BufReader::new(file),
-            remaining: file_bytes,
-        },
-        &mut incoming,
-        cx,
-    )?;
-    let receipt = if let Some(base) = args.expected_head {
+    let (receipt, report) = if let Some(base) = args.expected_head {
+        let mut incoming = StagedRecordSave::new(
+            &args.path,
+            limits.max_commit_bytes,
+            limits.max_changes - 1,
+            cx,
+        )?;
+        let report = adapter.decompose(
+            &mut Input {
+                reader: BufReader::new(file),
+                remaining: file_bytes,
+            },
+            &mut incoming,
+            cx,
+        )?;
         let snapshot = open_opaque(&repo, base, adapter, cx)?;
         adapter.recompose(
             &snapshot,
@@ -163,17 +166,28 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
             },
             cx,
         )?;
-        incoming
+        let receipt = incoming
             .replace(&snapshot, &args.branch, args.transaction, &args.message, cx)?
-            .ok_or_else(|| Error::Invalid("opaque file matches the selected revision".into()))?
+            .ok_or_else(|| Error::Invalid("opaque file matches the selected revision".into()))?;
+        (receipt, report)
     } else {
         let declaration = AdapterDeclaration {
             project: repo.project(),
             lineage: Vec::new(),
             descriptor: adapter.descriptor().clone(),
         };
-        incoming.import(
+        import_file_model(
             &repo,
+            adapter,
+            &mut Input {
+                reader: BufReader::new(file),
+                remaining: file_bytes,
+            },
+            FileImportOptions {
+                scratch_directory: &args.path,
+                max_spool_bytes: limits.max_commit_bytes,
+                max_records: limits.max_changes - 1,
+            },
             &ImportModel {
                 branch: &args.branch,
                 transaction: args.transaction,
@@ -212,7 +226,7 @@ fn export(
         writer: temporary.as_file_mut(),
         bytes: 0,
     };
-    let report = adapter.recompose(&snapshot, &mut output, cx)?;
+    let report = export_file_model(&snapshot, adapter, &mut output, cx)?;
     let file_bytes = output.bytes;
     temporary.as_file().sync_all()?;
     temporary

@@ -219,6 +219,7 @@ enum Fault {
     SwallowRecomposeRead,
     SwallowRecomposeVisit,
     ConstantDecoderInvalidExport,
+    FalseReconstructionCount,
 }
 struct Structured<'a> {
     descriptor: AdapterDescriptor,
@@ -521,7 +522,7 @@ impl FileAdapter for Structured<'_> {
         };
         records.visit(&mut writer, cx)?;
         Ok(ReconstructionReport {
-            records: writer.count,
+            records: writer.count + usize::from(self.fault == Fault::FalseReconstructionCount),
         })
     }
 }
@@ -2008,6 +2009,22 @@ mod native {
             export_file_model(&snapshot, &adapter, &mut output, &mut exporting).unwrap();
         assert_eq!(reconstruction.records, EXPECTED.len());
         assert!(!output.0.is_empty());
+
+        let false_count_adapter = Structured::new(Fault::FalseReconstructionCount);
+        let mut provisional_output = FileOutput::default();
+        let mut provisional_context =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let result = export_file_model(
+            &snapshot,
+            &false_count_adapter,
+            &mut provisional_output,
+            &mut provisional_context,
+        );
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert!(
+            !provisional_output.0.is_empty(),
+            "caller must discard provisional bytes after a report mismatch"
+        );
     }
 
     #[test]
