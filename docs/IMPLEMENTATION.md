@@ -1498,6 +1498,10 @@ The review list follows the core's exclusive cursor in pages of at most 50,
 so the interface does not silently stop at its initial page.
 Branch lists likewise use the core's exclusive name cursor, with at most 64
 rows per response.
+The WebUI compares exact heads of two loaded non-empty branches through the
+editor's bounded raw-record diff (4,096 changes, 100,000 node reads, 16 MiB of
+encoded nodes, and 400,000 work units). It shows exact revision and blob IDs;
+it does not fetch payloads, verify complete closure, or validate BIM semantics.
 Expanded revision details expose the full revision ID and an accessible
 clipboard action; if clipboard access is unavailable, the ID remains selectable.
 

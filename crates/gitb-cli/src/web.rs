@@ -161,6 +161,7 @@ impl WebService {
             _ if request.target.starts_with("/api/review-history?") => {
                 self.review_history(&request.target)
             }
+            _ if request.target.starts_with("/api/compare?") => self.compare(&request.target),
             _ if request.target.starts_with("/api/history?") => self.history(&request.target),
             _ => return Response::text(404, "Not found"),
         };
@@ -200,6 +201,11 @@ impl WebService {
             .local_review_history(review, start, usize::from(limit))
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
+    }
+
+    fn compare(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (before, after) = comparison_query(target)?;
+        crate::editor_service::compare_for_web(&self.repo, before, after)
     }
 
     fn history(&mut self, target: &str) -> Result<Vec<u8>, String> {
@@ -443,6 +449,30 @@ fn review_history_query(target: &str) -> Result<(TransactionId, Option<ContentId
         return Err("review history limit must be from 1 to 64".into());
     }
     Ok((review, start, limit))
+}
+
+fn comparison_query(target: &str) -> Result<(ContentId, ContentId), String> {
+    let (_, query) = target
+        .split_once('?')
+        .ok_or("comparison query is missing")?;
+    let mut before = None;
+    let mut after = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid comparison query")?;
+        match name {
+            "before" if before.is_none() => {
+                before = Some(value.parse().map_err(|_| "invalid before revision")?)
+            }
+            "after" if after.is_none() => {
+                after = Some(value.parse().map_err(|_| "invalid after revision")?)
+            }
+            _ => return Err("unknown or duplicate comparison query field".into()),
+        }
+    }
+    Ok((
+        before.ok_or("before revision is missing")?,
+        after.ok_or("after revision is missing")?,
+    ))
 }
 
 fn reviews_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
@@ -692,6 +722,25 @@ mod tests {
     }
 
     #[test]
+    fn comparison_query_requires_two_exact_unique_revision_ids() {
+        let before = ContentId::hash(b"before");
+        let after = ContentId::hash(b"after");
+        assert_eq!(
+            comparison_query(&format!("/api/compare?before={before}&after={after}")).unwrap(),
+            (before, after)
+        );
+        assert!(
+            comparison_query(&format!(
+                "/api/compare?before={before}&before={before}&after={after}"
+            ))
+            .is_err()
+        );
+        assert!(comparison_query(&format!("/api/compare?before={before}&after=invalid")).is_err());
+        assert!(comparison_query(&format!("/api/compare?before={before}&other={after}")).is_err());
+        assert!(comparison_query("/api/compare?before=one").is_err());
+    }
+
+    #[test]
     fn reviews_query_uses_bounded_name_ordered_pages() {
         let after = TransactionId::from_bytes([72; 16]);
         assert_eq!(reviews_query("/api/reviews").unwrap(), (None, 50));
@@ -859,6 +908,126 @@ mod tests {
         let mut unauthorized = request;
         unauthorized.authorization = None;
         assert_eq!(service.respond(&unauthorized).status, 403);
+    }
+
+    #[test]
+    fn comparison_endpoint_returns_bounded_raw_record_changes_without_mutation() {
+        use gitb_core::{Change, CommitRequest, ElementId};
+
+        let directory = tempfile::tempdir().unwrap();
+        let project = ProjectId::from_bytes([81; 16]);
+        let repository_path = directory.path().join("project");
+        let repo = Repository::create(&repository_path, project).unwrap();
+        let element = ElementId::from_bytes([82; 16]);
+        let removed_element = ElementId::from_bytes([83; 16]);
+        let added_element = ElementId::from_bytes([84; 16]);
+        let base = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([83; 16]),
+                expected_head: None,
+                changes: vec![
+                    Change {
+                        element,
+                        expected: None,
+                        value: Some(b"before".to_vec()),
+                    },
+                    Change {
+                        element: removed_element,
+                        expected: None,
+                        value: Some(b"removed".to_vec()),
+                    },
+                ],
+                message: "Base".into(),
+            })
+            .unwrap()
+            .revision;
+        repo.create_branch("feature", Some(base)).unwrap();
+        let changed = repo
+            .commit(&CommitRequest {
+                branch: "feature".into(),
+                transaction: TransactionId::from_bytes([84; 16]),
+                expected_head: Some(base),
+                changes: vec![
+                    Change {
+                        element,
+                        expected: Some(Repository::blob_id(b"before")),
+                        value: Some(b"after".to_vec()),
+                    },
+                    Change {
+                        element: removed_element,
+                        expected: Some(Repository::blob_id(b"removed")),
+                        value: None,
+                    },
+                    Change {
+                        element: added_element,
+                        expected: None,
+                        value: Some(b"added".to_vec()),
+                    },
+                ],
+                message: "Changed record".into(),
+            })
+            .unwrap()
+            .revision;
+        let before_main = repo.head("main").unwrap();
+        let before_feature = repo.head("feature").unwrap();
+        let witness = repository_path.join(".gitb-storage/witness.json");
+        let before_witness = std::fs::read(&witness).unwrap();
+        let mut service = WebService {
+            repo,
+            session: WebSession {
+                host: "127.0.0.1:1234".into(),
+                token: [85; 32],
+            },
+            history_index: None,
+        };
+        let target = format!("/api/compare?before={base}&after={changed}");
+        let request = Request {
+            method: "GET".into(),
+            target,
+            host: Some(service.session.host.clone()),
+            origin: None,
+            authorization: Some(format!("Bearer {}", hex::encode(service.session.token))),
+            content_length: None,
+            transfer_encoding: false,
+        };
+        let response = service.respond(&request);
+        assert_eq!(response.status, 200);
+        let report: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(report["report"]["changes"], 3);
+        assert_eq!(report["report"]["modified"], 1);
+        assert_eq!(report["report"]["removed"], 1);
+        assert_eq!(report["report"]["added"], 1);
+        assert_eq!(report["changes"][0]["element"], element.to_string());
+        assert_eq!(
+            report["changes"][0]["before"],
+            Repository::blob_id(b"before").to_string()
+        );
+        assert_eq!(
+            report["changes"][0]["after"],
+            Repository::blob_id(b"after").to_string()
+        );
+        assert_eq!(report["changes"][1]["element"], removed_element.to_string());
+        assert_eq!(
+            report["changes"][1]["before"],
+            Repository::blob_id(b"removed").to_string()
+        );
+        assert!(report["changes"][1]["after"].is_null());
+        assert_eq!(report["changes"][2]["element"], added_element.to_string());
+        assert!(report["changes"][2]["before"].is_null());
+        assert_eq!(
+            report["changes"][2]["after"],
+            Repository::blob_id(b"added").to_string()
+        );
+
+        let malformed = Request {
+            target: format!("/api/compare?before={base}&after={changed}&after={changed}"),
+            ..request
+        };
+        assert_eq!(service.respond(&malformed).status, 400);
+        assert_eq!(service.repo.head("main").unwrap(), before_main);
+        assert_eq!(service.repo.head("feature").unwrap(), before_feature);
+        assert_eq!(std::fs::read(witness).unwrap(), before_witness);
     }
 
     #[test]

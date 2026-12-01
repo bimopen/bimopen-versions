@@ -9,9 +9,11 @@
   --muted: #656d76;
   --text: #1f2328;
   --accent: #0969da;
+  --added: #1a7f37;
+  --removed: #cf222e;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --background: #0d1117; --surface: #161b22; --border: #30363d; --muted: #8b949e; --text: #e6edf3; --accent: #4493f8; }
+  :root { --background: #0d1117; --surface: #161b22; --border: #30363d; --muted: #8b949e; --text: #e6edf3; --accent: #4493f8; --added: #3fb950; --removed: #ff7b72; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); color: var(--text); }
@@ -39,6 +41,22 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .section-title h2 { margin: 0; font-size: 16px; }
 .history-heading { padding: 16px; border-bottom: 1px solid var(--border); }
 .history-heading .eyebrow { margin-bottom: 5px; }
+.comparison-tools { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.comparison-tools h3 { margin: 0 0 10px; font-size: 14px; }
+.comparison-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.comparison-controls label { color: var(--muted); font-size: 12px; }
+.comparison-controls select { max-width: min(230px, 35vw); padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); }
+.comparison-controls button { margin: 0; }
+.comparison-tools > .muted { margin: 9px 0 0; }
+.compare-results { margin-top: 14px; }
+.comparison-title { margin: 0 0 6px; font-weight: 650; }
+.comparison-endpoints { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 4px 10px; margin: 9px 0; }
+.comparison-list { display: grid; gap: 7px; margin-top: 10px; }
+.comparison-row { padding: 9px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.comparison-row.added strong { color: var(--added); }
+.comparison-row.removed strong { color: var(--removed); }
+.comparison-values { display: grid; grid-template-columns: 55px minmax(0, 1fr); gap: 4px 10px; margin-top: 6px; }
+.compare-more { margin: 10px auto 0; }
 .count { min-width: 24px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 12px; color: var(--muted); text-align: center; font-size: 12px; }
 .branch-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .branch { width: 100%; display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
@@ -60,7 +78,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .full-id { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .copy-id { padding: 3px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
 .copy-id:hover { border-color: var(--accent); color: var(--accent); }
-.copy-id:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.copy-id:focus-visible, .comparison-controls select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .older { display: block; margin: 12px auto; padding: 7px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
 .empty { padding: 22px 16px; color: var(--muted); font-size: 14px; }
 .review-list { display: grid; gap: 12px; }

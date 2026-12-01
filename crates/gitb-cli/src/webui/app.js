@@ -6,9 +6,16 @@
   const branchList = document.querySelector("#branches");
   const historyList = document.querySelector("#history");
   const olderButton = document.querySelector("#older");
+  const compareBefore = document.querySelector("#compare-before");
+  const compareAfter = document.querySelector("#compare-after");
+  const compareButton = document.querySelector("#compare-branches");
+  const compareResults = document.querySelector("#compare-results");
+  const branchHeads = new Map();
   let selectedBranch = "";
   let nextOffset = null;
   let nextBranchAfter = null;
+  let comparisonRows = [];
+  let comparisonOffset = 0;
   let selectedReview = "";
   let nextReviewEvent = null;
   let nextReviewAfter = null;
@@ -46,7 +53,9 @@
     if (after) query.set("after", after);
     const data = await api(`/api/branches?${query}`);
     if (projectId === null) projectId = (await api("/api/project")).project;
+    if (!append) branchHeads.clear();
     for (const branch of data.branches) {
+      branchHeads.set(branch.name, branch.head);
       const item = el("li");
       const button = el("button", "branch");
       button.type = "button";
@@ -65,6 +74,7 @@
     if (!selectedBranch || !loadedBranches.includes(selectedBranch)) {
       selectedBranch = loadedBranches.includes("main") ? "main" : loadedBranches[0] ?? "";
     }
+    refreshComparisonChoices();
     if (selectedBranch && (!append || selectedBranch !== previousBranch)) await selectBranch(selectedBranch);
     else {
       if (!selectedBranch) {
@@ -77,6 +87,7 @@
 
   async function selectBranch(name) {
     selectedBranch = name;
+    refreshComparisonChoices();
     nextOffset = null;
     historyList.replaceChildren();
     for (const button of branchList.querySelectorAll(".branch")) {
@@ -84,6 +95,123 @@
     }
     document.querySelector("#history-title").textContent = name;
     await loadHistory(0, true);
+  }
+
+  function refreshComparisonChoices() {
+    const choices = [...branchHeads].filter(([, head]) => head !== null);
+    const previousBefore = compareBefore.value;
+    const previousAfter = compareAfter.value;
+    const fill = (select, preferred) => {
+      select.replaceChildren();
+      if (choices.length === 0) {
+        const option = el("option", "", "No non-empty branches available");
+        option.value = "";
+        select.append(option);
+        select.disabled = true;
+        return;
+      }
+      for (const [name] of choices) {
+        const option = el("option", "", name);
+        option.value = name;
+        select.append(option);
+      }
+      select.disabled = false;
+      select.value = choices.some(([name]) => name === preferred)
+        ? preferred
+        : choices[0][0];
+    };
+    const preferredBefore = selectedBranch || previousBefore;
+    fill(compareBefore, preferredBefore);
+    const preferredAfter = choices.some(([name]) => name === previousAfter) &&
+      previousAfter !== compareBefore.value
+      ? previousAfter
+      : choices.find(([name]) => name !== compareBefore.value)?.[0];
+    fill(compareAfter, preferredAfter);
+    updateComparisonButton();
+  }
+
+  function updateComparisonButton() {
+    const choices = [...branchHeads].filter(([, head]) => head !== null);
+    compareButton.disabled = choices.length < 2 ||
+      compareBefore.value === compareAfter.value ||
+      !branchHeads.get(compareBefore.value) ||
+      !branchHeads.get(compareAfter.value);
+  }
+
+  function appendComparisonRows() {
+    const list = compareResults.querySelector(".comparison-list");
+    const end = Math.min(comparisonOffset + 50, comparisonRows.length);
+    for (; comparisonOffset < end; comparisonOffset += 1) {
+      const change = comparisonRows[comparisonOffset];
+      const kind = change.before === null ? "Added" : change.after === null ? "Removed" : "Modified";
+      const row = el("article", "comparison-row " + kind.toLowerCase());
+      const heading = el("div", "revision-heading");
+      heading.append(el("strong", "", kind));
+      heading.append(el("code", "full-id", change.element));
+      row.append(heading);
+      const values = el("div", "comparison-values");
+      values.append(el("span", "muted", "Before"));
+      values.append(el("code", "full-id", change.before ?? "—"));
+      values.append(el("span", "muted", "After"));
+      values.append(el("code", "full-id", change.after ?? "—"));
+      row.append(values);
+      list.append(row);
+    }
+    const more = compareResults.querySelector(".compare-more");
+    more.hidden = comparisonOffset >= comparisonRows.length;
+  }
+
+  async function compareBranches() {
+    const beforeBranch = compareBefore.value;
+    const afterBranch = compareAfter.value;
+    const before = branchHeads.get(beforeBranch);
+    const after = branchHeads.get(afterBranch);
+    if (!before || !after || beforeBranch === afterBranch) return;
+    compareButton.disabled = true;
+    compareResults.hidden = false;
+    compareResults.replaceChildren(el("p", "muted", "Comparing exact branch heads…"));
+    try {
+      const query = new URLSearchParams({ before, after });
+      const data = await api(`/api/compare?${query}`);
+      compareResults.replaceChildren();
+      compareResults.append(el("p", "comparison-title", beforeBranch + " → " + afterBranch));
+      const endpoints = el("div", "comparison-endpoints");
+      endpoints.append(el("span", "muted", "Before revision"));
+      endpoints.append(el("code", "full-id", before));
+      endpoints.append(el("span", "muted", "After revision"));
+      endpoints.append(el("code", "full-id", after));
+      compareResults.append(endpoints);
+      const report = data.report;
+      compareResults.append(el(
+        "p",
+        "muted",
+        report.changes + " changed records: " + report.added + " added, " +
+          report.modified + " modified, " + report.removed + " removed."
+      ));
+      if (data.changes.length === 0) {
+        compareResults.append(el("p", "empty", "The branch heads have identical record keys and values."));
+        status.textContent = "Comparison complete. No semantic validation was performed.";
+        status.classList.remove("error");
+        return;
+      }
+      comparisonRows = data.changes;
+      comparisonOffset = 0;
+      const list = el("div", "comparison-list");
+      compareResults.append(list);
+      const more = el("button", "older compare-more", "Show more changes");
+      more.type = "button";
+      more.addEventListener("click", appendComparisonRows);
+      compareResults.append(more);
+      appendComparisonRows();
+      status.textContent = "Comparison complete. These are raw record changes, not BIM validation.";
+      status.classList.remove("error");
+    } catch (error) {
+      compareResults.replaceChildren(el("p", "error", error.message));
+      status.textContent = "Unable to compare the selected branch heads.";
+      status.classList.add("error");
+    } finally {
+      updateComparisonButton();
+    }
   }
 
   async function loadHistory(offset, replace) {
@@ -272,6 +400,9 @@
   }
 
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
+  compareBefore.addEventListener("change", updateComparisonButton);
+  compareAfter.addEventListener("change", updateComparisonButton);
+  compareButton.addEventListener("click", compareBranches);
   olderButton.addEventListener("click", () => {
     if (nextOffset !== null) loadHistory(nextOffset, false);
   });

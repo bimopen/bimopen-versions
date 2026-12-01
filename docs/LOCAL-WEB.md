@@ -18,7 +18,21 @@ revision history, and local review summaries. A review can be opened to inspect
 its observed branch revisions and bounded, newest-first immutable event
 history, including comments and their declared anchors. The interface remains
 read-only: it does not create reviews or comments, edit branches, show
-comparison overlays, accept remote connections, or synchronize replicas.
+model geometry or semantic comparison overlays, accept remote connections, or
+synchronize replicas.
+
+The history pane can compare the exact heads of two non-empty loaded branches.
+It reports raw record-key additions, removals and modifications with the
+before/after blob IDs. The comparison uses the editor protocol's synchronous
+tree-diff limits: at most 4,096 changed records, 100,000 node reads, 16 MiB of
+encoded nodes, and 400,000 units of traversal work. The response is all-or-error;
+it never displays a partial diff. The browser renders at most 50 rows at a time
+and includes the exact revision IDs used by the comparison.
+
+This is an advisory record diff. It does not read record payloads or establish
+complete revision closure, integrity of skipped equal subtrees, stable identity
+across adapters, BIM semantics, or merge validity. Equal content-addressed
+subtrees are skipped by the core comparison.
 
 The browser assets are embedded in the binary and make no external requests.
 The listener rejects non-loopback peers, requests for another Host, request

@@ -38,6 +38,19 @@
               <div><p class="eyebrow">HISTORY</p><h2 id="history-title">Select a branch</h2></div>
               <span id="history-count" class="muted"></span>
             </div>
+            <section class="comparison-tools" aria-labelledby="compare-title">
+              <h3 id="compare-title">Compare branch heads</h3>
+              <div class="comparison-controls">
+                <label for="compare-before">Base</label>
+                <select id="compare-before" aria-label="Base branch"></select>
+                <span aria-hidden="true">→</span>
+                <label for="compare-after">Compare</label>
+                <select id="compare-after" aria-label="Compare branch"></select>
+                <button id="compare-branches" class="older" type="button" disabled>Compare</button>
+              </div>
+              <p class="muted">Raw record-key changes only; BIM meaning and semantic validity are not checked.</p>
+              <div id="compare-results" class="compare-results" aria-live="polite" hidden></div>
+            </section>
             <div id="history" class="history-list"></div>
             <button id="older" class="older" type="button" hidden>Load older revisions</button>
           </section>

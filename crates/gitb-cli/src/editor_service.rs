@@ -469,6 +469,18 @@ pub(crate) fn require_working_branch(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Run the same bounded raw-record comparison used by the local editor
+/// protocol, returning its exact serialized report for the read-only web view.
+pub(crate) fn compare_for_web(
+    repo: &Repository,
+    before: ContentId,
+    after: ContentId,
+) -> std::result::Result<Vec<u8>, String> {
+    let comparison =
+        comparison::synchronous(repo, before, after).map_err(|error| error.to_string())?;
+    serde_json::to_vec(&comparison).map_err(|error| error.to_string())
+}
+
 impl<'repo> Service<'repo> {
     fn branch(&self) -> Result<&'repo str> {
         self.edit_branch
