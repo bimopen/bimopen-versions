@@ -223,6 +223,31 @@ original commands still handle legacy writes and payload inspection.
 
 ## Finish, publish or cancel
 
+For a LinearReplay with several source revisions, `replay-run` drives the
+remaining steps in order using explicit transaction IDs. Supply one model ID
+and one workspace ID per remaining source revision, oldest first:
+
+```sh
+gitb workflow replay-run project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+  --model-transaction "$MODEL_TX_1" --workspace-transaction "$WORKSPACE_TX_1" \
+  --model-transaction "$MODEL_TX_2" --workspace-transaction "$WORKSPACE_TX_2" \
+  --message "Replay structural changes" --allow-unvalidated
+```
+
+The command stops at the first step it cannot complete and returns
+`outcome: "stopped"`, the last checkpoint, completed/applied/skipped counts,
+and `transaction_pair_offset`. Inspect and resolve any reported conflict at
+that checkpoint, then run `replay-run` again with only the transaction pairs
+from that offset onward. Reuse the same pair for a step that did not complete.
+If `requires_reinspection` is true while the checkpoint is confirmed, retry
+from that checkpoint with the same pair IDs at the reported offset; retained
+receipts let GitB acknowledge a step that committed before its response was
+lost. If `checkpoint_confirmed` is false, use `workflow list` and `workflow
+status` to audit the current checkpoint before calculating the remaining pair
+list; do not rely on the returned offset until then. When all steps finish,
+the result is `outcome: "ready"`; run `workflow publish` separately. The
+command never moves the source branch itself.
+
 ```sh
 gitb workflow finish project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
   --model-transaction "$MODEL_TX" --workspace-transaction "$FINISH_TX" \

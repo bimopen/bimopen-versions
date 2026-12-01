@@ -280,6 +280,9 @@ the last confirmed progress after a partial failure, and stops at `Ready`.
 Each step remains independently durable; retry starts at the reported exact
 checkpoint, and publication remains a separate explicit operation. The
 coordinator does not infer format semantics or claim semantic validation.
+The structured CLI uses this coordinator for explicit multi-step replay and
+returns a resumable checkpoint when the host-facing record workflow encounters
+an unresolved choice.
 
 Future delivery criteria apply to both alternatives:
 

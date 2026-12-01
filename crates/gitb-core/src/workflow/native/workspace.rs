@@ -100,7 +100,7 @@ pub struct WorkflowWorkspaceDescription {
     /// Branch advanced by the terminal action (finalize or publish).
     pub destination_branch: String,
     /// Number of exact source steps still required by an active linear replay.
-    /// `None` for integration workspaces and terminal replay states.
+    /// `None` for integration, cancelled and published workspaces.
     pub remaining_replay_steps: Option<u32>,
 }
 

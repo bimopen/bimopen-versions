@@ -352,6 +352,146 @@ fn cli_lists_active_and_terminal_canonical_workflows_across_non_target_pages_rea
 }
 
 #[test]
+fn cli_replay_run_stops_for_choices_resumes_and_keeps_publish_separate() {
+    let mut fixture = Fixture::new();
+    let second = fixture
+        .repo()
+        .commit(&CommitRequest {
+            branch: "topic".into(),
+            expected_head: Some(fixture.incoming),
+            transaction: tx(4),
+            changes: vec![record_change(b"target", b"source target value")],
+            message: "Conflicting second source step".into(),
+        })
+        .unwrap()
+        .revision;
+    fixture.close();
+    let started = success(&[
+        "workflow",
+        "start-replay",
+        p(&fixture.path),
+        "--source",
+        "topic",
+        "--source-tip",
+        &second.to_string(),
+        "--boundary",
+        &fixture.base.to_string(),
+        "--onto",
+        &fixture.target.to_string(),
+        "--onto-branch",
+        "main",
+        "--operation",
+        &operation(10).to_string(),
+        "--transaction",
+        &tx(5).to_string(),
+    ]);
+    let genesis = started["genesis"].as_str().unwrap();
+    let first_run = success(&[
+        "workflow",
+        "replay-run",
+        p(&fixture.path),
+        "--genesis",
+        genesis,
+        "--checkpoint",
+        genesis,
+        "--model-transaction",
+        &tx(11).to_string(),
+        "--model-transaction",
+        &tx(12).to_string(),
+        "--workspace-transaction",
+        &tx(13).to_string(),
+        "--workspace-transaction",
+        &tx(14).to_string(),
+        "--message",
+        "Replay the source change",
+        "--allow-unvalidated",
+    ]);
+    assert_eq!(first_run["outcome"], "stopped");
+    assert_eq!(first_run["checkpoint_confirmed"], true);
+    assert_eq!(first_run["completed_steps"], 1);
+    assert_eq!(first_run["applied_steps"], 1);
+    assert_eq!(first_run["skipped_steps"], 0);
+    assert_eq!(first_run["transaction_pair_offset"], 1);
+    assert!(first_run["error"].as_str().unwrap().contains("choice"));
+    assert_eq!(first_run["semantically_validated"], false);
+
+    let checkpoint = first_run["checkpoint"].as_str().unwrap();
+    let conflict = success(&[
+        "workflow",
+        "conflicts",
+        p(&fixture.path),
+        "--genesis",
+        genesis,
+        "--checkpoint",
+        checkpoint,
+    ]);
+    let row = &conflict["conflicts"][0];
+    let namespace = row["namespace_hex"].as_str().unwrap();
+    let key = row["key_hex"].as_str().unwrap();
+    let resolved = success(&[
+        "workflow",
+        "resolve",
+        p(&fixture.path),
+        "--genesis",
+        genesis,
+        "--checkpoint",
+        checkpoint,
+        "--namespace-hex",
+        namespace,
+        "--key-hex",
+        key,
+        "--take",
+        "theirs",
+        "--transaction",
+        &tx(15).to_string(),
+    ]);
+    let resumed = success(&[
+        "workflow",
+        "replay-run",
+        p(&fixture.path),
+        "--genesis",
+        genesis,
+        "--checkpoint",
+        resolved["checkpoint"].as_str().unwrap(),
+        "--model-transaction",
+        &tx(12).to_string(),
+        "--workspace-transaction",
+        &tx(14).to_string(),
+        "--message",
+        "Replay the source change",
+        "--allow-unvalidated",
+    ]);
+    assert_eq!(resumed["outcome"], "ready");
+    assert_eq!(resumed["completed_steps"], 1);
+    assert_eq!(resumed["applied_steps"], 1);
+    assert_eq!(resumed["state"]["phase"], "ready");
+
+    fixture.open();
+    let source_before_publish = fixture.repo().head("topic").unwrap();
+    assert_eq!(source_before_publish, Some(second));
+    assert_eq!(fixture.repo().head("main").unwrap(), Some(fixture.target));
+    fixture.close();
+    let published = success(&[
+        "workflow",
+        "publish",
+        p(&fixture.path),
+        "--genesis",
+        genesis,
+        "--checkpoint",
+        resumed["checkpoint"].as_str().unwrap(),
+        "--event-transaction",
+        &tx(16).to_string(),
+        "--workspace-transaction",
+        &tx(17).to_string(),
+        "--allow-unvalidated",
+    ]);
+    assert_eq!(published["state"]["phase"], "published");
+    fixture.open();
+    assert_ne!(fixture.repo().head("topic").unwrap(), Some(second));
+    assert_eq!(fixture.repo().head("main").unwrap(), Some(fixture.target));
+}
+
+#[test]
 fn cli_workflow_list_refuses_empty_canonical_target_reference() {
     let mut fixture = Fixture::new();
     let canonical_target = format!("workflow/integration/{}", operation(13));

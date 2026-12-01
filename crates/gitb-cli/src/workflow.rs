@@ -26,8 +26,8 @@ use gitb_core::{
     workflow::{
         self, Context, Inputs, IntegrationPhase, Record, RecordChoice, ReplayPhase, ReplayState,
         Roles, Selection, State, Step, WorkflowCandidateLimits, WorkflowIntegrationLimits,
-        WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowWorkspaceDescription,
-        WorkspaceAt,
+        WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowReplayRunOutcome,
+        WorkflowWorkspaceDescription, WorkspaceAt,
     },
 };
 use serde::Serialize;
@@ -236,6 +236,23 @@ pub(crate) enum WorkflowCommand {
         #[arg(long, required = true)]
         allow_unvalidated: bool,
     },
+    /// Apply remaining LinearReplay steps until Ready or the first error.
+    ReplayRun {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        /// Explicit model transaction IDs, one per remaining source step.
+        #[arg(long, required = true, action = clap::ArgAction::Append, num_args = 1)]
+        model_transaction: Vec<TransactionId>,
+        /// Explicit workspace transaction IDs, one per remaining source step.
+        #[arg(long, required = true, action = clap::ArgAction::Append, num_args = 1)]
+        workspace_transaction: Vec<TransactionId>,
+        /// Base message; the source-step number is appended to each model commit.
+        #[arg(long)]
+        message: String,
+        /// Explicitly accept local results without semantic validation.
+        #[arg(long, required = true)]
+        allow_unvalidated: bool,
+    },
     /// Atomically publish an exact Ready replay and retain the original path.
     Publish {
         #[command(flatten)]
@@ -268,6 +285,7 @@ impl WorkflowCommand {
             | Self::Preview { workspace, .. }
             | Self::Resolve { workspace, .. }
             | Self::Finish { workspace, .. }
+            | Self::ReplayRun { workspace, .. }
             | Self::Publish { workspace, .. }
             | Self::Cancel { workspace, .. } => &workspace.limits,
         }
@@ -889,6 +907,84 @@ pub(crate) fn finish(
     Ok(finished)
 }
 
+fn replay_run(
+    models: &mut ModelCache<'_>,
+    at: WorkspaceAt,
+    transactions: &[(TransactionId, TransactionId)],
+    message: &str,
+    allow_unvalidated: bool,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> gitb_core::Result<Value> {
+    let repo = models.repo;
+    let candidate_limits = WorkflowCandidateLimits {
+        history: limits,
+        ..WorkflowCandidateLimits::default()
+    };
+    let outcome =
+        repo.run_workflow_replay(at, transactions, limits, cx, |description, pair, cx| {
+            let Step::LinearReplay { source_index, .. } = description.inspection.step else {
+                return Err(invalid("workflow checkpoint is not a replay step"));
+            };
+            let model = models.open(description, cx)?;
+            let plan = model.plan(cx)?;
+            let message = format!("{message} (replay source {})", source_index + 1);
+            let prepared = repo.prepare_workflow_candidate(
+                description.inspection.at,
+                &plan,
+                pair.0,
+                &message,
+                candidate_limits,
+                cx,
+            )?;
+            drop(plan);
+            let receipt = model.session.advance_workflow_replay(
+                &prepared,
+                pair.1,
+                allow_unvalidated,
+                limits,
+                cx,
+            )?;
+            if receipt.model.as_ref().is_some_and(|model| !model.replayed) {
+                models.clear();
+            }
+            Ok(receipt)
+        })?;
+    let result = match outcome {
+        WorkflowReplayRunOutcome::Ready(progress) => json!({
+            "outcome": "ready",
+            "genesis": progress.at.genesis,
+            "checkpoint": progress.at.checkpoint,
+            "checkpoint_confirmed": progress.checkpoint_confirmed,
+            "state": replay_state(progress.state),
+            "completed_steps": progress.completed_steps,
+            "applied_steps": progress.applied_steps,
+            "skipped_steps": progress.skipped_steps,
+            "transaction_pair_offset": progress.completed_steps,
+            "model_changed": progress.model_changed,
+            "publish_required": true,
+        }),
+        WorkflowReplayRunOutcome::Failed(failure) => {
+            let progress = failure.progress;
+            json!({
+                "outcome": "stopped",
+                "genesis": progress.at.genesis,
+                "checkpoint": progress.at.checkpoint,
+                "checkpoint_confirmed": progress.checkpoint_confirmed,
+                "state": replay_state(progress.state),
+                "completed_steps": progress.completed_steps,
+                "applied_steps": progress.applied_steps,
+                "skipped_steps": progress.skipped_steps,
+                "transaction_pair_offset": progress.completed_steps,
+                "model_changed": progress.model_changed,
+                "error": failure.error.to_string(),
+                "requires_reinspection": failure.requires_reinspection,
+            })
+        }
+    };
+    Ok(result)
+}
+
 pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
     let limits = command.limits().maintenance.limits();
     let clock = ProcessClock(Instant::now());
@@ -992,6 +1088,31 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
                 &mut cx,
             )?
             .result
+        }
+        WorkflowCommand::ReplayRun {
+            workspace,
+            model_transaction,
+            workspace_transaction,
+            message,
+            allow_unvalidated,
+        } => {
+            if model_transaction.len() != workspace_transaction.len() {
+                return Err(invalid("model and workspace transaction counts differ").into());
+            }
+            let transactions: Vec<_> = model_transaction
+                .into_iter()
+                .zip(workspace_transaction)
+                .collect();
+            let repo = Repository::open(&workspace.path)?;
+            replay_run(
+                &mut ModelCache::new(&repo),
+                workspace.at(),
+                &transactions,
+                &message,
+                allow_unvalidated,
+                limits,
+                &mut cx,
+            )?
         }
         WorkflowCommand::Publish {
             workspace,
