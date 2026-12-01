@@ -176,6 +176,18 @@ pub(crate) enum WorkflowCommand {
         #[command(flatten)]
         selection: replay_start::ReplayArgs,
     },
+    /// Rediscover canonical CLI-managed Integration and LinearReplay workspaces.
+    List {
+        path: PathBuf,
+        /// Exclusive cursor over scanned workflow references.
+        #[arg(long)]
+        after: Option<String>,
+        /// Maximum workflow references scanned (including non-workspace refs).
+        #[arg(long, default_value_t = 16)]
+        limit: u16,
+        #[command(flatten)]
+        limits: WorkflowLimits,
+    },
     /// Inspect an exact retained checkpoint, including terminal states.
     Status {
         #[command(flatten)]
@@ -247,6 +259,7 @@ impl WorkflowCommand {
             Self::Start { limits, .. } => limits,
             Self::StartIntegration { selection } => &selection.limits,
             Self::StartReplay { selection } => &selection.limits,
+            Self::List { limits, .. } => limits,
             Self::Status { workspace } => &workspace.limits,
             Self::Conflicts { workspace, .. }
             | Self::Preview { workspace, .. }
@@ -894,6 +907,26 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         }
         WorkflowCommand::StartIntegration { selection } => selection.start(limits, &mut cx)?,
         WorkflowCommand::StartReplay { selection } => selection.start(limits, &mut cx)?,
+        WorkflowCommand::List {
+            path, after, limit, ..
+        } => {
+            let repo = Repository::open(path)?;
+            let page = repo.workflow_workspaces(after.as_deref(), limit, limits, &mut cx)?;
+            let workspaces = page
+                .workspaces
+                .into_iter()
+                .map(|description| {
+                    let mut summary = status(description.clone());
+                    summary["destination_branch"] = json!(description.destination_branch);
+                    summary
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "scope": "canonical-cli-managed-workflows",
+                "workspaces": workspaces,
+                "next_after": page.next_after,
+            })
+        }
         WorkflowCommand::Status { workspace } => {
             return workspace.inspect(limits, &mut cx);
         }

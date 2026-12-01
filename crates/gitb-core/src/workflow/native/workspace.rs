@@ -40,11 +40,28 @@ const GUARD_SCRATCH: u64 = (5 * (128 + std::mem::size_of::<RefGuard>())) as u64;
 const EDITOR_CONTEXT_BYTES: usize = 8 + 2 * 16 + 2 * 32 + 3 * (8 + 128);
 pub const EDITOR_WORKSPACE_PREFIX: &str = "workflow/editor/";
 pub const MAX_EDITOR_WORKSPACE_PAGE_REFS: u16 = 16;
+/// Prefix shared by all references owned by the local workflow subsystem.
+pub const WORKFLOW_REFERENCE_PREFIX: &str = "workflow/";
+pub const MAX_WORKFLOW_PAGE_REFS: u16 = 16;
+const INTEGRATION_WORKSPACE_PREFIX: &str = "workflow/integration/";
+const REPLAY_WORKSPACE_PREFIX: &str = "workflow/replay/";
+const CANDIDATE_PREFIX: &str = "workflow/candidate/";
+const ARCHIVE_PREFIX: &str = "workflow/archive/";
+// Context includes up to four branch roles for canonical LinearReplay names.
+const WORKFLOW_CONTEXT_BYTES: usize = EDITOR_CONTEXT_BYTES + 8 + 128;
 
 #[derive(Debug)]
 pub struct EditorWorkspacePage {
     pub workspaces: Vec<WorkflowWorkspaceDescription>,
     /// Exclusive cursor over scanned names, including those outside the target.
+    pub next_after: Option<String>,
+}
+
+/// A bounded page over references scanned in the workflow namespace.
+#[derive(Debug)]
+pub struct WorkflowWorkspacePage {
+    pub workspaces: Vec<WorkflowWorkspaceDescription>,
+    /// Exclusive cursor over scanned workflow names, including non-workspaces.
     pub next_after: Option<String>,
 }
 
@@ -100,6 +117,80 @@ struct Store<'a> {
 }
 
 impl Repository {
+    /// Rediscover canonical CLI-managed Integration and LinearReplay workspaces.
+    /// Pages are bounded by scanned `workflow/` references, not only matches;
+    /// all returned checkpoints are audited under one pinned read.
+    pub fn workflow_workspaces(
+        &self,
+        after: Option<&str>,
+        limit: u16,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<WorkflowWorkspacePage> {
+        if !(1..=MAX_WORKFLOW_PAGE_REFS).contains(&limit) {
+            return Err(Error::Limit("workflow workspace page size"));
+        }
+        if let Some(after) = after {
+            crate::draft::branch_name(after)?;
+            if !after.starts_with(WORKFLOW_REFERENCE_PREFIX) {
+                return Err(invalid("cursor must name a workflow reference"));
+            }
+        }
+        cx.check()?;
+        let budget = WriterBudget::new(limits, Instant::now())?;
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        if profile.base() != Profile::Draft || !profile.has_dag() {
+            return Err(invalid(
+                "workflow workspaces require a local draft merge DAG",
+            ));
+        }
+        crate::merge_store::project(&read.open_table(META)?, self)?;
+        let store = Store {
+            read: &read,
+            objects: read.open_table(OBJECTS)?,
+            budget: &budget,
+            limits,
+            project: self.project(),
+            draft_limits: self.draft_limits(),
+        };
+        let refs = read.open_table(REFS)?;
+        // '0' follows '/' in key order, so this scans the complete workflow/ prefix.
+        let start = after.map_or(Included(WORKFLOW_REFERENCE_PREFIX), Excluded);
+        let mut rows = refs.range::<&str>((start, Excluded("workflow0")))?;
+        let mut workspaces = Vec::with_capacity(usize::from(limit));
+        let mut last = None;
+        for row in rows.by_ref().take(usize::from(limit)) {
+            cx.check()?;
+            budget.rows(1)?;
+            let (key, value) = row?;
+            let name = key.value();
+            last = Some(name.to_owned());
+            if let Some((kind, operation)) = canonical_workflow_reference(name)? {
+                let checkpoint = read_head(value.value())?
+                    .ok_or_else(|| corrupt("empty structured workflow reference"))?;
+                workspaces.push(discover_structured_workflow(
+                    &store, name, kind, operation, checkpoint, cx,
+                )?);
+            }
+        }
+        // Charge the bounded lookahead used to distinguish a final page from
+        // one with a continuation before reading its row.
+        cx.check()?;
+        budget.rows(1)?;
+        let next_after = if rows.next().transpose()?.is_some() {
+            last
+        } else {
+            None
+        };
+        cx.check()?;
+        budget.finish()?;
+        Ok(WorkflowWorkspacePage {
+            workspaces,
+            next_after,
+        })
+    }
+
     /// Rediscover retained editor integrations for one working branch. Each
     /// page bounds the names visited, and matching workspaces are audited
     /// under one shared budget and pinned read. Model payloads are left unread.
@@ -530,6 +621,109 @@ fn discover_editor_workspace(
             ));
         }
         describe(audit).map(Some)
+    })
+}
+
+fn canonical_workflow_reference(name: &str) -> Result<Option<(Kind, crate::WorkflowOperationId)>> {
+    for (prefix, kind) in [
+        (INTEGRATION_WORKSPACE_PREFIX, Kind::Integration),
+        (REPLAY_WORKSPACE_PREFIX, Kind::LinearReplay),
+    ] {
+        let Some(suffix) = name.strip_prefix(prefix) else {
+            continue;
+        };
+        let Ok(operation) = suffix.parse::<crate::WorkflowOperationId>() else {
+            return Ok(None);
+        };
+        let canonical = format!("{prefix}{operation}");
+        if canonical != name {
+            return Ok(None);
+        }
+        return Ok(Some((kind, operation)));
+    }
+    // Editor, candidate, archive and other workflow-owned refs are scanned for
+    // pagination but are not structured CLI workflow workspaces.
+    Ok(None)
+}
+
+fn discover_structured_workflow(
+    store: &Store<'_>,
+    name: &str,
+    kind: Kind,
+    operation: crate::WorkflowOperationId,
+    checkpoint: ContentId,
+    cx: &mut OperationContext<'_>,
+) -> Result<WorkflowWorkspaceDescription> {
+    store.budget.reserve(REVISION_SCRATCH)?;
+    let mut genesis = checkpoint;
+    let mut revision = store.revision(checkpoint)?;
+    store.budget.workspace_revision()?;
+    let context_value = store.required_value(
+        revision.root,
+        genesis::workspace_key(b"context"),
+        cx.remaining_input_bytes().min(WORKFLOW_CONTEXT_BYTES),
+    )?;
+    let Record::Context(context) = decode(&context_value.value()[4..], cx)? else {
+        return Err(corrupt(
+            "structured workflow context record has another kind",
+        ));
+    };
+    if context.project != store.project || context.operation != operation {
+        return Err(corrupt(
+            "structured workflow context differs from its reference",
+        ));
+    }
+    let expected_workspace = match (kind, context.roles) {
+        (Kind::Integration, Roles::Integration { workspace, .. }) => workspace,
+        (
+            Kind::LinearReplay,
+            Roles::LinearReplay {
+                workspace,
+                candidate,
+                archive,
+                ..
+            },
+        ) => {
+            let expected_candidate = format!("{CANDIDATE_PREFIX}{operation}");
+            let expected_archive = format!("{ARCHIVE_PREFIX}{operation}");
+            if candidate != expected_candidate || archive != expected_archive {
+                return Err(corrupt(
+                    "replay support references differ from its operation",
+                ));
+            }
+            workspace
+        }
+        _ => {
+            return Err(corrupt(
+                "structured workflow kind differs from its reference",
+            ));
+        }
+    };
+    if expected_workspace != name {
+        return Err(corrupt(
+            "structured workflow role differs from its reference",
+        ));
+    }
+    while let Some(parent) = revision.parent {
+        cx.check()?;
+        store.budget.workspace_revision()?;
+        store.budget.model_edges(1)?;
+        genesis = parent;
+        revision = store.revision(parent)?;
+    }
+    drop(revision);
+    store.budget.release(REVISION_SCRATCH)?;
+    let at = WorkspaceAt {
+        genesis,
+        checkpoint,
+    };
+    audit_workspace_at(store, at, false, cx, |_, audit, _| {
+        if audit.plan.context() != context {
+            return Err(corrupt(
+                "structured workflow checkpoint context differs from genesis",
+            ));
+        }
+        describe(audit)
     })
 }
 

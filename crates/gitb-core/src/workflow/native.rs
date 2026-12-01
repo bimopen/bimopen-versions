@@ -22,10 +22,11 @@ mod genesis;
 mod workspace;
 pub use workspace::{
     EDITOR_WORKSPACE_PREFIX, EditorWorkspacePage, MAX_EDITOR_WORKSPACE_PAGE_REFS,
-    PreparedWorkflowCandidate, WorkflowCandidateLimits, WorkflowGenesisFormat,
-    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
-    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowWorkspaceDescription,
-    WorkflowWorkspaceInspection, WorkspaceAt,
+    MAX_WORKFLOW_PAGE_REFS, PreparedWorkflowCandidate, WORKFLOW_REFERENCE_PREFIX,
+    WorkflowCandidateLimits, WorkflowGenesisFormat, WorkflowIntegrationLimits,
+    WorkflowIntegrationReceipt, WorkflowPreviewSelection, WorkflowReplayPublicationReceipt,
+    WorkflowReplayReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection,
+    WorkflowWorkspacePage, WorkspaceAt,
 };
 
 pub(crate) use workspace::verify_workflow_reference_event;

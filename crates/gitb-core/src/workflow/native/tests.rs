@@ -563,3 +563,6 @@ mod genesis_tests;
 
 #[path = "workspace/tests.rs"]
 mod workspace_tests;
+
+#[path = "workflow_list_tests.rs"]
+mod workflow_list_tests;

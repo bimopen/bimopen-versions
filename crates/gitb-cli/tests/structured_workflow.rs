@@ -1116,6 +1116,202 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
 }
 
 #[test]
+fn linear_replay_resumes_from_restored_active_checkpoint_without_moving_original_refs() {
+    let fixture = Fixture::new(true);
+    let onto = fixture.edit("main", 2, &[(b"k", b"onto")]);
+    let original = fixture.edit("topic", 3, &[(b"k", b"source")]);
+    let original_tip = fixture.edit("topic", 4, &[(b"k", b"updated")]);
+    let operation = WorkflowOperationId::from_bytes([11; 16]);
+    let candidate = format!("workflow/candidate/{operation}");
+    let archive = format!("workflow/archive/{operation}");
+    let workspace = format!("workflow/replay/{operation}");
+    let files = fixture.plan(
+        Inputs::LinearReplay(ReplayInputs {
+            boundary: fixture.base,
+            original_tip,
+            onto: Onto::Observed {
+                branch: "main",
+                revision: onto,
+            },
+            sources: SourceRevisions::new(&[original, original_tip]),
+        }),
+        Roles::LinearReplay {
+            source: "topic",
+            candidate: &candidate,
+            archive: &archive,
+            workspace: &workspace,
+        },
+    );
+    let boundary = fixture.base.to_string();
+    let source_tip = original_tip.to_string();
+    let onto_id = onto.to_string();
+    let operation_id = operation.to_string();
+    let start_transaction = tx(10).to_string();
+    let mut replay = vec![
+        "workflow",
+        "start-replay",
+        p(&fixture.path),
+        "--source",
+        "topic",
+        "--source-tip",
+        &source_tip,
+        "--operation",
+        &operation_id,
+        "--transaction",
+        &start_transaction,
+        "--onto-branch",
+        "main",
+        "--boundary",
+        &boundary,
+        "--onto",
+        &onto_id,
+    ];
+    let started = success(&replay);
+    let genesis = started["genesis"].as_str().unwrap().to_owned();
+    assert_eq!(started["workspace_receipt"]["replayed"], false);
+    assert_eq!(fixture.start(&files)["genesis"], genesis);
+
+    let mut resolve = selected(&fixture.path, "resolve", &genesis, &genesis);
+    let first_choice_transaction = tx(11).to_string();
+    resolve.extend([
+        "--namespace-hex",
+        "656c656d656e7473",
+        "--key-hex",
+        "6b",
+        "--take",
+        "ours",
+        "--transaction",
+        &first_choice_transaction,
+    ]);
+    let first_choice = success(&resolve);
+    let first_checkpoint = first_choice["checkpoint"].as_str().unwrap().to_owned();
+    let mut skip = selected(&fixture.path, "finish", &genesis, &first_checkpoint);
+    let first_model_transaction = tx(20).to_string();
+    let first_workspace_transaction = tx(21).to_string();
+    skip.extend([
+        "--model-transaction",
+        &first_model_transaction,
+        "--workspace-transaction",
+        &first_workspace_transaction,
+        "--message",
+        "Resume replay after restore",
+        "--allow-unvalidated",
+    ]);
+    let skipped = success(&skip);
+    assert_eq!(skipped["outcome"], "skipped");
+    assert_eq!(skipped["state"]["next_index"], 1);
+    let skipped_checkpoint = skipped["checkpoint"].as_str().unwrap().to_owned();
+    assert_ne!(skipped_checkpoint, first_checkpoint);
+
+    let backup = fixture.dir.path().join("active-replay.backup");
+    let restored = fixture.dir.path().join("restored-replay");
+    success(&["backup", p(&fixture.path), p(&backup)]);
+    success(&["restore", p(&backup), p(&restored)]);
+
+    let original_repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(original_repo.head("main").unwrap(), Some(onto));
+    assert_eq!(original_repo.head("topic").unwrap(), Some(original_tip));
+    assert_eq!(original_repo.head(&candidate).unwrap(), Some(onto));
+    assert_eq!(original_repo.head(&archive).unwrap(), Some(original_tip));
+    let restored_repo = Repository::open(&restored).unwrap();
+    assert_eq!(restored_repo.head("main").unwrap(), Some(onto));
+    assert_eq!(restored_repo.head("topic").unwrap(), Some(original_tip));
+    assert_eq!(restored_repo.head(&candidate).unwrap(), Some(onto));
+    assert_eq!(restored_repo.head(&archive).unwrap(), Some(original_tip));
+    drop((original_repo, restored_repo));
+    fs::remove_dir_all(&fixture.path).unwrap();
+    assert!(!fixture.path.exists());
+
+    let restored_status = success(&selected(
+        &restored,
+        "status",
+        &genesis,
+        &skipped_checkpoint,
+    ));
+    assert_eq!(restored_status["state"]["phase"], "active");
+    assert_eq!(restored_status["state"]["next_index"], 1);
+    assert_eq!(restored_status["checkpoint"], skipped_checkpoint);
+
+    replay[2] = p(&restored);
+    let start_retry = success(&replay);
+    assert_eq!(start_retry["genesis"], genesis);
+    assert_eq!(start_retry["workspace_receipt"]["replayed"], true);
+    skip[2] = p(&restored);
+    let skip_retry = success(&skip);
+    assert_eq!(skip_retry["workspace_receipt"]["replayed"], true);
+    assert_eq!(skip_retry["checkpoint"], skipped_checkpoint);
+
+    let mut resolve_next = selected(&restored, "resolve", &genesis, &skipped_checkpoint);
+    let second_choice_transaction = tx(12).to_string();
+    resolve_next.extend([
+        "--namespace-hex",
+        "656c656d656e7473",
+        "--key-hex",
+        "6b",
+        "--take",
+        "theirs",
+        "--transaction",
+        &second_choice_transaction,
+    ]);
+    let second_choice = success(&resolve_next);
+    let second_checkpoint = second_choice["checkpoint"].as_str().unwrap().to_owned();
+    let mut apply = selected(&restored, "finish", &genesis, &second_checkpoint);
+    let second_model_transaction = tx(22).to_string();
+    let second_workspace_transaction = tx(23).to_string();
+    apply.extend([
+        "--model-transaction",
+        &second_model_transaction,
+        "--workspace-transaction",
+        &second_workspace_transaction,
+        "--message",
+        "Resume replay after restore",
+        "--allow-unvalidated",
+    ]);
+    let applied = success(&apply);
+    assert_eq!(applied["outcome"], "applied");
+    assert_eq!(applied["state"]["next_index"], 2);
+    assert_eq!(success(&apply)["workspace_receipt"]["replayed"], true);
+
+    let ready = success(&selected(
+        &restored,
+        "status",
+        &genesis,
+        applied["checkpoint"].as_str().unwrap(),
+    ));
+    assert_eq!(ready["state"]["phase"], "ready");
+    let mapped = ready["state"]["mapped_tip"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut publish = selected(
+        &restored,
+        "publish",
+        &genesis,
+        applied["checkpoint"].as_str().unwrap(),
+    );
+    let event_transaction = tx(30).to_string();
+    let publish_workspace_transaction = tx(31).to_string();
+    publish.extend([
+        "--event-transaction",
+        &event_transaction,
+        "--workspace-transaction",
+        &publish_workspace_transaction,
+        "--allow-unvalidated",
+    ]);
+    assert_eq!(success(&publish)["state"]["phase"], "published");
+    assert_eq!(success(&publish)["workspace_receipt"]["replayed"], true);
+
+    let restored_repo = Repository::open(&restored).unwrap();
+    assert_eq!(restored_repo.head("main").unwrap(), Some(onto));
+    assert_eq!(restored_repo.head("topic").unwrap(), Some(mapped));
+    assert_eq!(restored_repo.head(&candidate).unwrap(), Some(mapped));
+    assert_eq!(restored_repo.head(&archive).unwrap(), Some(original_tip));
+    assert_eq!(value(&restored_repo, mapped, b"k"), b"updated");
+    assert!(!fixture.path.exists());
+}
+
+#[test]
 fn rejects_oversized_input_and_allows_exact_cancellation() {
     let fixture = Fixture::new(false);
     let ours = fixture.edit("main", 2, &[(b"left", b"ours")]);

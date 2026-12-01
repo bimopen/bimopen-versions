@@ -17,10 +17,11 @@ pub use lifecycle::{
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native::{
     EDITOR_WORKSPACE_PREFIX, EditorWorkspacePage, MAX_EDITOR_WORKSPACE_PAGE_REFS,
-    PreparedWorkflowCandidate, PreparedWorkflowStart, WorkflowCandidateLimits,
-    WorkflowGenesisFormat, WorkflowIntegrationLimits, WorkflowIntegrationReceipt,
-    WorkflowPreviewSelection, WorkflowReplayPublicationReceipt, WorkflowReplayReceipt,
-    WorkflowWorkspaceDescription, WorkflowWorkspaceInspection, WorkspaceAt,
+    MAX_WORKFLOW_PAGE_REFS, PreparedWorkflowCandidate, PreparedWorkflowStart,
+    WORKFLOW_REFERENCE_PREFIX, WorkflowCandidateLimits, WorkflowGenesisFormat,
+    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
+    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowWorkspaceDescription,
+    WorkflowWorkspaceInspection, WorkflowWorkspacePage, WorkspaceAt,
 };
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
