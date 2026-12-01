@@ -68,6 +68,7 @@ The current account store serializes short local operations globally. It relies 
 | D-08 | Daily workflows | Drafts, staging, revert, workspaces, interrupted operations, review state, property history, recovery. |
 | D-09 | LAN/WAN operations | Enrollment, discovery, peer contacts, supported relay deployment, reconnect, diagnostics. |
 | D-10 | Capacity and performance | Corpus, hardware, users, history/resource growth, measured end-to-end budgets and failure workloads. |
+| D-11 | Multi-artifact projects and viewers | Portable project paths, composed adapter roots, shared revision/merge semantics, safe per-format viewers and bounded previews. See [project artifacts](PROJECT-ARTIFACTS.md). |
 
 A potential relay is not a deployed relay. The experimental [local integration workflow](LOCAL-INTEGRATION.md) implements persistent raw-record conflicts and atomic local publication, with explicit semantic-validation absence. The separate [local DAG extension](MERGE-DAG.md) adds real multiple-parent model history and bounded all-parent graph queries. The separate [edited-resolution extension](EDITED-RESOLUTIONS.md) adds owned whole-record values, adapter-2 replay and incomplete recognized-reference consequences. These local subsets do not close D-07/D-08, permanent identity, qualified rebase semantics, shared review or the complete integration/admission contracts.
 

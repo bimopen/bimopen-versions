@@ -149,3 +149,9 @@ exact revision guards as other repository reads.
 The BIMopen provider and any shared cross-format viewer format still require
 host coordination. Supporting one scene representation does not establish
 cross-application semantic equivalence.
+
+The broader direction for viewing non-model deliverables, including drawings,
+reports, images, quantity takeoffs and project documentation, is recorded in
+[project artifacts and format viewers](PROJECT-ARTIFACTS.md). The current scene
+API covers model geometry only; it is not yet a multi-file project browser or
+a general document-viewer contract.

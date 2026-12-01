@@ -46,6 +46,7 @@ Hosted platform checks run only through the **Rust checks** workflow's manual **
 - [Offline exchange](docs/OFFLINE-EXCHANGE.md), [resumable transfers](docs/RESUMABLE-TRANSFER.md), [cache lifecycle](docs/TRANSFER-CACHE-LIFECYCLE.md), and [read-only cache inspection](docs/TRANSFER-CACHE-DISCOVERY.md).
 - [Local replica comparison](docs/PAIRED-INVENTORY-CLI.md), [pinned inventory API](docs/REPLICA-INVENTORY.md), and [paired differences API](docs/PAIRED-REPLICA-INVENTORY.md).
 - [Architecture](docs/ARCHITECTURE.md), [adapter contract](docs/ADAPTER-CONTRACT.md), [structured workflow commands](docs/STRUCTURED-WORKFLOW-CLI.md), [editor protocol](docs/EDITOR-STDIO.md), [full specification](docs/SPECIFICATION.md), and [unresolved decisions](docs/OPEN-QUESTIONS.md).
+- [Project artifacts and format viewers](docs/PROJECT-ARTIFACTS.md) records the planned support for project documents, drawings, images, quantity takeoffs and per-format viewers; this multi-file workspace is not implemented yet.
 - [Implementation evidence](docs/IMPLEMENTATION.md), [benchmark results](docs/BENCHMARKS.md), [portability](docs/PORTABILITY.md), and [acceptance scenarios](docs/ACCEPTANCE.md).
 - [Local CPU execution](docs/PARALLEL-EXECUTION.md), [credential lifecycle](docs/CREDENTIAL-LIFECYCLE.md), and [independent host trust](docs/HOST-TRUST.md).
 
