@@ -42,13 +42,17 @@ traversing the revision graph. Selecting the model opens its read-only viewer
 at that revision. Branch history allows opening an older revision and
 comparing a revision with its single parent. Saving a model revision does not
 automatically generate a scene. The UI does not verify the commenter's identity,
-render semantic comparison overlays, accept remote connections, or synchronize
-replicas.
+accept remote connections, or synchronize replicas.
 
-The comparison pane accepts the exact heads of two non-empty loaded branches
-or the revision and parent selected from history.
-It reports raw record-key additions, removals and modifications with a visual
-count summary. Record addresses and before/after blob IDs are hidden under
+Use **Compare in 3D** to overlay two branch heads, or use the comparison
+button on a revision with one parent. Additions are green, modifications
+yellow, removals red, and unchanged geometry translucent gray. Click a change
+to center the element and open its properties. The overlay needs two compatible
+scenes with permanent element identities. When either scene has partial
+coverage, elements visible in only one scene remain gray.
+
+**Record details** reports raw record-key additions, removals and
+modifications for the exact comparison endpoints. Record addresses and before/after blob IDs are hidden under
 technical details. The comparison uses the editor protocol's synchronous
 tree-diff limits: at most 4,096 changed records, 100,000 node reads, 16 MiB of
 encoded nodes, and 400,000 units of traversal work. The response is all-or-error;

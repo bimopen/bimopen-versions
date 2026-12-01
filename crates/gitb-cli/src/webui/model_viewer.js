@@ -22,14 +22,14 @@
     ["top", [0, -QUARTER_TURN]],
     ["bottom", [0, QUARTER_TURN]],
   ]);
-  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4, cap: 5, box: 6 };
+  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4, cap: 5, box: 6, comparison: 7 };
 
   class SceneReader {
-    constructor(reader) {
+    constructor(reader, budget) {
       this.reader = reader;
+      this.budget = budget;
       this.chunks = [];
       this.offset = 0;
-      this.received = 0;
       this.done = false;
     }
 
@@ -47,8 +47,8 @@
             this.done = true;
             throw new Error("The scene ended before its completion marker.");
           }
-          this.received += next.value.byteLength;
-          if (this.received > MAX_SCENE_BYTES) throw new Error("The scene exceeds the 512 MiB browser limit.");
+          this.budget.bytes += next.value.byteLength;
+          if (this.budget.bytes > MAX_SCENE_BYTES) throw new Error("The requested geometry exceeds the 512 MiB browser limit.");
           this.chunks.push(next.value);
         }
         const chunk = this.chunks[0];
@@ -111,6 +111,7 @@
     const fragmentSource = `#version 300 es
       precision highp float;
       uniform int drawPass;
+      uniform int surfaceFilter;
       uniform int clipMode;
       uniform int clipAxis;
       uniform float clipSign;
@@ -134,11 +135,13 @@
           outputColor = vec4(0.98, 0.69, 0.36, 1.0);
           return;
         }
+        if (surfaceFilter == 1 && surfaceColor.a == 1.0) discard;
+        if (surfaceFilter == 2 && surfaceColor.a != 1.0) discard;
         if (drawPass == 1) {
           outputColor = surfaceColor;
           return;
         }
-        if (drawPass >= 3) {
+        if (drawPass == 3 || drawPass == 4) {
           outputColor = vec4(float(drawPass == 3), 0.0, 0.0, 1.0);
           return;
         }
@@ -146,7 +149,8 @@
         float light = 0.54 + 0.46 * abs(dot(normal, normalize(vec3(-0.45, 0.65, 0.65))));
         bool selected = drawPass == 2;
         vec3 color = selected ? mix(surfaceColor.rgb, vec3(0.13, 0.83, 0.93), 0.65) : surfaceColor.rgb;
-        outputColor = vec4(color * light, selected ? 0.5 : 1.0);
+        float alpha = drawPass == 7 ? surfaceColor.a : (selected ? 0.5 : 1.0);
+        outputColor = vec4(color * light, alpha);
       }`;
     const program = compileProgram(gl, vertexSource, fragmentSource);
 
@@ -161,6 +165,7 @@
       aspect: gl.getUniformLocation(program, "aspect"),
       panOffset: gl.getUniformLocation(program, "panOffset"),
       drawPass: gl.getUniformLocation(program, "drawPass"),
+      surfaceFilter: gl.getUniformLocation(program, "surfaceFilter"),
       clipMode: gl.getUniformLocation(program, "clipMode"),
       clipAxis: gl.getUniformLocation(program, "clipAxis"),
       clipSign: gl.getUniformLocation(program, "clipSign"),
@@ -174,7 +179,7 @@
       positionBuffer: null, colorBuffer: null, indexBuffer: null,
       positionCapacity: 0, colorCapacity: 0, indexCapacity: 0,
       positionBytes: 0, colorBytes: 0, indexBytes: 0,
-      indexCount: 0, objects: [], descriptor: null, selected: -1,
+      indexCount: 0, objects: [], descriptor: null, selected: -1, comparison: false,
       pickTarget: null,
       outline: null, outlineUnavailable: false,
       yaw: views.get("home")[0], pitch: views.get("home")[1], zoom: 1,
@@ -211,7 +216,11 @@
       return [next, nextCapacity];
     };
 
-    state.add = (vertices, colors, indices, key, label, details) => {
+    state.add = ({ positions: vertices, color, indices, label, details }, change, previousDetails) => {
+      const palette = change ? window.GitBSceneDiff.styles[change].rgba : color;
+      const colors = new Uint8Array(vertices.length / 3 * 4);
+      for (let i = 0; i < colors.length; i += 4) colors.set(palette, i);
+      const context = change === "unchanged" || change === "unknown";
       const vertexStart = state.positionBytes / 12;
       if (vertexStart + vertices.length / 3 > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
       if (state.indexCount + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
@@ -234,7 +243,8 @@
       const category = details?.category || "Uncategorized elements";
       const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
       const object = {
-        key, label, details, category, searchText, count: vertices.length / 3,
+        label, details, category, searchText, change, previousDetails, context,
+        center: change && !context ? objectCenter(vertices) : null, count: vertices.length / 3,
         firstIndex: state.indexCount, indexCount: indices.length,
       };
       state.colorBytes += colors.byteLength;
@@ -248,11 +258,6 @@
       return object;
     };
 
-    state.select = (index) => {
-      if (state.selected === index) return;
-      state.selected = index;
-      draw(state, canvas);
-    };
     state.dispose = () => {
       gl.deleteBuffer(state.positionBuffer);
       gl.deleteBuffer(state.colorBuffer);
@@ -335,7 +340,7 @@
           batch[used++] = id & 255;
           batch[used++] = (id >>> 8) & 255;
           batch[used++] = (id >>> 16) & 255;
-          batch[used++] = 255;
+          batch[used++] = state.objects[index].context ? 82 : 255;
           if (used === batch.length) {
             gl.bufferSubData(gl.ARRAY_BUFFER, written, batch);
             written += used;
@@ -374,6 +379,12 @@
       gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       bindGeometry(state, ids, canvas.width / canvas.height);
+      if (state.comparison) {
+        filterSurfaces(state, 1);
+        drawRange(state, pass.picking, 0, state.indexCount);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        filterSurfaces(state, 2);
+      }
       drawRange(state, pass.picking, 0, state.indexCount);
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
       if (gl.getError() !== gl.NO_ERROR) throw new Error("The browser could not read the selected element.");
@@ -402,7 +413,9 @@
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     bindGeometry(state, state.colorBuffer, pixelWidth / pixelHeight);
     const selected = state.objects[state.selected];
-    if (!selected) {
+    if (state.comparison) {
+      drawComparison(state);
+    } else if (!selected) {
       drawRange(state, pass.normal, 0, state.indexCount);
     } else {
       drawSelection(state, selected);
@@ -412,6 +425,41 @@
       bindGeometry(state, state.colorBuffer, pixelWidth / pixelHeight);
       drawSection(state, pixelWidth / pixelHeight);
     }
+  }
+
+  function filterSurfaces(state, mode) {
+    state.gl.uniform1i(state.locations.surfaceFilter, mode);
+  }
+
+  function drawComparison(state) {
+    const { gl } = state;
+    filterSurfaces(state, 1);
+    // Blend one context surface per pixel, then draw changes in front of it.
+    gl.colorMask(false, false, false, false);
+    drawRange(state, pass.comparison, 0, state.indexCount);
+    gl.colorMask(true, true, true, true);
+    gl.depthFunc(gl.EQUAL);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    drawRange(state, pass.comparison, 0, state.indexCount);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    filterSurfaces(state, 2);
+    drawRange(state, pass.comparison, 0, state.indexCount);
+  }
+
+  function objectCenter(vertices) {
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < vertices.length; i += 1) {
+      const axis = i % 3;
+      min[axis] = Math.min(min[axis], vertices[i]);
+      max[axis] = Math.max(max[axis], vertices[i]);
+    }
+    return min.map((value, i) => value / 2 + max[i] / 2);
   }
 
   function drawSelection(state, selected) {
@@ -441,6 +489,7 @@
     gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
     const { center, scale } = fitScene(descriptor.bounds);
+    filterSurfaces(state, 0);
     gl.uniform1i(locations.clipMode, Number(Boolean(state.section)));
     if (state.section) {
       gl.uniform3fv(locations.sectionMin, state.section.min);
@@ -494,6 +543,7 @@
         const c = a | (1 << ((axis + 2) % 3));
         const d = b | c;
         bindGeometry(state, state.colorBuffer, aspect);
+        if (state.comparison) filterSurfaces(state, 2);
         gl.enable(gl.STENCIL_TEST);
         gl.clear(gl.STENCIL_BUFFER_BIT);
         gl.disable(gl.DEPTH_TEST);
@@ -625,6 +675,7 @@
       gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       bindGeometry(state, state.colorBuffer, width / height);
+      if (state.comparison && !selected.context) filterSurfaces(state, 2);
       drawOtherObjects(state, selected, pass.occluder);
       drawRange(state, pass.mask, selected.firstIndex, selected.indexCount);
 
@@ -648,9 +699,9 @@
     }
   }
 
-  async function parseScene(response, project, revision, renderer, signal) {
+  async function parseScene(response, project, revision, { budget, onDescriptor, onMesh }, signal) {
     if (!response.body) throw new Error("This browser cannot stream the model scene.");
-    const reader = new SceneReader(response.body.getReader());
+    const reader = new SceneReader(response.body.getReader(), budget);
     const header = await reader.readExact(6);
     const version = new DataView(header.buffer).getUint16(4, false);
     if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || ![1, 2].includes(version)) {
@@ -685,12 +736,15 @@
             throw new Error("The adapter returned invalid model bounds.");
           }
         }
+        onDescriptor?.(descriptor, version);
       } else if (version === 2 && (kind === 4 || kind === 5)) {
         if (!descriptor || length > MAX_PRESENTATION_BYTES ||
-            length > MAX_TOTAL_PRESENTATION_BYTES - presentationBytes) {
+            length > MAX_TOTAL_PRESENTATION_BYTES - presentationBytes ||
+            length > MAX_TOTAL_PRESENTATION_BYTES - budget.presentation) {
           throw new Error("The scene details exceed the browser limit or are out of sequence.");
         }
         presentationBytes += length;
+        budget.presentation += length;
         const data = JSON.parse(decoder.decode(await reader.readExact(length)));
         const text = (value, max = 1024) => typeof value === "string" && value.length <= max;
         if (kind === 4) {
@@ -725,8 +779,9 @@
             20 + keyBytes + labelBytes + geometryBytes !== length) {
           throw new Error("The adapter returned an invalid mesh frame.");
         }
-        if (objects >= descriptor.object_count || verticesTotal + vertexCount > MAX_VERTICES ||
-            indicesTotal + indexCount > MAX_INDICES || logicalBytes + length - 16 > MAX_SCENE_BYTES) {
+        if (objects >= descriptor.object_count || budget.objects >= MAX_OBJECTS ||
+            budget.vertices + vertexCount > MAX_VERTICES || budget.indices + indexCount > MAX_INDICES ||
+            logicalBytes + length - 16 > MAX_SCENE_BYTES) {
           throw new Error("The scene exceeds its declared object count or a browser resource limit.");
         }
         const key = await reader.readExact(keyBytes);
@@ -752,9 +807,10 @@
           if (value >= vertexCount) throw new Error("The adapter returned an out-of-range mesh index.");
           indices[i] = value;
         }
-        const colors = new Uint8Array(vertexCount * 4);
-        for (let i = 0; i < vertexCount; i += 1) colors.set(color, i * 4);
-        renderer.add(positions, colors, indices, key, label, details);
+        onMesh({ positions, indices, color, key, label, details });
+        budget.objects += 1;
+        budget.vertices += vertexCount;
+        budget.indices += indexCount;
         details = null;
         objects += 1;
         verticesTotal += vertexCount;
@@ -774,7 +830,7 @@
       }
     }
     await reader.assertEnd();
-    return { descriptor, coverage, objects: renderer.objects };
+    return { descriptor, coverage, wireVersion: version };
   }
 
   function mount({ token }) {
@@ -797,11 +853,20 @@
     const panButton = document.querySelector("#model-pan");
     const sectionButton = document.querySelector("#model-section");
     const sectionHandles = document.querySelector("#model-section-handles");
+    const diffLegend = document.querySelector("#model-diff-legend");
+    const diffSidebar = document.querySelector("#model-diff-sidebar");
+    const diffSearch = document.querySelector("#model-diff-search");
+    const diffResults = document.querySelector("#model-diff-results");
+    const diffPagination = document.querySelector("#model-diff-pagination");
+    const diffPrevious = document.querySelector("#model-diff-previous");
+    const diffNext = document.querySelector("#model-diff-next");
     const handles = [];
     let savedSection = null;
     let sectionDrag = null;
     let active = false;
     let revision = null;
+    let baseRevision = null;
+    let changePage = 0;
     let project = null;
     let pending = null;
     let renderer = null;
@@ -817,6 +882,11 @@
       objects = [];
       search.disabled = true;
       results.replaceChildren();
+      diffResults.replaceChildren();
+      diffLegend.hidden = true;
+      diffPagination.hidden = true;
+      diffSearch.disabled = true;
+      changePage = 0;
       selection.hidden = true;
       selection.textContent = "";
       navigation.hidden = true;
@@ -833,6 +903,19 @@
       description.hidden = true;
     }
 
+    async function readRevision(projectId, revisionId, reader, signal) {
+      const response = await fetch(`/api/scene?revision=${encodeURIComponent(revisionId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: "omit", cache: "no-store", signal,
+      });
+      signal.throwIfAborted();
+      if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(detail || `Scene request failed (${response.status}).`);
+      }
+      return parseScene(response, projectId, revisionId, reader, signal);
+    }
+
     async function load() {
       if (!active || !revision || !project || pending || renderer) return;
       const request = new AbortController();
@@ -840,44 +923,78 @@
       const { signal } = request;
       const currentProject = project;
       const current = revision;
+      const base = baseRevision;
+      const budget = { bytes: 0, objects: 0, vertices: 0, indices: 0, presentation: 0 };
+      let failedSide = "";
       let candidate = null;
-      clear("Loading revision…", "Reading the adapter scene for this exact saved revision.", "Loading");
+      clear(base ? "Loading comparison…" : "Loading revision…",
+        base ? "Reading the base and target scenes." : "Reading the adapter scene for this exact saved revision.", "Loading");
       try {
-        const response = await fetch(`/api/scene?revision=${encodeURIComponent(current)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          credentials: "omit", cache: "no-store", signal,
-        });
-        signal.throwIfAborted();
-        if (!response.ok) {
-          const detail = await response.text();
-          throw new Error(detail || `Scene request failed (${response.status}).`);
-        }
         candidate = createRenderer(canvas);
-        const loaded = await parseScene(response, currentProject, current, candidate, signal);
+        let loaded;
+        let counts = null;
+        let partial = false;
+        candidate.comparison = Boolean(base);
+        if (base === current) {
+          loaded = await readRevision(currentProject, current, {
+            budget, onMesh: (mesh) => candidate.add(mesh, "unchanged"),
+          }, signal);
+          candidate.descriptor = loaded.descriptor;
+          counts = { added: 0, modified: 0, removed: 0, unchanged: candidate.objects.length, unknown: 0 };
+          partial = loaded.descriptor.geometry_coverage !== "complete";
+        } else if (base) {
+          const diff = window.GitBSceneDiff.createDiff(candidate.add);
+          failedSide = "Base revision: ";
+          const source = await readRevision(currentProject, base, { budget, onMesh: diff.base }, signal);
+          failedSide = "Target revision: ";
+          loaded = await readRevision(currentProject, current, {
+            budget,
+            onDescriptor(target, wireVersion) {
+              failedSide = "";
+              if (source.wireVersion !== wireVersion) {
+                throw new Error("The scenes use different wire versions. Export both revisions with the same settings.");
+              }
+              candidate.descriptor = diff.pair(source.descriptor, target);
+              failedSide = "Target revision: ";
+            },
+            onMesh: diff.target,
+          }, signal);
+          failedSide = "";
+          diff.finish();
+          counts = diff.counts;
+          partial = [source, loaded].some(({ descriptor }) => descriptor.geometry_coverage !== "complete");
+        } else {
+          loaded = await readRevision(currentProject, current, { budget, onMesh: candidate.add }, signal);
+          candidate.descriptor = loaded.descriptor;
+        }
         signal.throwIfAborted();
         renderer = candidate;
         candidate = null;
-        objects = loaded.objects;
-        renderer.descriptor = loaded.descriptor;
+        objects = renderer.objects;
         viewport.classList.toggle("has-scene", objects.length > 0);
         navigation.hidden = objects.length === 0;
         currentOrientation = "home";
-        status.textContent = loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
-        const omissions = loaded.coverage?.omissions;
-        coverageMessage.hidden = loaded.descriptor.geometry_coverage === "complete" && !omissions?.length;
-        coverageMessage.textContent = omissions?.length ? omissions.join(" · ")
-          : loaded.descriptor.geometry_coverage === "partial"
-            ? `Coverage is limited to: ${loaded.descriptor.geometry_scope}. This scene has no detailed omission list.`
-            : `Coverage: ${loaded.descriptor.geometry_scope}.`;
+        status.textContent = base ? (partial ? "Partial comparison" : "3D comparison")
+          : loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
+        if (counts) {
+          showDiff(counts, partial);
+        } else {
+          const omissions = loaded.coverage?.omissions;
+          coverageMessage.hidden = loaded.descriptor.geometry_coverage === "complete" && !omissions?.length;
+          coverageMessage.textContent = omissions?.length ? omissions.join(" · ")
+            : loaded.descriptor.geometry_coverage === "partial"
+              ? `Coverage is limited to ${loaded.descriptor.geometry_scope}. This scene has no detailed omission list.`
+              : `Coverage: ${loaded.descriptor.geometry_scope}.`;
+        }
         messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
         messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
         description.textContent = `${objects.length.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
         description.hidden = false;
         search.disabled = objects.length === 0;
-        renderMatches();
+        if (!counts) renderMatches();
         drawCamera();
       } catch (error) {
-        if (!signal.aborted) clear("3D scene unavailable", error.message);
+        if (!signal.aborted) clear(base ? "3D comparison unavailable" : "3D scene unavailable", failedSide + error.message);
       } finally {
         candidate?.dispose();
         request.abort();
@@ -929,6 +1046,83 @@
       if (groups.size > 64) results.append(document.createTextNode("Showing 64 categories. Search to narrow the list."));
     }
 
+    function setDiffMode(enabled) {
+      diffSidebar.hidden = !enabled;
+      document.querySelector("#model-summary").hidden = enabled;
+      document.querySelector("#model-object-controls").hidden = enabled;
+    }
+
+    function showDiff(counts, partial) {
+      const styles = window.GitBSceneDiff.styles;
+      diffLegend.replaceChildren();
+      for (const kind of Object.keys(styles)) {
+        if (kind === "unknown" && counts[kind] === 0) continue;
+        const item = document.createElement("li");
+        item.className = `model-diff-key ${kind}`;
+        item.textContent = `${styles[kind].label} ${counts[kind].toLocaleString()}`;
+        diffLegend.append(item);
+      }
+      diffLegend.hidden = false;
+      coverageMessage.hidden = !partial;
+      coverageMessage.textContent = counts.unknown ?
+        "At least one scene has partial coverage. Elements visible in only one scene are gray because their addition or removal cannot be confirmed."
+        : "At least one scene has partial coverage. The comparison covers only the supplied geometry and properties.";
+      diffSearch.disabled = counts.added + counts.modified + counts.removed === 0;
+      diffSearch.value = "";
+      renderChangeList();
+    }
+
+    function renderChangeList() {
+      const query = diffSearch.value.trim().toLocaleLowerCase();
+      const styles = window.GitBSceneDiff.styles;
+      const pageSize = 30;
+      let matched = 0;
+      diffResults.replaceChildren();
+      for (const [index, object] of objects.entries()) {
+        if (object.context) continue;
+        const { label } = styles[object.change];
+        if (query && !object.searchText.includes(query) && !label.toLowerCase().includes(query)) continue;
+        const row = matched++ - changePage * pageSize;
+        if (row < 0 || row >= pageSize) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `model-diff-row ${object.change}`;
+        button.dataset.objectIndex = String(index);
+        button.setAttribute("aria-pressed", String(renderer.selected === index));
+        const name = document.createElement("strong");
+        name.textContent = object.label;
+        const kind = document.createElement("span");
+        kind.textContent = label;
+        button.append(name, kind);
+        button.addEventListener("click", () => {
+          const [x, y] = projectPoint(renderer, object.center, canvas.clientWidth, canvas.clientHeight);
+          renderer.panX += 1 - 2 * x / Math.max(1, canvas.clientWidth);
+          renderer.panY += 2 * y / Math.max(1, canvas.clientHeight) - 1;
+          selectObject(index);
+        });
+        diffResults.append(button);
+      }
+      if (matched === 0) diffResults.textContent = query ? "No matching changes." : "No confirmed visible changes.";
+      const pages = Math.ceil(matched / pageSize);
+      diffPagination.hidden = pages <= 1;
+      diffPrevious.disabled = changePage === 0;
+      diffNext.disabled = changePage + 1 >= pages;
+      document.querySelector("#model-diff-page").textContent = `${changePage + 1} / ${pages}`;
+    }
+
+    diffSearch.addEventListener("input", () => {
+      changePage = 0;
+      renderChangeList();
+    });
+    diffPrevious.addEventListener("click", () => {
+      changePage -= 1;
+      renderChangeList();
+    });
+    diffNext.addEventListener("click", () => {
+      changePage += 1;
+      renderChangeList();
+    });
+
     function showProperties(object) {
       properties.replaceChildren();
       if (!object) {
@@ -944,6 +1138,27 @@
         ...(detail.material?.name ? [{ name: "Material", value: detail.material.name }] : []),
         ...detail.properties,
       ] : [{ name: "Element", value: object.label }];
+      if (object.change) fields.unshift({ name: "Comparison", value: window.GitBSceneDiff.styles[object.change].label });
+      appendProperties(rows, fields);
+      properties.append(rows);
+      if (!detail) properties.append(document.createTextNode("This scene contains labels only."));
+      if (object.change === "modified" && object.previousDetails) {
+        const previous = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Base element properties";
+        const baseRows = document.createElement("dl");
+        appendProperties(baseRows, [
+          { name: "Category", value: object.previousDetails.category },
+          { name: "Name", value: object.previousDetails.name },
+          ...(object.previousDetails.type_name ? [{ name: "Type", value: object.previousDetails.type_name }] : []),
+          ...object.previousDetails.properties,
+        ]);
+        previous.append(summary, baseRows);
+        properties.append(previous);
+      }
+    }
+
+    function appendProperties(rows, fields) {
       for (const field of fields) {
         const key = document.createElement("dt");
         const value = document.createElement("dd");
@@ -951,17 +1166,17 @@
         value.textContent = field.value;
         rows.append(key, value);
       }
-      properties.append(rows);
-      if (!detail) properties.append(document.createTextNode("This scene contains labels only."));
     }
 
     function selectObject(index) {
       if (!renderer) return;
-      renderer.select(index);
+      renderer.selected = index;
+      drawViewport();
       selection.textContent = index >= 0 ? `Selected: ${objects[index].label}` : "No element selected.";
       selection.hidden = false;
       showProperties(objects[index]);
-      for (const item of results.querySelectorAll("button")) {
+      const currentList = renderer.comparison ? diffResults : results;
+      for (const item of currentList.querySelectorAll("button")) {
         item.setAttribute("aria-pressed", String(Number(item.dataset.objectIndex) === index));
       }
     }
@@ -1158,11 +1373,26 @@
 
     return {
       selectRevision(projectId, revisionId, branchName) {
-        const changed = project !== projectId || revision !== revisionId;
+        const changed = project !== projectId || revision !== revisionId || baseRevision !== null;
+        baseRevision = null;
+        setDiffMode(false);
         project = projectId;
         revision = revisionId;
         document.querySelector("#model-branch-label").textContent = `Branch: ${branchName || "—"}`;
         document.querySelector("#model-revision-label").textContent = revision ? `Revision: ${revision.slice(0, 12)}` : "Revision: —";
+        if (changed) {
+          reset();
+          load();
+        }
+      },
+      selectComparison(projectId, before, after, beforeLabel, afterLabel) {
+        const changed = project !== projectId || revision !== after || baseRevision !== before;
+        project = projectId;
+        revision = after;
+        baseRevision = before;
+        setDiffMode(true);
+        document.querySelector("#model-branch-label").textContent = `Base: ${beforeLabel} (${before.slice(0, 12)})`;
+        document.querySelector("#model-revision-label").textContent = `Target: ${afterLabel} (${after.slice(0, 12)})`;
         if (changed) {
           reset();
           load();

@@ -108,6 +108,22 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .technical-change summary { color: var(--accent); font-size: 12px; cursor: pointer; }
 .model-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .model-toolbar h2 { margin: 0; font-size: 18px; }
+.model-diff-legend { display: flex; flex-wrap: wrap; gap: 7px 14px; padding: 0; margin: 0 0 12px; list-style: none; font-size: 13px; }
+.model-diff-key, .model-diff-row { --diff-color: #9da7b5; }
+.model-diff-key.added, .model-diff-row.added { --diff-color: #4be282; }
+.model-diff-key.modified, .model-diff-row.modified { --diff-color: #ffd748; }
+.model-diff-key.removed, .model-diff-row.removed { --diff-color: #ff6769; }
+.model-diff-key::before { content: ""; display: inline-block; vertical-align: 1px; margin-right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--diff-color); }
+.model-diff-key.unknown::before { background: transparent; border: 1px solid var(--diff-color); }
+.diff-search { display: grid; gap: 5px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.diff-search input { width: 100%; padding: 7px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; }
+.model-diff-results { display: grid; gap: 4px; max-height: 208px; overflow: auto; margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.model-diff-row { display: grid; justify-items: start; gap: 2px; min-width: 0; border: 1px solid var(--border); border-left: 3px solid var(--diff-color); border-radius: 4px; background: var(--surface); padding: 6px 8px; text-align: left; color: var(--text); cursor: pointer; }
+.model-diff-row strong { overflow-wrap: anywhere; font-weight: 650; }
+.model-diff-row span { color: var(--muted); font-size: 11px; }
+.model-diff-row:hover, .model-diff-row[aria-pressed="true"] { background: color-mix(in srgb, var(--diff-color) 12%, var(--surface)); }
+.model-diff-pagination { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-bottom: 8px; font-size: 12px; }
+.model-properties summary { margin: 8px 0; cursor: pointer; }
 .model-home-layout { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 24px; align-items: start; }
 .model-home-main { min-width: 0; }
 .branch-picker { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }

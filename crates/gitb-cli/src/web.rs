@@ -229,6 +229,13 @@ impl WebService {
                 include_str!("webui/app.js"),
             );
         }
+        if request.target == "/scene_diff.js" {
+            return Response::asset(
+                200,
+                "text/javascript; charset=utf-8",
+                include_str!("webui/scene_diff.js"),
+            );
+        }
         if request.target == "/model_viewer.js" {
             return Response::asset(
                 200,
@@ -1550,6 +1557,7 @@ mod tests {
         assert!(page.contains("id=\"project-model-name\""));
         assert!(page.contains("id=\"contents-history\""));
         assert!(page.contains("id=\"model-panel\""));
+        assert!(page.contains("/scene_diff.js"));
         assert!(page.contains("/model_viewer.js"));
         assert!(page.contains("id=\"model-canvas\""));
 
@@ -1578,6 +1586,14 @@ mod tests {
         let app = String::from_utf8(app.body).unwrap();
         assert!(app.contains("appendComparisonOverview"));
         assert!(app.contains("Show technical revision details"));
+
+        let diff_request = Request {
+            target: "/scene_diff.js".into(),
+            ..request.clone()
+        };
+        let diff = service.respond(&diff_request);
+        assert_eq!(diff.status, 200);
+        assert!(String::from_utf8(diff.body).unwrap().contains("createDiff"));
 
         let viewer_request = Request {
             target: "/model_viewer.js".into(),

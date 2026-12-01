@@ -8,6 +8,7 @@
     <meta name="color-scheme" content="light dark">
     <title>GitB local project</title>
     <link rel="stylesheet" href="/style.css">
+    <script defer src="/scene_diff.js"></script>
     <script defer src="/model_viewer.js"></script>
     <script defer src="/app.js"></script>
   </head>
@@ -60,11 +61,12 @@
       <section id="model-panel" class="panel" hidden>
         <div class="model-home-layout">
           <div class="model-home-main">
-            <button class="back-button" data-open-panel="contents" type="button">← Project files</button>
+            <button id="model-back" class="back-button" data-open-panel="contents" type="button">← Project files</button>
             <div class="model-toolbar">
               <h2 id="model-file-title" tabindex="-1">Project model</h2>
               <span id="model-scene-status" class="status-pill">Waiting for a revision</span>
             </div>
+            <ul id="model-diff-legend" class="model-diff-legend" aria-label="Comparison legend" hidden></ul>
             <section class="model-viewport" aria-labelledby="model-view-title">
               <div class="viewport-grid" aria-hidden="true"></div>
               <canvas id="model-canvas" aria-label="Read-only 3D model viewport"></canvas>
@@ -105,7 +107,7 @@
               <div class="viewport-footer"><span id="model-branch-label">Branch: —</span><span id="model-revision-label">Revision: —</span></div>
             </section>
             <p id="model-coverage" class="model-coverage" hidden></p>
-            <div class="viewer-controls">
+            <div id="model-object-controls" class="viewer-controls">
               <label for="model-object-search">Find an element</label>
               <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
               <div id="model-object-results" class="viewer-object-results" aria-live="polite"></div>
@@ -114,13 +116,28 @@
             </div>
           </div>
           <aside class="model-project-sidebar">
-            <h2>Model details</h2>
-            <dl>
-              <dt>Branch</dt><dd id="model-summary-branch">—</dd>
-              <dt>Saved revision</dt><dd id="model-summary-revision">—</dd>
-              <dt>Revision message</dt><dd id="model-summary-message">—</dd>
-            </dl>
-            <button class="sidebar-action" data-open-panel="code" type="button">Branch history</button>
+            <section id="model-diff-sidebar" hidden>
+              <h2>Changed elements</h2>
+              <label class="diff-search">Find a change <input id="model-diff-search" type="search" autocomplete="off" placeholder="Name, category or change"></label>
+              <div id="model-diff-results" class="model-diff-results"></div>
+              <div id="model-diff-pagination" class="model-diff-pagination" hidden>
+                <button id="model-diff-previous" class="inline-action" type="button">Previous</button>
+                <span id="model-diff-page" role="status"></span>
+                <button id="model-diff-next" class="inline-action" type="button">Next</button>
+              </div>
+              <button id="model-diff-records" class="sidebar-action" type="button">Record details</button>
+              <button id="model-diff-base" class="sidebar-action" type="button">Open base model</button>
+              <button id="model-diff-target" class="sidebar-action" type="button">Open target model</button>
+            </section>
+            <section id="model-summary">
+              <h2>Model details</h2>
+              <dl>
+                <dt>Branch</dt><dd id="model-summary-branch">—</dd>
+                <dt>Saved revision</dt><dd id="model-summary-revision">—</dd>
+                <dt>Revision message</dt><dd id="model-summary-message">—</dd>
+              </dl>
+              <button class="sidebar-action" data-open-panel="code" type="button">Branch history</button>
+            </section>
             <h2 class="model-properties-title">Element properties</h2>
             <div id="model-properties" class="model-properties" aria-live="polite">Select an element to inspect its properties.</div>
           </aside>
@@ -138,9 +155,10 @@
               <span aria-hidden="true">→</span>
               <label for="compare-after">Compare</label>
               <select id="compare-after" aria-label="Compare branch"></select>
-              <button id="compare-branches" class="older" type="button" disabled>Compare</button>
+              <button id="compare-branches" class="older" type="button" disabled>Compare in 3D</button>
+              <button id="compare-records" class="inline-action" type="button" disabled>Record details</button>
             </div>
-            <p class="muted">The current adapter reports stored-record changes. Element-level coloring requires stable identities and geometry from the format adapter.</p>
+            <p class="muted">Compare two saved scenes to see changes on the model.</p>
             <div id="compare-results" class="compare-results" aria-live="polite" hidden></div>
           </section>
         </div>

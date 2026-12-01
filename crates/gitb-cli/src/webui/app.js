@@ -11,6 +11,8 @@
   const compareBefore = document.querySelector("#compare-before");
   const compareAfter = document.querySelector("#compare-after");
   const compareButton = document.querySelector("#compare-branches");
+  const compareRecordsButton = document.querySelector("#compare-records");
+  const modelBack = document.querySelector("#model-back");
   const compareResults = document.querySelector("#compare-results");
   const branchHeads = new Map();
   let selectedBranch = "";
@@ -29,6 +31,7 @@
   let latestMessage = "";
   let comparisonRequest = 0;
   let comparisonPending = false;
+  let visualComparison = null;
   const contentsBranch = document.querySelector("#contents-branch-select");
   const contentsModel = document.querySelector("#project-model-name");
   const contentsLatest = document.querySelector("#contents-latest");
@@ -130,12 +133,26 @@
     status.classList.remove("error");
   }
 
-  function openModel(revision, message = "") {
+  function openModel(revision, message = "", branchLabel = selectedBranch) {
     if (!revision) return;
-    document.querySelector("#model-summary-branch").textContent = selectedBranch;
+    visualComparison = null;
+    modelBack.dataset.openPanel = "contents";
+    modelBack.textContent = "← Project files";
+    document.querySelector("#model-file-title").textContent = contentsModel.textContent;
+    document.querySelector("#model-summary-branch").textContent = branchLabel;
     document.querySelector("#model-summary-revision").textContent = revision.slice(0, 12);
     document.querySelector("#model-summary-message").textContent = message || "Saved revision";
-    modelViewer.selectRevision(projectId, revision, selectedBranch);
+    modelViewer.selectRevision(projectId, revision, branchLabel);
+    switchPanel("model");
+    document.querySelector("#model-file-title").focus();
+  }
+
+  function openVisualComparison(before, after, beforeLabel, afterLabel) {
+    visualComparison = { before, after, beforeLabel, afterLabel };
+    modelBack.dataset.openPanel = "changes";
+    modelBack.textContent = "← Compare revisions";
+    document.querySelector("#model-file-title").textContent = `3D comparison · ${contentsModel.textContent}`;
+    modelViewer.selectComparison(projectId, before, after, beforeLabel, afterLabel);
     switchPanel("model");
     document.querySelector("#model-file-title").focus();
   }
@@ -143,8 +160,9 @@
   function switchPanel(panel) {
     const previousPanel = activePanel;
     activePanel = panel;
+    const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents") : panel;
     for (const tab of document.querySelectorAll(".tab")) {
-      const selected = tab.dataset.panel === panel || (panel === "model" && tab.dataset.panel === "contents");
+      const selected = tab.dataset.panel === displayedTab;
       tab.classList.toggle("selected", selected);
       tab.setAttribute("aria-pressed", String(selected));
     }
@@ -251,10 +269,12 @@
 
   function updateComparisonButton() {
     const choices = [...branchHeads].filter(([, head]) => head !== null);
-    compareButton.disabled = comparisonPending || choices.length < 2 ||
+    const unavailable = choices.length < 2 ||
       compareBefore.value === compareAfter.value ||
       !branchHeads.get(compareBefore.value) ||
       !branchHeads.get(compareAfter.value);
+    compareButton.disabled = unavailable;
+    compareRecordsButton.disabled = unavailable || comparisonPending;
   }
 
   function appendComparisonRows() {
@@ -324,13 +344,13 @@
     compareResults.append(overview);
   }
 
-  async function compareBranches() {
+  function selectedComparison(action) {
     const beforeBranch = compareBefore.value;
     const afterBranch = compareAfter.value;
     const before = branchHeads.get(beforeBranch);
     const after = branchHeads.get(afterBranch);
     if (!before || !after || beforeBranch === afterBranch) return;
-    await compareRevisions(before, after, beforeBranch, afterBranch);
+    action(before, after, beforeBranch, afterBranch);
   }
 
   async function compareRevisions(before, after, beforeLabel, afterLabel) {
@@ -408,12 +428,11 @@
         open.addEventListener("click", () => openModel(revision.revision, revision.message));
         actions.append(open);
         if (revision.parents.length === 1) {
-          const compare = el("button", "inline-action", "Compare with previous revision");
+          const compare = el("button", "inline-action", "Compare with previous revision in 3D");
           compare.type = "button";
           compare.addEventListener("click", () => {
-            switchPanel("changes");
-            compareRevisions(revision.parents[0], revision.revision,
-              "Previous revision", revision.message || "Selected revision");
+            openVisualComparison(revision.parents[0], revision.revision,
+              "Previous revision", "Selected revision");
           });
           actions.append(compare);
         }
@@ -669,7 +688,22 @@
   branchFilter.addEventListener("input", applyBranchFilter);
   compareBefore.addEventListener("change", updateComparisonButton);
   compareAfter.addEventListener("change", updateComparisonButton);
-  compareButton.addEventListener("click", compareBranches);
+  compareButton.addEventListener("click", () => selectedComparison(openVisualComparison));
+  compareRecordsButton.addEventListener("click", () => selectedComparison(compareRevisions));
+  document.querySelector("#model-diff-records").addEventListener("click", () => {
+    if (!visualComparison) return;
+    const { before, after, beforeLabel, afterLabel } = visualComparison;
+    switchPanel("changes");
+    compareRevisions(before, after, beforeLabel, afterLabel);
+  });
+  document.querySelector("#model-diff-base").addEventListener("click", () => {
+    if (!visualComparison) return;
+    openModel(visualComparison.before, "Base revision", visualComparison.beforeLabel);
+  });
+  document.querySelector("#model-diff-target").addEventListener("click", () => {
+    if (!visualComparison) return;
+    openModel(visualComparison.after, "Target revision", visualComparison.afterLabel);
+  });
   contentsBranch.addEventListener("change", () => selectBranch(contentsBranch.value));
   contentsModel.addEventListener("click", () => openModel(branchHeads.get(selectedBranch), latestMessage));
   olderButton.addEventListener("click", () => {

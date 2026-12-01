@@ -102,13 +102,9 @@ convert positions and winding to that convention before writing a scene.
 
 The project home lets the user choose a branch and open its model in a
 dedicated viewer bound to the exact selected revision. The file list and
-history are separate views. The viewer should let a designer
-inspect the model, compare two exact revisions visually, and select an element
-to read its adapter-provided description. Added, removed and modified elements
-should be visibly distinct. A side-by-side or overlay comparison must identify
-both source revisions and keep unchanged geometry unobtrusive. Until an adapter
-provides geometry or linked-file metadata, the interface reports their absence
-instead of inferring them from stored record addresses.
+history are separate views. The Compare tab opens two branch heads in the same
+3D viewport. Branch history can open a revision against its single parent. Record details remain
+available from either entry point, including when a scene is unavailable.
 
 Raw addresses and content hashes remain available as technical details, but
 they are not the primary explanation of a model change. When an adapter cannot
@@ -145,28 +141,39 @@ than approximating it from opaque records.
 
 ## Revision comparison
 
-Visual revision comparison is the next user-facing viewer priority. It uses
-one camera and a selectable list of changes. Clicking a change focuses its
-element in the scene. The list and legend identify the change in text as well
-as by color:
+The 3D comparison uses one camera, a legend, and a searchable, paged list
+of changed elements. Selecting a change centers its mesh and opens its
+properties. Matched modified elements show base properties where available.
+The base and target models also open individually. The legend and list
+identify changes in text as well as color:
 
 | Change | Geometry | Appearance |
 |---|---|---|
 | Added | New revision | Green |
-| Modified | New revision, with the old state available for inspection | Yellow |
+| Modified | Target revision | Yellow |
 | Removed | Old revision | Red |
 | Unchanged | Shared comparison scope | Translucent gray |
 
-Both scenes stay bound to the exact selected revisions and the adapter
-declaration. For BIMopen, the host supplies permanent element GUIDs and
-the evidence used to classify a modification, including changes to model
-properties that leave the rendered mesh unchanged. GitB does not derive
-identity from local IDs, mesh order, geometry, or the choice of level of detail.
-Absence can establish an addition or removal only in a common scope with
-verified identities and complete comparison coverage. A filtered view or a
-block still loading cannot establish absence. The viewer can show the two
-states separately when correspondence is unknown. The existing Casa scenes
-carry representation-only IDs and therefore remain individual previews.
+The comparison requires permanent adapter-issued keys and matching adapter
+declaration, view scope, coordinate system, units, wire version, and generator
+identity and version. Two branches pointing to the same revision share a single
+scene load and display its visible geometry as unchanged. It compares mesh positions, indices, color, label, and supplied
+presentation properties. Producers should emit deterministic meshes and
+presentation data for the same element. A change to tessellation or a
+rendered dependency can appear as modified, as can an exported property
+change with identical geometry. Changes outside the exported data are outside
+the scope of this comparison.
+
+An unmatched element counts as added or removed only when both scene
+descriptors report complete geometry for the shared scope. The adapter uses
+a scope identifier that distinguishes coverage boundaries and visibility
+settings that would otherwise change which elements can appear. When either
+scene is partial, unmatched elements remain gray with correspondence marked
+unknown. Each draw uses the closest translucent context surface so it does
+not mask changed solids. Both revisions share the ordinary browser scene
+budget while loading. Matched base meshes are released as target meshes arrive;
+only one copy of each matched mesh reaches the GPU. Multi-format identity
+mapping, large-model qualification, and progressive streaming remain open.
 
 Rendering status is separate from merge status. A visually clean overlay does
 not establish dependency consistency, geometric validity, or design-rule
@@ -197,9 +204,8 @@ exact revision guards as other repository reads.
    retains responsibility for generating geometry. Wire attachment already
    supports individual previews; production headless export and the plugin
    handoff require coordination with the host.
-2. Connect the visual comparison and change list to exact endpoint scenes.
-   Verify stale revisions, mismatched coordinates, missing GUIDs, incomplete
-   coverage, property-only changes, removals and list-to-scene focus.
+2. Qualify visual comparison using production plugin output and representative
+   revisions with stable identities and complete scope coverage.
 3. Bound geometry by spatial blocks and levels of detail. Load a coarse view
    first, then refine what is visible or selected. Keep element GUIDs stable
    across levels and make missing or pending coverage explicit. The current

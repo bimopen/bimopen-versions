@@ -6,7 +6,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
-const source = readFileSync(path.join(__dirname, "../src/webui/model_viewer.js"), "utf8");
+const source = ["scene_diff.js", "model_viewer.js"]
+  .map((file) => readFileSync(path.join(__dirname, "../src/webui", file), "utf8")).join("\n");
 
 function frame(kind, bytes) {
   const header = Buffer.alloc(5);
@@ -71,7 +72,7 @@ function browser() {
       pixel[0] = pixelId;
       pickedPixels.push(camera.get("viewport"));
     },
-    drawElements: () => { draws += 1; passes.push([camera.get("drawPass"), camera.get("clipMode")]); },
+    drawElements: () => { draws += 1; passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter")]); },
     drawArrays: () => { passes.push([camera.get("drawPass"), camera.get("clipMode")]); },
     deleteProgram: () => { released += 1; },
   }, {
@@ -296,4 +297,127 @@ test("adapter details populate categories and properties; section planes affect 
     ["Category", "Walls", "Name", "South wall", "Type", "Brick", "Height", "3 m"]);
   box.fire("click");
   assert.equal(handles.hidden, true);
+});
+
+
+function comparisonScene(revision, objects, settings = {}) {
+  const descriptor = {
+    project: "project", revision, protocol_version: 1, object_count: objects.length,
+    bounds: { min: [0, 0, 0], max: [10, 5, 5] },
+    identity_coverage: "permanent", geometry_coverage: "complete", units: "m", geometry_scope: "Model",
+    coordinate_system: "Y up", adapter_declaration: "adapter", generator_id: "test", generator_version: "1",
+    ...settings,
+  };
+  const json = (kind, data) => frame(kind, Buffer.from(JSON.stringify(data)));
+  const frames = [Buffer.from([71, 66, 83, 67, 0, 2]), json(1, descriptor), json(4, {
+    omissions: descriptor.geometry_coverage === "partial" ? ["One layer is missing."] : [],
+  })];
+  let bytes = 0;
+  for (const [key, name, x, height] of objects) {
+    frames.push(json(5, { category: "Walls", name, type_name: "Brick", material: null,
+      properties: [{ name: "Height", value: height }] }));
+    const label = Buffer.from(name);
+    const mesh = Buffer.alloc(20 + 1 + label.length + 36 + 12);
+    for (const [index, value] of [1, label.length, 3, 3].entries()) mesh.writeUInt32BE(value, index * 4);
+    mesh.fill(255, 16, 20);
+    mesh[20] = key;
+    label.copy(mesh, 21);
+    const positions = [x, 0, 0, x + 1, 0, 0, x, 1, 0];
+    const start = 21 + label.length;
+    positions.forEach((value, i) => mesh.writeFloatLE(value, start + 4 * i));
+    [0, 1, 2].forEach((value, i) => mesh.writeUInt32LE(value, start + 36 + 4 * i));
+    frames.push(frame(2, mesh));
+    bytes += mesh.length - 16;
+  }
+  const footer = Buffer.alloc(32);
+  [objects.length, objects.length * 3, objects.length * 3, bytes].forEach((value, i) => footer.writeBigUInt64BE(BigInt(value), i * 8));
+  frames.push(frame(3, footer));
+  return { ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of frames) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) };
+}
+
+test("the overlay classifies stable identities and a list row centers the changed geometry", async () => {
+  const { viewer, requests, node, draws, camera, passes } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  assert.match(requests[0].url, /revision=before$/);
+  requests[0].resolve(comparisonScene("before", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, "3 m"], [3, "Old wall", 4, "3 m"]]));
+  await tick();
+  assert.equal(draws(), 0);
+  assert.match(requests[1].url, /revision=after$/);
+  requests[1].resolve(comparisonScene("after", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, "4 m"], [4, "New wall", 6, "3 m"]]));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "3D comparison");
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 1", "Modified 1", "Removed 1", "Unchanged 1"]);
+  assert.deepEqual(passes.slice(0, 3), [[7, 0, 1], [7, 0, 1], [7, 0, 2]]);
+  const list = node("#model-diff-results");
+  assert.deepEqual(list.children.map((row) => row.className), ["model-diff-row modified", "model-diff-row added", "model-diff-row removed"]);
+  list.children[0].fire("click");
+  assert.equal(node("#model-selection").textContent, "Selected: Divider");
+  assert.ok(camera.get("panOffset").some((value) => value !== 0));
+  const [present, previous] = node("#model-properties").children;
+  assert.ok(present.children.some((row) => row.textContent === "4 m"));
+  assert.ok(previous.children[1].children.some((row) => row.textContent === "3 m"));
+});
+
+test("partial coverage does not claim additions or removals", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"], [2, "Only base", 2, "3 m"]], { geometry_coverage: "partial" }));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [[1, "Shared", 1, "3 m"], [3, "Only target", 2, "3 m"]]));
+  await tick();
+  assert.match(node("#model-coverage").textContent, /cannot be confirmed/);
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2"]);
+  assert.equal(node("#model-diff-results").children.length, 1);
+});
+
+test("incompatible scene identities, generators and duplicate keys fail before drawing", async () => {
+  for (const [settings, objects, message] of [
+    [{ identity_coverage: "representation_only" }, [[1, "Shared", 0, "3 m"]], /permanent element identities/],
+    [{ coordinate_system: "Z up" }, [[1, "Shared", 0, "3 m"]], /coordinate system/],
+    [{}, [[1, "Shared", 0, "3 m"], [1, "Duplicate", 0, "3 m"]], /repeated element identity/],
+  ]) {
+    const { viewer, requests, node, draws } = browser();
+    viewer.selectComparison("project", "before", "after", "base", "target");
+    viewer.setActive(true);
+    requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"]]));
+    await tick();
+    requests[1].resolve(comparisonScene("after", objects, settings));
+    await tick();
+    assert.match(node("p").textContent, message);
+    assert.equal(draws(), 0);
+  }
+});
+
+
+test("branches with the same revision share a single scene load", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectComparison("project", "same", "same", "main", "copy");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("same", [[1, "Shared", 0, "3 m"]], { identity_coverage: "representation_only" }));
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 0", "Removed 0", "Unchanged 1"]);
+});
+
+test("a failed target does not display a partial comparison", async () => {
+  const { viewer, requests, node, draws } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"]]));
+  await tick();
+  requests[1].resolve({ ok: false, status: 503, text: async () => "No saved scene." });
+  await tick();
+  assert.equal(node("p").textContent, "Target revision: No saved scene.");
+  assert.equal(node("#model-diff-legend").hidden, true);
+  assert.equal(draws(), 0);
 });
