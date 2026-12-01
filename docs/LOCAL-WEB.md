@@ -46,8 +46,9 @@ accept remote connections, or synchronize replicas.
 
 Use **Compare in 3D** to overlay two branch heads, or use the comparison
 button on a revision with one parent. Additions are green, modifications
-yellow, removals red, and unchanged geometry translucent gray. Click a change
-to center the element and open its properties. The overlay needs two compatible
+yellow, removals red, and unchanged geometry translucent gray. When the
+geometry changes, the previous shape appears in translucent yellow with a
+dashed outline. Click a change to center the element and open its properties. The overlay needs two compatible
 scenes with permanent element identities. When either scene has partial
 coverage, elements visible in only one scene remain gray.
 

@@ -50,10 +50,9 @@
       field.name === b.properties[index].name && field.value === b.properties[index].value);
   }
 
-  function sameObject(base, target) {
+  function samePresentation(base, target) {
     return base.label === target.label && sameDescription(base.details, target.details) &&
-      sameArray(base.color, target.color) && sameArray(base.positions, target.positions) &&
-      sameArray(base.indices, target.indices);
+      sameArray(base.color, target.color);
   }
 
   function createDiff(emit) {
@@ -61,9 +60,9 @@
     const seen = new Set();
     const counts = { added: 0, modified: 0, removed: 0, unchanged: 0, unknown: 0 };
     let complete = false;
-    function output(mesh, kind, before) {
+    function output(mesh, kind, previousDetails, previousMesh) {
       counts[kind] += 1;
-      emit(mesh, kind, before);
+      emit(mesh, kind, previousDetails, previousMesh);
     }
     return {
       counts,
@@ -89,8 +88,10 @@
         const before = baseObjects.get(key);
         baseObjects.delete(key);
         if (before) {
-          if (sameObject(before, mesh)) output(mesh, "unchanged");
-          else output(mesh, "modified", before.details);
+          const geometryChanged = !sameArray(before.positions, mesh.positions) || !sameArray(before.indices, mesh.indices);
+          if (geometryChanged) output(mesh, "modified", before.details, before);
+          else if (!samePresentation(before, mesh)) output(mesh, "modified", before.details);
+          else output(mesh, "unchanged");
         } else {
           output(mesh, complete ? "added" : "unknown");
         }

@@ -22,7 +22,7 @@
     ["top", [0, -QUARTER_TURN]],
     ["bottom", [0, QUARTER_TURN]],
   ]);
-  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4, cap: 5, box: 6, comparison: 7 };
+  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4, cap: 5, box: 6, comparison: 7, previous: 8 };
 
   class SceneReader {
     constructor(reader, budget) {
@@ -147,6 +147,10 @@
         }
         vec3 normal = normalize(cross(dFdx(surfacePosition), dFdy(surfacePosition)));
         float light = 0.54 + 0.46 * abs(dot(normal, normalize(vec3(-0.45, 0.65, 0.65))));
+        if (drawPass == 8) {
+          outputColor = vec4(vec3(1.0, 0.84, 0.28) * light, 0.45);
+          return;
+        }
         bool selected = drawPass == 2;
         vec3 color = selected ? mix(surfaceColor.rgb, vec3(0.13, 0.83, 0.93), 0.65) : surfaceColor.rgb;
         float alpha = drawPass == 7 ? surfaceColor.a : (selected ? 0.5 : 1.0);
@@ -173,20 +177,21 @@
       sectionMin: gl.getUniformLocation(program, "sectionMin"),
       sectionMax: gl.getUniformLocation(program, "sectionMax"),
     };
-    const vao = gl.createVertexArray();
+    const meshBuffers = () => ({
+      vao: gl.createVertexArray(), positionBuffer: null, indexBuffer: null,
+      positionCapacity: 0, indexCapacity: 0, positionBytes: 0, indexBytes: 0, indexCount: 0,
+    });
     const state = {
-      gl, program, locations, vao,
-      positionBuffer: null, colorBuffer: null, indexBuffer: null,
-      positionCapacity: 0, colorCapacity: 0, indexCapacity: 0,
-      positionBytes: 0, colorBytes: 0, indexBytes: 0,
-      indexCount: 0, objects: [], descriptor: null, selected: -1, comparison: false,
+      ...meshBuffers(), gl, program, locations, previous: null,
+      colorBuffer: null, colorCapacity: 0, colorBytes: 0,
+      objects: [], descriptor: null, selected: -1, comparison: false,
       pickTarget: null,
       outline: null, outlineUnavailable: false,
       yaw: views.get("home")[0], pitch: views.get("home")[1], zoom: 1,
       panX: 0, panY: 0,
       section: null, sectionGeometry: null, hasStencil: gl.getContextAttributes()?.stencil,
     };
-    gl.bindVertexArray(vao);
+    gl.bindVertexArray(state.vao);
     gl.enableVertexAttribArray(locations.position);
     gl.enableVertexAttribArray(locations.color);
     gl.enable(gl.DEPTH_TEST);
@@ -216,59 +221,71 @@
       return [next, nextCapacity];
     };
 
-    state.add = ({ positions: vertices, color, indices, label, details }, change, previousDetails) => {
-      const palette = change ? window.GitBSceneDiff.styles[change].rgba : color;
-      const colors = new Uint8Array(vertices.length / 3 * 4);
-      for (let i = 0; i < colors.length; i += 4) colors.set(palette, i);
-      const context = change === "unchanged" || change === "unknown";
-      const vertexStart = state.positionBytes / 12;
-      if (vertexStart + vertices.length / 3 > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
-      if (state.indexCount + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
-      for (let i = 0; i < indices.length; i += 1) {
-        const absolute = indices[i] + vertexStart;
-        if (absolute > 0xffffffff) throw new Error("This scene contains an unsupported mesh index.");
-        indices[i] = absolute;
-      }
+    function uploadMesh(buffers, { positions, indices }) {
+      gl.bindVertexArray(buffers.vao);
+      gl.enableVertexAttribArray(locations.position);
+      const vertexStart = buffers.positionBytes / 12;
+      if (vertexStart + positions.length / 3 > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
+      if (buffers.indexCount + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
+      for (let i = 0; i < indices.length; i += 1) indices[i] += vertexStart;
 
-      [state.positionBuffer, state.positionCapacity] = grow(state.positionBuffer, state.positionCapacity, state.positionBytes + vertices.byteLength, state.positionBytes, gl.ARRAY_BUFFER);
-      gl.bindBuffer(gl.ARRAY_BUFFER, state.positionBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, state.positionBytes, vertices);
+      [buffers.positionBuffer, buffers.positionCapacity] = grow(buffers.positionBuffer, buffers.positionCapacity,
+        buffers.positionBytes + positions.byteLength, buffers.positionBytes, gl.ARRAY_BUFFER);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers.positionBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, buffers.positionBytes, positions);
       gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
-      state.positionBytes += vertices.byteLength;
+      buffers.positionBytes += positions.byteLength;
 
-      [state.colorBuffer, state.colorCapacity] = grow(state.colorBuffer, state.colorCapacity, state.colorBytes + colors.byteLength, state.colorBytes, gl.ARRAY_BUFFER);
+      [buffers.indexBuffer, buffers.indexCapacity] = grow(buffers.indexBuffer, buffers.indexCapacity,
+        buffers.indexBytes + indices.byteLength, buffers.indexBytes, gl.ELEMENT_ARRAY_BUFFER);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indexBuffer);
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, buffers.indexBytes, indices);
+      buffers.indexBytes += indices.byteLength;
+      buffers.indexCount += indices.length;
+    }
+
+    state.add = (mesh, change, previousDetails, previousMesh) => {
+      const { positions, color, indices, label, details } = mesh;
+      const firstIndex = state.indexCount;
+      uploadMesh(state, mesh);
+      const palette = change ? window.GitBSceneDiff.styles[change].rgba : color;
+      const colors = new Uint8Array(positions.length / 3 * 4);
+      for (let i = 0; i < colors.length; i += 4) colors.set(palette, i);
+      [state.colorBuffer, state.colorCapacity] = grow(state.colorBuffer, state.colorCapacity,
+        state.colorBytes + colors.byteLength, state.colorBytes, gl.ARRAY_BUFFER);
       gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, state.colorBytes, colors);
       gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      const category = details?.category || "Uncategorized elements";
-      const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
-      const object = {
-        label, details, category, searchText, change, previousDetails, context,
-        center: change && !context ? objectCenter(vertices) : null, count: vertices.length / 3,
-        firstIndex: state.indexCount, indexCount: indices.length,
-      };
       state.colorBytes += colors.byteLength;
 
-      [state.indexBuffer, state.indexCapacity] = grow(state.indexBuffer, state.indexCapacity, state.indexBytes + indices.byteLength, state.indexBytes, gl.ELEMENT_ARRAY_BUFFER);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
-      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, state.indexBytes, indices);
-      state.indexBytes += indices.byteLength;
-      state.indexCount += indices.length;
-      state.objects.push(object);
-      return object;
+      const context = change === "unchanged" || change === "unknown";
+      const category = details?.category || "Uncategorized elements";
+      const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
+      state.objects.push({
+        label, details, category, searchText, change, previousDetails, context,
+        center: change && !context ? objectCenter(positions) : null, count: positions.length / 3,
+        firstIndex, indexCount: indices.length,
+      });
+      if (previousMesh) {
+        state.previous ??= meshBuffers();
+        uploadMesh(state.previous, previousMesh);
+      }
     };
 
     state.dispose = () => {
-      gl.deleteBuffer(state.positionBuffer);
+      for (const buffers of [state, state.previous]) {
+        if (!buffers) continue;
+        gl.deleteBuffer(buffers.positionBuffer);
+        gl.deleteBuffer(buffers.indexBuffer);
+        gl.deleteVertexArray(buffers.vao);
+      }
       gl.deleteBuffer(state.colorBuffer);
-      gl.deleteBuffer(state.indexBuffer);
       if (state.pickTarget) deletePickTarget(gl, state.pickTarget);
       if (state.outline) deleteOutline(gl, state.outline);
       if (state.sectionGeometry) {
         gl.deleteBuffer(state.sectionGeometry.buffer);
         gl.deleteVertexArray(state.sectionGeometry.vao);
       }
-      gl.deleteVertexArray(state.vao);
       gl.deleteProgram(state.program);
     };
     return state;
@@ -414,13 +431,13 @@
     bindGeometry(state, state.colorBuffer, pixelWidth / pixelHeight);
     const selected = state.objects[state.selected];
     if (state.comparison) {
-      drawComparison(state);
+      drawComparison(state, pixelWidth, pixelHeight);
     } else if (!selected) {
       drawRange(state, pass.normal, 0, state.indexCount);
     } else {
       drawSelection(state, selected);
     }
-    if (selected) drawSelectionOutline(state, selected, pixelWidth, pixelHeight);
+    if (selected) drawOutline(state, pixelWidth, pixelHeight, selected);
     if (state.section) {
       bindGeometry(state, state.colorBuffer, pixelWidth / pixelHeight);
       drawSection(state, pixelWidth / pixelHeight);
@@ -431,24 +448,38 @@
     state.gl.uniform1i(state.locations.surfaceFilter, mode);
   }
 
-  function drawComparison(state) {
-    const { gl } = state;
+  function drawComparison(state, width, height) {
+    const { gl, previous } = state;
     filterSurfaces(state, 1);
-    // Blend one context surface per pixel, then draw changes in front of it.
-    gl.colorMask(false, false, false, false);
+    drawTranslucent(state, pass.comparison, state.indexCount);
+    if (previous) {
+      // Put the translucent fill behind solid changes and keep the dashed outline visible.
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.bindVertexArray(previous.vao);
+      filterSurfaces(state, 0);
+      drawTranslucent(state, pass.previous, previous.indexCount);
+      bindGeometry(state, state.colorBuffer, width / height);
+    }
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    filterSurfaces(state, 2);
     drawRange(state, pass.comparison, 0, state.indexCount);
+    if (previous) drawOutline(state, width, height);
+  }
+
+  function drawTranslucent(state, mode, count) {
+    const { gl } = state;
+    // Blend only the nearest surface of this layer at each pixel.
+    gl.colorMask(false, false, false, false);
+    drawRange(state, mode, 0, count);
     gl.colorMask(true, true, true, true);
     gl.depthFunc(gl.EQUAL);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    drawRange(state, pass.comparison, 0, state.indexCount);
+    drawRange(state, mode, 0, count);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.depthFunc(gl.LESS);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    filterSurfaces(state, 2);
-    drawRange(state, pass.comparison, 0, state.indexCount);
   }
 
   function objectCenter(vertices) {
@@ -612,25 +643,36 @@
       }`, `#version 300 es
       precision highp float;
       uniform sampler2D mask;
+      uniform bool dashed;
       in vec2 uv;
       out vec4 outputColor;
       void main() {
         ivec2 extent = textureSize(mask, 0);
         ivec2 point = clamp(ivec2(uv * vec2(extent)), ivec2(0), extent - 1);
         if (texelFetch(mask, point, 0).r > 0.5) discard;
+        bool border = false;
+        vec2 normal = vec2(0.0);
         for (int y = -1; y <= 1; ++y) {
           for (int x = -1; x <= 1; ++x) {
             ivec2 neighbor = clamp(point + ivec2(x, y), ivec2(0), extent - 1);
             if (texelFetch(mask, neighbor, 0).r > 0.5) {
-              outputColor = vec4(0.25, 0.95, 1.0, 1.0);
-              return;
+              border = true;
+              normal += vec2(x, y);
             }
           }
         }
-        discard;
+        if (!border) discard;
+        if (dashed) {
+          float along = abs(normal.x) > abs(normal.y) ? gl_FragCoord.y : gl_FragCoord.x;
+          if (mod(along, 11.0) >= 6.5) discard;
+          outputColor = vec4(1.0, 0.93, 0.62, 1.0);
+        } else {
+          outputColor = vec4(0.25, 0.95, 1.0, 1.0);
+        }
       }`);
     return {
-      program, framebuffer: gl.createFramebuffer(), texture: gl.createTexture(),
+      program, dashed: gl.getUniformLocation(program, "dashed"),
+      framebuffer: gl.createFramebuffer(), texture: gl.createTexture(),
       depth: gl.createRenderbuffer(), width: 0, height: 0,
     };
   }
@@ -642,7 +684,7 @@
     gl.deleteProgram(outline.program);
   }
 
-  function drawSelectionOutline(state, selected, width, height) {
+  function drawOutline(state, width, height, selected) {
     if (state.outlineUnavailable) return;
     const { gl } = state;
     const scale = Math.min(1, 2048 / Math.max(width, height));
@@ -669,20 +711,26 @@
         outline.height = maskHeight;
       }
 
-      // Draw the same geometry into a mask so hidden faces cannot form outlines.
+      // Render a silhouette mask for the previous layer or the selected element.
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.viewport(0, 0, maskWidth, maskHeight);
       gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       bindGeometry(state, state.colorBuffer, width / height);
-      if (state.comparison && !selected.context) filterSurfaces(state, 2);
-      drawOtherObjects(state, selected, pass.occluder);
-      drawRange(state, pass.mask, selected.firstIndex, selected.indexCount);
+      if (selected) {
+        if (state.comparison && !selected.context) filterSurfaces(state, 2);
+        drawOtherObjects(state, selected, pass.occluder);
+        drawRange(state, pass.mask, selected.firstIndex, selected.indexCount);
+      } else {
+        gl.bindVertexArray(state.previous.vao);
+        drawRange(state, pass.mask, 0, state.previous.indexCount);
+      }
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, width, height);
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(outline.program);
+      gl.uniform1i(outline.dashed, Number(!selected));
       gl.bindVertexArray(null);
       gl.bindTexture(gl.TEXTURE_2D, outline.texture);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1061,6 +1109,12 @@
         item.className = `model-diff-key ${kind}`;
         item.textContent = `${styles[kind].label} ${counts[kind].toLocaleString()}`;
         diffLegend.append(item);
+      }
+      if (renderer.previous) {
+        const previous = document.createElement("li");
+        previous.className = "model-diff-key previous";
+        previous.textContent = "Previous geometry";
+        diffLegend.append(previous);
       }
       diffLegend.hidden = false;
       coverageMessage.hidden = !partial;

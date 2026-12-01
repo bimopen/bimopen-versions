@@ -115,6 +115,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .model-diff-key.removed, .model-diff-row.removed { --diff-color: #ff6769; }
 .model-diff-key::before { content: ""; display: inline-block; vertical-align: 1px; margin-right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--diff-color); }
 .model-diff-key.unknown::before { background: transparent; border: 1px solid var(--diff-color); }
+.model-diff-key.previous::before { border: 1px dashed #ffd748; background: color-mix(in srgb, #ffd748 35%, transparent); }
 .diff-search { display: grid; gap: 5px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
 .diff-search input { width: 100%; padding: 7px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; }
 .model-diff-results { display: grid; gap: 4px; max-height: 208px; overflow: auto; margin: 0 0 10px; color: var(--muted); font-size: 13px; }

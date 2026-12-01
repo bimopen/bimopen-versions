@@ -150,7 +150,7 @@ identify changes in text as well as color:
 | Change | Geometry | Appearance |
 |---|---|---|
 | Added | New revision | Green |
-| Modified | Target revision | Yellow |
+| Modified | Target revision, plus the base mesh when geometry differs | Solid yellow target and translucent yellow base with a dashed outline |
 | Removed | Old revision | Red |
 | Unchanged | Shared comparison scope | Translucent gray |
 
@@ -170,9 +170,13 @@ a scope identifier that distinguishes coverage boundaries and visibility
 settings that would otherwise change which elements can appear. When either
 scene is partial, unmatched elements remain gray with correspondence marked
 unknown. Each draw uses the closest translucent context surface so it does
-not mask changed solids. Both revisions share the ordinary browser scene
-budget while loading. Matched base meshes are released as target meshes arrive;
-only one copy of each matched mesh reaches the GPU. Multi-format identity
+not mask changed solids. The previous mesh fill stays behind the solid changes,
+and its dashed silhouette remains visible where the two positions overlap.
+Both meshes follow the same camera and section box. Picking and the change list
+use the target mesh for modified elements. Property-only changes keep a single
+mesh. Both revisions share the ordinary browser scene budget while loading.
+Only base meshes with changed geometry reach the GPU as an extra overlay.
+Multi-format identity
 mapping, large-model qualification, and progressive streaming remain open.
 
 Rendering status is separate from merge status. A visually clean overlay does

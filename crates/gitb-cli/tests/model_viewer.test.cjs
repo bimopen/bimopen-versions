@@ -73,7 +73,7 @@ function browser() {
       pickedPixels.push(camera.get("viewport"));
     },
     drawElements: () => { draws += 1; passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter")]); },
-    drawArrays: () => { passes.push([camera.get("drawPass"), camera.get("clipMode")]); },
+    drawArrays: () => { passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter"), camera.get("dashed")]); },
     deleteProgram: () => { released += 1; },
   }, {
     get: (target, key) => target[key] ?? (() => ({})),
@@ -355,6 +355,7 @@ test("the overlay classifies stable identities and a list row centers the change
   assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
     ["Added 1", "Modified 1", "Removed 1", "Unchanged 1"]);
   assert.deepEqual(passes.slice(0, 3), [[7, 0, 1], [7, 0, 1], [7, 0, 2]]);
+  assert.ok(passes.every(([mode]) => mode !== 8)); // Only a property changed.
   const list = node("#model-diff-results");
   assert.deepEqual(list.children.map((row) => row.className), ["model-diff-row modified", "model-diff-row added", "model-diff-row removed"]);
   list.children[0].fire("click");
@@ -375,7 +376,7 @@ test("partial coverage does not claim additions or removals", async () => {
   await tick();
   assert.match(node("#model-coverage").textContent, /cannot be confirmed/);
   assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
-    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2"]);
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2", "Previous geometry"]);
   assert.equal(node("#model-diff-results").children.length, 1);
 });
 
@@ -420,4 +421,22 @@ test("a failed target does not display a partial comparison", async () => {
   assert.equal(node("p").textContent, "Target revision: No saved scene.");
   assert.equal(node("#model-diff-legend").hidden, true);
   assert.equal(draws(), 0);
+});
+
+
+test("moved geometry draws the previous mesh with a dashed outline and respects section clipping", async () => {
+  const { viewer, requests, node, passes } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Wall", 0, "3 m"]]));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [[1, "Wall", 3, "3 m"]]));
+  await tick();
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Previous geometry"]);
+  assert.equal(node("#model-diff-results").children.length, 1);
+  assert.deepEqual(passes.slice(0, 5), [[7, 0, 1], [7, 0, 1], [8, 0, 0], [8, 0, 0], [7, 0, 2]]);
+  assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
+  node("#model-section").fire("click");
+  assert.ok(passes.some(([mode, clip]) => mode === 8 && clip === 1));
 });
