@@ -1498,6 +1498,8 @@ The review list follows the core's exclusive cursor in pages of at most 50,
 so the interface does not silently stop at its initial page.
 Branch lists likewise use the core's exclusive name cursor, with at most 64
 rows per response.
+Expanded revision details expose the full revision ID and an accessible
+clipboard action; if clipboard access is unavailable, the ID remains selectable.
 
 This is a local read-only starting point, not a complete web collaboration
 product. It does not expose a LAN/WAN endpoint, write branches or comments,

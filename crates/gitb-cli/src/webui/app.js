@@ -106,6 +106,19 @@
         meta.append(el("code", "full-id", revision.transaction));
         meta.append(el("span", "", "Revision"));
         meta.append(el("code", "full-id", revision.revision));
+        const copyRevision = el("button", "copy-id", "Copy revision ID");
+        copyRevision.type = "button";
+        copyRevision.setAttribute("aria-label", `Copy revision ${revision.revision}`);
+        copyRevision.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(revision.revision);
+            status.textContent = "Revision ID copied to clipboard.";
+            status.classList.remove("error");
+          } catch {
+            status.textContent = "Clipboard access is unavailable. Select the full revision ID to copy it.";
+          }
+        });
+        meta.append(copyRevision);
         if (revision.root) {
           meta.append(el("span", "", "Model root"));
           meta.append(el("code", "full-id", revision.root));

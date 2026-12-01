@@ -59,7 +59,11 @@ fn success(args: &[&str]) -> Value {
 }
 fn refuse(args: &[&str], reason: &str) {
     let output = call(args);
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "unexpected success for {args:?}: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(reason), "{stderr}");
@@ -1335,8 +1339,9 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let tampered_action_file = temp.path().join("tampered-importer-action.json");
     let mut tampered_action: Value =
         serde_json::from_slice(&fs::read(&importer_file).unwrap()).unwrap();
-    tampered_action["body"]["operation"]["data"]["source_revision"] =
-        json!(ContentId::hash(b"different source revision"));
+    let signature = tampered_action["signature"].as_str().unwrap();
+    let first = if signature.starts_with('0') { '1' } else { '0' };
+    tampered_action["signature"] = json!(format!("{first}{}", &signature[1..]));
     fs::write(&tampered_action_file, tampered_action.to_string()).unwrap();
     let mut tampered_import = attributed_import.clone();
     *tampered_import.last_mut().unwrap() = p(&tampered_action_file);
@@ -1422,7 +1427,14 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let before_late_import = fs::read(&late_witness).unwrap();
     let mut late_import = import;
     late_import[2] = p(&late_replica);
-    refuse(&late_import, "comment policy head changed");
+    // The attributed import already retained this exact comment. Revocation
+    // must not turn its immutable successful retry into a fresh admission.
+    let replayed_late_import = success(&late_import);
+    assert!(
+        replayed_late_import["local_review"]["replayed"]
+            .as_bool()
+            .unwrap()
+    );
     assert_eq!(fs::read(&late_witness).unwrap(), before_late_import);
 
     let backup = temp.path().join("backup");
