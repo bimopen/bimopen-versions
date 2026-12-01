@@ -40,18 +40,20 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .layout { display: grid; grid-template-columns: minmax(220px, 280px) 1fr; gap: 22px; }
 .project-content-layout { grid-template-columns: minmax(0, 1fr) 260px; }
 .project-contents { overflow: hidden; }
-.content-explanation { margin: 0; padding: 14px 16px; color: var(--muted); font-size: 13px; }
-.project-model-list { display: grid; }
-.project-model-entry { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 13px 16px; border-top: 1px solid var(--border); }
+.project-file-area { min-width: 0; }
+.project-file-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.project-file-toolbar #contents-history { margin-left: auto; }
+.inline-action { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 13px; cursor: pointer; }
+.inline-action:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.inline-action:disabled { opacity: .6; cursor: default; }
+.file-latest { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; padding: 13px 16px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); overflow-wrap: anywhere; }
+.file-latest-label { color: var(--muted); font-size: 12px; }
+#contents-latest { min-width: 0; font-size: 14px; font-weight: 600; }
+.project-model-entry { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 13px 16px; border-top: 1px solid var(--border); }
 .project-model-icon { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 6px; color: var(--accent); background: var(--background); font-size: 24px; }
-.project-model-details { display: grid; gap: 3px; min-width: 0; }
-.project-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-model-technical { margin-top: 3px; }
-.project-model-technical summary { color: var(--accent); cursor: pointer; font-size: 12px; }
-.project-model-technical code { display: block; margin-top: 4px; }
-.linked-files-section { border-top: 1px solid var(--border); padding-bottom: 12px; }
-.linked-files-section h3 { margin: 0; font-size: 14px; }
-.linked-files-section .empty { margin: 0 16px; padding: 10px 12px; }
+.text-action { justify-self: start; max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--accent); text-align: left; font-weight: 650; cursor: pointer; overflow-wrap: anywhere; }
+.text-action:hover { text-decoration: underline; }
+.revision-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .model-project-sidebar { align-self: start; padding: 8px 0 8px 18px; border-left: 1px solid var(--border); }
 .model-project-sidebar h2 { margin: 0 0 14px; font-size: 16px; }
 .model-project-sidebar dl { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 0 0 16px; }
@@ -189,4 +191,4 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .status-closed, .status-superseded { opacity: .8; }
 .status-pill { padding: 3px 8px; border: 1px solid var(--border); border-radius: 20px; color: var(--muted); font-size: 11px; text-transform: capitalize; }
 footer { margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
-@media (max-width: 720px) { .topbar { padding: 0 16px; } main { padding: 24px 12px; } .layout { grid-template-columns: 1fr; } .sidebar { max-height: 260px; overflow: auto; } .proposal-card { grid-template-columns: 1fr; gap: 5px; } .comparison-overview { padding: 8px; gap: 6px; } .change-total { padding: 8px; } .change-total-value { font-size: 20px; } .model-viewport { min-height: 65vh; } .viewport-footer { flex-direction: column; gap: 3px; } }
+@media (max-width: 720px) { .topbar { padding: 0 16px; } main { padding: 24px 12px; } .layout, .model-home-layout { grid-template-columns: 1fr; } .sidebar { max-height: 260px; overflow: auto; } .proposal-card { grid-template-columns: 1fr; gap: 5px; } .comparison-overview { padding: 8px; gap: 6px; } .change-total { padding: 8px; } .change-total-value { font-size: 20px; } .model-viewport { min-height: 65vh; } .viewport-footer { flex-direction: column; gap: 3px; } }

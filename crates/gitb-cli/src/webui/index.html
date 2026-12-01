@@ -19,52 +19,50 @@
     </header>
     <main>
       <section class="project-heading">
-        <p class="eyebrow">PROJECT</p>
         <h1 id="project-title">Loading local repository…</h1>
         <details class="project-technical"><summary>Technical project identifier</summary><code id="project-id" class="full-id">Loading…</code></details>
         <p id="status" role="status" aria-live="polite">Connecting to GitB on this computer.</p>
       </section>
       <nav class="tabs" aria-label="Project sections">
-        <button class="tab selected" data-panel="contents" type="button" aria-controls="contents-panel" aria-pressed="true">Project contents</button>
-        <button class="tab" data-panel="model" type="button" aria-controls="model-panel" aria-pressed="false">Model viewer</button>
-        <button class="tab" data-panel="changes" type="button" aria-controls="changes-panel" aria-pressed="false">Changes</button>
-        <button class="tab" data-panel="code" type="button" aria-controls="code-panel" aria-pressed="false">Branches and history</button>
+        <button class="tab selected" data-panel="contents" type="button" aria-controls="contents-panel" aria-pressed="true">Files</button>
+        <button class="tab" data-panel="changes" type="button" aria-controls="changes-panel" aria-pressed="false">Compare</button>
+        <button class="tab" data-panel="code" type="button" aria-controls="code-panel" aria-pressed="false">History</button>
         <button class="tab" data-panel="reviews" type="button" aria-controls="reviews-panel" aria-pressed="false">Reviews</button>
       </nav>
       <section id="contents-panel" class="panel">
         <div class="layout project-content-layout">
-          <section class="history-pane project-contents" aria-labelledby="project-contents-title">
-            <div class="section-title history-heading">
-              <div><p class="eyebrow">PROJECT CONTENTS</p><h2 id="project-contents-title">Models</h2></div>
-              <span id="project-model-count" class="muted">0</span>
+          <div class="project-file-area">
+            <div class="project-file-toolbar">
+              <label class="branch-picker">Branch <select id="contents-branch-select" aria-label="Project branch" disabled></select></label>
+              <button id="contents-older" class="inline-action" type="button" hidden>Load more branches</button>
+              <button id="contents-history" class="inline-action" data-open-panel="code" type="button" disabled>Branch history</button>
             </div>
-            <p class="content-explanation">Each branch is a separate model state. Open one to inspect its saved revision in the 3D viewer.</p>
-            <div id="project-model-list" class="project-model-list" aria-live="polite"></div>
-            <button id="contents-older" class="older" type="button" hidden>Load more models</button>
-            <section class="linked-files-section">
-              <div class="section-title"><h3>Linked files</h3></div>
-              <p id="linked-files-empty" class="empty">No linked files are available from the current adapter.</p>
+            <section class="history-pane project-contents" aria-label="Files on the selected branch">
+              <div class="file-latest">
+                <span class="file-latest-label">Latest revision</span>
+                <span id="contents-latest" aria-live="polite">Loading…</span>
+              </div>
+              <div class="project-model-entry" id="project-model-entry" hidden>
+                <span class="project-model-icon" aria-hidden="true">◇</span>
+                <button id="project-model-name" class="project-model-name text-action" type="button">Project model</button>
+                <span class="muted file-kind">Model</span>
+              </div>
+              <p id="contents-empty" class="empty" hidden>This branch has no saved files.</p>
             </section>
-          </section>
+          </div>
           <aside class="model-project-sidebar">
             <h2>About</h2>
-            <dl>
-              <dt>Project</dt><dd id="content-project-id">—</dd>
-              <dt>Local branches</dt><dd id="content-branch-count">—</dd>
-              <dt>Models</dt><dd id="content-model-count">—</dd>
-            </dl>
-            <button class="sidebar-action" data-open-panel="changes" type="button">Compare model changes</button>
-            <button class="sidebar-action" data-open-panel="code" type="button">Browse branch history</button>
-            <p class="model-note">The model data is stored as versioned records. The adapter can also expose related files when the format supports them.</p>
+            <p id="contents-about" class="model-note">Local version history.</p>
+            <button class="sidebar-action" data-open-panel="changes" type="button">Compare branches</button>
           </aside>
         </div>
       </section>
       <section id="model-panel" class="panel" hidden>
         <div class="model-home-layout">
           <div class="model-home-main">
+            <button class="back-button" data-open-panel="contents" type="button">← Project files</button>
             <div class="model-toolbar">
-              <div><p class="eyebrow">PROJECT MODEL</p><h2 id="model-revision-title">Select a branch</h2></div>
-              <label class="branch-picker">Branch <select id="model-branch-select" aria-label="Model branch"></select></label>
+              <h2 id="model-file-title" tabindex="-1">Project model</h2>
               <span id="model-scene-status" class="status-pill">Waiting for a revision</span>
             </div>
             <section class="model-viewport" aria-labelledby="model-view-title">
@@ -79,7 +77,7 @@
             </section>
             <div class="viewer-controls">
               <label for="model-object-search">Find an element</label>
-              <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name">
+              <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
               <div id="model-object-results" class="viewer-object-results" aria-live="polite"></div>
               <p id="model-viewer-help" class="model-note">Drag to orbit · scroll to zoom · select an element to highlight it.</p>
               <p id="model-scene-description" class="model-note" hidden></p>
@@ -90,19 +88,16 @@
             <dl>
               <dt>Branch</dt><dd id="model-summary-branch">—</dd>
               <dt>Saved revision</dt><dd id="model-summary-revision">—</dd>
-              <dt>Local branches</dt><dd id="model-summary-branches">—</dd>
-              <dt>Scene contents</dt><dd id="model-summary-scene">Waiting for a format adapter</dd>
+              <dt>Revision message</dt><dd id="model-summary-message">—</dd>
             </dl>
-            <button class="sidebar-action" data-open-panel="changes" type="button">Compare model changes</button>
-            <button class="sidebar-action" data-open-panel="code" type="button">Browse branch history</button>
-            <p class="model-note">The viewer is read-only. Commits, merges and reviews remain explicit actions.</p>
+            <button class="sidebar-action" data-open-panel="code" type="button">Branch history</button>
           </aside>
         </div>
       </section>
       <section id="changes-panel" class="panel" hidden>
         <div class="history-pane changes-pane">
           <div class="section-title history-heading">
-            <div><p class="eyebrow">MODEL DIFFERENCES</p><h2>Compare branch heads</h2></div>
+            <h2 id="compare-title">Compare model revisions</h2>
           </div>
           <section class="comparison-tools" aria-labelledby="compare-title">
             <div class="comparison-controls">

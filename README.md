@@ -34,7 +34,7 @@ cargo run -p gitb-cli -- --help
 
 Start with `bimopen import`, `bimopen history`, `branch`, `bimopen diff`, `bimopen integrate`, `bimopen export` and `bimopen deliver`; the workflow guide links their detailed usage. These commands are local: a server or voting cluster is not required.
 
-For a browser view of one local repository, run `gitb web <repository> --project <project-id>`. The home page lists model states by branch and any linked files exposed by the format adapter; selecting a model opens its dedicated 3D viewer. Branch history, record comparisons and review proposals have separate pages. The viewer displays geometry only when a host adapter provides it; the standalone CLI currently reports that geometry is unavailable. See the [viewer design](docs/WEB-MODEL-VIEWER.md) and [local web view guide](docs/LOCAL-WEB.md).
+For a browser view of one local repository, run `gitb web <repository> --project <project-id>`. Choose a branch above the file list and select the model to open the viewer for that revision. Use branch history to open older revisions or compare a revision with its parent. The viewer renders geometry from a connected host adapter. See the [viewer design](docs/WEB-MODEL-VIEWER.md) and [local web view guide](docs/LOCAL-WEB.md).
 
 Use [opaque file commands](docs/OPAQUE-FILES.md) to save, compare and restore exact file bytes through the same local history.
 

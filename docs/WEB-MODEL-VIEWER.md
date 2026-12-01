@@ -60,9 +60,9 @@ provider must emit geometry in the viewer's declared coordinate convention.
 
 ## User-facing result
 
-The project home lists the model states available on each branch and any
-linked files exposed by the adapter. Selecting a model opens a dedicated
-viewer bound to that branch's exact revision. The viewer should let a designer
+The project home lets the user choose a branch and open its model in a
+dedicated viewer bound to the exact selected revision. The file list and
+history are separate views. The viewer should let a designer
 inspect the model, compare two exact revisions visually, and select an element
 to read its adapter-provided description. Added, removed and modified elements
 should be visibly distinct. A side-by-side or overlay comparison must identify

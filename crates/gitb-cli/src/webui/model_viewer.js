@@ -98,14 +98,27 @@
       const item = gl.createShader(type);
       gl.shaderSource(item, source);
       gl.compileShader(item);
-      if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(item) || "Unable to initialize the model view.");
+      if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) {
+        const detail = gl.getShaderInfoLog(item);
+        gl.deleteShader(item);
+        throw new Error(detail || "Unable to initialize the model view.");
+      }
       return item;
     };
     const program = gl.createProgram();
-    gl.attachShader(program, shader(gl.VERTEX_SHADER, vertexSource));
-    gl.attachShader(program, shader(gl.FRAGMENT_SHADER, fragmentSource));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "Unable to initialize the model view.");
+    const shaders = [];
+    try {
+      shaders.push(shader(gl.VERTEX_SHADER, vertexSource));
+      shaders.push(shader(gl.FRAGMENT_SHADER, fragmentSource));
+      for (const item of shaders) gl.attachShader(program, item);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "Unable to initialize the model view.");
+    } catch (error) {
+      gl.deleteProgram(program);
+      throw error;
+    } finally {
+      for (const item of shaders) gl.deleteShader(item);
+    }
     gl.useProgram(program);
 
     const locations = {
@@ -213,7 +226,7 @@
 
   function draw(state, canvas) {
     const { gl, locations, descriptor } = state;
-    if (!descriptor || gl.isContextLost()) return;
+    if (!descriptor || state.indexCount === 0 || gl.isContextLost()) return;
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -245,7 +258,7 @@
     gl.drawElements(gl.TRIANGLES, state.indexCount, gl.UNSIGNED_INT, 0);
   }
 
-  async function parseScene(response, project, revision, renderer) {
+  async function parseScene(response, project, revision, renderer, signal) {
     if (!response.body) throw new Error("This browser cannot stream the model scene.");
     const reader = new SceneReader(response.body.getReader());
     const header = await reader.readExact(6);
@@ -260,6 +273,7 @@
     let complete = false;
     while (!complete) {
       const frameHeader = await reader.readExact(5);
+      signal.throwIfAborted();
       const kind = frameHeader[0];
       const length = u32be(frameHeader, 1);
       if (kind === 1) {
@@ -276,7 +290,6 @@
             throw new Error("The adapter returned invalid model bounds.");
           }
         }
-        renderer.descriptor = descriptor;
       } else if (kind === 2) {
         if (!descriptor || length < 20) throw new Error("A model object appeared before its descriptor.");
         const metadata = await reader.readExact(20);
@@ -290,6 +303,10 @@
             vertexCount < 1 || vertexCount > 2_000_000 || indexCount < 3 || indexCount > 6_000_000 || indexCount % 3 !== 0 ||
             20 + keyBytes + labelBytes + geometryBytes !== length) {
           throw new Error("The adapter returned an invalid mesh frame.");
+        }
+        if (objects >= descriptor.object_count || verticesTotal + vertexCount > MAX_VERTICES ||
+            indicesTotal + indexCount > MAX_INDICES || logicalBytes + length - 16 > MAX_SCENE_BYTES) {
+          throw new Error("The scene exceeds its declared object count or a browser resource limit.");
         }
         const key = await reader.readExact(keyBytes);
         if (key.length === 0) throw new Error("The adapter returned an empty element key.");
@@ -306,6 +323,7 @@
           if (value < bounds.min[axis] || value > bounds.max[axis]) throw new Error("The adapter returned geometry outside its declared bounds.");
         }
         const indexRaw = await reader.readExact(indexCount * 4);
+        signal.throwIfAborted();
         const indexView = new DataView(indexRaw.buffer, indexRaw.byteOffset, indexRaw.byteLength);
         const indices = new Uint32Array(indexCount);
         for (let i = 0; i < indexCount; i += 1) {
@@ -320,9 +338,6 @@
         verticesTotal += vertexCount;
         indicesTotal += indexCount;
         logicalBytes += keyBytes + labelBytes + vertexCount * 12 + indexCount * 4 + 4;
-        if (objects > MAX_OBJECTS || verticesTotal > MAX_VERTICES || indicesTotal > MAX_INDICES || logicalBytes > MAX_SCENE_BYTES) {
-          throw new Error("The scene exceeds a browser resource limit.");
-        }
       } else if (kind === 3) {
         if (!descriptor || length !== 32) throw new Error("The scene completion marker is invalid.");
         const counters = await reader.readExact(32);
@@ -353,18 +368,17 @@
     let active = false;
     let revision = null;
     let project = null;
-    let branch = "";
-    let controller = null;
+    let pending = null;
     let renderer = null;
     let objects = [];
     let drag = null;
 
     function clear(title, detail, state = "Unavailable") {
-      if (renderer) {
-        renderer.dispose();
-      }
+      renderer?.dispose();
       renderer = null;
+      drag = null;
       objects = [];
+      search.disabled = true;
       results.replaceChildren();
       viewport.classList.remove("has-scene");
       status.textContent = state;
@@ -374,30 +388,35 @@
     }
 
     async function load() {
-      if (!active || !revision || !project) return;
-      controller?.abort();
-      controller = new AbortController();
+      if (!active || !revision || !project || pending || renderer) return;
+      const request = new AbortController();
+      pending = request;
+      const { signal } = request;
+      const currentProject = project;
       const current = revision;
+      let candidate = null;
       clear("Loading revision…", "Reading the adapter scene for this exact saved revision.", "Loading");
-      status.textContent = "Loading";
       try {
         const response = await fetch(`/api/scene?revision=${encodeURIComponent(current)}`, {
           headers: { Authorization: `Bearer ${token}` },
-          credentials: "omit", cache: "no-store", signal: controller.signal,
+          credentials: "omit", cache: "no-store", signal,
         });
+        signal.throwIfAborted();
         if (!response.ok) {
           const detail = await response.text();
           if (response.status === 503) throw new Error("This project has no geometry adapter connected yet. GitB keeps its records without guessing the shape of the model.");
           throw new Error(detail || `Scene request failed (${response.status}).`);
         }
-        renderer = createRenderer(canvas);
-        const loaded = await parseScene(response, project, current, renderer);
-        if (controller.signal.aborted || revision !== current) return;
+        candidate = createRenderer(canvas);
+        const loaded = await parseScene(response, currentProject, current, candidate, signal);
+        signal.throwIfAborted();
+        renderer = candidate;
+        candidate = null;
         objects = loaded.objects;
         renderer.descriptor = loaded.descriptor;
-        viewport.classList.add("has-scene");
+        viewport.classList.toggle("has-scene", objects.length > 0);
         status.textContent = loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
-        messageTitle.textContent = "Model scene ready";
+        messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
         messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
         description.textContent = `${loaded.descriptor.coordinate_system} coordinates · ${loaded.descriptor.identity_coverage} identity coverage · ${loaded.descriptor.geometry_coverage} geometry coverage`;
         description.hidden = false;
@@ -405,9 +424,18 @@
         renderMatches();
         draw(renderer, canvas);
       } catch (error) {
-        if (error.name === "AbortError") return;
-        clear("3D scene unavailable", error.message, "Unavailable");
+        if (!signal.aborted) clear("3D scene unavailable", error.message);
+      } finally {
+        candidate?.dispose();
+        request.abort();
+        if (pending === request) pending = null;
       }
+    }
+
+    function reset() {
+      pending?.abort();
+      pending = null;
+      clear("Choose a revision to view", "The viewer displays geometry supplied by the format adapter for that exact saved revision.", "Waiting");
     }
 
     function renderMatches() {
@@ -458,17 +486,22 @@
 
     return {
       selectRevision(projectId, revisionId, branchName) {
+        const changed = project !== projectId || revision !== revisionId;
         project = projectId;
         revision = revisionId;
-        branch = branchName;
-        document.querySelector("#model-branch-label").textContent = `Branch: ${branch || "—"}`;
+        document.querySelector("#model-branch-label").textContent = `Branch: ${branchName || "—"}`;
         document.querySelector("#model-revision-label").textContent = revision ? `Revision: ${revision.slice(0, 12)}` : "Revision: —";
-        document.querySelector("#model-revision-title").textContent = branch || "Select a branch";
-        controller?.abort();
-        if (active) load();
-        else clear("Choose a revision to view", "The viewer displays geometry supplied by the format adapter for that exact saved revision.", "Waiting");
+        if (changed) {
+          reset();
+          load();
+        }
       },
-      activate() { active = true; load(); },
+      setActive(visible) {
+        if (active === visible) return;
+        active = visible;
+        if (active) load();
+        else reset();
+      },
     };
   }
 

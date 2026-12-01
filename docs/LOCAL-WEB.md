@@ -9,6 +9,10 @@ command starts:
 gitb web ./project.gitb --project "$PROJECT_ID"
 ```
 
+Pass `--title "Project name" --model-name model.bpr` to label the browser
+view. These optional names apply to the session. They do not refer to files
+on the local filesystem.
+
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
 the printed link in a browser on the same computer. It displays the selected
@@ -21,15 +25,18 @@ an unattributed local comment. The write route requires the per-run bearer
 token, an exact same-origin header, JSON content and a bounded request body;
 the core checks the exact review head and transaction ID. Reusing the same
 request after a lost reply is idempotent. Branches, model history and review
-proposals remain read-only in the browser. The home page lists saved model
-states by branch and linked files when the format adapter exposes them.
-Selecting a saved model opens its dedicated read-only 3D viewer, bound to that
-branch's exact head. The current CLI has no geometry provider, so it reports
+proposals remain read-only in the browser. The home page has a branch selector
+above a single model entry. It reads the exact head's message without
+traversing the revision graph. Selecting the model opens its read-only viewer
+at that revision. Branch history allows opening an older revision and
+comparing a revision with its single parent. The current CLI has no geometry
+provider, so it reports
 that no 3D scene is available. The UI does not verify the commenter's identity,
 render semantic comparison overlays, accept remote connections, or synchronize
 replicas.
 
-The history pane can compare the exact heads of two non-empty loaded branches.
+The comparison pane accepts the exact heads of two non-empty loaded branches
+or the revision and parent selected from history.
 It reports raw record-key additions, removals and modifications with a visual
 count summary. Record addresses and before/after blob IDs are hidden under
 technical details. The comparison uses the editor protocol's synchronous

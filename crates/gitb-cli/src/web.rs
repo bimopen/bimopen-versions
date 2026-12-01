@@ -4,7 +4,7 @@
 
 use clap::Args;
 use gitb_core::{
-    ContentId, ProjectId, Repository, TransactionId,
+    ContentId, ProjectId, Repository, RevisionEnvelope, TransactionId,
     adapter::{
         Clock, NeverCancelled, OperationContext, OperationLimits,
         scene::{SceneLimits, SceneProvider, wire::write_scene},
@@ -44,6 +44,25 @@ pub(crate) struct WebArgs {
     /// Independently expected project identity.
     #[arg(long)]
     project: ProjectId,
+    #[command(flatten)]
+    presentation: ProjectPresentation,
+}
+
+#[derive(Args, Default)]
+struct ProjectPresentation {
+    /// Display name for the project home.
+    #[arg(long, value_parser = display_name)]
+    title: Option<String>,
+    /// Display name of the model on each branch. This does not open a file.
+    #[arg(long, value_parser = display_name)]
+    model_name: Option<String>,
+}
+
+fn display_name(name: &str) -> Result<String, String> {
+    if name.trim().is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
+        return Err("display name must contain 1 to 200 bytes of printable text".into());
+    }
+    Ok(name.trim().to_owned())
 }
 
 struct WebSession {
@@ -83,6 +102,18 @@ struct HistoryRow {
     message: String,
 }
 
+impl HistoryRow {
+    fn new(revision: ContentId, envelope: &RevisionEnvelope) -> Self {
+        Self {
+            revision,
+            parents: envelope.parents().to_vec(),
+            root: envelope.root(),
+            transaction: envelope.transaction(),
+            message: envelope.message().into(),
+        }
+    }
+}
+
 struct HistoryIndex {
     branch: String,
     tip: ContentId,
@@ -109,6 +140,7 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
     let mut service = WebService {
         repo,
         session,
+        presentation: args.presentation,
         history_index: None,
         // The generic CLI currently has no format host capable of producing
         // geometry. BIM hosts can inject their provider through this boundary.
@@ -131,6 +163,7 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
 struct WebService {
     repo: Repository,
     session: WebSession,
+    presentation: ProjectPresentation,
     scene_provider: Option<Arc<dyn SceneProvider>>,
     /// Keep one bounded graph order so paging does not repeat the full DAG walk.
     history_index: Option<HistoryIndex>,
@@ -196,7 +229,7 @@ impl WebService {
             );
         }
         if request.target.starts_with("/api/scene?") {
-            let revision = match scene_query(&request.target) {
+            let revision = match revision_query(&request.target) {
                 Ok(revision) => revision,
                 Err(message) => return Response::text(400, &message),
             };
@@ -213,6 +246,7 @@ impl WebService {
         }
         let result = match request.target.as_str() {
             "/api/project" => self.project(),
+            _ if request.target.starts_with("/api/revision?") => self.revision(&request.target),
             "/api/branches" => self.branches("/api/branches"),
             _ if request.target.starts_with("/api/branches?") => self.branches(&request.target),
             "/api/reviews" => self.reviews("/api/reviews"),
@@ -231,8 +265,23 @@ impl WebService {
     }
 
     fn project(&self) -> Result<Vec<u8>, String> {
-        serde_json::to_vec(&serde_json::json!({"project": self.repo.project()}))
-            .map_err(|error| error.to_string())
+        serde_json::to_vec(&serde_json::json!({
+            "project": self.repo.project(),
+            "title": self.presentation.title.as_deref().unwrap_or("Local model project"),
+            "model_name": self.presentation.model_name.as_deref().unwrap_or("Project model"),
+        }))
+        .map_err(|error| error.to_string())
+    }
+
+    fn revision(&self, target: &str) -> Result<Vec<u8>, String> {
+        let revision = revision_query(target)?;
+        let [envelope] = self
+            .repo
+            .bounded_revision_envelopes(&[revision], 1)
+            .map_err(|error| error.to_string())?
+            .try_into()
+            .map_err(|_| "expected one revision envelope")?;
+        serde_json::to_vec(&HistoryRow::new(revision, &envelope)).map_err(|error| error.to_string())
     }
 
     fn branches(&self, target: &str) -> Result<Vec<u8>, String> {
@@ -331,13 +380,7 @@ impl WebService {
         let revisions = ids
             .iter()
             .zip(envelopes)
-            .map(|(&revision, envelope)| HistoryRow {
-                revision,
-                parents: envelope.parents().to_vec(),
-                root: envelope.root(),
-                transaction: envelope.transaction(),
-                message: envelope.message().into(),
-            })
+            .map(|(&revision, envelope)| HistoryRow::new(revision, &envelope))
             .collect::<Vec<_>>();
         let response = serde_json::json!({
             "branch": branch,
@@ -603,19 +646,19 @@ fn comparison_query(target: &str) -> Result<(ContentId, ContentId), String> {
     ))
 }
 
-fn scene_query(target: &str) -> Result<ContentId, String> {
-    let (_, query) = target.split_once('?').ok_or("scene revision is missing")?;
+fn revision_query(target: &str) -> Result<ContentId, String> {
+    let (_, query) = target.split_once('?').ok_or("revision is missing")?;
     let mut revision = None;
     for item in query.split('&') {
-        let (name, value) = item.split_once('=').ok_or("invalid scene query")?;
+        let (name, value) = item.split_once('=').ok_or("invalid revision query")?;
         match name {
             "revision" if revision.is_none() => {
-                revision = Some(value.parse().map_err(|_| "invalid scene revision")?)
+                revision = Some(value.parse().map_err(|_| "invalid revision identifier")?)
             }
-            _ => return Err("unknown or duplicate scene query field".into()),
+            _ => return Err("unknown or duplicate revision query field".into()),
         }
     }
-    revision.ok_or_else(|| "scene revision is missing".into())
+    revision.ok_or_else(|| "revision is missing".into())
 }
 
 fn reviews_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
@@ -1027,18 +1070,18 @@ mod tests {
     fn scene_query_requires_one_exact_revision() {
         let revision = ContentId::hash(b"scene revision");
         assert_eq!(
-            scene_query(&format!("/api/scene?revision={revision}")).unwrap(),
+            revision_query(&format!("/api/scene?revision={revision}")).unwrap(),
             revision
         );
-        assert!(scene_query("/api/scene").is_err());
+        assert!(revision_query("/api/scene").is_err());
         assert!(
-            scene_query(&format!(
+            revision_query(&format!(
                 "/api/scene?revision={revision}&revision={revision}"
             ))
             .is_err()
         );
-        assert!(scene_query(&format!("/api/scene?revision={revision}&project=other")).is_err());
-        assert!(scene_query("/api/scene?revision=not-a-content-id").is_err());
+        assert!(revision_query(&format!("/api/scene?revision={revision}&project=other")).is_err());
+        assert!(revision_query("/api/scene?revision=not-a-content-id").is_err());
     }
 
     #[test]
@@ -1332,6 +1375,7 @@ mod tests {
         let mut service = WebService {
             repo,
             session,
+            presentation: ProjectPresentation::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1351,8 +1395,9 @@ mod tests {
         });
         assert_eq!(page.status, 200);
         let page = String::from_utf8(page.body).unwrap();
-        assert!(page.contains("Branches and history"));
-        assert!(page.contains("Model view"));
+        assert!(page.contains("id=\"contents-branch-select\""));
+        assert!(page.contains("id=\"project-model-name\""));
+        assert!(page.contains("id=\"contents-history\""));
         assert!(page.contains("id=\"model-panel\""));
         assert!(page.contains("/model_viewer.js"));
         assert!(page.contains("id=\"model-canvas\""));
@@ -1503,6 +1548,7 @@ mod tests {
                 host: "127.0.0.1:1234".into(),
                 token: [85; 32],
             },
+            presentation: ProjectPresentation::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1614,6 +1660,7 @@ mod tests {
                 host: "127.0.0.1:1234".into(),
                 token: [66; 32],
             },
+            presentation: ProjectPresentation::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1742,6 +1789,7 @@ mod tests {
                 host: "127.0.0.1:1234".into(),
                 token: [86; 32],
             },
+            presentation: ProjectPresentation::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1776,6 +1824,7 @@ mod tests {
                 host: "127.0.0.1:1234".into(),
                 token: [92; 32],
             },
+            presentation: ProjectPresentation::default(),
             history_index: None,
             scene_provider: None,
         };
@@ -1832,9 +1881,18 @@ mod tests {
         let mut service = WebService {
             repo,
             session,
+            presentation: ProjectPresentation::default(),
             history_index: None,
             scene_provider: None,
         };
+
+        let metadata = service
+            .revision(&format!("/api/revision?revision={}", first.revision))
+            .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+        assert_eq!(metadata["revision"], first.revision.to_string());
+        assert_eq!(metadata["parents"], serde_json::json!([]));
+        assert!(service.history_index.is_none());
 
         let page = service
             .history("/api/history?branch=main&offset=0&limit=1")

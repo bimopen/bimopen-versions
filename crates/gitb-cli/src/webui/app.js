@@ -15,6 +15,7 @@
   const branchHeads = new Map();
   let selectedBranch = "";
   let nextOffset = null;
+  let historyRequest = 0;
   let nextBranchAfter = null;
   let comparisonRows = [];
   let comparisonOffset = 0;
@@ -23,6 +24,14 @@
   let nextReviewAfter = null;
   let selectedReviewHead = null;
   let projectId = null;
+  let activePanel = "contents";
+  let branchRequest = 0;
+  let latestMessage = "";
+  let comparisonRequest = 0;
+  let comparisonPending = false;
+  const contentsBranch = document.querySelector("#contents-branch-select");
+  const contentsModel = document.querySelector("#project-model-name");
+  const contentsLatest = document.querySelector("#contents-latest");
   const modelViewer = window.GitBModelViewer.mount({ token });
 
   const el = (tag, className, value) => {
@@ -55,17 +64,28 @@
   }
 
   async function loadBranches(after = null, append = false) {
-    const previousBranch = selectedBranch;
-    if (!append) {
-      branchList.replaceChildren();
-      nextBranchAfter = null;
-    }
+    const request = ++branchRequest;
     const query = new URLSearchParams({ limit: "64" });
     if (after) query.set("after", after);
-    const data = await api(`/api/branches?${query}`);
-    if (projectId === null) projectId = (await api("/api/project")).project;
-    if (!append) branchHeads.clear();
+    const [data, project] = await Promise.all([
+      api(`/api/branches?${query}`),
+      projectId === null ? api("/api/project") : null,
+    ]);
+    if (request !== branchRequest) return;
+    if (project) {
+      projectId = project.project;
+      document.title = `${project.title} · GitB`;
+      document.querySelector("#project-title").textContent = project.title;
+      document.querySelector("#project-id").textContent = projectId;
+      contentsModel.textContent = project.model_name;
+      document.querySelector("#model-file-title").textContent = project.model_name;
+    }
+    if (!append) {
+      branchList.replaceChildren();
+      branchHeads.clear();
+    }
     for (const branch of data.branches) {
+      if (branchHeads.has(branch.name)) continue;
       branchHeads.set(branch.name, branch.head);
       const item = el("li");
       item.dataset.branchName = branch.name.toLocaleLowerCase();
@@ -84,87 +104,47 @@
       }
       branchList.append(item);
     }
-    renderProjectContents();
-    refreshModelBranchChoices();
+    contentsBranch.replaceChildren();
+    for (const name of branchHeads.keys()) {
+      const option = el("option", "", name);
+      option.value = name;
+      contentsBranch.append(option);
+    }
+    contentsBranch.disabled = branchHeads.size === 0;
     applyBranchFilter();
     nextBranchAfter = data.next_after;
     document.querySelector("#branches-older").hidden = nextBranchAfter === null;
     document.querySelector("#contents-older").hidden = nextBranchAfter === null;
-    document.querySelector("#project-title").textContent = "Local model project";
-    document.querySelector("#project-id").textContent = projectId;
-    document.querySelector("#content-project-id").textContent = `${projectId.slice(0, 12)}…`;
-    const loadedBranches = [...branchList.querySelectorAll(".branch-name")].map((node) => node.textContent);
-    if (!selectedBranch || !loadedBranches.includes(selectedBranch)) {
-      selectedBranch = loadedBranches.includes("main") ? "main" : loadedBranches[0] ?? "";
+    const count = branchHeads.size;
+    const loaded = nextBranchAfter !== null ? " loaded" : "";
+    document.querySelector("#contents-about").textContent = `${count}${loaded} local branch${count === 1 ? "" : "es"}.`;
+    const name = branchHeads.has(selectedBranch) ? selectedBranch
+      : branchHeads.has("main") ? "main" : branchHeads.keys().next().value ?? "";
+    if (append && name === selectedBranch) {
+      contentsBranch.value = name;
+      refreshComparisonChoices();
+    } else {
+      selectBranch(name);
     }
-    refreshComparisonChoices();
-    if (selectedBranch && (!append || selectedBranch !== previousBranch)) await selectBranch(selectedBranch);
-    else {
-      if (!selectedBranch) {
-        historyList.replaceChildren(el("p", "empty", "This repository has no branches."));
-        document.querySelector("#history-title").textContent = "No branch selected";
-        status.textContent = "Connected. No local branch is available.";
-      }
-    }
+    status.textContent = "Connected to the local repository.";
+    status.classList.remove("error");
   }
 
-  function renderProjectContents() {
-    const container = document.querySelector("#project-model-list");
-    const branches = [...branchHeads];
-    container.replaceChildren();
-    document.querySelector("#project-model-count").textContent = String(branches.length);
-    document.querySelector("#content-model-count").textContent = String(branches.length);
-    document.querySelector("#content-branch-count").textContent = String(branchHeads.size);
-    if (branches.length === 0) {
-      container.append(el("p", "empty", "This project has no branches yet."));
-      return;
-    }
-    for (const [name, head] of branches) {
-      const row = el("article", "project-model-entry");
-      const icon = el("span", "project-model-icon", "◇");
-      icon.setAttribute("aria-hidden", "true");
-      const details = el("div", "project-model-details");
-      details.append(el("strong", "project-model-name", `Model · ${name}`));
-      details.append(el("span", "muted", head ? "Saved model revision" : "No saved revision"));
-      if (head) {
-        const technical = el("details", "project-model-technical");
-        technical.append(el("summary", "", "Revision ID"));
-        technical.append(el("code", "full-id", head));
-        details.append(technical);
-      }
-      const open = el("button", "older", head ? "Open model" : "No revision");
-      open.type = "button";
-      open.disabled = !head;
-      open.addEventListener("click", () => openModel(name));
-      row.append(icon, details, open);
-      container.append(row);
-    }
-    document.querySelector("#contents-older").hidden = nextBranchAfter === null;
-  }
-
-  function refreshModelBranchChoices() {
-    const select = document.querySelector("#model-branch-select");
-    const selected = select.value || selectedBranch;
-    select.replaceChildren();
-    for (const [name, head] of branchHeads) {
-      if (!head) continue;
-      const option = el("option", "", name);
-      option.value = name;
-      select.append(option);
-    }
-    select.disabled = select.options.length === 0;
-    if ([...select.options].some((option) => option.value === selected)) select.value = selected;
-    else if (select.options.length > 0) select.value = select.options[0].value;
-  }
-
-  async function openModel(name) {
-    if (name !== selectedBranch) await selectBranch(name);
+  function openModel(revision, message = "") {
+    if (!revision) return;
+    document.querySelector("#model-summary-branch").textContent = selectedBranch;
+    document.querySelector("#model-summary-revision").textContent = revision.slice(0, 12);
+    document.querySelector("#model-summary-message").textContent = message || "Saved revision";
+    modelViewer.selectRevision(projectId, revision, selectedBranch);
     switchPanel("model");
+    document.querySelector("#model-file-title").focus();
   }
 
   function switchPanel(panel) {
+    const previousPanel = activePanel;
+    activePanel = panel;
     for (const tab of document.querySelectorAll(".tab")) {
-      const selected = tab.dataset.panel === panel;
+      const selected = tab.dataset.panel === panel || (panel === "model" && tab.dataset.panel === "contents");
       tab.classList.toggle("selected", selected);
       tab.setAttribute("aria-pressed", String(selected));
     }
@@ -174,7 +154,8 @@
     document.querySelector("#code-panel").hidden = panel !== "code";
     document.querySelector("#reviews-panel").hidden = panel !== "reviews";
     if (panel === "reviews") loadReviews();
-    if (panel === "model") modelViewer.activate();
+    if (panel === "code" && previousPanel !== "code" && branchHeads.get(selectedBranch)) loadHistory(0, true);
+    modelViewer.setActive(panel === "model");
   }
 
   function applyBranchFilter() {
@@ -197,24 +178,42 @@
     branchFilterEmpty.hidden = !query || visible > 0;
   }
 
-  async function selectBranch(name) {
+  function selectBranch(name) {
     selectedBranch = name;
+    contentsBranch.value = name;
+    const head = branchHeads.get(name);
+    document.querySelector("#project-model-entry").hidden = !head;
+    document.querySelector("#contents-empty").hidden = Boolean(head);
+    document.querySelector("#contents-history").disabled = !head;
+    latestMessage = "";
+    contentsLatest.textContent = head ? "Loading…" : "No saved revision";
+    if (head) loadLatest(name, head);
     refreshComparisonChoices();
+    historyRequest += 1;
     nextOffset = null;
+    olderButton.hidden = true;
     historyList.replaceChildren();
     for (const button of branchList.querySelectorAll(".branch")) {
       button.setAttribute("aria-current", button.querySelector(".branch-name").textContent === name ? "page" : "false");
     }
-    document.querySelector("#history-title").textContent = name;
-    document.querySelector("#model-revision-title").textContent = name;
-    document.querySelector("#model-branch-label").textContent = `Branch: ${name}`;
-    document.querySelector("#model-revision-label").textContent = `Revision: ${branchHeads.get(name) ? "current branch head" : "empty branch"}`;
-    document.querySelector("#model-branch-select").value = name;
-    document.querySelector("#model-summary-branch").textContent = name;
-    document.querySelector("#model-summary-revision").textContent = branchHeads.get(name)?.slice(0, 12) ?? "No saved revision";
-    document.querySelector("#model-summary-branches").textContent = String(branchHeads.size);
-    modelViewer.selectRevision(projectId, branchHeads.get(name), name);
-    await loadHistory(0, true);
+    document.querySelector("#history-title").textContent = name || "No branch selected";
+    document.querySelector("#history-count").textContent = "";
+    if (!head) historyList.append(el("p", "empty", "This branch has no revisions."));
+    if (head && activePanel === "code") loadHistory(0, true);
+  }
+
+  async function loadLatest(branch, revision) {
+    const isCurrent = () => branch === selectedBranch && branchHeads.get(branch) === revision;
+    try {
+      const latest = await api(`/api/revision?${new URLSearchParams({ revision })}`);
+      if (!isCurrent()) return;
+      latestMessage = latest.message;
+      contentsLatest.textContent = latestMessage || "Saved revision";
+    } catch (error) {
+      if (!isCurrent()) return;
+      contentsLatest.textContent = "Revision details unavailable";
+      showError(error);
+    }
   }
 
   function refreshComparisonChoices() {
@@ -252,7 +251,7 @@
 
   function updateComparisonButton() {
     const choices = [...branchHeads].filter(([, head]) => head !== null);
-    compareButton.disabled = choices.length < 2 ||
+    compareButton.disabled = comparisonPending || choices.length < 2 ||
       compareBefore.value === compareAfter.value ||
       !branchHeads.get(compareBefore.value) ||
       !branchHeads.get(compareAfter.value);
@@ -331,14 +330,21 @@
     const before = branchHeads.get(beforeBranch);
     const after = branchHeads.get(afterBranch);
     if (!before || !after || beforeBranch === afterBranch) return;
-    compareButton.disabled = true;
+    await compareRevisions(before, after, beforeBranch, afterBranch);
+  }
+
+  async function compareRevisions(before, after, beforeLabel, afterLabel) {
+    const request = ++comparisonRequest;
+    comparisonPending = true;
+    updateComparisonButton();
     compareResults.hidden = false;
     compareResults.replaceChildren(el("p", "muted", "Comparing exact branch heads…"));
     try {
       const query = new URLSearchParams({ before, after });
       const data = await api(`/api/compare?${query}`);
+      if (request !== comparisonRequest) return;
       compareResults.replaceChildren();
-      compareResults.append(el("p", "comparison-title", beforeBranch + " → " + afterBranch));
+      compareResults.append(el("p", "comparison-title", beforeLabel + " → " + afterLabel));
       const endpoints = el("details", "technical-change");
       endpoints.append(el("summary", "", "Show exact revisions compared"));
       const ids = el("div", "comparison-endpoints");
@@ -351,7 +357,7 @@
       const report = data.report;
       appendComparisonOverview(report);
       if (data.changes.length === 0) {
-        compareResults.append(el("p", "empty", "The branch heads have identical record keys and values."));
+        compareResults.append(el("p", "empty", "The revisions contain identical record keys and values."));
         status.textContent = "Comparison complete. No semantic validation was performed.";
         status.classList.remove("error");
         return;
@@ -368,18 +374,24 @@
       status.textContent = "Comparison complete. These are raw record changes, not BIM validation.";
       status.classList.remove("error");
     } catch (error) {
+      if (request !== comparisonRequest) return;
       compareResults.replaceChildren(el("p", "error", error.message));
-      status.textContent = "Unable to compare the selected branch heads.";
+      status.textContent = "Unable to compare the selected revisions.";
       status.classList.add("error");
     } finally {
-      updateComparisonButton();
+      if (request === comparisonRequest) {
+        comparisonPending = false;
+        updateComparisonButton();
+      }
     }
   }
 
   async function loadHistory(offset, replace) {
+    const request = ++historyRequest;
     try {
       const query = new URLSearchParams({ branch: selectedBranch, offset: String(offset), limit: "30" });
       const data = await api(`/api/history?${query}`);
+      if (request !== historyRequest) return;
       if (replace) historyList.replaceChildren();
       document.querySelector("#history-count").textContent = `${data.total_revisions} revisions`;
       for (const revision of data.revisions) {
@@ -390,6 +402,22 @@
         const summary = el("summary", "revision-summary");
         summary.append(heading);
         card.append(summary);
+        const actions = el("div", "revision-actions");
+        const open = el("button", "inline-action", "View model at this revision");
+        open.type = "button";
+        open.addEventListener("click", () => openModel(revision.revision, revision.message));
+        actions.append(open);
+        if (revision.parents.length === 1) {
+          const compare = el("button", "inline-action", "Compare with previous revision");
+          compare.type = "button";
+          compare.addEventListener("click", () => {
+            switchPanel("changes");
+            compareRevisions(revision.parents[0], revision.revision,
+              "Previous revision", revision.message || "Selected revision");
+          });
+          actions.append(compare);
+        }
+        card.append(actions);
         const technical = el("details", "revision-technical");
         technical.append(el("summary", "", "Show technical revision details"));
         const meta = el("div", "revision-meta");
@@ -430,7 +458,7 @@
       status.textContent = "Connected. Repository data stays on this computer.";
       status.classList.remove("error");
     } catch (error) {
-      showError(error);
+      if (request === historyRequest) showError(error);
     }
   }
 
@@ -642,9 +670,8 @@
   compareBefore.addEventListener("change", updateComparisonButton);
   compareAfter.addEventListener("change", updateComparisonButton);
   compareButton.addEventListener("click", compareBranches);
-  document.querySelector("#model-branch-select").addEventListener("change", (event) => {
-    if (event.target.value) selectBranch(event.target.value).catch(showError);
-  });
+  contentsBranch.addEventListener("change", () => selectBranch(contentsBranch.value));
+  contentsModel.addEventListener("click", () => openModel(branchHeads.get(selectedBranch), latestMessage));
   olderButton.addEventListener("click", () => {
     if (nextOffset !== null) loadHistory(nextOffset, false);
   });
