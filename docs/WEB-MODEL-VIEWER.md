@@ -55,7 +55,10 @@ returns `503` with a readable explanation.
 The browser incrementally reads frames, checks the exact project/revision,
 descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
 limits and completion counters, then displays the complete scene in a WebGL 2
-viewport. It supports orbit, zoom, label search and element highlighting. GPU
+viewport. Drag to orbit and scroll to zoom. Click a visible surface or select
+an element from the label search to highlight it. Clicking empty space clears
+the selection. The viewer resolves the clicked surface using the same camera
+and depth test as the displayed model. GPU
 buffers are not drawn until the complete marker and end of stream are verified;
 incomplete scenes are discarded. The selected revision and declared units,
 coordinate system, identity coverage and geometry coverage remain visible.

@@ -40,14 +40,26 @@ function triangleScene(revision) {
 function browser() {
   const nodes = new Map();
   const requests = [];
+  const pickedPixels = [];
+  const camera = new Map();
+  let pixelId = 0;
   let draws = 0;
   let released = 0;
   const graphics = new Proxy({
     NO_ERROR: 0,
+    FRAMEBUFFER_COMPLETE: 1,
     getError: () => 0,
+    checkFramebufferStatus: () => 1,
     getShaderParameter: () => true,
     getProgramParameter: () => true,
     getAttribLocation: () => 0,
+    getUniformLocation: (_, name) => name,
+    uniform1f: (name, value) => camera.set(name, value),
+    viewport: (...bounds) => camera.set("viewport", bounds),
+    readPixels: (_, __, ___, ____, _____, ______, pixel) => {
+      pixel[0] = pixelId;
+      pickedPixels.push(camera.get("viewport"));
+    },
     drawElements: () => { draws += 1; },
     deleteProgram: () => { released += 1; },
   }, {
@@ -56,10 +68,15 @@ function browser() {
   graphics.isContextLost = () => false;
   function node(selector) {
     if (!nodes.has(selector)) {
+      const listeners = new Map();
       nodes.set(selector, {
-        addEventListener() {}, append() {}, replaceChildren() {}, setAttribute() {},
+        addEventListener: (event, handler) => listeners.set(event, handler),
+        fire: (event, fields) => listeners.get(event)?.(fields),
+        append() {}, replaceChildren() {}, setAttribute() {}, setPointerCapture() {},
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ left: 30, top: 50, width: 400, height: 300 }),
         querySelector: node, getContext: () => graphics, clientWidth: 400, clientHeight: 300,
-        classList: { remove() {}, toggle() {} }, value: "",
+        classList: { remove() {}, toggle() {} }, value: "", dataset: {},
       });
     }
     return nodes.get(selector);
@@ -67,13 +84,14 @@ function browser() {
   const window = {};
   vm.runInNewContext(source, {
     AbortController, TextDecoder, window,
-    document: { querySelector: node, createElement: node },
+    document: { querySelector: node, createElement: node, createTextNode: (text) => text },
     ResizeObserver: class { observe() {} },
     fetch: (url, { signal }) => new Promise((resolve) => requests.push({ signal, resolve, url })),
   });
   return {
     viewer: window.GitBModelViewer.mount({ token: "fixture" }), requests, node,
     draws: () => draws, released: () => released,
+    pickPixel: (id) => { pixelId = id; }, pickedPixels, camera,
   };
 }
 
@@ -132,4 +150,49 @@ test("leaving the viewer aborts a pending request and ignores its late response"
   assert.equal(node("#model-scene-status").textContent, "Waiting");
   viewer.setActive(true);
   assert.equal(requests.length, 2);
+});
+
+test("click selects the visible object, background clears it, and drag reverses both axes", async () => {
+  const { viewer, requests, node, pickPixel, pickedPixels, camera } = browser();
+  viewer.selectRevision("project", "current", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("current")) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+
+  const send = (type, x, y, overrides = {}) => node("#model-canvas").fire(type, {
+    pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y, ...overrides,
+  });
+  const selection = node("#model-selection");
+  const before = [camera.get("yaw"), camera.get("pitch")];
+  pickPixel(1);
+  send("pointerdown", 50, 80);
+  send("pointermove", 51, 81);
+  send("pointerup", 51, 81);
+  assert.equal(selection.textContent, "Selected: wall");
+  assert.deepEqual(pickedPixels, [[-21, -268, 400, 300]]);
+  assert.deepEqual([camera.get("yaw"), camera.get("pitch")], before);
+
+  pickPixel(0);
+  send("pointerdown", 50, 80);
+  send("pointermove", 58, 89);
+  send("pointerup", 58, 89);
+  assert.ok(camera.get("yaw") < before[0]);
+  assert.ok(camera.get("pitch") < before[1]);
+  assert.equal(pickedPixels.length, 1);
+  assert.equal(selection.textContent, "Selected: wall");
+
+  send("pointerdown", 70, 90);
+  send("pointercancel", 70, 90);
+  send("pointerup", 70, 90);
+  assert.equal(pickedPixels.length, 1);
+
+  send("pointerdown", 70, 90);
+  send("pointerup", 70, 90);
+  assert.equal(pickedPixels.length, 2);
+  assert.equal(selection.textContent, "No element selected.");
 });

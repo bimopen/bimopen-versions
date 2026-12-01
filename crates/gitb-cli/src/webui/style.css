@@ -125,7 +125,8 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .model-viewport.has-scene .viewport-message { display: none; }
 .model-viewport.has-scene { cursor: grab; }
 .model-viewport.has-scene:active { cursor: grabbing; }
-.model-viewport .viewport-footer { z-index: 1; }
+.model-viewport .viewport-footer { z-index: 1; pointer-events: none; }
+.model-selection { position: absolute; z-index: 1; top: 12px; left: 12px; max-width: calc(100% - 24px); margin: 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 13px; overflow-wrap: anywhere; pointer-events: none; }
 .viewport-grid { position: absolute; inset: 0; opacity: .35; background-image: linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px); background-size: 36px 36px; mask-image: linear-gradient(transparent, black 24%, black 76%, transparent); transform: perspective(420px) rotateX(58deg) scale(1.45) translateY(20%); transform-origin: center bottom; }
 .viewport-message { position: relative; z-index: 1; width: min(460px, calc(100% - 36px)); padding: 28px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--surface) 92%, transparent); text-align: center; box-shadow: 0 12px 48px #00000012; }
 .viewport-message h3 { margin: 15px 0 8px; font-size: 18px; }

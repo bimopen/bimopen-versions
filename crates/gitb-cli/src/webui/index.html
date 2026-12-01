@@ -73,13 +73,14 @@
                 <h3 id="model-view-title">Choose a revision to view</h3>
                 <p>The viewer displays geometry supplied by the format adapter for that exact saved revision.</p>
               </div>
+              <p id="model-selection" class="model-selection" role="status" hidden></p>
               <div class="viewport-footer"><span id="model-branch-label">Branch: —</span><span id="model-revision-label">Revision: —</span></div>
             </section>
             <div class="viewer-controls">
               <label for="model-object-search">Find an element</label>
               <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
               <div id="model-object-results" class="viewer-object-results" aria-live="polite"></div>
-              <p id="model-viewer-help" class="model-note">Drag to orbit · scroll to zoom · select an element to highlight it.</p>
+              <p id="model-viewer-help" class="model-note">Drag to orbit · scroll to zoom · click a visible element to select it.</p>
               <p id="model-scene-description" class="model-note" hidden></p>
             </div>
           </div>

@@ -94,10 +94,15 @@
       }`;
     const fragmentSource = `#version 300 es
       precision highp float;
+      uniform bool picking;
       in vec4 surfaceColor;
       in vec3 surfacePosition;
       out vec4 outputColor;
       void main() {
+        if (picking) {
+          outputColor = surfaceColor;
+          return;
+        }
         vec3 normal = normalize(cross(dFdx(surfacePosition), dFdy(surfacePosition)));
         float light = 0.54 + 0.46 * abs(dot(normal, normalize(vec3(-0.45, 0.65, 0.65))));
         outputColor = vec4(surfaceColor.rgb * light, 1.0);
@@ -138,6 +143,7 @@
       pitch: gl.getUniformLocation(program, "pitch"),
       zoom: gl.getUniformLocation(program, "zoom"),
       aspect: gl.getUniformLocation(program, "aspect"),
+      picking: gl.getUniformLocation(program, "picking"),
     };
     const vao = gl.createVertexArray();
     const state = {
@@ -146,6 +152,7 @@
       positionCapacity: 0, colorCapacity: 0, indexCapacity: 0,
       positionBytes: 0, colorBytes: 0, indexBytes: 0,
       indexCount: 0, objects: [], descriptor: null, selected: -1,
+      pickTarget: null,
       yaw: -0.65, pitch: -0.48, zoom: 1.0,
     };
     gl.bindVertexArray(vao);
@@ -211,6 +218,7 @@
     };
 
     state.select = (index) => {
+      if (state.selected === index) return;
       if (state.selected >= 0) setObjectColor(state, state.objects[state.selected], state.objects[state.selected].color);
       state.selected = index;
       if (index >= 0) setObjectColor(state, state.objects[index], [255, 190, 36, 255]);
@@ -220,6 +228,7 @@
       gl.deleteBuffer(state.positionBuffer);
       gl.deleteBuffer(state.colorBuffer);
       gl.deleteBuffer(state.indexBuffer);
+      if (state.pickTarget) deletePickTarget(gl, state.pickTarget);
       gl.deleteVertexArray(state.vao);
       gl.deleteProgram(state.program);
     };
@@ -234,9 +243,98 @@
     gl.bufferSubData(gl.ARRAY_BUFFER, object.start * 4, bytes);
   }
 
+  function deletePickTarget(gl, target) {
+    gl.deleteBuffer(target.ids);
+    gl.deleteFramebuffer(target.framebuffer);
+    gl.deleteRenderbuffer(target.color);
+    gl.deleteRenderbuffer(target.depth);
+  }
+
+  function createPickTarget(state) {
+    const { gl } = state;
+    const target = {
+      ids: gl.createBuffer(),
+      framebuffer: gl.createFramebuffer(),
+      color: gl.createRenderbuffer(),
+      depth: gl.createRenderbuffer(),
+    };
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, target.color);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, target.color);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, target.depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 1, 1);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, target.depth);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error("The browser could not prepare selection in the 3D view.");
+      }
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, target.ids);
+      gl.bufferData(gl.ARRAY_BUFFER, state.colorBytes, gl.STATIC_DRAW);
+      // Upload IDs in fixed-size batches, with zero reserved for the background.
+      const batch = new Uint8Array(64 * 1024);
+      let written = 0;
+      let used = 0;
+      for (let index = 0; index < state.objects.length; index += 1) {
+        const id = index + 1;
+        for (let vertex = 0; vertex < state.objects[index].count; vertex += 1) {
+          batch[used++] = id & 255;
+          batch[used++] = (id >>> 8) & 255;
+          batch[used++] = (id >>> 16) & 255;
+          batch[used++] = 255;
+          if (used === batch.length) {
+            gl.bufferSubData(gl.ARRAY_BUFFER, written, batch);
+            written += used;
+            used = 0;
+          }
+        }
+      }
+      if (used > 0) gl.bufferSubData(gl.ARRAY_BUFFER, written, batch.subarray(0, used));
+      if (gl.getError() !== gl.NO_ERROR) throw new Error("The browser could not upload element IDs for selection.");
+      return target;
+    } catch (error) {
+      deletePickTarget(gl, target);
+      throw error;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    }
+  }
+
+  function pickObject(state, canvas, clientX, clientY) {
+    const { gl } = state;
+    if (!state.descriptor || state.indexCount === 0 || gl.isContextLost()) return -1;
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor((clientX - rect.left) * canvas.width / rect.width);
+    const top = Math.floor((clientY - rect.top) * canvas.height / rect.height);
+    if (!Number.isFinite(x) || !Number.isFinite(top) || x < 0 || x >= canvas.width ||
+        top < 0 || top >= canvas.height) return -1;
+    const y = canvas.height - top - 1;
+    state.pickTarget ??= createPickTarget(state);
+    const { framebuffer, ids } = state.pickTarget;
+    const pixel = new Uint8Array(4);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.disable(gl.DITHER);
+      gl.viewport(-x, -y, canvas.width, canvas.height);
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      drawGeometry(state, ids, canvas.width / canvas.height, true);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      if (gl.getError() !== gl.NO_ERROR) throw new Error("The browser could not read the selected element.");
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.enable(gl.DITHER);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+    const index = (pixel[0] | (pixel[1] << 8) | (pixel[2] << 16)) - 1;
+    return index < state.objects.length ? index : -1;
+  }
+
   function draw(state, canvas) {
-    const { gl, locations, descriptor } = state;
-    if (!descriptor || state.indexCount === 0 || gl.isContextLost()) return;
+    const { gl } = state;
+    if (!state.descriptor || state.indexCount === 0 || gl.isContextLost()) return;
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -248,11 +346,16 @@
     }
     gl.viewport(0, 0, pixelWidth, pixelHeight);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    drawGeometry(state, state.colorBuffer, pixelWidth / pixelHeight, false);
+  }
+
+  function drawGeometry(state, colors, aspect, picking) {
+    const { gl, locations, descriptor } = state;
     gl.useProgram(state.program);
     gl.bindVertexArray(state.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, state.positionBuffer);
     gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, colors);
     gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.indexBuffer);
     const min = descriptor.bounds.min;
@@ -264,7 +367,8 @@
     gl.uniform1f(locations.yaw, state.yaw);
     gl.uniform1f(locations.pitch, state.pitch);
     gl.uniform1f(locations.zoom, state.zoom);
-    gl.uniform1f(locations.aspect, pixelWidth / pixelHeight);
+    gl.uniform1f(locations.aspect, aspect);
+    gl.uniform1i(locations.picking, picking ? 1 : 0);
     gl.drawElements(gl.TRIANGLES, state.indexCount, gl.UNSIGNED_INT, 0);
   }
 
@@ -375,6 +479,7 @@
     const search = document.querySelector("#model-object-search");
     const results = document.querySelector("#model-object-results");
     const description = document.querySelector("#model-scene-description");
+    const selection = document.querySelector("#model-selection");
     let active = false;
     let revision = null;
     let project = null;
@@ -390,6 +495,8 @@
       objects = [];
       search.disabled = true;
       results.replaceChildren();
+      selection.hidden = true;
+      selection.textContent = "";
       viewport.classList.remove("has-scene");
       status.textContent = state;
       messageTitle.textContent = title;
@@ -461,31 +568,64 @@
         button.textContent = objects[index].label;
         button.title = objects[index].label;
         button.setAttribute("aria-pressed", String(renderer?.selected === index));
-        button.addEventListener("click", () => {
-          renderer?.select(index);
-          for (const item of results.querySelectorAll("button")) item.setAttribute("aria-pressed", String(item === button));
-        });
+        button.dataset.objectIndex = String(index);
+        button.addEventListener("click", () => selectObject(index));
         results.append(button);
       }
       if (query && matches.length === 0) results.append(document.createTextNode("No matching element in this scene."));
       else if (matches.length === 30) results.append(document.createTextNode("Showing up to 30 matches; refine the search to narrow the list."));
     }
 
+    function selectObject(index) {
+      if (!renderer) return;
+      renderer.select(index);
+      selection.textContent = index >= 0 ? `Selected: ${objects[index].label}` : "No element selected.";
+      selection.hidden = false;
+      for (const item of results.querySelectorAll("button")) {
+        item.setAttribute("aria-pressed", String(Number(item.dataset.objectIndex) === index));
+      }
+    }
+
+    function orbit(event) {
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      drag.moved = true;
+      if (dx === 0 && dy === 0) return;
+      renderer.yaw -= dx * 0.008;
+      renderer.pitch = Math.max(-1.45, Math.min(1.45, renderer.pitch - dy * 0.008));
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      draw(renderer, canvas);
+    }
+
     search.addEventListener("input", renderMatches);
     canvas.addEventListener("pointerdown", (event) => {
-      if (!renderer) return;
-      drag = { x: event.clientX, y: event.clientY };
+      if (!renderer || drag || !event.isPrimary || event.button !== 0) return;
+      drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
       canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener("pointermove", (event) => {
-      if (!drag || !renderer) return;
-      renderer.yaw += (event.clientX - drag.x) * 0.008;
-      renderer.pitch = Math.max(-1.45, Math.min(1.45, renderer.pitch + (event.clientY - drag.y) * 0.008));
-      drag = { x: event.clientX, y: event.clientY };
-      draw(renderer, canvas);
+      if (renderer && drag?.pointerId === event.pointerId) orbit(event);
     });
-    canvas.addEventListener("pointerup", () => { drag = null; });
-    canvas.addEventListener("pointercancel", () => { drag = null; });
+    canvas.addEventListener("pointerup", (event) => {
+      if (!renderer || drag?.pointerId !== event.pointerId) return;
+      orbit(event);
+      const clicked = !drag.moved;
+      drag = null;
+      if (!clicked) return;
+      try {
+        selectObject(pickObject(renderer, canvas, event.clientX, event.clientY));
+      } catch (error) {
+        selection.textContent = error.message;
+        selection.hidden = false;
+      }
+    });
+    function endGesture(event) {
+      if (drag?.pointerId === event.pointerId) drag = null;
+    }
+    canvas.addEventListener("pointercancel", endGesture);
+    canvas.addEventListener("lostpointercapture", endGesture);
     canvas.addEventListener("wheel", (event) => {
       if (!renderer) return;
       event.preventDefault();
