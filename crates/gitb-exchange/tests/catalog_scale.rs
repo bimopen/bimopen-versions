@@ -44,7 +44,8 @@ fn create(path: &Path) -> Repository {
 #[ignore = "explicit release scale qualification at the default catalog ceiling"]
 fn publishes_the_default_advertisement_ceiling() {
     let directory = tempfile::tempdir().unwrap();
-    let mut repository = create(&directory.path().join("repository"));
+    let repository_path = directory.path().join("repository");
+    let mut repository = create(&repository_path);
     let limits = ExchangeLimits::default();
     assert_eq!(limits.catalog.max_advertisements, ADVERTISEMENT_CEILING);
     let mut catalog_head = initialize(
@@ -96,6 +97,8 @@ fn publishes_the_default_advertisement_ceiling() {
         Err(Error::Limit("catalog advertisements"))
     ));
 
+    drop(repository);
+    let repository = Repository::open(&repository_path).unwrap();
     let final_status = catalog_status(&repository, limits).unwrap();
     assert_eq!(final_status.head, catalog_head);
     assert_eq!(final_status.advertisements, ADVERTISEMENT_CEILING as u64);
