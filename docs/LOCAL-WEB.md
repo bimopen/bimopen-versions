@@ -12,12 +12,12 @@ gitb web ./project.gitb --project "$PROJECT_ID"
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
 the printed link in a browser on the same computer. The page shows local
-branches, bounded pages from retained revision history, and local review
-summaries. A review can be opened to inspect its observed branch revisions
-and bounded, newest-first immutable event history, including comments and
-their declared anchors. The interface remains read-only: it does not create
-reviews or comments, edit branches, show comparison overlays, accept remote
-connections, or synchronize replicas.
+branches in name-ordered pages of at most 64, bounded pages from retained
+revision history, and local review summaries. A review can be opened to inspect
+its observed branch revisions and bounded, newest-first immutable event
+history, including comments and their declared anchors. The interface remains
+read-only: it does not create reviews or comments, edit branches, show
+comparison overlays, accept remote connections, or synchronize replicas.
 
 The browser assets are embedded in the binary and make no external requests.
 The listener rejects non-loopback peers, requests for another Host, request
@@ -42,6 +42,8 @@ an authenticated shared discussion or evidence of verified user identity.
 The review list also follows the core's exclusive transaction-ID cursor, with
 at most 50 proposals per request, so older reviews remain reachable without
 one unbounded response.
+Branch paging uses the core's exclusive branch-name cursor; slash-containing
+names are URL-decoded before the core validates the cursor.
 
 This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide

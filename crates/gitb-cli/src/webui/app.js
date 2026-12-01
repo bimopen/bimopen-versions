@@ -8,6 +8,7 @@
   const olderButton = document.querySelector("#older");
   let selectedBranch = "";
   let nextOffset = null;
+  let nextBranchAfter = null;
   let selectedReview = "";
   let nextReviewEvent = null;
   let nextReviewAfter = null;
@@ -34,10 +35,15 @@
     status.classList.add("error");
   }
 
-  async function loadBranches() {
-    const data = await api("/api/branches");
-    branchList.replaceChildren();
-    document.querySelector("#branch-count").textContent = String(data.branches.length);
+  async function loadBranches(after = null, append = false) {
+    const previousBranch = selectedBranch;
+    if (!append) {
+      branchList.replaceChildren();
+      nextBranchAfter = null;
+    }
+    const query = new URLSearchParams({ limit: "64" });
+    if (after) query.set("after", after);
+    const data = await api(`/api/branches?${query}`);
     for (const branch of data.branches) {
       const item = el("li");
       const button = el("button", "branch");
@@ -49,15 +55,21 @@
       item.append(button);
       branchList.append(item);
     }
+    document.querySelector("#branch-count").textContent = String(branchList.children.length);
+    nextBranchAfter = data.next_after;
+    document.querySelector("#branches-older").hidden = nextBranchAfter === null;
     document.querySelector("#project-title").textContent = "Local GitB repository";
-    if (!selectedBranch || !data.branches.some((branch) => branch.name === selectedBranch)) {
-      selectedBranch = data.branches.find((branch) => branch.name === "main")?.name ?? data.branches[0]?.name ?? "";
+    const loadedBranches = [...branchList.querySelectorAll(".branch-name")].map((node) => node.textContent);
+    if (!selectedBranch || !loadedBranches.includes(selectedBranch)) {
+      selectedBranch = loadedBranches.includes("main") ? "main" : loadedBranches[0] ?? "";
     }
-    if (selectedBranch) await selectBranch(selectedBranch);
+    if (selectedBranch && (!append || selectedBranch !== previousBranch)) await selectBranch(selectedBranch);
     else {
-      historyList.replaceChildren(el("p", "empty", "This repository has no branches."));
-      document.querySelector("#history-title").textContent = "No branch selected";
-      status.textContent = "Connected. No local branch is available.";
+      if (!selectedBranch) {
+        historyList.replaceChildren(el("p", "empty", "This repository has no branches."));
+        document.querySelector("#history-title").textContent = "No branch selected";
+        status.textContent = "Connected. No local branch is available.";
+      }
     }
   }
 
@@ -247,6 +259,9 @@
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
   olderButton.addEventListener("click", () => {
     if (nextOffset !== null) loadHistory(nextOffset, false);
+  });
+  document.querySelector("#branches-older").addEventListener("click", () => {
+    if (nextBranchAfter !== null) loadBranches(nextBranchAfter, true).catch(showError);
   });
   document.querySelector("#reviews-back").addEventListener("click", () => {
     document.querySelector("#review-detail").hidden = true;

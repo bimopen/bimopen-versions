@@ -18,6 +18,7 @@ const MAX_HEADER_LINE: usize = 4096;
 const MAX_HEADER_BYTES: usize = 16 << 10;
 const MAX_HEADERS: usize = 32;
 const MAX_TARGET: usize = 2048;
+const MAX_BRANCH_PAGE: u16 = 64;
 const MAX_HISTORY: u16 = 64;
 const MAX_REVIEW_PAGE: u16 = 50;
 const MAX_REVISION_COUNT: usize = 100_000;
@@ -152,7 +153,8 @@ impl WebService {
             return Response::text(404, "Not found");
         }
         let result = match request.target.as_str() {
-            "/api/branches" => self.branches(),
+            "/api/branches" => self.branches("/api/branches"),
+            _ if request.target.starts_with("/api/branches?") => self.branches(&request.target),
             "/api/reviews" => self.reviews("/api/reviews"),
             _ if request.target.starts_with("/api/reviews?") => self.reviews(&request.target),
             _ if request.target.starts_with("/api/review-history?") => {
@@ -167,10 +169,11 @@ impl WebService {
         }
     }
 
-    fn branches(&self) -> Result<Vec<u8>, String> {
+    fn branches(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (after, limit) = branches_query(target)?;
         let page = self
             .repo
-            .branch_page(None, gitb_core::MAX_BRANCH_PAGE_ROWS)
+            .branch_page(after.as_deref(), limit)
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
@@ -461,6 +464,29 @@ fn reviews_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
     Ok((after, limit))
 }
 
+fn branches_query(target: &str) -> Result<(Option<String>, u16), String> {
+    let Some((_, query)) = target.split_once('?') else {
+        return Ok((None, MAX_BRANCH_PAGE));
+    };
+    let mut after = None;
+    let mut limit = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid branches query")?;
+        match name {
+            "after" if after.is_none() => after = Some(percent_decode(value)?),
+            "limit" if limit.is_none() => {
+                limit = Some(value.parse().map_err(|_| "invalid branch page limit")?)
+            }
+            _ => return Err("unknown branches query field".into()),
+        }
+    }
+    let limit = limit.unwrap_or(MAX_BRANCH_PAGE);
+    if !(1..=MAX_BRANCH_PAGE).contains(&limit) {
+        return Err("branch page limit must be from 1 to 64".into());
+    }
+    Ok((after, limit))
+}
+
 fn percent_decode(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
@@ -670,6 +696,18 @@ mod tests {
         assert!(reviews_query("/api/reviews?limit=51").is_err());
         assert!(reviews_query(&format!("/api/reviews?after={after}&after={after}")).is_err());
         assert!(reviews_query("/api/reviews?other=value").is_err());
+    }
+
+    #[test]
+    fn branches_query_decodes_name_cursors_and_enforces_bounded_pages() {
+        assert_eq!(branches_query("/api/branches").unwrap(), (None, 64));
+        assert_eq!(
+            branches_query("/api/branches?after=discipline%2Farchitecture&limit=12").unwrap(),
+            (Some("discipline/architecture".into()), 12)
+        );
+        assert!(branches_query("/api/branches?after=%GG").is_err());
+        assert!(branches_query("/api/branches?limit=65").is_err());
+        assert!(branches_query("/api/branches?after=main&after=main").is_err());
     }
 
     #[test]
@@ -956,6 +994,46 @@ mod tests {
         assert_eq!(second["reviews"].as_array().unwrap().len(), 1);
         assert_eq!(second["reviews"][0]["review"], ids[1].to_string());
         assert!(second["next_after"].is_null());
+    }
+
+    #[test]
+    fn branches_endpoint_returns_contiguous_name_ordered_pages() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("project"),
+            ProjectId::from_bytes([91; 16]),
+        )
+        .unwrap();
+        repo.create_branch("alpha", None).unwrap();
+        repo.create_branch("beta/phase", None).unwrap();
+        let service = WebService {
+            repo,
+            session: WebSession {
+                host: "127.0.0.1:1234".into(),
+                token: [92; 32],
+            },
+            history_index: None,
+        };
+
+        let first = service.branches("/api/branches?limit=1").unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        assert_eq!(first["branches"][0]["name"], "alpha");
+        let cursor = first["next_after"].as_str().unwrap();
+        let second = service
+            .branches(&format!(
+                "/api/branches?after={}&limit=1",
+                cursor.replace('/', "%2F")
+            ))
+            .unwrap();
+        let second: serde_json::Value = serde_json::from_slice(&second).unwrap();
+        assert_eq!(second["branches"][0]["name"], "beta/phase");
+        let cursor = second["next_after"].as_str().unwrap();
+        let third = service
+            .branches(&format!("/api/branches?after={cursor}&limit=1"))
+            .unwrap();
+        let third: serde_json::Value = serde_json::from_slice(&third).unwrap();
+        assert_eq!(third["branches"][0]["name"], "main");
+        assert!(third["next_after"].is_null());
     }
 
     #[test]
