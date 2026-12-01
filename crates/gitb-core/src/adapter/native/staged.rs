@@ -568,21 +568,22 @@ impl StagedRecordSave {
             return Err(Error::Limit("staged adapter records"));
         }
         let id = codec::record_id(record.address, cx)?;
-        let encoded = codec::encode_record(record, cx)?;
-        cx.charge_work(encoded.len())?;
-        let value = self.spool.append(&encoded)?;
-        self.index.insert(
-            id,
-            Incoming {
-                address: RecordAddress {
-                    namespace: record.address.namespace.into(),
-                    key: record.address.key.into(),
+        codec::with_encoded_record(record, cx, |encoded, cx| {
+            cx.charge_work(encoded.len())?;
+            let value = self.spool.append(encoded)?;
+            self.index.insert(
+                id,
+                Incoming {
+                    address: RecordAddress {
+                        namespace: record.address.namespace.into(),
+                        key: record.address.key.into(),
+                    },
+                    value,
                 },
-                value,
-            },
-            cx,
-        )?;
-        Ok(())
+                cx,
+            )?;
+            Ok(())
+        })
     }
 
     /// Save a projection as the first revision of an empty local draft branch.
@@ -1035,6 +1036,43 @@ mod tests {
             } else {
                 assert!(matches!(result, Err(Error::Limit(_))));
                 assert_eq!(cx.work().staging_bytes, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn staged_record_buffer_remains_charged_until_index_admission() {
+        let namespace = b"test";
+        let key = b"k";
+        let payload = b"v";
+        let record = RecordRef {
+            address: RecordAddressRef { namespace, key },
+            value: payload,
+        };
+        let encoded_bytes = 6 + 8 + namespace.len() + 8 + key.len() + 8 + payload.len();
+        let address_bytes = namespace.len() + key.len();
+        let persistent = INDEX_HEADER + address_bytes + INDEX_KEY_BYTES;
+        let pending = address_bytes + size_of::<Incoming>() + size_of::<ElementId>() + 64;
+        let retained = persistent + pending;
+        let required = encoded_bytes + retained;
+
+        for cap in [required - 1, required] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
+            let mut save = StagedRecordSave::new(directory.path(), 1024, 1, &cx).unwrap();
+            let result = save.record(record, &mut cx);
+            if cap == required {
+                result.unwrap();
+                assert_eq!(cx.work().staging_bytes, retained);
+                assert_eq!(cx.work().peak_staging_bytes, required);
+            } else {
+                assert!(matches!(result, Err(Error::Limit("adapter staging bytes"))));
+                assert!(save.failed);
+                assert_eq!(cx.work().staging_bytes, 0);
+                assert_eq!(cx.work().peak_staging_bytes, encoded_bytes);
             }
         }
     }

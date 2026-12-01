@@ -70,6 +70,25 @@ physical disk quota.
 Updated release example SHA-256
 `52ea8684416bb40e9ae7a578e9cec70498148580770a7e2591cb67398bee626e`.
 
+## Ten-million-record repeat (2026-12-01)
+
+A later release run of the same synthetic workload completed all phases and
+verified the branch head, three sampled records and exact replay. It used the
+same local NVMe filesystem and 8-GiB logical staging limit:
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Repository bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000,000 | 337.79 | 118.25 | 257.22 | 260.71 | 517.37 | 4,294,971,392 |
+
+This run used source commit `3f4f8dd6a16dbd112e36ae043869e203ba522127`.
+It predates the subsequent change that keeps the encoded-record buffer charged
+to the shared staging budget through index admission, so it is not a timing
+measurement of that correction. Peak RSS and process-wide filesystem output
+were not captured in this run.
+
+Release example SHA-256
+`6acd64f2ca4868b491c78d888c5fe267dd6844a4d1a9d2054018f80a462b49b9`.
+
 ## Compare a selected view (2026-11-14)
 
 The Linux x86-64 release build used the [retained edit fixtures](#recover-a-retained-incremental-editor-save-2026-11-14)

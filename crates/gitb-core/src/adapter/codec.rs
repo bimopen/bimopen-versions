@@ -97,6 +97,33 @@ pub fn record_id(
 /// Encode exact address and payload bytes. An empty payload remains present;
 /// deletion is a batch operation and has no record envelope.
 pub fn encode_record(record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<Vec<u8>> {
+    let length = record_encoded_length(record, cx)?;
+    staged(cx, length, || encode_record_bytes(record, length))
+}
+
+/// Encode a record and keep its temporary staging reservation until the
+/// consumer has finished using the temporary buffer. This is useful for
+/// streaming paths that immediately spool the encoded bytes while also
+/// retaining other staged structures.
+pub(crate) fn with_encoded_record<T>(
+    record: RecordRef<'_>,
+    cx: &mut OperationContext<'_>,
+    consume: impl FnOnce(&[u8], &mut OperationContext<'_>) -> Result<T>,
+) -> Result<T> {
+    let length = record_encoded_length(record, cx)?;
+    cx.reserve_staging(length)?;
+    let result = (|| {
+        let bytes = encode_record_bytes(record, length)?;
+        consume(&bytes, cx)
+    })();
+    let released = cx.release_staging(length);
+    let output = result?;
+    released?;
+    cx.check()?;
+    Ok(output)
+}
+
+fn record_encoded_length(record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<usize> {
     cx.charge_record(
         record.address.namespace.len(),
         record.address.key.len(),
@@ -115,15 +142,17 @@ pub fn encode_record(record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Re
         add(record.address.namespace.len(), record.address.key.len())?,
     )?)?;
     checked_id(record.address)?;
-    staged(cx, length, || {
-        let mut bytes = alloc(length)?;
-        bytes.extend_from_slice(RECORD);
-        bytes.extend_from_slice(&PROFILE.to_be_bytes());
-        put(&mut bytes, record.address.namespace);
-        put(&mut bytes, record.address.key);
-        put(&mut bytes, record.value);
-        Ok(bytes)
-    })
+    Ok(length)
+}
+
+fn encode_record_bytes(record: RecordRef<'_>, length: usize) -> Result<Vec<u8>> {
+    let mut bytes = alloc(length)?;
+    bytes.extend_from_slice(RECORD);
+    bytes.extend_from_slice(&PROFILE.to_be_bytes());
+    put(&mut bytes, record.address.namespace);
+    put(&mut bytes, record.address.key);
+    put(&mut bytes, record.value);
+    Ok(bytes)
 }
 /// Decode without copying namespace, key or payload. Bounds and complete
 /// framing are checked before any application interpretation; the supplied core
