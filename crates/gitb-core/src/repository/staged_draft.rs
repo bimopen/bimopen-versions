@@ -33,7 +33,11 @@ pub(crate) struct StagedChange {
 /// the complete index merely to fingerprint or commit it.
 pub(crate) trait StagedChanges {
     fn len(&self) -> usize;
-    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()>;
+    fn visit(
+        &self,
+        cx: &mut OperationContext<'_>,
+        visitor: &mut dyn FnMut(ElementId, StagedChange, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()>;
 }
 
 impl StagedChanges for BTreeMap<ElementId, StagedChange> {
@@ -41,9 +45,14 @@ impl StagedChanges for BTreeMap<ElementId, StagedChange> {
         BTreeMap::len(self)
     }
 
-    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()> {
+    fn visit(
+        &self,
+        cx: &mut OperationContext<'_>,
+        visitor: &mut dyn FnMut(ElementId, StagedChange, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
         for (&id, &change) in self {
-            visitor(id, change)?;
+            cx.check()?;
+            visitor(id, change, cx)?;
         }
         Ok(())
     }
@@ -140,7 +149,7 @@ impl DraftSpool {
             changes.len(),
         ));
         let mut frame = Vec::new();
-        changes.visit(&mut |id, change| {
+        changes.visit(cx, &mut |id, change, cx| {
             cx.charge_work(1)?;
             frame.clear();
             draft::change_header(
@@ -175,7 +184,7 @@ impl Repository {
     ) -> Result<Receipt> {
         draft::validate_header(request.branch, request.message, changes.len(), self.limits)?;
         let mut total = 0usize;
-        changes.visit(&mut |_, change| {
+        changes.visit(cx, &mut |_, change, cx| {
             cx.check()?;
             cx.charge_work(1)?;
             if let Some(value) = change.value {
@@ -212,7 +221,7 @@ impl Repository {
                 deadline: None,
             };
             let mut root = self.model_parent_root(&mut store, head, dag, None)?;
-            changes.visit(&mut |id, change| {
+            changes.visit(cx, &mut |id, change, cx| {
                 cx.check()?;
                 if tree::get(&mut store, root, id)? != change.expected {
                     return Err(Error::Precondition(id.to_string()));
@@ -222,7 +231,7 @@ impl Repository {
             let empty = root.is_none();
             if empty {
                 let mut builder = tree::SortedTreeBuilder::new();
-                changes.visit(&mut |id, change| {
+                changes.visit(cx, &mut |id, change, cx| {
                     cx.check()?;
                     if let Some(value) = change.value {
                         let blob = store.put(spool.read(value, buffer)?)?;
@@ -235,7 +244,7 @@ impl Repository {
                 })?;
                 root = builder.finish(&mut store, &mut shape_proofs)?;
             } else {
-                changes.visit(&mut |id, change| {
+                changes.visit(cx, &mut |id, change, cx| {
                     cx.check()?;
                     let blob = if let Some(value) = change.value {
                         let id = store.put(spool.read(value, buffer)?)?;

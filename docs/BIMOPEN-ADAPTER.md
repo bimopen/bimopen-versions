@@ -187,11 +187,21 @@ gitb bimopen export project.gitb "$REVISION" archive.bimopen
 gitb bimopen export project.gitb "$REVISION" saved.bimopen --state saved
 gitb bimopen export project.gitb "$REVISION" recovered.bimopen \
   --state recovered --placements placements.json
+gitb bimopen deliver project.gitb "$REVISION" offline-delivery.bimopen
 ```
 
 - The archive retains all native rows, including the saved header and the working journal.
 - Saved export writes the saved header and element tables and omits the journal rows and journal header.
 - Recovered export uses the journal header when present, removes records marked by empty journal values and writes nonempty journal values to their declared tables. The exported journal is empty.
+
+`bimopen deliver` materializes the same exact retained revision and returns
+an ephemeral `delivery_receipt` on stdout with `status: "local_export_only"`,
+the project and revision IDs, export mode, native codec, record counts, and
+`semantically_validated: false`. It does not write a manifest or attach the
+receipt to the output file. Local drafts have no verified author or issuer;
+the adapter does not establish a delivery base, produced-document inventory,
+complete offline dependency closure, approval, or semantic validity. Treat
+this as an offline file export, not a complete or approved BIM delivery.
 
 The native v2 journal encodes element IDs and values but has no
 destination table field. BIMopen owns the placement decision. For a

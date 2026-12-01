@@ -219,6 +219,20 @@ fn explicit_profile_three_retains_both_parents_and_dag_history_is_not_first_pare
     ]);
     assert_eq!(historical["history_profile"], 3);
     assert_eq!(historical["state"]["completion"]["result"], model);
+    assert_eq!(
+        historical["workflow_summary"],
+        json!({
+            "summary_version": 1,
+            "format": "bimopen-integration",
+            "schema_version": null,
+            "adapter_profile": 3,
+            "kind": "integration",
+            "phase": "finalized",
+            "checkpoint": result["integration"]["workspace"]["revision"],
+            "workspace_branch": "integration/dag",
+            "model_branch": "main"
+        })
+    );
     assert!(historical["state"]["completion"]["candidate_request"].is_string());
     let graph = ok(&["bimopen", "history", p(&fixture.path), "--dag"]);
     assert_eq!(graph["resumable"], false);

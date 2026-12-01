@@ -961,6 +961,76 @@ fn candidate_validation_outcome_copies_obey_the_shared_metadata_cap() {
     assert!(error.to_string().contains("adapter metadata bytes"));
     assert_eq!(adapter.calls.get(), 1);
     assert_eq!(cx.work().metadata_bytes, baseline.work().metadata_bytes);
+    let exact_metadata = OperationLimits {
+        max_metadata_bytes: baseline.work().metadata_bytes + retained,
+        ..OperationLimits::default()
+    };
+    let mut exact_metadata_cx = OperationContext::new(exact_metadata, &clock, &cancel).unwrap();
+    let report = check_candidate_validation_case(
+        &adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&expected),
+        &outcome,
+        &mut exact_metadata_cx,
+    )
+    .unwrap();
+    assert_eq!(report.outcome, Some(outcome.clone()));
+    assert_eq!(
+        exact_metadata_cx.work().metadata_bytes,
+        baseline.work().metadata_bytes + retained
+    );
+
+    let work_adapter = CandidateFixture {
+        descriptor: candidate_descriptor(),
+        outcome: outcome.clone(),
+        calls: Cell::new(0),
+        work_charge: 0,
+        staging_reservation: 0,
+    };
+    let work_expected = work_adapter.descriptor.clone();
+    let mut work_baseline =
+        OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+    check_source_case(
+        &work_adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&work_expected),
+        &mut work_baseline,
+    )
+    .unwrap();
+    let work_limits = OperationLimits {
+        max_work: work_baseline.work().work + retained - 1,
+        ..OperationLimits::default()
+    };
+    let mut work_cx = OperationContext::new(work_limits, &clock, &cancel).unwrap();
+    let error = check_candidate_validation_case(
+        &work_adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&work_expected),
+        &outcome,
+        &mut work_cx,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("adapter work"));
+    assert_eq!(work_adapter.calls.get(), 1);
+    assert_eq!(work_cx.work().work, work_baseline.work().work);
+    let exact_work = OperationLimits {
+        max_work: work_baseline.work().work + retained,
+        ..OperationLimits::default()
+    };
+    let mut exact_work_cx = OperationContext::new(exact_work, &clock, &cancel).unwrap();
+    let report = check_candidate_validation_case(
+        &work_adapter,
+        &LiteralSource(EXPECTED),
+        &fixture(&work_expected),
+        &outcome,
+        &mut exact_work_cx,
+    )
+    .unwrap();
+    assert_eq!(report.outcome, Some(outcome));
+    assert_eq!(
+        exact_work_cx.work().work,
+        work_baseline.work().work + retained
+    );
 }
 
 #[test]

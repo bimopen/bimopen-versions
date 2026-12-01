@@ -491,7 +491,7 @@ pub(crate) fn replay_state(state: ReplayState) -> Value {
 
 pub(crate) fn status(description: WorkflowWorkspaceDescription) -> Value {
     let report = description.inspection;
-    let (kind, state) = match report.state {
+    let (kind, phase, state) = match report.state {
         State::Integration(state) => {
             let (phase, completion) = match state.phase {
                 IntegrationPhase::Active => ("active", Value::Null),
@@ -512,10 +512,19 @@ pub(crate) fn status(description: WorkflowWorkspaceDescription) -> Value {
             };
             (
                 "integration",
+                phase,
                 json!({"phase": phase, "completion": completion}),
             )
         }
-        State::LinearReplay(state) => ("linear-replay", replay_state(state)),
+        State::LinearReplay(state) => {
+            let phase = match state.phase {
+                ReplayPhase::Active => "active",
+                ReplayPhase::Ready => "ready",
+                ReplayPhase::Published(_) => "published",
+                ReplayPhase::Cancelled { .. } => "cancelled",
+            };
+            ("linear-replay", phase, replay_state(state))
+        }
     };
     let step = match report.step {
         Step::Integration(e) => json!({"base": e.base, "ours": e.ours, "theirs": e.theirs}),
@@ -530,9 +539,45 @@ pub(crate) fn status(description: WorkflowWorkspaceDescription) -> Value {
         }
     };
     json!({"kind": kind, "state": state, "step": step, "context": report.context,
-           "genesis": report.at.genesis, "checkpoint": report.at.checkpoint,
-           "retained_choices": report.choices, "declaration": description.declaration,
-           "workspace_branch": description.workspace_branch, "model_branch": description.model_branch})
+    "genesis": report.at.genesis, "checkpoint": report.at.checkpoint,
+    "retained_choices": report.choices, "declaration": description.declaration,
+    "workspace_branch": description.workspace_branch, "model_branch": description.model_branch,
+    "workflow_summary": workflow_summary(
+        WorkflowSummary {
+            format: "gitb-w01",
+            schema_version: Some(workflow::SCHEMA_VERSION),
+            adapter_profile: None,
+            kind,
+            phase,
+            checkpoint: report.at.checkpoint,
+            workspace_branch: &description.workspace_branch,
+            model_branch: &description.model_branch,
+        })})
+}
+
+pub(crate) struct WorkflowSummary<'a> {
+    pub(crate) format: &'a str,
+    pub(crate) schema_version: Option<u16>,
+    pub(crate) adapter_profile: Option<u16>,
+    pub(crate) kind: &'a str,
+    pub(crate) phase: &'a str,
+    pub(crate) checkpoint: ContentId,
+    pub(crate) workspace_branch: &'a str,
+    pub(crate) model_branch: &'a str,
+}
+
+pub(crate) fn workflow_summary(summary: WorkflowSummary<'_>) -> Value {
+    json!({
+        "summary_version": 1,
+        "format": summary.format,
+        "schema_version": summary.schema_version,
+        "adapter_profile": summary.adapter_profile,
+        "kind": summary.kind,
+        "phase": summary.phase,
+        "checkpoint": summary.checkpoint,
+        "workspace_branch": summary.workspace_branch,
+        "model_branch": summary.model_branch,
+    })
 }
 
 pub(crate) fn conflicts(

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit profile-2 CLI integration, bounded summaries and retained retries.
 use gitb_bimopen::{AdapterLimits, NativeSnapshot, RecordKey, native};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -279,6 +279,20 @@ fn cli_profile_two_choices_finalize_export_and_exact_historical_retries() {
     assert_eq!(selected["retained_choices"], 2);
     assert_eq!(selected["state"]["phase"], "active");
     assert_eq!(selected["checkpoint"], head);
+    assert_eq!(
+        selected["workflow_summary"],
+        json!({
+            "summary_version": 1,
+            "format": "bimopen-integration",
+            "schema_version": null,
+            "adapter_profile": 2,
+            "kind": "integration",
+            "phase": "active",
+            "checkpoint": head,
+            "workspace_branch": "review",
+            "model_branch": "main"
+        })
+    );
     let revision = finalized["integration"]["target"]["revision"]
         .as_str()
         .unwrap();

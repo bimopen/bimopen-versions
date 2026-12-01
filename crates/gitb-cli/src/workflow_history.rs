@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Route read-only workflow status to the reader for the retained format.
 
-use super::{Result, WorkflowLimits, local_observation, report, status};
+use super::{
+    Result, WorkflowLimits, WorkflowSummary, local_observation, report, status, workflow_summary,
+};
 use clap::Args;
 use gitb_bimopen::{
     rebase::NativeRebaseLimits,
@@ -114,6 +116,17 @@ fn legacy_integration(
                 "retained_choices": $observed.resolutions.len(),
                 "unresolved": $observed.unresolved,
                 "native_plan": meta.plan,
+                "workflow_summary": workflow_summary(
+                    WorkflowSummary {
+                        format: "bimopen-integration",
+                        schema_version: None,
+                        adapter_profile: Some(profile),
+                        kind: "integration",
+                        phase,
+                        checkpoint: $observed.workspace_head,
+                        workspace_branch: &meta.workspace,
+                        model_branch: &meta.target,
+                    }),
             })
         }};
     }
@@ -195,5 +208,16 @@ fn legacy_replay(observation: &LegacyRebaseInspection<'_>) -> Result<Value> {
             "native_plan": choice.native_plan,
             "introduction_predecessor": choice.decision.context.workspace_predecessor,
         })),
+        "workflow_summary": workflow_summary(
+            WorkflowSummary {
+                format: "bimopen-replay",
+                schema_version: None,
+                adapter_profile: Some(plan.adapter_profile),
+                kind: "linear-replay",
+                phase,
+                checkpoint: observation.checkpoint(),
+                workspace_branch: &plan.workspace,
+                model_branch: &plan.candidate,
+            }),
     }))
 }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use gitb_bimopen::{AdapterLimits, NativeSnapshot, RecordKey, native};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -245,6 +245,20 @@ fn persistent_workspace_choices_change_target_only_after_explicit_finalization()
         assert_eq!(active["state"]["phase"], "active");
         assert_eq!(active["retained_choices"], 0);
         assert_eq!(active["checkpoint"], initial);
+        assert_eq!(
+            active["workflow_summary"],
+            json!({
+                "summary_version": 1,
+                "format": "bimopen-integration",
+                "schema_version": null,
+                "adapter_profile": 1,
+                "kind": "integration",
+                "phase": "active",
+                "checkpoint": initial,
+                "workspace_branch": "review",
+                "model_branch": "main"
+            })
+        );
         assert!(active.get("declaration").is_none());
         let done = historical(
             finalized["integration"]["workspace"]["revision"]

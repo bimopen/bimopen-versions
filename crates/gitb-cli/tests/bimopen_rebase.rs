@@ -315,6 +315,20 @@ fn inspect_decide_apply_and_old_retries_preserve_later_candidate_head() {
     let active = historical(chosen);
     assert_eq!(active["history_profile"], 1);
     assert_eq!(active["kind"], "linear-replay");
+    assert_eq!(
+        active["workflow_summary"],
+        json!({
+            "summary_version": 1,
+            "format": "bimopen-replay",
+            "schema_version": null,
+            "adapter_profile": 1,
+            "kind": "linear-replay",
+            "phase": "active",
+            "checkpoint": chosen,
+            "workspace_branch": "workspace",
+            "model_branch": "candidate"
+        })
+    );
     assert_eq!(active["step"]["original_revision"], json!(f.original));
     assert_eq!(active["step"]["mapped_parent"], json!(f.onto));
     assert_eq!(active["retained_choices"], 1);

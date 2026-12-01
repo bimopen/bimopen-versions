@@ -170,6 +170,17 @@ its current choice count and, when present, the decision's original
 introduction predecessor. Terminal replay steps return a null current
 choice count. Edited payloads stay out of the status response.
 
+Every status response also includes an additive `workflow_summary` for
+presentation across these formats. It reports `summary_version`, `format`,
+`schema_version`, `adapter_profile`, `kind`, `phase`, `checkpoint`,
+`workspace_branch` and `model_branch`. W-01 uses `format: "gitb-w01"` with
+the core schema version and no adapter profile. Historical BIMopen
+integrations and replays keep their `bimopen-integration` or
+`bimopen-replay` tag and original adapter profile; their schema version is
+null. Existing detailed status fields and typed historical readers remain
+unchanged. This read-only summary is presentation data, not a workflow
+record, validation result, preparation input or publication evidence.
+
 Status uses the existing typed readers and their audit limits. Legacy
 integration limits are listed under `workflow status --help`. The
 original commands still handle legacy writes and payload inspection.

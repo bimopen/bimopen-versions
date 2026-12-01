@@ -398,6 +398,20 @@ fn edited_integration_redacts_inspection_reports_impact_and_exports_exact_dag_re
     assert_eq!(historical["state"]["phase"], "active");
     assert_eq!(historical["retained_choices"], 1);
     assert_eq!(historical["semantically_validated"], false);
+    assert_eq!(
+        historical["workflow_summary"],
+        json!({
+            "summary_version": 1,
+            "format": "bimopen-integration",
+            "schema_version": null,
+            "adapter_profile": 4,
+            "kind": "integration",
+            "phase": "active",
+            "checkpoint": head,
+            "workspace_branch": "edited-workspace",
+            "model_branch": "main"
+        })
+    );
     assert!(historical.get("resolutions").is_none());
     let repo = Repository::open(&f.repository).unwrap();
     assert_eq!(
@@ -604,6 +618,20 @@ fn adapter_two_owned_choices_are_redacted_and_apply_a_real_edited_change() {
     ]));
     assert_eq!(historical["history_format"], "bimopen-replay");
     assert_eq!(historical["history_profile"], 2);
+    assert_eq!(
+        historical["workflow_summary"],
+        json!({
+            "summary_version": 1,
+            "format": "bimopen-replay",
+            "schema_version": null,
+            "adapter_profile": 2,
+            "kind": "linear-replay",
+            "phase": "active",
+            "checkpoint": checkpoint,
+            "workspace_branch": "rebase-workspace",
+            "model_branch": "candidate"
+        })
+    );
     assert_eq!(
         historical["current_decision"]["introduction_predecessor"],
         json!(g)

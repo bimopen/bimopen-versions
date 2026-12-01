@@ -227,12 +227,27 @@ impl DiskIndex {
         Ok(())
     }
 
-    fn visit(&self, visitor: &mut dyn FnMut(ElementId, Incoming) -> Result<()>) -> Result<()> {
+    fn visit(
+        &self,
+        cx: &mut OperationContext<'_>,
+        visitor: &mut dyn FnMut(ElementId, &Incoming, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
         let index = self.reader()?;
         for row in index.table.iter()? {
+            cx.check()?;
             let (key, value) = row?;
-            let (id, incoming) = Self::decode_row(key.value(), value.value())?;
-            visitor(id, incoming)?;
+            let bytes = value
+                .value()
+                .len()
+                .checked_sub(INDEX_HEADER)
+                .ok_or(Error::Integrity("invalid staged record index row".into()))?;
+            let retained = add(bytes, size_of::<Incoming>())?;
+            cx.reserve_staging(retained)?;
+            let incoming_result = Self::decode_row(key.value(), value.value());
+            let result = incoming_result.and_then(|(id, incoming)| visitor(id, &incoming, cx));
+            let released = cx.release_staging(retained);
+            result?;
+            released?;
         }
         Ok(())
     }
@@ -418,7 +433,11 @@ impl StagedChanges for DiskChanges {
         self.count
     }
 
-    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()> {
+    fn visit(
+        &self,
+        cx: &mut OperationContext<'_>,
+        visitor: &mut dyn FnMut(ElementId, StagedChange, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
         let read = self.database.begin_read()?;
         let table = read.open_table(CHANGES)?;
         let expected =
@@ -429,12 +448,13 @@ impl StagedChanges for DiskChanges {
             ));
         }
         for row in table.iter()? {
+            cx.check()?;
             let (key, value) = row?;
             let key: [u8; 16] = key
                 .value()
                 .try_into()
                 .map_err(|_| Error::Integrity("invalid staged change index key".into()))?;
-            visitor(ElementId::from_bytes(key), Self::decode(value.value())?)?;
+            visitor(ElementId::from_bytes(key), Self::decode(value.value())?, cx)?;
         }
         Ok(())
     }
@@ -445,14 +465,19 @@ impl StagedChanges for DiskIndex {
         self.count
     }
 
-    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()> {
-        DiskIndex::visit(self, &mut |id, incoming| {
+    fn visit(
+        &self,
+        cx: &mut OperationContext<'_>,
+        visitor: &mut dyn FnMut(ElementId, StagedChange, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        DiskIndex::visit(self, cx, &mut |id, incoming, cx| {
             visitor(
                 id,
                 StagedChange {
                     expected: None,
                     value: Some(incoming.value),
                 },
+                cx,
             )
         })
     }
@@ -471,15 +496,19 @@ impl StagedChanges for ImportChanges<'_> {
         self.index.len() + 1
     }
 
-    fn visit(&self, visitor: &mut dyn FnMut(ElementId, StagedChange) -> Result<()>) -> Result<()> {
+    fn visit(
+        &self,
+        cx: &mut OperationContext<'_>,
+        visitor: &mut dyn FnMut(ElementId, StagedChange, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
         let manifest_id = codec::manifest_id();
         let mut emitted = false;
-        self.index.visit(&mut |id, incoming| {
+        self.index.visit(cx, &mut |id, incoming, cx| {
             if id == manifest_id {
                 return Err(invalid("adapter record collides with reserved manifest"));
             }
             if !emitted && manifest_id < id {
-                visitor(manifest_id, self.manifest)?;
+                visitor(manifest_id, self.manifest, cx)?;
                 emitted = true;
             }
             visitor(
@@ -488,10 +517,11 @@ impl StagedChanges for ImportChanges<'_> {
                     expected: None,
                     value: Some(incoming.value),
                 },
+                cx,
             )
         })?;
         if !emitted {
-            visitor(manifest_id, self.manifest)?;
+            visitor(manifest_id, self.manifest, cx)?;
         }
         Ok(())
     }
@@ -830,7 +860,7 @@ mod tests {
         let mut count = 0;
         let mut previous = None;
         index
-            .visit(&mut |id, _| {
+            .visit(&mut cx, &mut |id, _, _| {
                 assert!(previous.is_none_or(|last| last < id));
                 previous = Some(id);
                 count += 1;
@@ -838,6 +868,60 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, INDEX_BATCH + 2);
+    }
+
+    #[test]
+    fn disk_index_visit_charges_decoded_address_before_allocation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut index = DiskIndex::new(directory.path()).unwrap();
+        let mut build = context(OperationLimits::default());
+        let address_bytes = b"test".len() + 1;
+        index
+            .insert(
+                ElementId::from_bytes(0u128.to_be_bytes()),
+                incoming(vec![0]),
+                &mut build,
+            )
+            .unwrap();
+        index.finish(&mut build).unwrap();
+
+        let persistent = INDEX_HEADER + address_bytes + INDEX_KEY_BYTES;
+        let transient = address_bytes + size_of::<Incoming>();
+        let required = persistent + transient;
+        for cap in [required - 1, required] {
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
+            cx.reserve_staging(persistent).unwrap();
+            let mut callbacks = 0;
+            let result = index.visit(&mut cx, &mut |_, _, _| {
+                callbacks += 1;
+                Ok(())
+            });
+            if cap == required {
+                result.unwrap();
+                assert_eq!(callbacks, 1);
+                assert_eq!(cx.work().staging_bytes, persistent);
+                assert_eq!(cx.work().peak_staging_bytes, required);
+            } else {
+                assert!(matches!(result, Err(Error::Limit("adapter staging bytes"))));
+                assert_eq!(callbacks, 0, "refusal must precede address allocation/use");
+                assert_eq!(cx.work().staging_bytes, persistent);
+                assert_eq!(cx.work().peak_staging_bytes, persistent);
+            }
+        }
+
+        let mut cx = context(OperationLimits {
+            max_staging_bytes: required,
+            ..OperationLimits::default()
+        });
+        cx.reserve_staging(persistent).unwrap();
+        let result = index.visit(&mut cx, &mut |_, _, _| {
+            Err(Error::Invalid("visitor refusal".into()))
+        });
+        assert!(matches!(result, Err(Error::Invalid(message)) if message == "visitor refusal"));
+        assert_eq!(cx.work().staging_bytes, persistent);
     }
 
     #[test]

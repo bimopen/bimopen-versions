@@ -158,6 +158,29 @@ fn local_native_flow_preserves_source_and_all_archived_rows() {
         ok(&["bimopen", "history", path(&repo), "--branch", "alternative"])["versions"][0]["revision"],
         a
     );
+    let delivery_path = temp.path().join("delivery.bimopen");
+    let delivery = ok(&["bimopen", "deliver", path(&repo), a, path(&delivery_path)]);
+    let receipt = &delivery["delivery_receipt"];
+    assert_eq!(receipt["status"], "local_export_only");
+    assert_eq!(receipt["project"], PROJECT);
+    assert_eq!(receipt["revision"], a);
+    assert_eq!(receipt["export_mode"], "raw-rows-with-journal");
+    assert_eq!(receipt["native_codec"], "bimopen-native-v2/adapter-v1");
+    assert_eq!(receipt["records"]["total"], original.records.len());
+    assert_eq!(receipt["semantically_validated"], false);
+    assert!(receipt.get("author").is_none());
+    assert!(receipt.get("base").is_none());
+    assert!(receipt.get("dependencies_complete").is_none());
+    assert_eq!(
+        native::read_exported_copy(&delivery_path, AdapterLimits::default()).unwrap(),
+        original
+    );
+    let delivery_bytes = std::fs::read(&delivery_path).unwrap();
+    fail(
+        &["bimopen", "deliver", path(&repo), a, path(&delivery_path)],
+        "exist",
+    );
+    assert_eq!(std::fs::read(&delivery_path).unwrap(), delivery_bytes);
     for (revision, expected, name) in [(a, &original, "old"), (b, &modified, "new")] {
         let output = temp.path().join(name);
         let report = ok(&["bimopen", "export", path(&repo), revision, path(&output)]);

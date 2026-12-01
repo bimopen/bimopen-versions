@@ -812,7 +812,9 @@ pub fn check_candidate_validation_case(
     let outcome = result?;
     let retained = validation_outcome_bytes(&outcome)?;
     let expected_copy = validation_outcome_bytes(expected_outcome)?;
-    cx.charge_metadata(add(retained, expected_copy)?)?;
+    let comparison_work = add(retained, expected_copy)?;
+    cx.charge_metadata(comparison_work)?;
+    cx.charge_work(comparison_work)?;
     if &outcome != expected_outcome {
         return Err(invalid(
             "candidate validation outcome differs from independent fixture",

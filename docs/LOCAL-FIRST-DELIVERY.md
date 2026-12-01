@@ -86,6 +86,25 @@ The first comparison reports additions, modifications and deletions by element, 
 
 Export creates a new materialized project file and never overwrites the source. The delivered no-edit raw-row round trip preserves supported records, header, resources and the working journal. The selected-state writer preserves other rows and requires an exact host placement declaration for journal upserts. Unsupported schemas or unpreservable records fail explicitly.
 
+## Prepare a local export from a retained revision
+
+Select the exact revision to materialize; the command does not follow a
+branch head. It writes a new native file and returns a temporary receipt in
+its JSON response:
+
+```sh
+gitb bimopen deliver project.gitb "$REVISION" offline-delivery.bimopen
+```
+
+The receipt is marked `local_export_only`. It identifies the project,
+revision, export mode, native codec and record counts, and reports
+`semantically_validated: false`. It is not stored beside the file and does
+not assert a verified author or issuer, a delivery base, produced documents,
+complete dependency closure, approval or model validity. This provides a
+local offline materialization from the data already retained in GitB; it
+does not complete REL-01 or REL-04. See [native export](BIMOPEN-ADAPTER.md#export-a-model-state)
+for the supported archive, saved and recovered modes and their limits.
+
 ## Local integration milestone
 
 Experimental record-level subsets are implemented in the default [complete-snapshot workflow](LOCAL-INTEGRATION.md) and opt-in [bounded-delta workflow](INCREMENTAL-INTEGRATION.md): verified common ancestry, preserved alternatives and decisions, and explicit unvalidated finalization. Those profiles retain one-parent model results and separate original source provenance. The explicit [profile-3 local DAG workflow](MERGE-DAG.md) additionally retains both true model parent edges after capability migration. None supplies permanent identity or dependency/reference validation. The full milestone requires:
@@ -117,7 +136,8 @@ The list returns branch names and heads in name order. Pass its
 `next_after` value with `--after` to continue. Creating the branch
 points a new name at the selected revision and shares its existing
 model content. The [editor protocol](EDITOR-STDIO.md#list-and-create-branches)
-also exposes these operations while it owns the repository.
+also lists and creates branches while it owns the repository; guarded deletion
+is available separately with its explicit startup capability.
 
 To bring an alternative into the active working branch, select its head
 and the active head through the [editor integration workflow](EDITOR-STDIO.md#integrate-another-local-branch).

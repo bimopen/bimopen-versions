@@ -376,6 +376,20 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     assert_eq!(observed["kind"], "integration");
     assert_eq!(observed["state"]["phase"], "active");
     assert!(observed.get("history_format").is_none());
+    assert_eq!(
+        observed["workflow_summary"],
+        serde_json::json!({
+            "summary_version": 1,
+            "format": "gitb-w01",
+            "schema_version": 1,
+            "adapter_profile": null,
+            "kind": "integration",
+            "phase": "active",
+            "checkpoint": genesis,
+            "workspace_branch": workspace,
+            "model_branch": "main"
+        })
+    );
     let host_retry = fixture.start(&files);
     assert_eq!(host_retry["genesis"], genesis);
     assert_eq!(host_retry["workspace_receipt"]["replayed"], true);
@@ -620,6 +634,53 @@ fn integration_retry_falls_back_when_the_affected_record_walk_reaches_its_fetch_
 }
 
 #[test]
+fn linear_replay_status_exposes_w01_summary_without_legacy_profile() {
+    let fixture = Fixture::new(true);
+    let onto = fixture.edit("main", 2, &[(b"k", b"onto")]);
+    let original = fixture.edit("topic", 3, &[(b"k", b"source")]);
+    let original_tip = fixture.edit("topic", 4, &[(b"k", b"updated")]);
+    let operation = WorkflowOperationId::from_bytes([11; 16]);
+    let candidate = format!("workflow/candidate/{operation}");
+    let archive = format!("workflow/archive/{operation}");
+    let workspace = format!("workflow/replay/{operation}");
+    let files = fixture.plan(
+        Inputs::LinearReplay(ReplayInputs {
+            boundary: fixture.base,
+            original_tip,
+            onto: Onto::Observed {
+                branch: "main",
+                revision: onto,
+            },
+            sources: SourceRevisions::new(&[original, original_tip]),
+        }),
+        Roles::LinearReplay {
+            source: "topic",
+            candidate: &candidate,
+            archive: &archive,
+            workspace: &workspace,
+        },
+    );
+    let started = fixture.start(&files);
+    let genesis = started["genesis"].as_str().unwrap();
+    let observed = success(&selected(&fixture.path, "status", genesis, genesis));
+    assert_eq!(
+        observed["workflow_summary"],
+        serde_json::json!({
+            "summary_version": 1,
+            "format": "gitb-w01",
+            "schema_version": 1,
+            "adapter_profile": null,
+            "kind": "linear-replay",
+            "phase": "active",
+            "checkpoint": genesis,
+            "workspace_branch": workspace,
+            "model_branch": candidate
+        })
+    );
+    assert!(observed.get("history_format").is_none());
+}
+
+#[test]
 fn replay_skips_applies_and_publishes_from_separate_commands() {
     let fixture = Fixture::new(true);
     let onto = fixture.edit("main", 2, &[(b"k", b"onto")]);
@@ -750,6 +811,20 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
     }
     let ready = success(&selected(&fixture.path, "status", genesis, &checkpoint));
     assert_eq!(ready["state"]["phase"], "ready");
+    assert_eq!(
+        ready["workflow_summary"],
+        serde_json::json!({
+            "summary_version": 1,
+            "format": "gitb-w01",
+            "schema_version": 1,
+            "adapter_profile": null,
+            "kind": "linear-replay",
+            "phase": "ready",
+            "checkpoint": checkpoint,
+            "workspace_branch": workspace,
+            "model_branch": candidate
+        })
+    );
     let mapped = ready["state"]["mapped_tip"]
         .as_str()
         .unwrap()
