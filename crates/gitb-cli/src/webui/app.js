@@ -12,6 +12,7 @@
   let selectedReview = "";
   let nextReviewEvent = null;
   let nextReviewAfter = null;
+  let projectId = null;
 
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
@@ -44,6 +45,7 @@
     const query = new URLSearchParams({ limit: "64" });
     if (after) query.set("after", after);
     const data = await api(`/api/branches?${query}`);
+    if (projectId === null) projectId = (await api("/api/project")).project;
     for (const branch of data.branches) {
       const item = el("li");
       const button = el("button", "branch");
@@ -58,7 +60,7 @@
     document.querySelector("#branch-count").textContent = String(branchList.children.length);
     nextBranchAfter = data.next_after;
     document.querySelector("#branches-older").hidden = nextBranchAfter === null;
-    document.querySelector("#project-title").textContent = "Local GitB repository";
+    document.querySelector("#project-title").textContent = `Project ${projectId}`;
     const loadedBranches = [...branchList.querySelectorAll(".branch-name")].map((node) => node.textContent);
     if (!selectedBranch || !loadedBranches.includes(selectedBranch)) {
       selectedBranch = loadedBranches.includes("main") ? "main" : loadedBranches[0] ?? "";

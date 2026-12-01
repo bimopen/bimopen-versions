@@ -1475,12 +1475,12 @@ host/editor integration remain open.
 
 `gitb web <repository> --project <id>` starts an embedded read-only browser
 view for one selected repository. It binds an ephemeral IPv4 loopback port and
-shows bounded pages of local branches, bounded revision-history pages and
-review summaries. The service retains at most one bounded all-parent history
-index and reuses it as pages load while the branch tip is unchanged; a new
-branch or tip replaces that index. The initial graph walk still observes the
-core's 100,000-revision
-default, which is not an RSS or latency guarantee. The assets are embedded and
+shows the project ID, bounded pages of local branches and revision history,
+and local review summaries. The service retains at most one bounded all-parent
+history index and reuses it as older pages load while the branch tip is
+unchanged; a branch or tip change replaces that index. The initial graph walk
+still observes the core's 100,000-revision default, which is not an RSS or
+latency guarantee. The assets are embedded and
 do not load remote resources. Each run uses a random bearer token kept in the
 URL fragment; API requests also enforce the selected Host, reject request
 bodies and reject a mismatched Origin. The service accepts only loopback peers

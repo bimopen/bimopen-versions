@@ -11,7 +11,8 @@ gitb web ./project.gitb --project "$PROJECT_ID"
 
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
-the printed link in a browser on the same computer. The page shows local
+the printed link in a browser on the same computer. It displays the selected
+project ID without revealing the local repository path. The page shows local
 branches in name-ordered pages of at most 64, bounded pages from retained
 revision history, and local review summaries. A review can be opened to inspect
 its observed branch revisions and bounded, newest-first immutable event

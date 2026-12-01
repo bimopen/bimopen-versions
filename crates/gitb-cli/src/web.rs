@@ -153,6 +153,7 @@ impl WebService {
             return Response::text(404, "Not found");
         }
         let result = match request.target.as_str() {
+            "/api/project" => self.project(),
             "/api/branches" => self.branches("/api/branches"),
             _ if request.target.starts_with("/api/branches?") => self.branches(&request.target),
             "/api/reviews" => self.reviews("/api/reviews"),
@@ -167,6 +168,11 @@ impl WebService {
             Ok(bytes) => Response::json(200, bytes),
             Err(message) => Response::text(400, &message),
         }
+    }
+
+    fn project(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&serde_json::json!({"project": self.repo.project()}))
+            .map_err(|error| error.to_string())
     }
 
     fn branches(&self, target: &str) -> Result<Vec<u8>, String> {
@@ -837,6 +843,18 @@ mod tests {
         assert_eq!(response.status, 200);
         let branches: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(branches["branches"][0]["name"], "main");
+
+        let project_request = Request {
+            target: "/api/project".into(),
+            ..request.clone()
+        };
+        let response = service.respond(&project_request);
+        assert_eq!(response.status, 200);
+        let project: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            project["project"],
+            ProjectId::from_bytes([31; 16]).to_string()
+        );
 
         let mut unauthorized = request;
         unauthorized.authorization = None;
