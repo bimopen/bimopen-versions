@@ -70,6 +70,29 @@ physical disk quota.
 Updated release example SHA-256
 `52ea8684416bb40e9ae7a578e9cec70498148580770a7e2591cb67398bee626e`.
 
+## Shared-staging accounting smoke check (2026-12-01)
+
+After the shared staging budget was extended to include the encoded-record
+buffer through index admission and the temporary index-address copies and
+decoded row lifetimes, the current release example was run with 100,000
+synthetic records. The binary was built from commit `4055ce81718852c48e9e2d67c3a49297f6fadea0`
+and timed directly after compilation, excluding Cargo and compiler memory.
+It ran on an Intel Core i9-9880H under Linux x86-64. The benchmark's default
+temporary directory and repository were on `/tmp`, which is a `tmpfs` in this
+environment; these timings must not be compared directly with the earlier
+NVMe measurements above.
+
+| Records | Initial import s | Snapshot open s | Unchanged replace s | One-record replace s | Exact replay s | Peak RSS MiB | Repository bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 2.047 | 0.499 | 1.258 | 1.271 | 2.435 | 76.7 | 33,689,600 |
+
+All three sampled values, the branch head and exact replay were verified.
+The run completed in 7.52 seconds wall time. It is a single 100k accounting
+smoke check on memory-backed temporary storage, not a 10M timing refresh,
+NVMe performance result, or cross-platform or production BIM qualification.
+The exact release executable SHA-256 was
+`bd3cff790fab593917f79a71d74eb96e182eee752a8cedfa554fdc7e7e50115f`.
+
 ## Ten-million-record repeat (2026-12-01)
 
 A later release run of the same synthetic workload completed all phases and
