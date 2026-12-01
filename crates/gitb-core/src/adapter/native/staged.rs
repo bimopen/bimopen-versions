@@ -17,6 +17,8 @@ const INDEX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("staged_record
 const CHANGES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("staged_changes");
 const INDEX_HEADER: usize = 1 + 4 + 4 + 8 + 8 + 32;
 const CHANGE_HEADER: usize = 1 + 1 + 32 + 8 + 8 + 32;
+const INDEX_KEY_BYTES: usize = size_of::<ElementId>();
+const CHANGE_KEY_BYTES: usize = size_of::<ElementId>();
 const INDEX_BATCH: usize = 4096;
 
 struct Incoming {
@@ -151,22 +153,26 @@ impl DiskIndex {
         let address_bytes = add(incoming.address.namespace.len(), incoming.address.key.len())?;
         // The shared staging cap includes both the persistent logical index
         // size and the bounded in-memory batch used to write it.
-        let logical = add(INDEX_HEADER, address_bytes)?;
-        cx.reserve_staging(logical)?;
+        // Include both the encoded value and redb's 128-bit table key.
+        let logical = add(add(INDEX_HEADER, address_bytes)?, INDEX_KEY_BYTES)?;
         let pending = add(
             address_bytes,
             size_of::<Incoming>() + size_of::<ElementId>() + 64,
         )?;
-        cx.reserve_staging(pending)?;
-        self.pending_bytes = self
+        let next_pending_bytes = self
             .pending_bytes
             .checked_add(pending)
             .ok_or(Error::Limit("staged record index bytes"))?;
-        self.pending.insert(id, incoming);
-        self.count = self
+        let next_count = self
             .count
             .checked_add(1)
             .ok_or(Error::Limit("staged adapter records"))?;
+        // Admit the row and its pending in-memory representation together so
+        // a cap refusal cannot leave a partial reservation in the operation.
+        cx.reserve_staging(add(logical, pending)?)?;
+        self.pending_bytes = next_pending_bytes;
+        self.pending.insert(id, incoming);
+        self.count = next_count;
         if self.pending.len() >= INDEX_BATCH {
             self.flush(cx)?;
         }
@@ -188,8 +194,11 @@ impl DiskIndex {
                 cx.check()?;
                 let key = id.as_bytes();
                 let encoded_len = add(
-                    INDEX_HEADER,
-                    add(incoming.address.namespace.len(), incoming.address.key.len())?,
+                    add(
+                        INDEX_HEADER,
+                        add(incoming.address.namespace.len(), incoming.address.key.len())?,
+                    )?,
+                    INDEX_KEY_BYTES,
                 )?;
                 cx.reserve_staging(encoded_len)?;
                 let inserted: Result<()> = (|| {
@@ -333,18 +342,20 @@ impl DiskChanges {
         if self.pending.contains_key(&id) {
             return Err(invalid("duplicate staged change identity"));
         }
-        cx.reserve_staging(CHANGE_HEADER)?;
+        let logical = add(CHANGE_HEADER, CHANGE_KEY_BYTES)?;
         let pending_bytes = size_of::<StagedChange>() + size_of::<ElementId>() + 64;
-        cx.reserve_staging(pending_bytes)?;
-        self.pending_bytes = self
+        let next_pending_bytes = self
             .pending_bytes
             .checked_add(pending_bytes)
             .ok_or(Error::Limit("staged change index bytes"))?;
-        self.pending.insert(id, change);
-        self.count = self
+        let next_count = self
             .count
             .checked_add(1)
             .ok_or(Error::Limit("staged adapter changes"))?;
+        cx.reserve_staging(add(logical, pending_bytes)?)?;
+        self.pending_bytes = next_pending_bytes;
+        self.pending.insert(id, change);
+        self.count = next_count;
         if self.pending.len() >= INDEX_BATCH {
             self.flush(cx)?;
         }
@@ -362,7 +373,7 @@ impl DiskChanges {
             for (&id, &change) in &self.pending {
                 cx.check()?;
                 let key = id.as_bytes();
-                cx.reserve_staging(CHANGE_HEADER)?;
+                cx.reserve_staging(CHANGE_HEADER + CHANGE_KEY_BYTES)?;
                 let encoded: Result<()> = (|| {
                     let value = Self::encode(change)?;
                     if table.insert(key.as_slice(), value.as_slice())?.is_some() {
@@ -370,7 +381,7 @@ impl DiskChanges {
                     }
                     Ok(())
                 })();
-                let released = cx.release_staging(CHANGE_HEADER);
+                let released = cx.release_staging(CHANGE_HEADER + CHANGE_KEY_BYTES);
                 encoded?;
                 released?;
             }
@@ -882,22 +893,138 @@ mod tests {
 
     #[test]
     fn disk_index_rows_share_the_operation_staging_limit() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut index = DiskIndex::new(directory.path()).unwrap();
-        let limits = OperationLimits {
-            max_staging_bytes: 1,
-            ..OperationLimits::default()
-        };
-        let mut cx = context(limits);
-        assert!(
+        let address_bytes = b"test".len() + 1;
+        let logical = INDEX_HEADER + address_bytes + INDEX_KEY_BYTES;
+        let pending = address_bytes + size_of::<Incoming>() + size_of::<ElementId>() + 64;
+        let required = logical + pending;
+        for cap in [required - 1, required] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut index = DiskIndex::new(directory.path()).unwrap();
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
+            let result = index.insert(
+                ElementId::from_bytes(0u128.to_be_bytes()),
+                incoming(vec![0]),
+                &mut cx,
+            );
+            if cap == required {
+                result.unwrap();
+                assert_eq!(cx.work().staging_bytes, required);
+                assert_eq!(cx.work().peak_staging_bytes, required);
+            } else {
+                assert!(matches!(result, Err(Error::Limit(_))));
+                assert_eq!(cx.work().staging_bytes, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn disk_change_rows_share_the_operation_staging_limit_atomically() {
+        let logical = CHANGE_HEADER + CHANGE_KEY_BYTES;
+        let pending = size_of::<StagedChange>() + size_of::<ElementId>() + 64;
+        let required = logical + pending;
+        for cap in [required - 1, required] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut changes = DiskChanges::new(directory.path()).unwrap();
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
+            let result = changes.insert(
+                ElementId::from_bytes(0u128.to_be_bytes()),
+                StagedChange {
+                    expected: None,
+                    value: Some(StagedValue {
+                        offset: 0,
+                        len: 0,
+                        digest: ContentId::hash(b""),
+                    }),
+                },
+                &mut cx,
+            );
+            if cap == required {
+                result.unwrap();
+                assert_eq!(cx.work().staging_bytes, required);
+                assert_eq!(cx.work().peak_staging_bytes, required);
+            } else {
+                assert!(matches!(result, Err(Error::Limit(_))));
+                assert_eq!(cx.work().staging_bytes, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn disk_index_flush_accounts_for_the_persisted_table_key() {
+        let address_bytes = b"test".len() + 1;
+        let logical = INDEX_HEADER + address_bytes + INDEX_KEY_BYTES;
+        let pending = address_bytes + size_of::<Incoming>() + size_of::<ElementId>() + 64;
+        let required = logical + pending;
+        for cap in [required + logical - 1, required + logical] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut index = DiskIndex::new(directory.path()).unwrap();
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
             index
                 .insert(
                     ElementId::from_bytes(0u128.to_be_bytes()),
                     incoming(vec![0]),
                     &mut cx,
                 )
-                .is_err()
-        );
+                .unwrap();
+            let result = index.finish(&mut cx);
+            if cap == required + logical {
+                result.unwrap();
+                assert_eq!(cx.work().staging_bytes, logical);
+                assert_eq!(cx.work().peak_staging_bytes, required + logical);
+            } else {
+                assert!(matches!(result, Err(Error::Limit(_))));
+                assert_eq!(cx.work().staging_bytes, required);
+                assert_eq!(cx.work().peak_staging_bytes, required);
+            }
+        }
+    }
+
+    #[test]
+    fn disk_change_flush_accounts_for_the_persisted_table_key() {
+        let logical = CHANGE_HEADER + CHANGE_KEY_BYTES;
+        let pending = size_of::<StagedChange>() + size_of::<ElementId>() + 64;
+        let required = logical + pending;
+        for cap in [required + logical - 1, required + logical] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut changes = DiskChanges::new(directory.path()).unwrap();
+            let mut cx = context(OperationLimits {
+                max_staging_bytes: cap,
+                ..OperationLimits::default()
+            });
+            changes
+                .insert(
+                    ElementId::from_bytes(0u128.to_be_bytes()),
+                    StagedChange {
+                        expected: None,
+                        value: Some(StagedValue {
+                            offset: 0,
+                            len: 0,
+                            digest: ContentId::hash(b""),
+                        }),
+                    },
+                    &mut cx,
+                )
+                .unwrap();
+            let result = changes.finish(&mut cx);
+            if cap == required + logical {
+                result.unwrap();
+                assert_eq!(cx.work().staging_bytes, logical);
+                assert_eq!(cx.work().peak_staging_bytes, required + logical);
+            } else {
+                assert!(matches!(result, Err(Error::Limit(_))));
+                assert_eq!(cx.work().staging_bytes, required);
+                assert_eq!(cx.work().peak_staging_bytes, required);
+            }
+        }
     }
 
     #[test]
