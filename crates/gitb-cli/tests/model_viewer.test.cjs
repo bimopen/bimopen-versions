@@ -55,6 +55,7 @@ function browser() {
     getAttribLocation: () => 0,
     getUniformLocation: (_, name) => name,
     uniform1f: (name, value) => camera.set(name, value),
+    uniform2f: (name, ...values) => camera.set(name, values),
     viewport: (...bounds) => camera.set("viewport", bounds),
     readPixels: (_, __, ___, ____, _____, ______, pixel) => {
       pixel[0] = pixelId;
@@ -76,7 +77,7 @@ function browser() {
         querySelectorAll: () => [],
         getBoundingClientRect: () => ({ left: 30, top: 50, width: 400, height: 300 }),
         querySelector: node, getContext: () => graphics, clientWidth: 400, clientHeight: 300,
-        classList: { remove() {}, toggle() {} }, value: "", dataset: {},
+        classList: { remove() {}, toggle() {} }, value: "", dataset: {}, style: {},
       });
     }
     return nodes.get(selector);
@@ -165,7 +166,7 @@ test("click selects the visible object, background clears it, and drag reverses 
   await tick();
 
   const send = (type, x, y, overrides = {}) => node("#model-canvas").fire(type, {
-    pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y, ...overrides,
+    pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y, preventDefault() {}, ...overrides,
   });
   const selection = node("#model-selection");
   const before = [camera.get("yaw"), camera.get("pitch")];
@@ -195,4 +196,54 @@ test("click selects the visible object, background clears it, and drag reverses 
   send("pointerup", 70, 90);
   assert.equal(pickedPixels.length, 2);
   assert.equal(selection.textContent, "No element selected.");
+});
+
+test("the orientation follows orbit, pan tracks screen pixels and Home resets the view", async () => {
+  const { viewer, requests, node, camera } = browser();
+  viewer.selectRevision("project", "current", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("current")) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+
+  const canvas = node("#model-canvas");
+  const orientation = node("#model-orientation");
+  const stroke = (button, shiftKey = false) => {
+    const event = { pointerId: 1, isPrimary: true, button, shiftKey, preventDefault() {} };
+    canvas.fire("pointerdown", { ...event, clientX: 50, clientY: 80 });
+    canvas.fire("pointermove", { ...event, clientX: 90, clientY: 110 });
+    canvas.fire("pointerup", { ...event, clientX: 90, clientY: 110 });
+  };
+  orientation.value = "top";
+  orientation.fire("change");
+  assert.equal(camera.get("pitch"), -Math.PI / 2);
+  const cube = node("#orientation-cube");
+  const top = cube.style.transform;
+
+  stroke(1);
+  assert.deepEqual(camera.get("panOffset"), [0.2, -0.2]);
+  assert.equal(cube.style.transform, top);
+  assert.equal(orientation.value, "top");
+
+  stroke(1, true);
+  assert.deepEqual(camera.get("panOffset"), [0.2, -0.2]);
+  assert.notEqual(cube.style.transform, top);
+  assert.equal(orientation.value, "custom");
+  const last = cube.style.transform;
+  stroke(2);
+  assert.notEqual(cube.style.transform, last);
+
+  const before = camera.get("panOffset");
+  canvas.fire("wheel", { deltaY: -120, clientX: 40, clientY: 55, preventDefault() {} });
+  assert.ok(camera.get("zoom") > 1);
+  assert.notDeepEqual(camera.get("panOffset"), before);
+
+  node("#model-home").fire("click");
+  assert.equal(orientation.value, "home");
+  assert.deepEqual(camera.get("panOffset"), [0, 0]);
+  assert.equal(camera.get("zoom"), 1);
 });

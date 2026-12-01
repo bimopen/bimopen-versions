@@ -55,10 +55,13 @@ returns `503` with a readable explanation.
 The browser incrementally reads frames, checks the exact project/revision,
 descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
 limits and completion counters, then displays the complete scene in a WebGL 2
-viewport. Drag to orbit and scroll to zoom. Click a visible surface or select
-an element from the label search to highlight it. Clicking empty space clears
-the selection. The viewer resolves the clicked surface using the same camera
-and depth test as the displayed model. GPU
+viewport. Middle drag pans the model, while right drag or Shift with middle
+drag orbits it. Primary drag also orbits unless the Pan tool is active. The
+wheel zooms around the cursor. The orientation cube follows the camera and
+its faces choose one of six orthographic directions. Home resets rotation,
+zoom and pan. Click a visible surface or use label search to select an
+element. The selection blends cyan over the nearest visible surface and adds
+a bright outline. Clicking empty space clears it. GPU
 buffers are not drawn until the complete marker and end of stream are verified;
 incomplete scenes are discarded. The selected revision and declared units,
 coordinate system, identity coverage and geometry coverage remain visible.
@@ -112,12 +115,28 @@ than approximating it from opaque records.
 
 ## Revision comparison
 
-The viewer requests each endpoint scene using its exact revision and adapter
-declaration. It may color an object as added, removed, or modified only when
-the adapter declares a comparable identity scheme for both endpoints and the
-scene response is complete for the displayed scope. Otherwise it labels the
-comparison as incomplete or unaligned and exposes the two endpoint scenes
-without implying semantic correspondence.
+Visual revision comparison is the next user-facing viewer priority. It uses
+one camera and a selectable list of changes. Clicking a change focuses its
+element in the scene. The list and legend identify the change in text as well
+as by color:
+
+| Change | Geometry | Appearance |
+|---|---|---|
+| Added | New revision | Green |
+| Modified | New revision, with the old state available for inspection | Yellow |
+| Removed | Old revision | Red |
+| Unchanged | Shared comparison scope | Translucent gray |
+
+Both scenes stay bound to the exact selected revisions and the adapter
+declaration. For BIMopen, the host supplies permanent element GUIDs and
+the evidence used to classify a modification, including changes to model
+properties that leave the rendered mesh unchanged. GitB does not derive
+identity from local IDs, mesh order, geometry, or the choice of level of detail.
+Absence can establish an addition or removal only in a common scope with
+verified identities and complete comparison coverage. A filtered view or a
+block still loading cannot establish absence. The viewer can show the two
+states separately when correspondence is unknown. The existing Casa scenes
+carry representation-only IDs and therefore remain individual previews.
 
 Rendering status is separate from merge status. A visually clean overlay does
 not establish dependency consistency, geometric validity, or design-rule
@@ -140,18 +159,27 @@ data: the browser inserts text as text, validates numeric ranges, and makes no
 external resource requests. Scene endpoints remain read-only and use the same
 exact revision guards as other repository reads.
 
-## Delivery order
+## Next delivery steps
 
-1. Connect an authorized format host provider and add a synthetic test provider
-   for browser integration coverage.
-2. Implement a BIMopen host provider using host-owned geometry generation,
-   stable element GUIDs, and the host's generated reference/identity schema.
-   GitB must not invent these values or make its current evolving file layout a
-   permanent viewer contract.
-3. Add exact-revision, stale-scene, missing-identity, malformed-geometry,
-   cancellation, size-limit, and comparison-coverage tests.
-4. Measure rendering and scene-generation time and peak memory on representative
-   models, including large object counts, before claiming scale support.
+1. Define the handoff for a headless BIMopen run that generates meshes from
+   an exact retained model revision and supplies GUIDs, coordinate metadata,
+   coverage and bounds. GitB consumes it as a presentation artifact. BIMopen
+   retains responsibility for generating geometry. Wire attachment already
+   supports individual previews; production headless export and the plugin
+   handoff require coordination with the host.
+2. Connect the visual comparison and change list to exact endpoint scenes.
+   Verify stale revisions, mismatched coordinates, missing GUIDs, incomplete
+   coverage, property-only changes, removals and list-to-scene focus.
+3. Bound geometry by spatial blocks and levels of detail. Load a coarse view
+   first, then refine what is visible or selected. Keep element GUIDs stable
+   across levels and make missing or pending coverage explicit. The current
+   validated full-scene transport does not yet support this progressive view.
+4. Measure representative villa and condominium projects using fixed,
+   recorded revision pairs. Record geometry generation time, time to first
+   usable view, time to selected detail, transfer size, peak browser and
+   host memory, and pan/orbit and selection latency. Include cold and warm
+   runs and state the model sizes, hardware, browser and coverage. Publish
+   the measurements before making capacity claims.
 
 The BIMopen provider and any shared cross-format viewer format still require
 host coordination. Supporting one scene representation does not establish

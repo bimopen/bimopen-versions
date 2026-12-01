@@ -10,6 +10,17 @@
   const MAX_LABEL_BYTES = 1024;
   const MAX_KEY_BYTES = 4096;
   const decoder = new TextDecoder("utf-8", { fatal: true });
+  const QUARTER_TURN = Math.PI / 2;
+  const views = new Map([
+    ["home", [-0.65, -0.48]],
+    ["front", [0, 0]],
+    ["back", [Math.PI, 0]],
+    ["left", [-QUARTER_TURN, 0]],
+    ["right", [QUARTER_TURN, 0]],
+    ["top", [0, -QUARTER_TURN]],
+    ["bottom", [0, QUARTER_TURN]],
+  ]);
+  const pass = { normal: 0, picking: 1, selection: 2, mask: 3, occluder: 4 };
 
   class SceneReader {
     constructor(reader) {
@@ -77,6 +88,7 @@
       uniform float pitch;
       uniform float zoom;
       uniform float aspect;
+      uniform vec2 panOffset;
       out vec4 surfaceColor;
       out vec3 surfacePosition;
       void main() {
@@ -88,51 +100,32 @@
         float y = p.y * cp - z * sp;
         z = p.y * sp + z * cp;
         vec2 fit = vec2(min(1.0, 1.0 / aspect), min(1.0, aspect));
-        gl_Position = vec4(vec2(x, y) * fit * zoom, z * 0.18, 1.0);
+        gl_Position = vec4(vec2(x, y) * fit * zoom + panOffset, z * 0.18, 1.0);
         surfaceColor = color;
         surfacePosition = vec3(x, y, z);
       }`;
     const fragmentSource = `#version 300 es
       precision highp float;
-      uniform bool picking;
+      uniform int drawPass;
       in vec4 surfaceColor;
       in vec3 surfacePosition;
       out vec4 outputColor;
       void main() {
-        if (picking) {
+        if (drawPass == 1) {
           outputColor = surfaceColor;
+          return;
+        }
+        if (drawPass >= 3) {
+          outputColor = vec4(float(drawPass == 3), 0.0, 0.0, 1.0);
           return;
         }
         vec3 normal = normalize(cross(dFdx(surfacePosition), dFdy(surfacePosition)));
         float light = 0.54 + 0.46 * abs(dot(normal, normalize(vec3(-0.45, 0.65, 0.65))));
-        outputColor = vec4(surfaceColor.rgb * light, 1.0);
+        bool selected = drawPass == 2;
+        vec3 color = selected ? mix(surfaceColor.rgb, vec3(0.13, 0.83, 0.93), 0.65) : surfaceColor.rgb;
+        outputColor = vec4(color * light, selected ? 0.5 : 1.0);
       }`;
-    const shader = (type, source) => {
-      const item = gl.createShader(type);
-      gl.shaderSource(item, source);
-      gl.compileShader(item);
-      if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) {
-        const detail = gl.getShaderInfoLog(item);
-        gl.deleteShader(item);
-        throw new Error(detail || "Unable to initialize the model view.");
-      }
-      return item;
-    };
-    const program = gl.createProgram();
-    const shaders = [];
-    try {
-      shaders.push(shader(gl.VERTEX_SHADER, vertexSource));
-      shaders.push(shader(gl.FRAGMENT_SHADER, fragmentSource));
-      for (const item of shaders) gl.attachShader(program, item);
-      gl.linkProgram(program);
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "Unable to initialize the model view.");
-    } catch (error) {
-      gl.deleteProgram(program);
-      throw error;
-    } finally {
-      for (const item of shaders) gl.deleteShader(item);
-    }
-    gl.useProgram(program);
+    const program = compileProgram(gl, vertexSource, fragmentSource);
 
     const locations = {
       position: gl.getAttribLocation(program, "position"),
@@ -143,7 +136,8 @@
       pitch: gl.getUniformLocation(program, "pitch"),
       zoom: gl.getUniformLocation(program, "zoom"),
       aspect: gl.getUniformLocation(program, "aspect"),
-      picking: gl.getUniformLocation(program, "picking"),
+      panOffset: gl.getUniformLocation(program, "panOffset"),
+      drawPass: gl.getUniformLocation(program, "drawPass"),
     };
     const vao = gl.createVertexArray();
     const state = {
@@ -153,7 +147,9 @@
       positionBytes: 0, colorBytes: 0, indexBytes: 0,
       indexCount: 0, objects: [], descriptor: null, selected: -1,
       pickTarget: null,
-      yaw: -0.65, pitch: -0.48, zoom: 1.0,
+      outline: null, outlineUnavailable: false,
+      yaw: views.get("home")[0], pitch: views.get("home")[1], zoom: 1,
+      panX: 0, panY: 0,
     };
     gl.bindVertexArray(vao);
     gl.enableVertexAttribArray(locations.position);
@@ -205,7 +201,7 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, state.colorBytes, colors);
       gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      const object = { label, start: vertexStart, count: vertices.length / 3, color: colors.slice(0, 4) };
+      const object = { label, count: vertices.length / 3, firstIndex: state.indexCount, indexCount: indices.length };
       state.colorBytes += colors.byteLength;
 
       [state.indexBuffer, state.indexCapacity] = grow(state.indexBuffer, state.indexCapacity, state.indexBytes + indices.byteLength, state.indexBytes, gl.ELEMENT_ARRAY_BUFFER);
@@ -219,9 +215,7 @@
 
     state.select = (index) => {
       if (state.selected === index) return;
-      if (state.selected >= 0) setObjectColor(state, state.objects[state.selected], state.objects[state.selected].color);
       state.selected = index;
-      if (index >= 0) setObjectColor(state, state.objects[index], [255, 190, 36, 255]);
       draw(state, canvas);
     };
     state.dispose = () => {
@@ -229,18 +223,38 @@
       gl.deleteBuffer(state.colorBuffer);
       gl.deleteBuffer(state.indexBuffer);
       if (state.pickTarget) deletePickTarget(gl, state.pickTarget);
+      if (state.outline) deleteOutline(gl, state.outline);
       gl.deleteVertexArray(state.vao);
       gl.deleteProgram(state.program);
     };
     return state;
   }
 
-  function setObjectColor(state, object, color) {
-    const { gl } = state;
-    const bytes = new Uint8Array(object.count * 4);
-    for (let i = 0; i < object.count; i += 1) bytes.set(color, i * 4);
-    gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, object.start * 4, bytes);
+  function compileProgram(gl, vertexSource, fragmentSource) {
+    const program = gl.createProgram();
+    const shaders = [];
+    try {
+      for (const [type, source] of [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]]) {
+        const shader = gl.createShader(type);
+        shaders.push(shader);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          throw new Error(gl.getShaderInfoLog(shader) || "Unable to initialize the model view.");
+        }
+        gl.attachShader(program, shader);
+      }
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(program) || "Unable to initialize the model view.");
+      }
+      return program;
+    } catch (error) {
+      gl.deleteProgram(program);
+      throw error;
+    } finally {
+      for (const shader of shaders) gl.deleteShader(shader);
+    }
   }
 
   function deletePickTarget(gl, target) {
@@ -320,7 +334,8 @@
       gl.viewport(-x, -y, canvas.width, canvas.height);
       gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      drawGeometry(state, ids, canvas.width / canvas.height, true);
+      bindGeometry(state, ids, canvas.width / canvas.height);
+      drawRange(state, pass.picking, 0, state.indexCount);
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
       if (gl.getError() !== gl.NO_ERROR) throw new Error("The browser could not read the selected element.");
     } finally {
@@ -346,10 +361,30 @@
     }
     gl.viewport(0, 0, pixelWidth, pixelHeight);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    drawGeometry(state, state.colorBuffer, pixelWidth / pixelHeight, false);
+    bindGeometry(state, state.colorBuffer, pixelWidth / pixelHeight);
+    const selected = state.objects[state.selected];
+    if (!selected) {
+      drawRange(state, pass.normal, 0, state.indexCount);
+      return;
+    }
+
+    drawOtherObjects(state, selected, pass.normal);
+    // Keep only the nearest selected surface before blending its tint.
+    gl.colorMask(false, false, false, false);
+    drawRange(state, pass.normal, selected.firstIndex, selected.indexCount);
+    gl.colorMask(true, true, true, true);
+    gl.depthFunc(gl.EQUAL);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    drawRange(state, pass.selection, selected.firstIndex, selected.indexCount);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    drawSelectionOutline(state, selected, pixelWidth, pixelHeight);
   }
 
-  function drawGeometry(state, colors, aspect, picking) {
+  function bindGeometry(state, colors, aspect) {
     const { gl, locations, descriptor } = state;
     gl.useProgram(state.program);
     gl.bindVertexArray(state.vao);
@@ -368,8 +403,116 @@
     gl.uniform1f(locations.pitch, state.pitch);
     gl.uniform1f(locations.zoom, state.zoom);
     gl.uniform1f(locations.aspect, aspect);
-    gl.uniform1i(locations.picking, picking ? 1 : 0);
-    gl.drawElements(gl.TRIANGLES, state.indexCount, gl.UNSIGNED_INT, 0);
+    gl.uniform2f(locations.panOffset, state.panX, state.panY);
+  }
+
+  function drawRange(state, mode, start, count) {
+    if (count === 0) return;
+    const { gl, locations } = state;
+    gl.uniform1i(locations.drawPass, mode);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
+  }
+
+  function drawOtherObjects(state, selected, mode) {
+    const end = selected.firstIndex + selected.indexCount;
+    drawRange(state, mode, 0, selected.firstIndex);
+    drawRange(state, mode, end, state.indexCount - end);
+  }
+
+  function createOutline(gl) {
+    const program = compileProgram(gl, `#version 300 es
+      out vec2 uv;
+      void main() {
+        vec2 corner = vec2((gl_VertexID == 1) ? 2.0 : 0.0, (gl_VertexID == 2) ? 2.0 : 0.0);
+        gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+        uv = corner;
+      }`, `#version 300 es
+      precision highp float;
+      uniform sampler2D mask;
+      in vec2 uv;
+      out vec4 outputColor;
+      void main() {
+        ivec2 extent = textureSize(mask, 0);
+        ivec2 point = clamp(ivec2(uv * vec2(extent)), ivec2(0), extent - 1);
+        if (texelFetch(mask, point, 0).r > 0.5) discard;
+        for (int y = -1; y <= 1; ++y) {
+          for (int x = -1; x <= 1; ++x) {
+            ivec2 neighbor = clamp(point + ivec2(x, y), ivec2(0), extent - 1);
+            if (texelFetch(mask, neighbor, 0).r > 0.5) {
+              outputColor = vec4(0.25, 0.95, 1.0, 1.0);
+              return;
+            }
+          }
+        }
+        discard;
+      }`);
+    return {
+      program, framebuffer: gl.createFramebuffer(), texture: gl.createTexture(),
+      depth: gl.createRenderbuffer(), width: 0, height: 0,
+    };
+  }
+
+  function deleteOutline(gl, outline) {
+    gl.deleteFramebuffer(outline.framebuffer);
+    gl.deleteTexture(outline.texture);
+    gl.deleteRenderbuffer(outline.depth);
+    gl.deleteProgram(outline.program);
+  }
+
+  function drawSelectionOutline(state, selected, width, height) {
+    if (state.outlineUnavailable) return;
+    const { gl } = state;
+    const scale = Math.min(1, 2048 / Math.max(width, height));
+    const maskWidth = Math.max(1, Math.round(width * scale));
+    const maskHeight = Math.max(1, Math.round(height * scale));
+    try {
+      state.outline ??= createOutline(gl);
+      const outline = state.outline;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, outline.framebuffer);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, outline.texture);
+      if (maskWidth !== outline.width || maskHeight !== outline.height) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, maskWidth, maskHeight, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outline.texture, 0);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, outline.depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, maskWidth, maskHeight);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, outline.depth);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error("Selection outline framebuffer is unavailable.");
+        }
+        outline.width = maskWidth;
+        outline.height = maskHeight;
+      }
+
+      // Draw the same geometry into a mask so hidden faces cannot form outlines.
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.viewport(0, 0, maskWidth, maskHeight);
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      bindGeometry(state, state.colorBuffer, width / height);
+      drawOtherObjects(state, selected, pass.occluder);
+      drawRange(state, pass.mask, selected.firstIndex, selected.indexCount);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(outline.program);
+      gl.bindVertexArray(null);
+      gl.bindTexture(gl.TEXTURE_2D, outline.texture);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    } catch {
+      if (state.outline) deleteOutline(gl, state.outline);
+      state.outline = null;
+      state.outlineUnavailable = true;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.enable(gl.DEPTH_TEST);
+      gl.viewport(0, 0, width, height);
+    }
   }
 
   async function parseScene(response, project, revision, renderer, signal) {
@@ -480,6 +623,11 @@
     const results = document.querySelector("#model-object-results");
     const description = document.querySelector("#model-scene-description");
     const selection = document.querySelector("#model-selection");
+    const navigation = document.querySelector("#model-navigation");
+    const cube = document.querySelector("#orientation-cube");
+    const faces = cube.querySelectorAll("[data-orientation]");
+    const orientation = document.querySelector("#model-orientation");
+    const panButton = document.querySelector("#model-pan");
     let active = false;
     let revision = null;
     let project = null;
@@ -487,6 +635,8 @@
     let renderer = null;
     let objects = [];
     let drag = null;
+    let panMode = false;
+    let currentOrientation = "home";
 
     function clear(title, detail, state = "Unavailable") {
       renderer?.dispose();
@@ -497,6 +647,7 @@
       results.replaceChildren();
       selection.hidden = true;
       selection.textContent = "";
+      navigation.hidden = true;
       viewport.classList.remove("has-scene");
       status.textContent = state;
       messageTitle.textContent = title;
@@ -532,6 +683,8 @@
         objects = loaded.objects;
         renderer.descriptor = loaded.descriptor;
         viewport.classList.toggle("has-scene", objects.length > 0);
+        navigation.hidden = objects.length === 0;
+        currentOrientation = "home";
         status.textContent = loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
         messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
         messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
@@ -539,7 +692,7 @@
         description.hidden = false;
         search.disabled = objects.length === 0;
         renderMatches();
-        draw(renderer, canvas);
+        drawCamera();
       } catch (error) {
         if (!signal.aborted) clear("3D scene unavailable", error.message);
       } finally {
@@ -586,32 +739,73 @@
       }
     }
 
-    function orbit(event) {
+    function drawCamera() {
+      cube.style.transform = `rotateX(${renderer.pitch}rad) rotateY(${-renderer.yaw}rad)`;
+      orientation.value = currentOrientation;
+      for (const face of faces) {
+        face.setAttribute("aria-pressed", String(face.dataset.orientation === currentOrientation));
+      }
+      draw(renderer, canvas);
+    }
+
+    function orient(name) {
+      const angles = views.get(name);
+      if (!renderer || !angles) return;
+      [renderer.yaw, renderer.pitch] = angles;
+      if (name === "home") {
+        renderer.panX = 0;
+        renderer.panY = 0;
+        renderer.zoom = 1;
+      }
+      currentOrientation = name;
+      drawCamera();
+    }
+
+    for (const face of faces) {
+      face.addEventListener("click", () => orient(face.dataset.orientation));
+    }
+    orientation.addEventListener("change", () => orient(orientation.value));
+    document.querySelector("#model-home").addEventListener("click", () => orient("home"));
+    panButton.addEventListener("click", () => {
+      panMode = !panMode;
+      panButton.setAttribute("aria-pressed", String(panMode));
+      viewport.classList.toggle("pan-mode", panMode);
+    });
+
+    function moveCamera(event) {
       const dx = event.clientX - drag.x;
       const dy = event.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) < 5) return;
       drag.moved = true;
       if (dx === 0 && dy === 0) return;
-      renderer.yaw -= dx * 0.008;
-      renderer.pitch = Math.max(-1.45, Math.min(1.45, renderer.pitch - dy * 0.008));
+      const pan = drag.button === 1 ? !event.shiftKey : drag.button === 0 && panMode;
+      if (pan) {
+        renderer.panX += 2 * dx / Math.max(1, canvas.clientWidth);
+        renderer.panY -= 2 * dy / Math.max(1, canvas.clientHeight);
+      } else {
+        renderer.yaw = (renderer.yaw - dx * 0.008) % (2 * Math.PI);
+        renderer.pitch = Math.max(-QUARTER_TURN, Math.min(QUARTER_TURN, renderer.pitch - dy * 0.008));
+        currentOrientation = "custom";
+      }
       drag.x = event.clientX;
       drag.y = event.clientY;
-      draw(renderer, canvas);
+      drawCamera();
     }
 
     search.addEventListener("input", renderMatches);
     canvas.addEventListener("pointerdown", (event) => {
-      if (!renderer || drag || !event.isPrimary || event.button !== 0) return;
-      drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+      if (!renderer || drag || !event.isPrimary || ![0, 1, 2].includes(event.button)) return;
+      if (event.button !== 0) event.preventDefault();
+      drag = { pointerId: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, moved: false };
       canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener("pointermove", (event) => {
-      if (renderer && drag?.pointerId === event.pointerId) orbit(event);
+      if (renderer && drag?.pointerId === event.pointerId) moveCamera(event);
     });
     canvas.addEventListener("pointerup", (event) => {
       if (!renderer || drag?.pointerId !== event.pointerId) return;
-      orbit(event);
-      const clicked = !drag.moved;
+      moveCamera(event);
+      const clicked = !drag.moved && drag.button === 0;
       drag = null;
       if (!clicked) return;
       try {
@@ -626,10 +820,25 @@
     }
     canvas.addEventListener("pointercancel", endGesture);
     canvas.addEventListener("lostpointercapture", endGesture);
+    canvas.addEventListener("contextmenu", (event) => {
+      if (renderer) event.preventDefault();
+    });
+    canvas.addEventListener("auxclick", (event) => {
+      if (renderer && event.button === 1) event.preventDefault();
+    });
     canvas.addEventListener("wheel", (event) => {
       if (!renderer) return;
       event.preventDefault();
-      renderer.zoom = Math.max(0.35, Math.min(8, renderer.zoom * Math.exp(-event.deltaY * 0.001)));
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+      const zoom = Math.max(0.35, Math.min(8, renderer.zoom * Math.exp(-delta * 0.001)));
+      const anchorX = 2 * (event.clientX - rect.left) / rect.width - 1;
+      const anchorY = 1 - 2 * (event.clientY - rect.top) / rect.height;
+      const ratio = zoom / renderer.zoom;
+      renderer.panX = anchorX + (renderer.panX - anchorX) * ratio;
+      renderer.panY = anchorY + (renderer.panY - anchorY) * ratio;
+      renderer.zoom = zoom;
       draw(renderer, canvas);
     }, { passive: false });
     new ResizeObserver(() => { if (renderer) draw(renderer, canvas); }).observe(viewport);

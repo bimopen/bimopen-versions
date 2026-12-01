@@ -74,13 +74,39 @@
                 <p>The viewer displays geometry supplied by the format adapter for that exact saved revision.</p>
               </div>
               <p id="model-selection" class="model-selection" role="status" hidden></p>
+              <div id="model-navigation" class="model-navigation" role="group" aria-label="View navigation" hidden>
+                <div class="orientation-cube-stage">
+                  <div id="orientation-cube" class="orientation-cube">
+                    <button class="cube-face cube-front" data-orientation="front" type="button" tabindex="-1">Front</button>
+                    <button class="cube-face cube-back" data-orientation="back" type="button" tabindex="-1">Back</button>
+                    <button class="cube-face cube-left" data-orientation="left" type="button" tabindex="-1">Left</button>
+                    <button class="cube-face cube-right" data-orientation="right" type="button" tabindex="-1">Right</button>
+                    <button class="cube-face cube-top" data-orientation="top" type="button" tabindex="-1">Top</button>
+                    <button class="cube-face cube-bottom" data-orientation="bottom" type="button" tabindex="-1">Bottom</button>
+                  </div>
+                </div>
+                <select id="model-orientation" aria-label="Model orientation">
+                  <option value="home">Home view</option>
+                  <option value="front">Front</option>
+                  <option value="back">Back</option>
+                  <option value="left">Left</option>
+                  <option value="right">Right</option>
+                  <option value="top">Top</option>
+                  <option value="bottom">Bottom</option>
+                  <option value="custom" disabled>Custom view</option>
+                </select>
+                <div class="view-actions">
+                  <button id="model-home" class="inline-action" type="button" aria-label="Reset to home view">Home</button>
+                  <button id="model-pan" class="inline-action" type="button" aria-pressed="false">Pan</button>
+                </div>
+              </div>
               <div class="viewport-footer"><span id="model-branch-label">Branch: —</span><span id="model-revision-label">Revision: —</span></div>
             </section>
             <div class="viewer-controls">
               <label for="model-object-search">Find an element</label>
               <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
               <div id="model-object-results" class="viewer-object-results" aria-live="polite"></div>
-              <p id="model-viewer-help" class="model-note">Drag to orbit · scroll to zoom · click a visible element to select it.</p>
+              <p id="model-viewer-help" class="model-note">Middle drag to pan. Right drag or Shift + middle drag to orbit. Scroll to zoom at the pointer. Click an element to select it.</p>
               <p id="model-scene-description" class="model-note" hidden></p>
             </div>
           </div>
