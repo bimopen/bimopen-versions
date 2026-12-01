@@ -633,6 +633,11 @@ fn import_file_model_inner(
     if sink.failed {
         return Err(invalid("file adapter ignored a record staging refusal"));
     }
+    let mut trailing = [0];
+    if input.read(&mut trailing, cx)? != 0 {
+        return Err(invalid("file adapter left unread input bytes"));
+    }
+    check_scope(cx, &sink.scope)?;
     if report.records != sink.records {
         return Err(invalid("file adapter decomposition count mismatch"));
     }

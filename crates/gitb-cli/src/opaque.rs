@@ -78,13 +78,16 @@ impl Clock for ProcessClock {
 struct Input {
     reader: BufReader<fs::File>,
     remaining: usize,
+    initial_length: usize,
 }
 impl ByteSource for Input {
     fn read(&mut self, buffer: &mut [u8], cx: &mut OperationContext<'_>) -> CoreResult<usize> {
         if self.remaining == 0 {
-            if self.reader.read(&mut [0])? != 0 {
+            let current_length = usize::try_from(self.reader.get_ref().metadata()?.len())
+                .map_err(|_| Error::Limit("opaque file length"))?;
+            if current_length != self.initial_length {
                 return Err(Error::Invalid(
-                    "opaque file input grew while reading".into(),
+                    "opaque file size changed while reading".into(),
                 ));
             }
             return Ok(0);
@@ -153,6 +156,7 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
             &mut Input {
                 reader: BufReader::new(file),
                 remaining: file_bytes,
+                initial_length: file_bytes,
             },
             &mut incoming,
             cx,
@@ -182,6 +186,7 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
             &mut Input {
                 reader: BufReader::new(file),
                 remaining: file_bytes,
+                initial_length: file_bytes,
             },
             FileImportOptions {
                 scratch_directory: &args.path,
@@ -307,5 +312,40 @@ pub(crate) fn run(command: OpaqueCommand) -> Result<Value> {
                 "truncated": samples.rows.len() < report.changed_blocks, "blocks": samples.rows,
             }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_refuses_file_growth_after_declared_payload() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("input.bin");
+        fs::write(&path, b"a").unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let mut input = Input {
+            reader: BufReader::new(file),
+            remaining: 1,
+            initial_length: 1,
+        };
+        let clock = ProcessClock(Instant::now());
+        let cancel = NeverCancelled;
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let mut bytes = [0; 1];
+        assert_eq!(input.read(&mut bytes, &mut cx).unwrap(), 1);
+
+        use std::io::Write as _;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"b")
+            .unwrap();
+        assert!(matches!(
+            input.read(&mut bytes, &mut cx),
+            Err(Error::Invalid(message)) if message.contains("size changed")
+        ));
     }
 }

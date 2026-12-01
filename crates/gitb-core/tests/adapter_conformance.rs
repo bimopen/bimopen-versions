@@ -220,6 +220,7 @@ enum Fault {
     SwallowRecomposeVisit,
     ConstantDecoderInvalidExport,
     FalseReconstructionCount,
+    LeaveTrailingInput,
 }
 struct Structured<'a> {
     descriptor: AdapterDescriptor,
@@ -424,9 +425,11 @@ impl FileAdapter for Structured<'_> {
                     .set(true);
             }
         }
-        let mut trailing = [0];
-        if input.read(&mut trailing, cx)? != 0 {
-            return Err(Error::Invalid("trailing fixture bytes".into()));
+        if self.fault != Fault::LeaveTrailingInput {
+            let mut trailing = [0];
+            if input.read(&mut trailing, cx)? != 0 {
+                return Err(Error::Invalid("trailing fixture bytes".into()));
+            }
         }
         Ok(DecompositionReport {
             records: emitted + usize::from(self.fault == Fault::FalseCount),
@@ -2096,6 +2099,41 @@ mod native {
                 transaction: transaction(250),
                 declaration: &declaration,
                 message: "Reject false file report",
+            },
+            &mut cx,
+        );
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert_eq!(repository.head("main").unwrap(), None);
+        assert_eq!(cx.work().staging_bytes, 0);
+    }
+
+    #[test]
+    fn generic_file_import_refuses_unconsumed_file_bytes() {
+        let (directory, _path, repository, declaration) = empty_repository();
+        let adapter = Structured::new(Fault::LeaveTrailingInput);
+        let mut bytes = ORIGINAL.to_vec();
+        bytes.push(0xee);
+        let mut input = FileBytes {
+            bytes: &bytes,
+            offset: 0,
+        };
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let mut cx = OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let result = import_file_model(
+            &repository,
+            &adapter,
+            &mut input,
+            FileImportOptions {
+                scratch_directory: directory.path(),
+                max_spool_bytes: 1 << 20,
+                max_records: 100,
+            },
+            &ImportModel {
+                branch: "main",
+                transaction: transaction(254),
+                declaration: &declaration,
+                message: "Reject unconsumed source bytes",
             },
             &mut cx,
         );
