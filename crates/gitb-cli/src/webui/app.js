@@ -4,6 +4,8 @@
   const token = window.location.hash.slice(1);
   const status = document.querySelector("#status");
   const branchList = document.querySelector("#branches");
+  const branchFilter = document.querySelector("#branch-filter");
+  const branchFilterEmpty = document.querySelector("#branch-filter-empty");
   const historyList = document.querySelector("#history");
   const olderButton = document.querySelector("#older");
   const compareBefore = document.querySelector("#compare-before");
@@ -57,6 +59,7 @@
     for (const branch of data.branches) {
       branchHeads.set(branch.name, branch.head);
       const item = el("li");
+      item.dataset.branchName = branch.name.toLocaleLowerCase();
       const button = el("button", "branch");
       button.type = "button";
       button.setAttribute("aria-current", branch.name === selectedBranch ? "page" : "false");
@@ -66,7 +69,7 @@
       item.append(button);
       branchList.append(item);
     }
-    document.querySelector("#branch-count").textContent = String(branchList.children.length);
+    applyBranchFilter();
     nextBranchAfter = data.next_after;
     document.querySelector("#branches-older").hidden = nextBranchAfter === null;
     document.querySelector("#project-title").textContent = `Project ${projectId}`;
@@ -83,6 +86,26 @@
         status.textContent = "Connected. No local branch is available.";
       }
     }
+  }
+
+  function applyBranchFilter() {
+    const query = branchFilter.value.trim().toLocaleLowerCase();
+    let visible = 0;
+    for (const item of branchList.children) {
+      const matches = item.dataset.branchName.includes(query);
+      item.hidden = !matches;
+      if (matches) visible += 1;
+    }
+    const loaded = branchList.children.length;
+    const count = document.querySelector("#branch-count");
+    count.textContent = query ? `${visible}/${loaded}` : String(loaded);
+    count.setAttribute("aria-label", query
+      ? `${visible} matching branches out of ${loaded} loaded`
+      : `${loaded} loaded branches`);
+    count.title = query
+      ? `${visible} matching branches out of ${loaded} loaded`
+      : `${loaded} loaded branches`;
+    branchFilterEmpty.hidden = !query || visible > 0;
   }
 
   async function selectBranch(name) {
@@ -400,6 +423,7 @@
   }
 
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
+  branchFilter.addEventListener("input", applyBranchFilter);
   compareBefore.addEventListener("change", updateComparisonButton);
   compareAfter.addEventListener("change", updateComparisonButton);
   compareButton.addEventListener("click", compareBranches);

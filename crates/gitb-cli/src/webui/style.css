@@ -36,6 +36,10 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .layout { display: grid; grid-template-columns: minmax(220px, 280px) 1fr; gap: 22px; }
 .sidebar, .history-pane, .review-card { border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
 .sidebar { padding: 14px 10px; align-self: start; }
+.filter-label { display: block; margin: 12px 8px 5px; color: var(--muted); font-size: 12px; }
+.filter-input { width: calc(100% - 16px); margin: 0 8px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.filter-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.filter-empty { padding: 12px 8px; }
 .history-pane { overflow: hidden; }
 .section-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 12px; }
 .section-title h2 { margin: 0; font-size: 16px; }

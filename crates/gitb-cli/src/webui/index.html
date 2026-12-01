@@ -30,7 +30,10 @@
         <div class="layout">
           <aside class="sidebar">
             <div class="section-title"><h2>Branches</h2><span id="branch-count" class="count">0</span></div>
+            <label class="filter-label" for="branch-filter">Filter loaded branches</label>
+            <input id="branch-filter" class="filter-input" type="search" autocomplete="off" placeholder="Branch name">
             <ul id="branches" class="branch-list" aria-label="Local branches"></ul>
+            <p id="branch-filter-empty" class="empty filter-empty" hidden>No loaded branch matches this filter.</p>
             <button id="branches-older" class="older" type="button" hidden>Load more branches</button>
           </aside>
           <section class="history-pane" aria-labelledby="history-title">
