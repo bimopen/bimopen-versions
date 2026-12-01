@@ -33,6 +33,7 @@ struct DiskIndex {
     _directory: tempfile::TempDir,
     count: usize,
     pending: BTreeMap<ElementId, Incoming>,
+    logical_bytes: usize,
     pending_bytes: usize,
 }
 
@@ -61,6 +62,7 @@ impl DiskIndex {
             _directory: directory,
             count: 0,
             pending: BTreeMap::new(),
+            logical_bytes: 0,
             pending_bytes: 0,
         })
     }
@@ -199,6 +201,10 @@ impl DiskIndex {
         // size and the bounded in-memory batch used to write it.
         // Include both the encoded value and redb's 128-bit table key.
         let logical = add(add(INDEX_HEADER, address_bytes)?, INDEX_KEY_BYTES)?;
+        let next_logical_bytes = self
+            .logical_bytes
+            .checked_add(logical)
+            .ok_or(Error::Limit("staged record index bytes"))?;
         let pending = add(
             address_bytes,
             size_of::<Incoming>() + size_of::<ElementId>() + 64,
@@ -223,6 +229,7 @@ impl DiskIndex {
             },
             value,
         };
+        self.logical_bytes = next_logical_bytes;
         self.pending_bytes = next_pending_bytes;
         self.pending.insert(id, incoming);
         self.count = next_count;
@@ -230,6 +237,10 @@ impl DiskIndex {
             self.flush(cx)?;
         }
         Ok(())
+    }
+
+    fn staging_reserved(&self) -> Result<usize> {
+        add(self.logical_bytes, self.pending_bytes)
     }
 
     fn flush(&mut self, cx: &mut OperationContext<'_>) -> Result<()> {
@@ -319,6 +330,7 @@ struct DiskChanges {
     _directory: tempfile::TempDir,
     count: usize,
     pending: BTreeMap<ElementId, StagedChange>,
+    logical_bytes: usize,
     pending_bytes: usize,
 }
 
@@ -339,6 +351,7 @@ impl DiskChanges {
             _directory: directory,
             count: 0,
             pending: BTreeMap::new(),
+            logical_bytes: 0,
             pending_bytes: 0,
         })
     }
@@ -411,6 +424,10 @@ impl DiskChanges {
             return Err(invalid("duplicate staged change identity"));
         }
         let logical = add(CHANGE_HEADER, CHANGE_KEY_BYTES)?;
+        let next_logical_bytes = self
+            .logical_bytes
+            .checked_add(logical)
+            .ok_or(Error::Limit("staged change index bytes"))?;
         let pending_bytes = size_of::<StagedChange>() + size_of::<ElementId>() + 64;
         let next_pending_bytes = self
             .pending_bytes
@@ -421,6 +438,7 @@ impl DiskChanges {
             .checked_add(1)
             .ok_or(Error::Limit("staged adapter changes"))?;
         cx.reserve_staging(add(logical, pending_bytes)?)?;
+        self.logical_bytes = next_logical_bytes;
         self.pending_bytes = next_pending_bytes;
         self.pending.insert(id, change);
         self.count = next_count;
@@ -465,6 +483,10 @@ impl DiskChanges {
         self.flush(cx)?;
         self.verify_count()?;
         cx.check()
+    }
+
+    fn staging_reserved(&self) -> Result<usize> {
+        add(self.logical_bytes, self.pending_bytes)
     }
 
     fn verify_count(&self) -> Result<()> {
@@ -636,6 +658,34 @@ impl StagedRecordSave {
         request: &ImportModel<'_>,
         cx: &mut OperationContext<'_>,
     ) -> Result<Receipt> {
+        let mut import_staging = 0;
+        let result = self.import_inner(repository, request, cx, &mut import_staging);
+        let index_staging = self.index.staging_reserved();
+        drop(self);
+        let cleanup = index_staging
+            .and_then(|bytes| add(bytes, import_staging))
+            .and_then(|bytes| cx.release_staging(bytes));
+        match result {
+            Ok(receipt) => {
+                // Do not turn an acknowledged durable commit into an apparent
+                // failure if internal accounting cleanup itself is damaged.
+                let _ = cleanup;
+                Ok(receipt)
+            }
+            Err(error) => {
+                let _ = cleanup;
+                Err(error)
+            }
+        }
+    }
+
+    fn import_inner(
+        &mut self,
+        repository: &Repository,
+        request: &ImportModel<'_>,
+        cx: &mut OperationContext<'_>,
+        import_staging: &mut usize,
+    ) -> Result<Receipt> {
         self.ready(cx)?;
         repository.check_storage_health()?;
         let capabilities = repository.local_draft_capabilities()?;
@@ -646,6 +696,7 @@ impl StagedRecordSave {
         let manifest = codec::encode_declaration(request.declaration, cx)?;
         let manifest = self.spool.append(&manifest)?;
         cx.reserve_staging(CHANGE_BYTES)?;
+        *import_staging = CHANGE_BYTES;
         let changes = ImportChanges {
             index: &self.index,
             manifest: StagedChange {
@@ -690,11 +741,19 @@ impl StagedRecordSave {
             cx,
             &mut outstanding_rows,
         );
-        let cleanup = cx.release_staging(outstanding_rows);
+        let index_staging = self.index.staging_reserved();
+        drop(self);
+        let row_cleanup = cx.release_staging(outstanding_rows);
+        let index_cleanup = index_staging.and_then(|bytes| cx.release_staging(bytes));
+        let cleanup = row_cleanup.and(index_cleanup);
         match result {
-            Ok(value) => {
+            Ok(Some(receipt)) => {
+                let _ = cleanup;
+                Ok(Some(receipt))
+            }
+            Ok(None) => {
                 cleanup?;
-                Ok(value)
+                Ok(None)
             }
             Err(error) => {
                 let _ = cleanup;
@@ -716,114 +775,135 @@ impl StagedRecordSave {
         snapshot.ready(cx)?;
         self.index.finish(cx)?;
         let mut changes = DiskChanges::new(self.index._directory.path())?;
-        let index_reader = self.index.reader()?;
-        let mut rows = index_reader.table.iter()?;
-        let mut next_index =
-            |cx: &mut OperationContext<'_>, outstanding: &mut usize| -> Result<Option<_>> {
+        let result = (|| -> Result<Option<Receipt>> {
+            let index_reader = self.index.reader()?;
+            let mut rows = index_reader.table.iter()?;
+            let mut next_index = |cx: &mut OperationContext<'_>,
+                                  outstanding: &mut usize|
+             -> Result<Option<_>> {
                 let Some(row) = rows.next() else {
                     return Ok(None);
                 };
                 let (key, value) = row?;
                 DiskIndex::decode_row_charged(key.value(), value.value(), cx, outstanding).map(Some)
             };
-        let mut staged_row = next_index(cx, outstanding_rows)?;
-        self.spool.with_buffer(cx, |spool, buffer, cx| {
-            snapshot.visit_encoded(cx, |id, record, bytes, cx| {
-                cx.charge_work(bytes.len())?;
-                while staged_row
-                    .as_ref()
-                    .is_some_and(|(staged_id, _, _)| *staged_id < id)
-                {
-                    cx.check()?;
-                    let (staged_id, incoming, charge) = staged_row.take().expect("row was checked");
-                    changes.insert(
-                        staged_id,
-                        StagedChange {
-                            expected: None,
-                            value: Some(incoming.value),
-                        },
-                        cx,
-                    )?;
-                    DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
-                    staged_row = next_index(cx, outstanding_rows)?;
-                }
-                let incoming = if staged_row
-                    .as_ref()
-                    .is_some_and(|(staged_id, _, _)| *staged_id == id)
-                {
-                    let (_, incoming, charge) = staged_row.take().expect("row was checked");
-                    if incoming.address.as_ref() != record.address {
-                        return Err(invalid("staged adapter address collision"));
-                    }
-                    Some((incoming, charge))
-                } else {
-                    None
-                };
-                let digest = crate::draft::blob_id(bytes);
-                if let Some((incoming, charge)) = incoming {
-                    if spool.matches(incoming.value, bytes, digest, buffer)? {
+            let mut staged_row = next_index(cx, outstanding_rows)?;
+            self.spool.with_buffer(cx, |spool, buffer, cx| {
+                snapshot.visit_encoded(cx, |id, record, bytes, cx| {
+                    cx.charge_work(bytes.len())?;
+                    while staged_row
+                        .as_ref()
+                        .is_some_and(|(staged_id, _, _)| *staged_id < id)
+                    {
+                        cx.check()?;
+                        let (staged_id, incoming, charge) =
+                            staged_row.take().expect("row was checked");
+                        changes.insert(
+                            staged_id,
+                            StagedChange {
+                                expected: None,
+                                value: Some(incoming.value),
+                            },
+                            cx,
+                        )?;
                         DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
                         staged_row = next_index(cx, outstanding_rows)?;
-                        return Ok(());
                     }
-                    changes.insert(
-                        id,
-                        StagedChange {
-                            expected: Some(digest),
-                            value: Some(incoming.value),
-                        },
-                        cx,
-                    )?;
-                    DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
-                    staged_row = next_index(cx, outstanding_rows)?;
-                } else {
-                    changes.insert(
-                        id,
-                        StagedChange {
-                            expected: Some(digest),
-                            value: None,
-                        },
-                        cx,
-                    )?;
-                }
-                Ok(())
-            })
-        })?;
-        while let Some((id, incoming, charge)) = staged_row.take() {
-            cx.check()?;
-            changes.insert(
-                id,
-                StagedChange {
-                    expected: None,
-                    value: Some(incoming.value),
+                    let incoming = if staged_row
+                        .as_ref()
+                        .is_some_and(|(staged_id, _, _)| *staged_id == id)
+                    {
+                        let (_, incoming, charge) = staged_row.take().expect("row was checked");
+                        if incoming.address.as_ref() != record.address {
+                            return Err(invalid("staged adapter address collision"));
+                        }
+                        Some((incoming, charge))
+                    } else {
+                        None
+                    };
+                    let digest = crate::draft::blob_id(bytes);
+                    if let Some((incoming, charge)) = incoming {
+                        if spool.matches(incoming.value, bytes, digest, buffer)? {
+                            DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                            staged_row = next_index(cx, outstanding_rows)?;
+                            return Ok(());
+                        }
+                        changes.insert(
+                            id,
+                            StagedChange {
+                                expected: Some(digest),
+                                value: Some(incoming.value),
+                            },
+                            cx,
+                        )?;
+                        DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                        staged_row = next_index(cx, outstanding_rows)?;
+                    } else {
+                        changes.insert(
+                            id,
+                            StagedChange {
+                                expected: Some(digest),
+                                value: None,
+                            },
+                            cx,
+                        )?;
+                    }
+                    Ok(())
+                })
+            })?;
+            while let Some((id, incoming, charge)) = staged_row.take() {
+                cx.check()?;
+                changes.insert(
+                    id,
+                    StagedChange {
+                        expected: None,
+                        value: Some(incoming.value),
+                    },
+                    cx,
+                )?;
+                DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                staged_row = next_index(cx, outstanding_rows)?;
+            }
+            changes.finish(cx)?;
+            if changes.len() == 0 {
+                return Ok(None);
+            }
+            let repository = snapshot.repository;
+            let receipt = repository.commit_staged_draft(
+                ModelRequest {
+                    branch,
+                    transaction,
+                    expected_head: Some(snapshot.revision),
+                    changes: &[],
+                    message,
                 },
+                snapshot.capabilities,
+                &mut self.spool,
+                &changes,
                 cx,
             )?;
-            DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
-            staged_row = next_index(cx, outstanding_rows)?;
+            if receipt.replayed {
+                self.verify_replay(repository, receipt.revision, &snapshot.declaration, cx)?;
+            }
+            Ok(Some(receipt))
+        })();
+        let changes_staging = changes.staging_reserved();
+        drop(changes);
+        let cleanup = changes_staging.and_then(|bytes| cx.release_staging(bytes));
+        match result {
+            Ok(Some(receipt)) => {
+                let _ = cleanup;
+                Ok(Some(receipt))
+            }
+            Ok(None) => {
+                cleanup?;
+                Ok(None)
+            }
+            Err(error) => {
+                let _ = cleanup;
+                Err(error)
+            }
         }
-        changes.finish(cx)?;
-        if changes.len() == 0 {
-            return Ok(None);
-        }
-        let repository = snapshot.repository;
-        let receipt = repository.commit_staged_draft(
-            ModelRequest {
-                branch,
-                transaction,
-                expected_head: Some(snapshot.revision),
-                changes: &[],
-                message,
-            },
-            snapshot.capabilities,
-            &mut self.spool,
-            &changes,
-            cx,
-        )?;
-        if receipt.replayed {
-            self.verify_replay(repository, receipt.revision, &snapshot.declaration, cx)?;
-        }
-        Ok(Some(receipt))
     }
 
     fn verify_replay(

@@ -488,6 +488,64 @@ fn staged_initial_import_flushes_multiple_disk_index_batches() {
 }
 
 #[test]
+fn staged_initial_import_releases_owned_staging_on_success_and_refusal() {
+    let fixture = Fixture::new(true);
+    let repository = Repository::open(&fixture.path).unwrap();
+    repository.create_branch("staged-import", None).unwrap();
+    repository.create_branch("staged-refused", None).unwrap();
+    let declaration = declaration(fixture.project, true);
+
+    let mut cx = context();
+    let mut staged = StagedRecordSave::new(&fixture.path, 1 << 20, 2, &cx).unwrap();
+    staged
+        .record(
+            RecordRef {
+                address: address(b"new"),
+                value: b"value",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    staged
+        .import(
+            &repository,
+            &ImportModel {
+                branch: "staged-import",
+                transaction: TransactionId::from_bytes([70; 16]),
+                declaration: &declaration,
+                message: "Staged import",
+            },
+            &mut cx,
+        )
+        .unwrap();
+    assert_eq!(cx.work().staging_bytes, 0);
+
+    let mut cx = context();
+    let mut staged = StagedRecordSave::new(&fixture.path, 1 << 20, 2, &cx).unwrap();
+    let record = RecordRef {
+        address: address(b"duplicate"),
+        value: b"value",
+    };
+    staged.record(record, &mut cx).unwrap();
+    assert!(staged.record(record, &mut cx).is_err());
+    assert!(
+        staged
+            .import(
+                &repository,
+                &ImportModel {
+                    branch: "staged-refused",
+                    transaction: TransactionId::from_bytes([71; 16]),
+                    declaration: &declaration,
+                    message: "Refused staged import",
+                },
+                &mut cx,
+            )
+            .is_err()
+    );
+    assert_eq!(cx.work().staging_bytes, 0);
+}
+
+#[test]
 fn staged_replace_builds_a_sparse_disk_delta_and_replays_it_exactly() {
     let fixture = Fixture::new(true);
     let repository = Repository::open(&fixture.path).unwrap();
@@ -549,6 +607,7 @@ fn staged_replace_builds_a_sparse_disk_delta_and_replays_it_exactly() {
             .unwrap()
             .is_none()
     );
+    assert_eq!(cx.work().staging_bytes, 0);
 
     let mut cx = context();
     let mut staged = StagedRecordSave::new(&fixture.path, 1 << 20, 2, &cx).unwrap();
@@ -581,6 +640,7 @@ fn staged_replace_builds_a_sparse_disk_delta_and_replays_it_exactly() {
         )
         .unwrap()
         .unwrap();
+    assert_eq!(cx.work().staging_bytes, 0);
     let expected_head = receipt.revision;
     let new = codec::record_id(address(b"added"), &mut context()).unwrap();
     let base_id = codec::record_id(address(b"base"), &mut context()).unwrap();
@@ -644,6 +704,7 @@ fn staged_replace_builds_a_sparse_disk_delta_and_replays_it_exactly() {
         .unwrap();
     assert!(replayed.replayed);
     assert_eq!(replayed.revision, expected_head);
+    assert_eq!(cx.work().staging_bytes, 0);
 }
 
 #[test]
