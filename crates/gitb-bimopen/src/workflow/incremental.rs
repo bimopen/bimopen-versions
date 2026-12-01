@@ -204,13 +204,12 @@ fn workspace_limits(
     limits: IncrementalIntegrationLimits,
 ) -> Result<gitb_core::Limits> {
     AuditBudget::new(limits)?;
-    let configured = repository.draft_limits();
-    Ok(gitb_core::Limits {
-        max_changes: limits.max_workspace_records.min(configured.max_changes),
-        max_value_bytes: MAX_STATE.min(configured.max_value_bytes),
-        max_commit_bytes: limits.max_workspace_bytes.min(configured.max_commit_bytes),
-        max_message_bytes: 4096.min(configured.max_message_bytes),
-    })
+    super::bounded_workspace_limits(
+        repository,
+        limits.max_workspace_records,
+        limits.max_workspace_bytes,
+        MAX_STATE,
+    )
 }
 fn ancestry(
     repository: &Repository,

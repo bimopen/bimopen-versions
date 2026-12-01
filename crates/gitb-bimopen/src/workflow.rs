@@ -38,6 +38,21 @@ fn preflight_request(
     Ok(())
 }
 
+fn bounded_workspace_limits(
+    repository: &Repository,
+    max_records: usize,
+    max_workspace_bytes: usize,
+    max_value_bytes: usize,
+) -> Result<gitb_core::Limits> {
+    let configured = repository.draft_limits();
+    Ok(gitb_core::Limits {
+        max_changes: max_records.min(configured.max_changes),
+        max_value_bytes: max_value_bytes.min(configured.max_value_bytes),
+        max_commit_bytes: max_workspace_bytes.min(configured.max_commit_bytes),
+        max_message_bytes: 4096.min(configured.max_message_bytes),
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct IntegrationLimits {
     pub adapter: AdapterLimits,
