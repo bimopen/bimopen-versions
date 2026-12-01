@@ -78,8 +78,9 @@ approved publication remain open. Local signed comments retain their
 envelopes and original authorship through revocation and restore.
 [Offline comment transfer](LOCAL-FIRST-DELIVERY.md#transfer-a-signed-comment-offline)
 can replay an exact comment on a compatible signed replica. Divergent
-discussion intake, importer audit and general signed-profile
-synchronization remain open. Signed local review evidence can be
+discussion intake, broader import audit and general signed-profile
+synchronization remain open; the optional signed importer attribution for
+exact comment packets is implemented. Signed local review evidence can be
 retained at the presented policy after native closure verification.
 External validation, profile transition ergonomics and protected
 publication remain separate.
