@@ -19,6 +19,7 @@ const MAX_HEADER_BYTES: usize = 16 << 10;
 const MAX_HEADERS: usize = 32;
 const MAX_TARGET: usize = 2048;
 const MAX_HISTORY: u16 = 64;
+const MAX_REVIEW_PAGE: u16 = 50;
 const MAX_REVISION_COUNT: usize = 100_000;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -152,7 +153,8 @@ impl WebService {
         }
         let result = match request.target.as_str() {
             "/api/branches" => self.branches(),
-            "/api/reviews" => self.reviews(),
+            "/api/reviews" => self.reviews("/api/reviews"),
+            _ if request.target.starts_with("/api/reviews?") => self.reviews(&request.target),
             _ if request.target.starts_with("/api/review-history?") => {
                 self.review_history(&request.target)
             }
@@ -173,10 +175,11 @@ impl WebService {
         serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
 
-    fn reviews(&self) -> Result<Vec<u8>, String> {
+    fn reviews(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (after, limit) = reviews_query(target)?;
         let page = self
             .repo
-            .local_review_list(None, 50)
+            .local_review_list(after, usize::from(limit))
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
@@ -433,6 +436,31 @@ fn review_history_query(target: &str) -> Result<(TransactionId, Option<ContentId
     Ok((review, start, limit))
 }
 
+fn reviews_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
+    let Some((_, query)) = target.split_once('?') else {
+        return Ok((None, MAX_REVIEW_PAGE));
+    };
+    let mut after = None;
+    let mut limit = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid reviews query")?;
+        match name {
+            "after" if after.is_none() => {
+                after = Some(value.parse().map_err(|_| "invalid review cursor")?)
+            }
+            "limit" if limit.is_none() => {
+                limit = Some(value.parse().map_err(|_| "invalid review page limit")?)
+            }
+            _ => return Err("unknown reviews query field".into()),
+        }
+    }
+    let limit = limit.unwrap_or(MAX_REVIEW_PAGE);
+    if !(1..=MAX_REVIEW_PAGE).contains(&limit) {
+        return Err("review page limit must be from 1 to 50".into());
+    }
+    Ok((after, limit))
+}
+
 fn percent_decode(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
@@ -629,6 +657,19 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn reviews_query_uses_bounded_name_ordered_pages() {
+        let after = TransactionId::from_bytes([72; 16]);
+        assert_eq!(reviews_query("/api/reviews").unwrap(), (None, 50));
+        assert_eq!(
+            reviews_query(&format!("/api/reviews?after={after}&limit=12")).unwrap(),
+            (Some(after), 12)
+        );
+        assert!(reviews_query("/api/reviews?limit=51").is_err());
+        assert!(reviews_query(&format!("/api/reviews?after={after}&after={after}")).is_err());
+        assert!(reviews_query("/api/reviews?other=value").is_err());
     }
 
     #[test]
@@ -847,6 +888,74 @@ mod tests {
             service.repo.head(&format!("review/{review}")).unwrap(),
             head_before
         );
+    }
+
+    #[test]
+    fn reviews_endpoint_returns_contiguous_pages_by_review_id() {
+        use gitb_core::{Change, CommitRequest, ElementId, review::Proposal};
+
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("project"),
+            ProjectId::from_bytes([81; 16]),
+        )
+        .unwrap();
+        let base = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                transaction: TransactionId::from_bytes([82; 16]),
+                expected_head: None,
+                changes: vec![Change {
+                    element: ElementId::from_bytes([83; 16]),
+                    expected: None,
+                    value: Some(b"model".to_vec()),
+                }],
+                message: "Initial model".into(),
+            })
+            .unwrap()
+            .revision;
+        repo.create_branch("topic", Some(base)).unwrap();
+        let ids = [
+            TransactionId::from_bytes([84; 16]),
+            TransactionId::from_bytes([85; 16]),
+        ];
+        for (index, review) in ids.into_iter().enumerate() {
+            repo.open_local_review(
+                review,
+                Proposal {
+                    source_branch: "topic".into(),
+                    source: base,
+                    destination_branch: "main".into(),
+                    destination: base,
+                    base,
+                    candidate: None,
+                    title: format!("Review {index}"),
+                },
+                GraphLimits::default(),
+            )
+            .unwrap();
+        }
+        let service = WebService {
+            repo,
+            session: WebSession {
+                host: "127.0.0.1:1234".into(),
+                token: [86; 32],
+            },
+            history_index: None,
+        };
+
+        let first = service.reviews("/api/reviews?limit=1").unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        assert_eq!(first["reviews"].as_array().unwrap().len(), 1);
+        assert_eq!(first["reviews"][0]["review"], ids[0].to_string());
+        let cursor = first["next_after"].as_str().unwrap();
+        let second = service
+            .reviews(&format!("/api/reviews?after={cursor}&limit=1"))
+            .unwrap();
+        let second: serde_json::Value = serde_json::from_slice(&second).unwrap();
+        assert_eq!(second["reviews"].as_array().unwrap().len(), 1);
+        assert_eq!(second["reviews"][0]["review"], ids[1].to_string());
+        assert!(second["next_after"].is_null());
     }
 
     #[test]

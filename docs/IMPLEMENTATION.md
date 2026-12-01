@@ -1493,6 +1493,8 @@ anchors. The server uses the core review-history reader and strict cursor
 parsing; the browser inserts event text as text content. This still does not
 provide verified user identities, shared discussion, mutations, remote access,
 or synchronization.
+The review list follows the core's exclusive cursor in pages of at most 50,
+so the interface does not silently stop at its initial page.
 
 This is a local read-only starting point, not a complete web collaboration
 product. It does not expose a LAN/WAN endpoint, write branches or comments,

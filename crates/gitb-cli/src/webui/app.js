@@ -10,6 +10,7 @@
   let nextOffset = null;
   let selectedReview = "";
   let nextReviewEvent = null;
+  let nextReviewAfter = null;
 
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
@@ -114,16 +115,20 @@
     }
   }
 
-  async function loadReviews() {
+  async function loadReviews(after = null, append = false) {
     const container = document.querySelector("#reviews");
-    container.replaceChildren();
+    if (!append) {
+      container.replaceChildren();
+      nextReviewAfter = null;
+    }
     document.querySelector("#review-list-view").hidden = false;
     document.querySelector("#review-detail").hidden = true;
     try {
-      const data = await api("/api/reviews");
-      if (data.reviews.length === 0) {
+      const query = new URLSearchParams({ limit: "50" });
+      if (after) query.set("after", after);
+      const data = await api(`/api/reviews?${query}`);
+      if (!append && data.reviews.length === 0) {
         container.append(el("p", "empty", "There are no local review proposals."));
-        return;
       }
       for (const review of data.reviews) {
         const card = el("article", "review-card");
@@ -139,8 +144,13 @@
         card.append(el("code", "full-id", review.review));
         container.append(card);
       }
+      nextReviewAfter = data.next_after;
+      document.querySelector("#reviews-older").hidden = nextReviewAfter === null;
+      status.textContent = "Connected. Review history is read-only and stored locally.";
+      status.classList.remove("error");
     } catch (error) {
       container.append(el("p", "error", error.message));
+      document.querySelector("#reviews-older").hidden = nextReviewAfter === null;
     }
   }
 
@@ -244,6 +254,9 @@
   });
   document.querySelector("#review-older").addEventListener("click", () => {
     if (nextReviewEvent !== null) loadReviewEvents(nextReviewEvent, false);
+  });
+  document.querySelector("#reviews-older").addEventListener("click", () => {
+    if (nextReviewAfter !== null) loadReviews(nextReviewAfter, true);
   });
   for (const tab of document.querySelectorAll(".tab")) {
     tab.addEventListener("click", () => {

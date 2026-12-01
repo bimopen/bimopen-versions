@@ -39,6 +39,9 @@ The selected review ID and optional exact event cursor are parsed strictly;
 each response contains at most 64 events. The browser renders stored text as
 text content and does not interpret it as HTML. Local review history is not
 an authenticated shared discussion or evidence of verified user identity.
+The review list also follows the core's exclusive transaction-ID cursor, with
+at most 50 proposals per request, so older reviews remain reachable without
+one unbounded response.
 
 This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide
