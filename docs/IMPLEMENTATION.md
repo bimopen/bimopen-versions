@@ -1548,3 +1548,30 @@ reached. No shared cross-application schema, producer-compatibility rule or
 new adapter implementation is authorized by that discussion.
 
 The four C ambiguities and ten D contracts remain tracked in [Open questions](OPEN-QUESTIONS.md). The experimental [local draft profile](LOCAL-STORE-PROFILE.md) specifies only a subset of local foundations and must not silently become a public shared protocol.
+
+## Bounded scene source API
+
+The portable `gitb_core::adapter::scene` source API defines version 1 for
+read-only, derived presentation scenes without adding them to persisted model
+or workflow records. A descriptor binds the project and exact revision to an
+adapter declaration, scene-generator identity, coordinate system, units,
+bounds, geometry coverage, and identity coverage. A checked sink accepts one
+triangle mesh per object, verifies finite coordinates and in-range indices,
+rejects duplicate object keys and out-of-bounds vertices, and shares bounded
+object, geometry, byte, output, work, and temporary identity-index budgets.
+The default caps are 100,000 objects, 10 million vertices, 30 million indices,
+and 512 MiB of scene output for one generated scene; the object cap is not a
+limit on the complete project's record count. These are admission limits, not
+performance or capacity claims. Incomplete streams and descriptors for another
+project or revision are refused.
+
+Six focused tests cover descriptor/version/bounds checks, exact-revision
+binding, complete object count, triangle validation, duplicate identities,
+cumulative limits, and temporary-budget release. The complete
+`cargo test -p gitb-core --locked` run passes: **682 unit tests passed, zero
+failed, 11 ignored**, and every integration-test target passed. Strict
+all-target core Clippy passes. The no-default-features WebAssembly core check
+also passes; it reports the existing unused `with_encoded_record` helper in
+`adapter/codec.rs`. No browser wire transport, viewport, BIMopen geometry
+provider, or large-model rendering benchmark exists yet. See the [viewer
+design](WEB-MODEL-VIEWER.md).

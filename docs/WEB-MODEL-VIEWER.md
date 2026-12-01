@@ -2,10 +2,21 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Web model viewer
 
-Status: **requested product direction; design only**. The local web view does
-not currently render model geometry. This document records the boundary and
-qualification needed before implementation; it does not claim that a viewer or
-an adapter scene provider exists.
+Status: **scene source API version 1 implemented; web transport, viewport, and
+format providers are not implemented**. The local web view does not currently
+render model geometry. This document records the remaining boundary and
+qualification; it does not claim that a viewer or a format scene provider
+exists.
+
+The portable [`adapter::scene` Rust API](../crates/gitb-core/src/adapter/scene.rs)
+binds scene metadata to an exact project and revision, checks declared bounds,
+and validates streamed triangle meshes under cumulative object, geometry,
+byte, output, and work limits. Geometry coverage is explicitly scoped, and a
+scene identifier is not treated as a verified content hash. The default
+100,000-object limit applies to one generated/displayed scene, not the complete
+model's record count; a partial view must say which view or region it covers.
+The API is not a browser wire format, does not persist scene data, and does not
+provide a geometry generator.
 
 ## User-facing result
 
@@ -80,8 +91,8 @@ exact revision guards as other repository reads.
 
 ## Delivery order
 
-1. Define and version the bounded scene-stream interface independently from
-   persisted workflow bytes.
+1. Define a bounded browser transport over the portable scene API, independently
+   from persisted workflow bytes.
 2. Add a test scene provider and a browser viewport with camera controls,
    element selection, revision labels, and explicit unavailable/partial states.
 3. Implement a BIMopen host provider using host-owned geometry generation,

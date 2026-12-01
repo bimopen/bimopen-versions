@@ -13,6 +13,7 @@ pub mod merge;
 pub mod native;
 pub mod opaque;
 pub mod opaque_diff;
+pub mod scene;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub mod session;
 mod types;
