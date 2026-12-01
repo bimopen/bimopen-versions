@@ -125,6 +125,16 @@ A limited qualified adapter is an acceptable first scope; opaque file preservati
 
 An initial version-2 raw-record preservation/comparison subset of D-06 is implemented in the [BIMopen adapter](BIMOPEN-ADAPTER.md). The separate [recognized-reference inspector](NATIVE-REFERENCES.md) adds read-only typed-path findings with explicitly incomplete coverage. These subsets do not close permanent identity mapping, qualified dependency/semantic integration, migration pairs or editor qualification. [Selected-state export](BIMOPEN-ADAPTER.md#export-a-model-state) can materialize native v2 recovery given a complete placement declaration. Host generation of the declaration and qualification against later native codecs remain open. The [2027 archive](BIMOPEN-ADAPTER.md#native-2027-archive) preserves table records with representation-only identity. A per-project identifier derived from a local sequence is reproducible across disconnected births. Projection 2 requires a host-owned identity scheme that distinguishes those births and an explicit historical correspondence.
 
+A read-only inspection of BIMopen commit `3953a11ba` found that its stored
+element `Uid` is currently derived from the project UID and the document-local
+`ElementId` when an element is added (`crates/model/src/uid.rs` and
+`crates/model/src/document.rs`). Two disconnected copies of the same project
+can therefore assign the same `ElementId` to separate births and derive the
+same `Uid`. GitB must not treat this current value as collision-free birth
+identity for projection 2. The host must provide a GUID scheme that distinguishes
+those births, plus an explicit correspondence for existing elements, before
+the adapter can claim permanent identity across branches.
+
 The BIMopen native format remains evolving. D-06 must qualify versioned codecs, identity-scheme mappings, logical projection/canonicalization and explicit migration pairs; current native table layouts are observations rather than a frozen integration contract. See the [local-first delivery plan](LOCAL-FIRST-DELIVERY.md).
 
 Rust, English maintained content, and AGPL-3.0-or-later are selected project decisions. They do not close these technical contracts. See [architecture](ARCHITECTURE.md) and [acceptance scenarios](ACCEPTANCE.md).
