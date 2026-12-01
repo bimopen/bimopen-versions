@@ -7,8 +7,8 @@
 //! Returned ordinary core requests still require the guarded native writer.
 use super::{
     AdapterDeclaration, ByteSource, DecompositionReport, FileAdapter, IdentityKind,
-    OperationContext, OperationLimits, OperationScope, ReconstructionKind, RecordAddressRef,
-    RecordBatch, RecordRef, RecordSink, RecordSource, codec,
+    OperationContext, OperationLimits, OperationScope, ReconstructionKind, ReconstructionReport,
+    RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource, codec,
 };
 use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
@@ -464,6 +464,32 @@ impl RecordSource for NativeRecordSnapshot<'_> {
         released?;
         Ok(true)
     }
+}
+
+/// Recompose one checked native snapshot through its declared format adapter.
+/// The caller's sink may have received partial bytes on any error and must be
+/// discarded unless this function succeeds. File-level atomic publication is
+/// the responsibility of the caller's filesystem/host layer.
+pub fn export_file_model(
+    snapshot: &NativeRecordSnapshot<'_>,
+    adapter: &dyn FileAdapter,
+    output: &mut dyn super::ByteSink,
+    cx: &mut OperationContext<'_>,
+) -> Result<ReconstructionReport> {
+    let scope = cx.scope();
+    snapshot.ready(cx)?;
+    if adapter.descriptor() != &snapshot.declaration.descriptor {
+        return Err(invalid(
+            "adapter descriptor does not match model declaration",
+        ));
+    }
+    let report = adapter.recompose(snapshot, output, cx)?;
+    check_scope(cx, &scope)?;
+    snapshot.ready(cx)?;
+    if report.records != snapshot.summary.records {
+        return Err(invalid("adapter reconstruction record count mismatch"));
+    }
+    Ok(report)
 }
 
 pub struct ImportModel<'a> {

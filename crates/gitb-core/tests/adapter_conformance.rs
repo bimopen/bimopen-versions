@@ -1546,8 +1546,8 @@ mod native {
         adapter::{
             AdapterDeclaration, Record, RecordAddress, RecordBatch, RecordChange, codec,
             native::{
-                FileImportOptions, ImportModel, NativeRecordSnapshot, import_file_model,
-                import_new_model, prepare_record_batch,
+                FileImportOptions, ImportModel, NativeRecordSnapshot, export_file_model,
+                import_file_model, import_new_model, prepare_record_batch,
             },
         },
     };
@@ -1947,6 +1947,16 @@ mod native {
             Ok(count)
         }
     }
+    #[derive(Default)]
+    struct FileOutput(Vec<u8>);
+    impl ByteSink for FileOutput {
+        fn write(&mut self, bytes: &[u8], cx: &mut OperationContext<'_>) -> Result<()> {
+            cx.charge_output(bytes.len())?;
+            cx.reserve_staging(bytes.len())?;
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+    }
 
     #[test]
     fn generic_file_import_stages_complete_projection_before_publication() {
@@ -1990,6 +2000,58 @@ mod native {
             .collect::<Vec<_>>();
         expected.sort_by(|a, b| a.address.cmp(&b.address));
         assert_eq!(rows(&repository, receipt.revision), expected);
+
+        let mut output = FileOutput::default();
+        let mut exporting =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let reconstruction =
+            export_file_model(&snapshot, &adapter, &mut output, &mut exporting).unwrap();
+        assert_eq!(reconstruction.records, EXPECTED.len());
+        assert!(!output.0.is_empty());
+    }
+
+    #[test]
+    fn generic_file_export_rejects_adapter_descriptor_mismatch_before_output() {
+        let (directory, _path, repository, declaration) = empty_repository();
+        let adapter = Structured::new(Fault::None);
+        let mut input = FileBytes {
+            bytes: ORIGINAL,
+            offset: 0,
+        };
+        let clock = Still;
+        let cancel = NeverCancelled;
+        let mut importing =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let (receipt, _) = import_file_model(
+            &repository,
+            &adapter,
+            &mut input,
+            FileImportOptions {
+                scratch_directory: directory.path(),
+                max_spool_bytes: 1 << 20,
+                max_records: 100,
+            },
+            &ImportModel {
+                branch: "main",
+                transaction: transaction(253),
+                declaration: &declaration,
+                message: "Import before mismatched export",
+            },
+            &mut importing,
+        )
+        .unwrap();
+        let mut opening =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let snapshot =
+            NativeRecordSnapshot::open(&repository, receipt.revision, &mut opening).unwrap();
+        let mut mismatched = Structured::new(Fault::None);
+        mismatched.descriptor.implementation_version = "different/2".into();
+        let mut output = FileOutput::default();
+        let mut exporting =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let result = export_file_model(&snapshot, &mismatched, &mut output, &mut exporting);
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert!(output.0.is_empty());
     }
 
     #[test]
