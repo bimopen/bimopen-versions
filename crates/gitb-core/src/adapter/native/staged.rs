@@ -651,6 +651,16 @@ impl StagedRecordSave {
         })
     }
 
+    /// Discard this in-progress projection and release its exact retained
+    /// index and batch staging charges. The operation context must be the one
+    /// used to stage the records.
+    pub fn discard(self, cx: &mut OperationContext<'_>) -> Result<()> {
+        check_scope(cx, &self.scope)?;
+        let staging = self.index.staging_reserved()?;
+        drop(self);
+        cx.release_staging(staging)
+    }
+
     /// Save a projection as the first revision of an empty local draft branch.
     pub fn import(
         mut self,
@@ -1158,6 +1168,28 @@ mod tests {
         ));
         assert_eq!(cx.work().staging_bytes, 0);
         assert_eq!(outstanding, 0);
+    }
+
+    #[test]
+    fn discard_releases_only_this_save_staging_reservation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cx = context(OperationLimits::default());
+        cx.reserve_staging(17).unwrap();
+        let mut save = StagedRecordSave::new(directory.path(), 1024, 1, &cx).unwrap();
+        save.record(
+            RecordRef {
+                address: RecordAddressRef {
+                    namespace: b"test",
+                    key: b"key",
+                },
+                value: b"value",
+            },
+            &mut cx,
+        )
+        .unwrap();
+        assert!(cx.work().staging_bytes > 17);
+        save.discard(&mut cx).unwrap();
+        assert_eq!(cx.work().staging_bytes, 17);
     }
 
     #[test]
