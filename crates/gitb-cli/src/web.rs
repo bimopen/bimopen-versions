@@ -1,0 +1,655 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Read-only, loopback-only browser view of one explicitly selected repository.
+
+use clap::Args;
+use gitb_core::{ContentId, ProjectId, Repository, revision_graph::GraphLimits};
+use serde::Serialize;
+use std::{
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const MAX_REQUEST_LINE: usize = 4096;
+const MAX_HEADER_LINE: usize = 4096;
+const MAX_HEADER_BYTES: usize = 16 << 10;
+const MAX_HEADERS: usize = 32;
+const MAX_TARGET: usize = 2048;
+const MAX_HISTORY: u16 = 64;
+const MAX_REVISION_COUNT: usize = 100_000;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const READ_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
+const BAD_REQUEST: u16 = 400;
+
+#[derive(Args)]
+pub(crate) struct WebArgs {
+    /// One explicitly selected local repository. The web service cannot choose other paths.
+    path: PathBuf,
+    /// Independently expected project identity.
+    #[arg(long)]
+    project: ProjectId,
+}
+
+struct WebSession {
+    host: String,
+    token: [u8; 32],
+}
+
+#[derive(Clone)]
+struct Request {
+    method: String,
+    target: String,
+    host: Option<String>,
+    origin: Option<String>,
+    authorization: Option<String>,
+    content_length: Option<usize>,
+    transfer_encoding: bool,
+}
+
+#[derive(Serialize)]
+struct HistoryRow {
+    revision: ContentId,
+    parents: Vec<ContentId>,
+    root: Option<ContentId>,
+    transaction: gitb_core::TransactionId,
+    message: String,
+}
+
+pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = Repository::open(args.path)?;
+    if repo.project() != args.project {
+        return Err("repository project does not match --project".into());
+    }
+    repo.check_storage_health()?;
+    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+    let address = listener.local_addr()?;
+    let host = address.to_string();
+    let mut token = [0_u8; 32];
+    getrandom::fill(&mut token)?;
+    let token_text = hex::encode(token);
+    let session = WebSession { host, token };
+    eprintln!(
+        "GitB read-only local web view: http://{}/#{}\nPress Ctrl-C to stop.",
+        session.host, token_text
+    );
+    let mut service = WebService { repo, session };
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                if accept_peer(stream.peer_addr()?) {
+                    let _ = service.handle(stream);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+struct WebService {
+    repo: Repository,
+    session: WebSession,
+}
+
+impl WebService {
+    fn handle(&mut self, mut stream: TcpStream) -> io::Result<()> {
+        stream.set_read_timeout(Some(READ_IDLE_TIMEOUT))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_nodelay(true)?;
+        let response = match read_request(&mut stream) {
+            Ok(request) => self.respond(&request),
+            Err(status) => Response::text(status, "Bad request"),
+        };
+        write_response(&mut stream, response)
+    }
+
+    fn respond(&mut self, request: &Request) -> Response {
+        if request.method != "GET" {
+            return Response::text(405, "Method not allowed").header("Allow", "GET");
+        }
+        if let Err((status, message)) = validate_request(&self.session, request) {
+            return Response::text(status, message);
+        }
+        if request.target == "/" {
+            return Response::asset(
+                200,
+                "text/html; charset=utf-8",
+                include_str!("webui/index.html"),
+            );
+        }
+        if request.target == "/app.js" {
+            return Response::asset(
+                200,
+                "text/javascript; charset=utf-8",
+                include_str!("webui/app.js"),
+            );
+        }
+        if request.target == "/style.css" {
+            return Response::asset(
+                200,
+                "text/css; charset=utf-8",
+                include_str!("webui/style.css"),
+            );
+        }
+        if !request.target.starts_with("/api/") {
+            return Response::text(404, "Not found");
+        }
+        let result = match request.target.as_str() {
+            "/api/branches" => self.branches(),
+            "/api/reviews" => self.reviews(),
+            _ if request.target.starts_with("/api/history?") => self.history(&request.target),
+            _ => return Response::text(404, "Not found"),
+        };
+        match result {
+            Ok(bytes) => Response::json(200, bytes),
+            Err(message) => Response::text(400, &message),
+        }
+    }
+
+    fn branches(&self) -> Result<Vec<u8>, String> {
+        let page = self
+            .repo
+            .branch_page(None, gitb_core::MAX_BRANCH_PAGE_ROWS)
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&page).map_err(|error| error.to_string())
+    }
+
+    fn reviews(&self) -> Result<Vec<u8>, String> {
+        let page = self
+            .repo
+            .local_review_list(None, 50)
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&page).map_err(|error| error.to_string())
+    }
+
+    fn history(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (branch, offset, limit) = history_query(target)?;
+        let Some(head) = self.repo.head(&branch).map_err(|error| error.to_string())? else {
+            return Err("selected branch is empty".into());
+        };
+        let graph = self
+            .repo
+            .topological_log(&[head], GraphLimits::default())
+            .map_err(|error| error.to_string())?;
+        let total = graph.value.len();
+        if total > MAX_REVISION_COUNT {
+            return Err("history exceeds the local web view limit".into());
+        }
+        if offset > total {
+            return Err("history offset exceeds the revision count".into());
+        }
+        let end = offset.saturating_add(usize::from(limit)).min(total);
+        let ids = &graph.value[offset..end];
+        let envelopes = self
+            .repo
+            .bounded_revision_envelopes(ids, usize::from(limit))
+            .map_err(|error| error.to_string())?;
+        let revisions = ids
+            .iter()
+            .zip(envelopes)
+            .map(|(&revision, envelope)| HistoryRow {
+                revision,
+                parents: envelope.parents().to_vec(),
+                root: envelope.root(),
+                transaction: envelope.transaction(),
+                message: envelope.message().into(),
+            })
+            .collect::<Vec<_>>();
+        let response = serde_json::json!({
+            "branch": branch,
+            "head": head,
+            "offset": offset,
+            "next_offset": (end < total).then_some(end),
+            "total_revisions": total,
+            "graph_report": graph.report,
+            "revisions": revisions,
+        });
+        serde_json::to_vec(&response).map_err(|error| error.to_string())
+    }
+}
+
+fn read_request(stream: &mut impl Read) -> Result<Request, u16> {
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let line = read_line_bounded(stream, MAX_REQUEST_LINE, deadline)?;
+    let line = std::str::from_utf8(&line)
+        .map_err(|_| BAD_REQUEST)?
+        .trim_end_matches(['\r', '\n']);
+    let mut words = line.split_ascii_whitespace();
+    let method = words.next().ok_or(BAD_REQUEST)?.to_owned();
+    let target = words.next().ok_or(BAD_REQUEST)?.to_owned();
+    let version = words.next().ok_or(BAD_REQUEST)?;
+    if words.next().is_some() || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return Err(BAD_REQUEST);
+    }
+    let mut request = Request {
+        method,
+        target,
+        host: None,
+        origin: None,
+        authorization: None,
+        content_length: None,
+        transfer_encoding: false,
+    };
+    let mut consumed = line.len();
+    for _ in 0..MAX_HEADERS {
+        let bytes = read_line_bounded(stream, MAX_HEADER_LINE, deadline)?;
+        consumed = consumed.checked_add(bytes.len()).ok_or(BAD_REQUEST)?;
+        if consumed > MAX_HEADER_BYTES {
+            return Err(431);
+        }
+        if bytes == b"\r\n" || bytes == b"\n" {
+            return Ok(request);
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| BAD_REQUEST)?;
+        let (name, value) = text
+            .trim_end_matches(['\r', '\n'])
+            .split_once(':')
+            .ok_or(BAD_REQUEST)?;
+        let value = value.trim();
+        if name
+            .bytes()
+            .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'-')
+        {
+            return Err(BAD_REQUEST);
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "host" => set_once(&mut request.host, value.to_owned())?,
+            "origin" => set_once(&mut request.origin, value.to_owned())?,
+            "authorization" => set_once(&mut request.authorization, value.to_owned())?,
+            "content-length" => {
+                let length = value.parse::<usize>().map_err(|_| BAD_REQUEST)?;
+                set_once(&mut request.content_length, length)?;
+            }
+            "transfer-encoding" => request.transfer_encoding = true,
+            _ => {}
+        }
+    }
+    Err(431)
+}
+
+fn read_line_bounded(
+    reader: &mut impl Read,
+    limit: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, u16> {
+    let mut output = Vec::new();
+    loop {
+        if Instant::now() >= deadline {
+            return Err(408);
+        }
+        let mut byte = [0_u8; 1];
+        match reader.read(&mut byte) {
+            Ok(0) => {
+                return if output.is_empty() {
+                    Err(400)
+                } else {
+                    Ok(output)
+                };
+            }
+            Ok(_) => {
+                if output.len() == limit {
+                    return Err(431);
+                }
+                output.push(byte[0]);
+                if byte[0] == b'\n' {
+                    return Ok(output);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && Instant::now() < deadline =>
+            {
+                continue;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(408);
+            }
+            Err(_) => return Err(400),
+        }
+    }
+}
+
+fn set_once<T>(slot: &mut Option<T>, value: T) -> Result<(), u16> {
+    if slot.replace(value).is_some() {
+        return Err(400);
+    }
+    Ok(())
+}
+
+fn history_query(target: &str) -> Result<(String, usize, u16), String> {
+    let (_, query) = target.split_once('?').ok_or("history query is missing")?;
+    let mut branch = None;
+    let mut offset = None;
+    let mut limit = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid history query")?;
+        match name {
+            "branch" if branch.is_none() => branch = Some(percent_decode(value)?),
+            "offset" if offset.is_none() => {
+                offset = Some(value.parse().map_err(|_| "invalid history offset")?)
+            }
+            "limit" if limit.is_none() => {
+                limit = Some(value.parse().map_err(|_| "invalid history limit")?)
+            }
+            _ => return Err("unknown history query field".into()),
+        }
+    }
+    let branch = branch.ok_or("history branch is missing")?;
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(30);
+    if !(1..=MAX_HISTORY).contains(&limit) {
+        return Err("history limit must be from 1 to 64".into());
+    }
+    if branch.is_empty() || branch.len() > 255 || branch.contains('\0') {
+        return Err("invalid branch name".into());
+    }
+    Ok((branch, offset, limit))
+}
+
+fn percent_decode(value: &str) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                output.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err("invalid branch encoding".into());
+                }
+                let high = hex_digit(bytes[index + 1]).ok_or("invalid branch encoding")?;
+                let low = hex_digit(bytes[index + 2]).ok_or("invalid branch encoding")?;
+                output.push((high << 4) | low);
+                index += 3;
+            }
+            byte => {
+                output.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(output).map_err(|_| "branch is not valid UTF-8".into())
+}
+
+fn hex_digit(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn constant_time_eq(actual: &[u8], expected: &[u8]) -> bool {
+    let mut difference = actual.len() ^ expected.len();
+    for index in 0..actual.len().max(expected.len()) {
+        difference |= usize::from(
+            actual.get(index).copied().unwrap_or(0) ^ expected.get(index).copied().unwrap_or(0),
+        );
+    }
+    difference == 0
+}
+
+fn validate_request(session: &WebSession, request: &Request) -> Result<(), (u16, &'static str)> {
+    if request.target.len() > MAX_TARGET {
+        return Err((414, "Request target too long"));
+    }
+    let bytes = request.target.as_bytes();
+    if !request.target.starts_with('/')
+        || request.target.starts_with("//")
+        || bytes
+            .iter()
+            .any(|byte| *byte <= 0x20 || *byte >= 0x7f || *byte == b'#' || *byte == b'\\')
+    {
+        return Err((400, "Invalid request target"));
+    }
+    if request.host.as_deref() != Some(session.host.as_str()) {
+        return Err((421, "Misdirected request"));
+    }
+    if request.transfer_encoding || request.content_length.unwrap_or(0) != 0 {
+        return Err((400, "Request bodies are not accepted"));
+    }
+    if !request.target.starts_with("/api/") {
+        return Ok(());
+    }
+    let expected_origin = format!("http://{}", session.host);
+    let expected_authorization = format!("Bearer {}", hex::encode(session.token));
+    if request
+        .origin
+        .as_deref()
+        .is_some_and(|origin| origin != expected_origin.as_str())
+        || !request.authorization.as_deref().is_some_and(|value| {
+            constant_time_eq(value.as_bytes(), expected_authorization.as_bytes())
+        })
+    {
+        return Err((403, "Local web session authorization required"));
+    }
+    Ok(())
+}
+
+fn accept_peer(address: SocketAddr) -> bool {
+    address.ip().is_loopback()
+}
+
+struct Response {
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+    extra_headers: Vec<(&'static str, String)>,
+}
+
+impl Response {
+    fn asset(status: u16, content_type: &'static str, body: &str) -> Self {
+        Self {
+            status,
+            content_type,
+            body: body.as_bytes().to_vec(),
+            extra_headers: Vec::new(),
+        }
+    }
+    fn json(status: u16, body: Vec<u8>) -> Self {
+        Self::asset(status, "application/json; charset=utf-8", "").with_body(body)
+    }
+    fn text(status: u16, body: &str) -> Self {
+        Self::asset(status, "text/plain; charset=utf-8", body)
+    }
+    fn with_body(mut self, body: Vec<u8>) -> Self {
+        self.body = body;
+        self
+    }
+    fn header(mut self, name: &'static str, value: &str) -> Self {
+        self.extra_headers.push((name, value.to_owned()));
+        self
+    }
+}
+
+fn write_response(stream: &mut TcpStream, response: Response) -> io::Result<()> {
+    let reason = match response.status {
+        200 => "OK",
+        400 => "Bad Request",
+        408 => "Request Timeout",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        414 => "URI Too Long",
+        421 => "Misdirected Request",
+        431 => "Request Header Fields Too Large",
+        _ => "Internal Server Error",
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n",
+        response.status,
+        reason,
+        response.content_type,
+        response.body.len()
+    )?;
+    for (name, value) in response.extra_headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
+    stream.write_all(&response.body)?;
+    stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn branch_query_decodes_names_and_enforces_bounded_pages() {
+        assert_eq!(
+            history_query("/api/history?branch=discipline%2Farchitecture&offset=2&limit=10")
+                .unwrap(),
+            ("discipline/architecture".into(), 2, 10)
+        );
+        assert!(history_query("/api/history?branch=main&limit=65").is_err());
+        assert!(history_query("/api/history?branch=%GG").is_err());
+        assert!(history_query("/api/history?branch=main&other=1").is_err());
+        assert!(history_query("/api/history?branch=main&offset=0&offset=1").is_err());
+        assert!(history_query("/api/history?branch=main&limit=1&limit=2").is_err());
+    }
+
+    #[test]
+    fn bearer_comparison_accepts_exact_length_and_rejects_mismatch() {
+        assert!(constant_time_eq(b"Bearer abc", b"Bearer abc"));
+        assert!(!constant_time_eq(b"Bearer abC", b"Bearer abc"));
+        assert!(!constant_time_eq(b"Bearer abc", b"Bearer abc "));
+    }
+
+    #[test]
+    fn request_parser_refuses_duplicate_security_headers_and_oversize_lines() {
+        let bytes = b"GET /api/branches HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nHost: evil\r\n\r\n";
+        assert!(read_request(&mut Cursor::new(bytes)).is_err());
+        let mut reader = BufReader::new(bytes.as_slice());
+        assert_eq!(
+            read_line_bounded(&mut reader, 4, Instant::now() + REQUEST_DEADLINE),
+            Err(431)
+        );
+    }
+
+    #[test]
+    fn api_requests_require_exact_origin_token_and_host() {
+        let session = WebSession {
+            host: "127.0.0.1:1234".into(),
+            token: [7; 32],
+        };
+        let valid = Request {
+            method: "GET".into(),
+            target: "/api/branches".into(),
+            host: Some(session.host.clone()),
+            origin: Some(format!("http://{}", session.host)),
+            authorization: Some(format!("Bearer {}", hex::encode(session.token))),
+            content_length: None,
+            transfer_encoding: false,
+        };
+        assert!(validate_request(&session, &valid).is_ok());
+        let mut no_origin = valid.clone();
+        no_origin.origin = None;
+        assert!(validate_request(&session, &no_origin).is_ok());
+
+        let mut changed = valid.clone();
+        changed.origin = Some("http://localhost:1234".into());
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 403);
+        let mut changed = valid.clone();
+        changed.authorization = None;
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 403);
+        let mut changed = valid.clone();
+        changed.authorization = Some(format!("Bearer {}0", hex::encode(session.token)));
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 403);
+        let mut changed = valid.clone();
+        changed.host = Some("evil.example".into());
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 421);
+        let mut changed = valid.clone();
+        changed.content_length = Some(1);
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 400);
+        let mut changed = valid.clone();
+        changed.target = "//evil.example/api/branches".into();
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 400);
+        let mut changed = valid;
+        changed.target = "/api/branches#token".into();
+        assert_eq!(validate_request(&session, &changed).unwrap_err().0, 400);
+    }
+
+    #[test]
+    fn listener_accepts_only_loopback_peers() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        assert!(accept_peer(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            1234
+        )));
+        assert!(!accept_peer(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            1234
+        )));
+        assert!(accept_peer(SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            1234
+        )));
+    }
+
+    #[test]
+    fn service_serves_embedded_page_and_only_authorized_local_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("project"),
+            ProjectId::from_bytes([31; 16]),
+        )
+        .unwrap();
+        let session = WebSession {
+            host: "127.0.0.1:1234".into(),
+            token: [8; 32],
+        };
+        let mut service = WebService { repo, session };
+        let host = service.session.host.clone();
+        let token = service.session.token;
+
+        let page = service.respond(&Request {
+            method: "GET".into(),
+            target: "/".into(),
+            host: Some(host.clone()),
+            origin: None,
+            authorization: None,
+            content_length: None,
+            transfer_encoding: false,
+        });
+        assert_eq!(page.status, 200);
+        assert!(
+            String::from_utf8(page.body)
+                .unwrap()
+                .contains("Branches and history")
+        );
+
+        let request = Request {
+            method: "GET".into(),
+            target: "/api/branches".into(),
+            host: Some(host),
+            origin: None,
+            authorization: Some(format!("Bearer {}", hex::encode(token))),
+            content_length: None,
+            transfer_encoding: false,
+        };
+        let response = service.respond(&request);
+        assert_eq!(response.status, 200);
+        let branches: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(branches["branches"][0]["name"], "main");
+
+        let mut unauthorized = request;
+        unauthorized.authorization = None;
+        assert_eq!(service.respond(&unauthorized).status, 403);
+    }
+}

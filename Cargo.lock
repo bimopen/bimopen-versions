@@ -742,11 +742,13 @@ name = "gitb-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
  "gitb-bimopen",
  "gitb-core",
  "gitb-credentials",
  "gitb-exchange",
  "gitb-trust",
+ "hex",
  "redb",
  "serde",
  "serde_json",

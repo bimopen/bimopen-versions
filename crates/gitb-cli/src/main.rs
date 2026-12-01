@@ -17,6 +17,7 @@ mod revert;
 mod review;
 mod storage;
 mod trust;
+mod web;
 mod workflow;
 use clap::{Parser, Subcommand};
 use gitb_core::{
@@ -49,6 +50,8 @@ struct Cli {
 enum Command {
     /// Describe implemented capabilities without opening a repository.
     Capabilities,
+    /// Serve a read-only project browser on an authenticated loopback listener.
+    Web(web::WebArgs),
     /// Keep a local repository open for one editor over inherited pipes.
     ServeStdio(editor_service::ServiceArgs),
     /// Import a host's initial editable model records from a binary stream on stdin.
@@ -438,6 +441,10 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             editor_service::run(args)?;
             Value::Null
         }
+        Command::Web(args) => {
+            web::run(args)?;
+            Value::Null
+        }
         Command::ImportRecords(args) => import_records::run(args)?,
         Command::Bimopen { command } => bimopen::run(command)?,
         Command::Opaque { command } => opaque::run(command)?,
@@ -488,6 +495,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
+            "local_web_ui":{"read_only":true,"loopback_only":true,"shared_sync":false,"revision_history":true,"local_reviews":true},
             "editor_stdio":{"protocol_version":1,"local_draft_only":true,"initial_record_stream_version":1,"record_batches":true,"delta_offers":true,"cached_delta_intake":true,"cached_delta_pages":true,"structured_integration":true,"integration_workspace_pages":true,"local_branch_integration":true,"integration_preview":true,"revision_history":true,"revision_declarations":true,"record_history":true,"background_comparison":true,"guarded_overlay_comparison":true,"revision_value_pages":true,"branch_pages":true,"received_branch_pages":true,"branch_creation":true,"branch_deletion":true,"revert":true,"shared_admission":false},
             "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements", "guarded-generic-linear-source-rebase", "local-rebase-cancellation", "bounded-parallel-blob-hashing", "bimopen-clean-native-record-rebase", "bimopen-recognized-reference-inspection", "bimopen-edited-record-solutions", "bimopen-candidate-reference-impact"],
             "repository_profiles":["gitb-local-draft-v1","gitb-authority-journal-v2","gitb-signed-realization-v3","gitb-credential-lifecycle-v4","gitb-local-draft-dag-v5","gitb-authority-journal-dag-v5","gitb-signed-realization-dag-v5","gitb-credential-lifecycle-dag-v5","gitb-local-draft-dag-ref-events-v6","gitb-authority-journal-dag-ref-events-v6","gitb-signed-realization-dag-ref-events-v6","gitb-credential-lifecycle-dag-ref-events-v6"],

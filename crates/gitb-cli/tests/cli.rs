@@ -26,6 +26,9 @@ fn capabilities_are_honest_and_require_no_repository() {
     assert_eq!(v["result"]["verified_user_identity"], false);
     assert_eq!(v["result"]["shared_admission"], false);
     assert_eq!(v["result"]["production_qualified"], false);
+    assert_eq!(v["result"]["local_web_ui"]["read_only"], true);
+    assert_eq!(v["result"]["local_web_ui"]["loopback_only"], true);
+    assert_eq!(v["result"]["local_web_ui"]["shared_sync"], false);
 }
 #[test]
 fn cli_end_to_end_draft_retry_and_error_channels() {

@@ -1,0 +1,32 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Local web view
+
+GitB can serve a read-only browser view for one repository selected when the
+command starts:
+
+```sh
+gitb web ./project.gitb --project "$PROJECT_ID"
+```
+
+The command binds an ephemeral port on IPv4 loopback, prints a private session
+link to stderr, and keeps that repository open until the process exits. Open
+the printed link in a browser on the same computer. The page shows local
+branches, bounded pages from retained revision history, and local review
+summaries. The first page supports browsing only; edits, comparison overlays,
+comment threads, remote access, and synchronization are not exposed by this
+interface.
+
+The browser assets are embedded in the binary and make no external requests.
+The listener rejects non-loopback peers, requests for another Host, request
+bodies, cross-origin API calls, and API requests without the per-run random
+bearer token. The token is placed in the URL fragment, which browsers do not
+send in HTTP requests. API calls require the token and, when present, an exact
+same-origin Origin header. Responses disable caching and framing. Request
+lines, headers, history pages, and graph work use explicit limits.
+
+This is a local view, not a collaboration server. It does not expose a LAN or
+WAN endpoint, establish shared user identity, synchronize replicas, or provide
+GitHub-style review and branch protection. The single process owns the local
+repository while it runs; close it before opening the same repository from a
+second GitB process.

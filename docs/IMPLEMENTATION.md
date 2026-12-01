@@ -684,7 +684,7 @@ Genuinely fresh durable ACK adopts only precomputed revision/totals, without fur
 
 The twelve generic facade cases cover the independent full-model/literal-completion oracle, both actual parents, later-head replay without rewind, explicit opt-in and parent-budget/pre-writer refusal, completion-CAS rollback and retry, both partial directions without repair, exact/changed/format publication races, exact preparation/pending caps, malformed/foreign/no-DAG input, late cancellation/deadline cleanup, lease lifetime after owner destruction, unchanged-record merges, missing unchanged parent data and source-deleted backup/restore with original-input reconstruction.
 
-The completion frame is ordinary host-owned LocalDraft data. Hosts retain/reconstruct original inputs and define frame interpretation, restart/discovery and editor consumption. Protected workflow state still requires its own guarded API; this facade adds no durable generic workspace/decision format, recovery queue, legacy migration or CLI-default change. Typed generic orchestration, historical-reader normalization and unified rebase remain unfinished. Optional web and cross-application interoperability work remains deferred beyond this goal, as requested.
+The completion frame is ordinary host-owned LocalDraft data. Hosts retain/reconstruct original inputs and define frame interpretation, restart/discovery and editor consumption. Protected workflow state still requires its own guarded API; this facade adds no durable generic workspace/decision format, recovery queue, legacy migration or CLI-default change. Typed generic orchestration, historical-reader normalization and unified rebase remain unfinished. A first read-only local web view is now available; richer browser editing and cross-application interoperability remain deferred beyond this goal.
 
 ### Shared historical native replay
 
@@ -1471,6 +1471,24 @@ by UID 65534; its protected-cache policy was not weakened. No new performance
 claim is made. A timed multi-step replay measurement at 10 million records and
 host/editor integration remain open.
 
+## Initial local web view
+
+`gitb web <repository> --project <id>` starts an embedded read-only browser
+view for one selected repository. It binds an ephemeral IPv4 loopback port and
+shows local branches, bounded revision-history pages and review summaries. The
+assets are embedded and do not load remote resources. Each run uses a random
+bearer token kept in the URL fragment; API requests also enforce the selected
+Host, reject request bodies and reject a mismatched Origin. The service accepts
+only loopback peers and serves no mutation or synchronization routes. Its HTTP
+parser, authorization and local branch response have focused tests. See the
+[local web view guide](LOCAL-WEB.md).
+
+This is a local read-only starting point, not a complete web collaboration
+product. It does not expose a LAN/WAN endpoint, write branches or comments,
+render model geometry or synchronize participants. The service owns the
+repository while running; richer editor integration and multi-user web flows
+remain later work.
+
 ## Remaining implementation sequence
 
 Contract/conformance, the opaque adapter and the in-repository structured-adapter refactor now precede unrelated feature expansion. The following remains the full product scope after that consolidation.
@@ -1494,6 +1512,10 @@ that follow the working local path.
 
 Profiles 2/3 retain their legacy domain-local binding semantics. Explicit profile 4 adds permanent project-wide key-role/subject/device reservations, rejecting conflicting retained histories during migration. Independent host roots and remembered policy checkpoints are implemented as a separate local integration. Organization-wide identity, root rotation/disaster recovery, shared latest-policy ordering, shared audit anchors and further local model-floor/recovery qualification remain open AUT/AUD work. The delivered local model/history floor is separate from shared admission or audit ordering; domain signatures, account-state persistence and software-key storage do not establish those shared properties.
 
-The optional web client and a cross-application interoperability layer were discussed as future possibilities. At the user's request, both are outside this implementation goal and will be reconsidered only after it is reached. No shared cross-application schema, producer-compatibility rule or new adapter implementation is authorized by that discussion.
+The initial read-only local web view is implemented. Richer web editing and
+collaboration remain future work; cross-application interoperability remains
+deferred until this goal is reached. No shared cross-application schema,
+producer-compatibility rule or new adapter implementation is authorized by
+that discussion.
 
 The four C ambiguities and ten D contracts remain tracked in [Open questions](OPEN-QUESTIONS.md). The experimental [local draft profile](LOCAL-STORE-PROFILE.md) specifies only a subset of local foundations and must not silently become a public shared protocol.
