@@ -642,7 +642,9 @@ revisions to the host document remain the host adapter's responsibility.
    preserves a present empty payload). Blob IDs bind the projected envelope.
    Persist the exact batch and transaction in the parent if it must recover a
    receipt after a restart. The result includes a token equal to this request
-   ID. Preparing checks the preconditions and stages one batch in memory.
+   ID. Preparing checks all affected preimages in one pinned native read
+   after the batch limits have been checked. It stages one batch in memory
+   and rechecks the repository's storage and format before returning.
 3. Call `commit_edit` with the `token`. The result contains a durable native
    `receipt`, the advancing `session`, and `semantically_validated: false`.
    If the connection survives, the parent can retry with the same token and a

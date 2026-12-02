@@ -2486,3 +2486,31 @@ and use one of the model counts in the table:
 cargo build --locked --release -p gitb-cli --bin gitb --example editor_save_scale
 target/release/examples/editor_save_scale target/release/gitb 100000
 ```
+
+### One protected read per editor batch (2026-12-02)
+
+Batch preparation now reuses one pinned native read for all affected
+preimages. The read opens after the batch preflight and first point-read
+budget check. It checks the stored profile and exact revision, and the
+repository's storage and format are checked again before returning. Existing
+per-record checks and the guarded durable commit still apply.
+
+The release A/B run reused the same editor client and benchmark driver with
+both CLI builds. Each run started from a fresh synthetic model. It submitted
+36 batches, recovered the first receipt after reconnecting, and verified every
+final record. The initial, first-save and final revisions matched across
+builds at both sizes. Host load and filesystem caches were uncontrolled.
+
+| Model records | Batch records | Previous prepare | Pinned prepare | Previous total to durable receipt | Pinned total to durable receipt |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1 | 1.09 ms | 0.98 ms | 10.19 ms | 10.08 ms |
+| 100,000 | 100 | 25.30 ms | 5.04 ms | 72.19 ms | 53.85 ms |
+| 100,000 | 1,000 | 241.46 ms | 39.89 ms | 563.16 ms | 373.13 ms |
+| 1,000,000 | 1 | 1.09 ms | 1.00 ms | 10.93 ms | 10.43 ms |
+| 1,000,000 | 100 | 26.54 ms | 6.77 ms | 93.46 ms | 79.97 ms |
+| 1,000,000 | 1,000 | 256.03 ms | 54.83 ms | 794.14 ms | 598.82 ms |
+
+Each cell is the median of 24 samples per batch size and build for the
+100,000-record fixture, or 12 for the 1,000,000-record fixture. The raw report
+includes the spread within each trial and separates preparation from durable
+commit. [Raw observations](benchmarks/editor-prepare-shared-read-2026-12-02.json)

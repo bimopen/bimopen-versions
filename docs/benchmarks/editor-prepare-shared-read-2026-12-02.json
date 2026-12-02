@@ -1,0 +1,700 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "baseline_engine_source_commit": "5e5fadbb324123f2de801d25213b18129a34fcd8",
+  "benchmark_driver_source_commit": "485eb1e2e01fda9534909a9234c04ea0b7db2c29",
+  "binaries_sha256": {
+    "gitb-baseline": "2b9b3f090a2504943146f7c2fa1fabcc04ec34fd8780e41eb388ead47760c609",
+    "gitb-candidate": "39458617f7618d8753d4768941b10ce6c5f5a347f77d71510cd089edb372477d",
+    "driver": "f9556c0dc6337a5f9ce227fe13288fcb5316084e71a73c6fd1d248d7013eea42"
+  },
+  "candidate_sources_sha256": {
+    "crates/gitb-core/src/adapter/native.rs": "f4f6978f7911129dde581caf7f51a13b2dfe296fc57c0bd596056a797306115d",
+    "Cargo.lock": "aa54b0b5149bd9293fda43d5bc7572bd231d7d047bde47c5958134dae7e96eb3"
+  },
+  "environment": "Rust release, Linux x86-64, Intel Core i9-9880H, ext4 on NVMe",
+  "method": "Run the same pinned benchmark driver with either CLI release binary. Each run imports a fresh synthetic 8-byte-payload fixture, opens a single edit session, submits 36 durable local saves, recovers the first receipt after reconnecting, and verifies all final record bytes. Alternate variant order over two 100,000-record rounds. Run the 1,000,000-record pair candidate-first. Host load and filesystem caches were uncontrolled.",
+  "matching_revisions_by_model_size": {
+    "100000": {
+      "initial_revision": "e664109a662055afc1aea56a1186e2e62385a5c5cfdcc5a8682b84db8d083538",
+      "historical_revision": "23dd1bb743a7a41ccf486182f4e5c1db4d0fe572b1e8d740e3b56a76daaaf166",
+      "final_revision": "460634cbd6a1109d095fdc70314f1a533bd8722462dc9a20a3cb9394944b1ec4"
+    },
+    "1000000": {
+      "initial_revision": "c33a75604373f84b8de923a2c665111468b0fabcfe97b5570aee24a7410c4948",
+      "historical_revision": "de36a465d398163524d457b5966be8cc42a27c9b188fafd40560364f7fcc1a9c",
+      "final_revision": "91449913cd205037acc33b067e131fd873a4dc953bf99f74c360ca3c95e09ba5"
+    }
+  },
+  "trials": [
+    {
+      "model_records": 100000,
+      "round": 1,
+      "variant": "baseline",
+      "load_averages_before": [
+        22.71,
+        19.98,
+        22.22
+      ],
+      "exact_rows_verified": 100000,
+      "rows_modified": 13212,
+      "whole_run_seconds": 11.6,
+      "whole_run_peak_rss_kib": 176300,
+      "open_edit_seconds": 0.576259074,
+      "recover_first_receipt_seconds": 0.000836514,
+      "edit_sizes": {
+        "1": {
+          "prepare_seconds": {
+            "min": 0.000998853,
+            "median": 0.0011124680000000001,
+            "max": 0.001686339
+          },
+          "commit_seconds": {
+            "min": 0.007941221,
+            "median": 0.0091364175,
+            "max": 0.00977567
+          },
+          "acknowledgement_seconds": {
+            "min": 0.008940074,
+            "median": 0.0102804825,
+            "max": 0.011449472
+          }
+        },
+        "100": {
+          "prepare_seconds": {
+            "min": 0.023295847,
+            "median": 0.025736666999999998,
+            "max": 0.029716422
+          },
+          "commit_seconds": {
+            "min": 0.042359646,
+            "median": 0.0487634195,
+            "max": 0.053238141
+          },
+          "acknowledgement_seconds": {
+            "min": 0.06640911,
+            "median": 0.074570052,
+            "max": 0.082954563
+          }
+        },
+        "1000": {
+          "prepare_seconds": {
+            "min": 0.235859271,
+            "median": 0.247858965,
+            "max": 0.290401301
+          },
+          "commit_seconds": {
+            "min": 0.282001248,
+            "median": 0.314818357,
+            "max": 0.373751998
+          },
+          "acknowledgement_seconds": {
+            "min": 0.530489925,
+            "median": 0.563971732,
+            "max": 0.616088305
+          }
+        }
+      }
+    },
+    {
+      "model_records": 100000,
+      "round": 1,
+      "variant": "candidate",
+      "load_averages_before": [
+        19.53,
+        19.41,
+        21.99
+      ],
+      "exact_rows_verified": 100000,
+      "rows_modified": 13212,
+      "whole_run_seconds": 8.9,
+      "whole_run_peak_rss_kib": 178344,
+      "open_edit_seconds": 0.527735358,
+      "recover_first_receipt_seconds": 0.000632106,
+      "edit_sizes": {
+        "1": {
+          "prepare_seconds": {
+            "min": 0.000839888,
+            "median": 0.001028544,
+            "max": 0.001300997
+          },
+          "commit_seconds": {
+            "min": 0.008337782,
+            "median": 0.009128662499999999,
+            "max": 0.012202474
+          },
+          "acknowledgement_seconds": {
+            "min": 0.00917767,
+            "median": 0.010204359999999999,
+            "max": 0.013181597
+          }
+        },
+        "100": {
+          "prepare_seconds": {
+            "min": 0.004570302,
+            "median": 0.005042281,
+            "max": 0.005770804
+          },
+          "commit_seconds": {
+            "min": 0.044416294,
+            "median": 0.048763281,
+            "max": 0.057313229
+          },
+          "acknowledgement_seconds": {
+            "min": 0.049252476,
+            "median": 0.054024778999999995,
+            "max": 0.062154102
+          }
+        },
+        "1000": {
+          "prepare_seconds": {
+            "min": 0.036842189,
+            "median": 0.040517701,
+            "max": 0.045995894
+          },
+          "commit_seconds": {
+            "min": 0.279100995,
+            "median": 0.3271556875,
+            "max": 0.481674378
+          },
+          "acknowledgement_seconds": {
+            "min": 0.315943184,
+            "median": 0.3677002865,
+            "max": 0.526735722
+          }
+        }
+      }
+    },
+    {
+      "model_records": 100000,
+      "round": 2,
+      "variant": "candidate",
+      "load_averages_before": [
+        17.91,
+        19.06,
+        21.85
+      ],
+      "exact_rows_verified": 100000,
+      "rows_modified": 13212,
+      "whole_run_seconds": 8.81,
+      "whole_run_peak_rss_kib": 178552,
+      "open_edit_seconds": 0.539726291,
+      "recover_first_receipt_seconds": 0.000613256,
+      "edit_sizes": {
+        "1": {
+          "prepare_seconds": {
+            "min": 0.000832394,
+            "median": 0.0009703295,
+            "max": 0.00132387
+          },
+          "commit_seconds": {
+            "min": 0.008104177,
+            "median": 0.008951776500000001,
+            "max": 0.023688675
+          },
+          "acknowledgement_seconds": {
+            "min": 0.009043395,
+            "median": 0.0098806785,
+            "max": 0.024629128
+          }
+        },
+        "100": {
+          "prepare_seconds": {
+            "min": 0.004609292,
+            "median": 0.0051609064999999996,
+            "max": 0.006645517
+          },
+          "commit_seconds": {
+            "min": 0.044242099,
+            "median": 0.0480503565,
+            "max": 0.094279593
+          },
+          "acknowledgement_seconds": {
+            "min": 0.049563406,
+            "median": 0.053384196,
+            "max": 0.099234831
+          }
+        },
+        "1000": {
+          "prepare_seconds": {
+            "min": 0.036831461,
+            "median": 0.0396436805,
+            "max": 0.047555497
+          },
+          "commit_seconds": {
+            "min": 0.296389686,
+            "median": 0.332633116,
+            "max": 0.366241592
+          },
+          "acknowledgement_seconds": {
+            "min": 0.334441792,
+            "median": 0.373130402,
+            "max": 0.413797089
+          }
+        }
+      }
+    },
+    {
+      "model_records": 100000,
+      "round": 2,
+      "variant": "baseline",
+      "load_averages_before": [
+        17.04,
+        18.86,
+        21.77
+      ],
+      "exact_rows_verified": 100000,
+      "rows_modified": 13212,
+      "whole_run_seconds": 11.18,
+      "whole_run_peak_rss_kib": 177108,
+      "open_edit_seconds": 0.531379219,
+      "recover_first_receipt_seconds": 0.00077786,
+      "edit_sizes": {
+        "1": {
+          "prepare_seconds": {
+            "min": 0.000987283,
+            "median": 0.001084153,
+            "max": 0.001573317
+          },
+          "commit_seconds": {
+            "min": 0.008136865,
+            "median": 0.009045649999999999,
+            "max": 0.01006797
+          },
+          "acknowledgement_seconds": {
+            "min": 0.009219159,
+            "median": 0.010164435,
+            "max": 0.011641287
+          }
+        },
+        "100": {
+          "prepare_seconds": {
+            "min": 0.023542843,
+            "median": 0.0245302415,
+            "max": 0.026199326
+          },
+          "commit_seconds": {
+            "min": 0.043673371,
+            "median": 0.045586869,
+            "max": 0.052126101
+          },
+          "acknowledgement_seconds": {
+            "min": 0.068079006,
+            "median": 0.0706849105,
+            "max": 0.078325427
+          }
+        },
+        "1000": {
+          "prepare_seconds": {
+            "min": 0.230483861,
+            "median": 0.2388605565,
+            "max": 0.26849919
+          },
+          "commit_seconds": {
+            "min": 0.280064757,
+            "median": 0.315245328,
+            "max": 0.361911873
+          },
+          "acknowledgement_seconds": {
+            "min": 0.520176183,
+            "median": 0.5631591495,
+            "max": 0.630411063
+          }
+        }
+      }
+    },
+    {
+      "model_records": 1000000,
+      "round": 1,
+      "variant": "candidate",
+      "load_averages_before": [
+        14.96,
+        18.31,
+        21.55
+      ],
+      "exact_rows_verified": 1000000,
+      "rows_modified": 13212,
+      "whole_run_seconds": 48.05,
+      "whole_run_peak_rss_kib": 537220,
+      "open_edit_seconds": 6.470844765,
+      "recover_first_receipt_seconds": 0.000846941,
+      "edit_sizes": {
+        "1": {
+          "prepare_seconds": {
+            "min": 0.000902343,
+            "median": 0.000995635,
+            "max": 0.001752615
+          },
+          "commit_seconds": {
+            "min": 0.008483821,
+            "median": 0.009331056,
+            "max": 0.010063984
+          },
+          "acknowledgement_seconds": {
+            "min": 0.009416717,
+            "median": 0.010426988,
+            "max": 0.011343818
+          }
+        },
+        "100": {
+          "prepare_seconds": {
+            "min": 0.006184577,
+            "median": 0.006772417,
+            "max": 0.007607652
+          },
+          "commit_seconds": {
+            "min": 0.066255297,
+            "median": 0.072953474,
+            "max": 0.115796054
+          },
+          "acknowledgement_seconds": {
+            "min": 0.072823808,
+            "median": 0.0799708225,
+            "max": 0.122593448
+          }
+        },
+        "1000": {
+          "prepare_seconds": {
+            "min": 0.052349618,
+            "median": 0.054826742,
+            "max": 0.076270452
+          },
+          "commit_seconds": {
+            "min": 0.483955916,
+            "median": 0.545410198,
+            "max": 0.590356382
+          },
+          "acknowledgement_seconds": {
+            "min": 0.536907107,
+            "median": 0.598816169,
+            "max": 0.647198169
+          }
+        }
+      }
+    },
+    {
+      "model_records": 1000000,
+      "round": 1,
+      "variant": "baseline",
+      "load_averages_before": [
+        12.04,
+        17.06,
+        20.97
+      ],
+      "exact_rows_verified": 1000000,
+      "rows_modified": 13212,
+      "whole_run_seconds": 50.36,
+      "whole_run_peak_rss_kib": 535628,
+      "open_edit_seconds": 6.523745962,
+      "recover_first_receipt_seconds": 0.000898219,
+      "edit_sizes": {
+        "1": {
+          "prepare_seconds": {
+            "min": 0.001023968,
+            "median": 0.0010863280000000001,
+            "max": 0.001161655
+          },
+          "commit_seconds": {
+            "min": 0.007808323,
+            "median": 0.009834985000000001,
+            "max": 0.023820716
+          },
+          "acknowledgement_seconds": {
+            "min": 0.008832291,
+            "median": 0.010930702,
+            "max": 0.024969428
+          }
+        },
+        "100": {
+          "prepare_seconds": {
+            "min": 0.024621245,
+            "median": 0.026541356500000002,
+            "max": 0.029347335
+          },
+          "commit_seconds": {
+            "min": 0.064537151,
+            "median": 0.0670343795,
+            "max": 0.101573431
+          },
+          "acknowledgement_seconds": {
+            "min": 0.090236885,
+            "median": 0.093462007,
+            "max": 0.129539115
+          }
+        },
+        "1000": {
+          "prepare_seconds": {
+            "min": 0.248055858,
+            "median": 0.2560257825,
+            "max": 0.301503372
+          },
+          "commit_seconds": {
+            "min": 0.47275273,
+            "median": 0.5269000779999999,
+            "max": 0.650414803
+          },
+          "acknowledgement_seconds": {
+            "min": 0.723026003,
+            "median": 0.7941360765000001,
+            "max": 0.951918175
+          }
+        }
+      }
+    }
+  ],
+  "pooled_statistics": [
+    {
+      "model_records": 100000,
+      "variant": "baseline",
+      "batch_records": 1,
+      "samples": 24,
+      "prepare_seconds": {
+        "min": 0.000987283,
+        "median": 0.0010893645,
+        "max": 0.001686339
+      },
+      "commit_seconds": {
+        "min": 0.007941221,
+        "median": 0.009096094999999998,
+        "max": 0.01006797
+      },
+      "acknowledgement_seconds": {
+        "min": 0.008940074,
+        "median": 0.010193282500000001,
+        "max": 0.011641287
+      }
+    },
+    {
+      "model_records": 100000,
+      "variant": "baseline",
+      "batch_records": 100,
+      "samples": 24,
+      "prepare_seconds": {
+        "min": 0.023295847,
+        "median": 0.02530373,
+        "max": 0.029716422
+      },
+      "commit_seconds": {
+        "min": 0.042359646,
+        "median": 0.04636908,
+        "max": 0.053238141
+      },
+      "acknowledgement_seconds": {
+        "min": 0.06640911,
+        "median": 0.072192339,
+        "max": 0.082954563
+      }
+    },
+    {
+      "model_records": 100000,
+      "variant": "baseline",
+      "batch_records": 1000,
+      "samples": 24,
+      "prepare_seconds": {
+        "min": 0.230483861,
+        "median": 0.24145811350000002,
+        "max": 0.290401301
+      },
+      "commit_seconds": {
+        "min": 0.280064757,
+        "median": 0.315245328,
+        "max": 0.373751998
+      },
+      "acknowledgement_seconds": {
+        "min": 0.520176183,
+        "median": 0.5631591495,
+        "max": 0.630411063
+      }
+    },
+    {
+      "model_records": 100000,
+      "variant": "candidate",
+      "batch_records": 1,
+      "samples": 24,
+      "prepare_seconds": {
+        "min": 0.000832394,
+        "median": 0.0009822544999999998,
+        "max": 0.00132387
+      },
+      "commit_seconds": {
+        "min": 0.008104177,
+        "median": 0.009046125,
+        "max": 0.023688675
+      },
+      "acknowledgement_seconds": {
+        "min": 0.009043395,
+        "median": 0.01008409,
+        "max": 0.024629128
+      }
+    },
+    {
+      "model_records": 100000,
+      "variant": "candidate",
+      "batch_records": 100,
+      "samples": 24,
+      "prepare_seconds": {
+        "min": 0.004570302,
+        "median": 0.005042281,
+        "max": 0.006645517
+      },
+      "commit_seconds": {
+        "min": 0.044242099,
+        "median": 0.048251877,
+        "max": 0.094279593
+      },
+      "acknowledgement_seconds": {
+        "min": 0.049252476,
+        "median": 0.0538483685,
+        "max": 0.099234831
+      }
+    },
+    {
+      "model_records": 100000,
+      "variant": "candidate",
+      "batch_records": 1000,
+      "samples": 24,
+      "prepare_seconds": {
+        "min": 0.036831461,
+        "median": 0.0398864795,
+        "max": 0.047555497
+      },
+      "commit_seconds": {
+        "min": 0.279100995,
+        "median": 0.332633116,
+        "max": 0.481674378
+      },
+      "acknowledgement_seconds": {
+        "min": 0.315943184,
+        "median": 0.373130402,
+        "max": 0.526735722
+      }
+    },
+    {
+      "model_records": 1000000,
+      "variant": "candidate",
+      "batch_records": 1,
+      "samples": 12,
+      "prepare_seconds": {
+        "min": 0.000902343,
+        "median": 0.000995635,
+        "max": 0.001752615
+      },
+      "commit_seconds": {
+        "min": 0.008483821,
+        "median": 0.009331056,
+        "max": 0.010063984
+      },
+      "acknowledgement_seconds": {
+        "min": 0.009416717,
+        "median": 0.010426988,
+        "max": 0.011343818
+      }
+    },
+    {
+      "model_records": 1000000,
+      "variant": "candidate",
+      "batch_records": 100,
+      "samples": 12,
+      "prepare_seconds": {
+        "min": 0.006184577,
+        "median": 0.006772417,
+        "max": 0.007607652
+      },
+      "commit_seconds": {
+        "min": 0.066255297,
+        "median": 0.072953474,
+        "max": 0.115796054
+      },
+      "acknowledgement_seconds": {
+        "min": 0.072823808,
+        "median": 0.0799708225,
+        "max": 0.122593448
+      }
+    },
+    {
+      "model_records": 1000000,
+      "variant": "candidate",
+      "batch_records": 1000,
+      "samples": 12,
+      "prepare_seconds": {
+        "min": 0.052349618,
+        "median": 0.054826742,
+        "max": 0.076270452
+      },
+      "commit_seconds": {
+        "min": 0.483955916,
+        "median": 0.545410198,
+        "max": 0.590356382
+      },
+      "acknowledgement_seconds": {
+        "min": 0.536907107,
+        "median": 0.598816169,
+        "max": 0.647198169
+      }
+    },
+    {
+      "model_records": 1000000,
+      "variant": "baseline",
+      "batch_records": 1,
+      "samples": 12,
+      "prepare_seconds": {
+        "min": 0.001023968,
+        "median": 0.0010863280000000001,
+        "max": 0.001161655
+      },
+      "commit_seconds": {
+        "min": 0.007808323,
+        "median": 0.009834985000000001,
+        "max": 0.023820716
+      },
+      "acknowledgement_seconds": {
+        "min": 0.008832291,
+        "median": 0.010930702,
+        "max": 0.024969428
+      }
+    },
+    {
+      "model_records": 1000000,
+      "variant": "baseline",
+      "batch_records": 100,
+      "samples": 12,
+      "prepare_seconds": {
+        "min": 0.024621245,
+        "median": 0.026541356500000002,
+        "max": 0.029347335
+      },
+      "commit_seconds": {
+        "min": 0.064537151,
+        "median": 0.0670343795,
+        "max": 0.101573431
+      },
+      "acknowledgement_seconds": {
+        "min": 0.090236885,
+        "median": 0.093462007,
+        "max": 0.129539115
+      }
+    },
+    {
+      "model_records": 1000000,
+      "variant": "baseline",
+      "batch_records": 1000,
+      "samples": 12,
+      "prepare_seconds": {
+        "min": 0.248055858,
+        "median": 0.2560257825,
+        "max": 0.301503372
+      },
+      "commit_seconds": {
+        "min": 0.47275273,
+        "median": 0.5269000779999999,
+        "max": 0.650414803
+      },
+      "acknowledgement_seconds": {
+        "min": 0.723026003,
+        "median": 0.7941360765000001,
+        "max": 0.951918175
+      }
+    }
+  ]
+}

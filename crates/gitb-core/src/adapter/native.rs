@@ -831,14 +831,37 @@ fn prepare_batch_checked(
         return Err(invalid("adapter batch baseline or declaration mismatch"));
     }
     let mut next = snapshot.summary;
-    let request = project_batch(
-        batch,
-        snapshot.core_limits,
-        snapshot.limits,
-        Some(&mut next),
-        cx,
-        |id, cx| snapshot.value(id, cx),
-    )?;
+    let request = {
+        let repository = snapshot.repository;
+        let mut pinned = None;
+        project_batch(
+            batch,
+            snapshot.core_limits,
+            snapshot.limits,
+            Some(&mut next),
+            cx,
+            |id, cx| {
+                read_point(record_envelope_cap(snapshot.limits)?, cx, |cap| {
+                    // Open only after the batch preflight and the first point
+                    // budget check. All preimage reads use the same snapshot.
+                    if pinned.is_none() {
+                        let tx = repository.db.begin_read()?;
+                        snapshot
+                            .capabilities
+                            .check(repository.project(), crate::schema::read_profile(&tx)?)?;
+                        let values = repository.revision_values_at(
+                            &tx,
+                            snapshot.revision,
+                            batch.changes.len(),
+                        )?;
+                        pinned = Some((values, tx));
+                    }
+                    let (values, _) = pinned.as_mut().expect("batch read was opened");
+                    values.value(id, cap)
+                })
+            },
+        )?
+    };
     snapshot.ready(cx)?;
     Ok((request, next))
 }
