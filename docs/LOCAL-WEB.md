@@ -9,6 +9,43 @@ command starts:
 gitb web ./project.gitb --project "$PROJECT_ID"
 ```
 
+The **Profile** link shows the current repository. To start on a named
+profile with several repositories, pass a workspace manifest:
+
+```sh
+gitb web --workspace ./workspace.json
+```
+
+```json
+{
+  "profile": {
+    "name": "Alex Rivera",
+    "handle": "alex",
+    "bio": "Architecture and model coordination."
+  },
+  "repositories": [
+    {
+      "slug": "courtyard",
+      "path": "./courtyard.gitb",
+      "project": "01010101010101010101010101010101",
+      "title": "Courtyard",
+      "description": "Concept design and review revisions.",
+      "model_name": "courtyard.bpr",
+      "featured": true
+    }
+  ]
+}
+```
+
+Paths resolve relative to the manifest. Each entry must supply the
+repository's expected project ID. The command keeps up to 32 explicitly
+listed repositories open for the session and uses any archived scenes they
+already contain. The Overview lists featured repositories. The Repositories
+tab supports search, alphabetical sorting and a featured filter. The profile
+is a display label for this local session. The private link grants access to
+all repositories in its manifest. The browser receives display metadata and
+local routes. Filesystem paths stay on the service side.
+
 Pass `--title "Project name" --model-name model.bpr` to label the browser
 view. These optional names apply to the session. They do not refer to files
 on the local filesystem.

@@ -40,15 +40,20 @@ const SCENE_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
 const SCENE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const BAD_REQUEST: u16 = 400;
 mod scene_files;
+mod workspace;
 use scene_files::LocalScenes;
 
 #[derive(Args)]
 pub(crate) struct WebArgs {
     /// One explicitly selected local repository. The web service cannot choose other paths.
-    path: PathBuf,
+    #[arg(required_unless_present = "workspace", requires = "project")]
+    path: Option<PathBuf>,
     /// Independently expected project identity.
-    #[arg(long)]
-    project: ProjectId,
+    #[arg(long, requires = "path")]
+    project: Option<ProjectId>,
+    /// Open a local user page and explicitly configured repositories from a JSON file.
+    #[arg(long, conflicts_with_all = ["path", "project", "title", "model_name", "scene_files", "save_scenes"])]
+    workspace: Option<PathBuf>,
     #[command(flatten)]
     presentation: ProjectPresentation,
     /// Attach a host-exported GBSC scene. Repeat for different retained revisions.
@@ -76,6 +81,7 @@ fn display_name(name: &str) -> Result<String, String> {
     Ok(name.trim().to_owned())
 }
 
+#[derive(Clone)]
 struct WebSession {
     host: String,
     token: [u8; 32],
@@ -132,13 +138,6 @@ struct HistoryIndex {
 }
 
 pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let repo = Repository::open(&args.path)?;
-    if repo.project() != args.project {
-        return Err("repository project does not match --project".into());
-    }
-    repo.check_storage_health()?;
-    let scene_files =
-        LocalScenes::load(&repo, &args.scene_files)?.use_archive(&args.path, args.save_scenes)?;
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
     let host = address.to_string();
@@ -146,25 +145,16 @@ pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
     getrandom::fill(&mut token)?;
     let token_text = hex::encode(token);
     let session = WebSession { host, token };
+    let mut service = workspace::Workspace::open(args, session.clone())?;
     eprintln!(
         "GitB local web view: http://{}/#{}\nPress Ctrl-C to stop.",
         session.host, token_text
     );
-    let mut service = WebService {
-        repo,
-        session,
-        presentation: args.presentation,
-        scene_files,
-        history_index: None,
-        // The generic CLI currently has no format host capable of producing
-        // geometry. BIM hosts can inject their provider through this boundary.
-        scene_provider: None,
-    };
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
                 if accept_peer(stream.peer_addr()?) {
-                    let _ = service.handle(stream);
+                    let _ = handle_connection(&mut service, stream);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -184,19 +174,43 @@ struct WebService {
     history_index: Option<HistoryIndex>,
 }
 
+fn handle_connection(service: &mut workspace::Workspace, mut stream: TcpStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(READ_IDLE_TIMEOUT))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_nodelay(true)?;
+    let response = match read_request(&mut stream) {
+        Ok(request) => service.respond(request),
+        Err(status) => Response::text(status, "Bad request"),
+    };
+    if response.scene.is_some() {
+        stream.set_write_timeout(Some(SCENE_WRITE_TIMEOUT))?;
+    }
+    write_response(&mut stream, response)
+}
+
 impl WebService {
-    fn handle(&mut self, mut stream: TcpStream) -> io::Result<()> {
-        stream.set_read_timeout(Some(READ_IDLE_TIMEOUT))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_nodelay(true)?;
-        let response = match read_request(&mut stream) {
-            Ok(request) => self.respond(&request),
-            Err(status) => Response::text(status, "Bad request"),
-        };
-        if response.scene.is_some() {
-            stream.set_write_timeout(Some(SCENE_WRITE_TIMEOUT))?;
+    fn open(
+        path: &std::path::Path,
+        project: ProjectId,
+        presentation: ProjectPresentation,
+        session: WebSession,
+        scene_files: &[PathBuf],
+        save_scenes: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let repo = Repository::open(path)?;
+        if repo.project() != project {
+            return Err("repository project does not match expected project identity".into());
         }
-        write_response(&mut stream, response)
+        repo.check_storage_health()?;
+        let scene_files = LocalScenes::load(&repo, scene_files)?.use_archive(path, save_scenes)?;
+        Ok(Self {
+            repo,
+            session,
+            presentation,
+            scene_files,
+            history_index: None,
+            scene_provider: None,
+        })
     }
 
     fn respond(&mut self, request: &Request) -> Response {
@@ -222,33 +236,8 @@ impl WebService {
                 include_str!("webui/index.html"),
             );
         }
-        if request.target == "/app.js" {
-            return Response::asset(
-                200,
-                "text/javascript; charset=utf-8",
-                include_str!("webui/app.js"),
-            );
-        }
-        if request.target == "/scene_diff.js" {
-            return Response::asset(
-                200,
-                "text/javascript; charset=utf-8",
-                include_str!("webui/scene_diff.js"),
-            );
-        }
-        if request.target == "/model_viewer.js" {
-            return Response::asset(
-                200,
-                "text/javascript; charset=utf-8",
-                include_str!("webui/model_viewer.js"),
-            );
-        }
-        if request.target == "/style.css" {
-            return Response::asset(
-                200,
-                "text/css; charset=utf-8",
-                include_str!("webui/style.css"),
-            );
+        if let Some(asset) = shared_asset(&request.target) {
+            return asset;
         }
         if request.target.starts_with("/api/scene?") {
             let revision = match revision_query(&request.target) {
@@ -785,6 +774,20 @@ fn constant_time_eq(actual: &[u8], expected: &[u8]) -> bool {
     difference == 0
 }
 
+fn shared_asset(target: &str) -> Option<Response> {
+    let javascript = "text/javascript; charset=utf-8";
+    let (content_type, body) = match target {
+        "/app.js" => (javascript, include_str!("webui/app.js")),
+        "/scene_diff.js" => (javascript, include_str!("webui/scene_diff.js")),
+        "/model_viewer.js" => (javascript, include_str!("webui/model_viewer.js")),
+        "/profile.js" => (javascript, include_str!("webui/profile.js")),
+        "/profile.css" => ("text/css; charset=utf-8", include_str!("webui/profile.css")),
+        "/style.css" => ("text/css; charset=utf-8", include_str!("webui/style.css")),
+        _ => return None,
+    };
+    Some(Response::asset(200, content_type, body))
+}
+
 fn validate_request(session: &WebSession, request: &Request) -> Result<(), (u16, &'static str)> {
     if request.target.len() > MAX_TARGET {
         return Err((414, "Request target too long"));
@@ -808,7 +811,13 @@ fn validate_request(session: &WebSession, request: &Request) -> Result<(), (u16,
     {
         return Err((400, "Invalid request body"));
     }
-    if !request.target.starts_with("/api/") {
+    let api = request.target.starts_with("/api/")
+        || request
+            .target
+            .strip_prefix("/r/")
+            .and_then(|route| route.split_once('/'))
+            .is_some_and(|(_, tail)| tail.starts_with("api/"));
+    if !api {
         if request.method != "GET" {
             return Err((405, "Method not allowed"));
         }

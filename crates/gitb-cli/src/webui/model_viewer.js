@@ -881,7 +881,7 @@
     return { descriptor, coverage, wireVersion: version };
   }
 
-  function mount({ token }) {
+  function mount({ token, apiPrefix = "" }) {
     const canvas = document.querySelector("#model-canvas");
     const viewport = document.querySelector(".model-viewport");
     const message = document.querySelector("#model-viewport-message");
@@ -952,7 +952,7 @@
     }
 
     async function readRevision(projectId, revisionId, reader, signal) {
-      const response = await fetch(`/api/scene?revision=${encodeURIComponent(revisionId)}`, {
+      const response = await fetch(`${apiPrefix}/api/scene?revision=${encodeURIComponent(revisionId)}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal,
       });

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 (() => {
   const token = window.location.hash.slice(1);
+  const apiPrefix = window.location.pathname.slice(0, -1);
   const status = document.querySelector("#status");
   const branchList = document.querySelector("#branches");
   const branchFilter = document.querySelector("#branch-filter");
@@ -35,7 +36,7 @@
   const contentsBranch = document.querySelector("#contents-branch-select");
   const contentsModel = document.querySelector("#project-model-name");
   const contentsLatest = document.querySelector("#contents-latest");
-  const modelViewer = window.GitBModelViewer.mount({ token });
+  const modelViewer = window.GitBModelViewer.mount({ token, apiPrefix });
 
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
@@ -47,7 +48,7 @@
   async function api(path, options = {}) {
     const headers = { Authorization: `Bearer ${token}` };
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
-    const response = await fetch(path, {
+    const response = await fetch(apiPrefix + path, {
       ...options,
       headers,
       credentials: "omit",
@@ -737,5 +738,6 @@
     status.classList.add("error");
     return;
   }
+  document.querySelector("#profile-link").href = `/profile#${token}`;
   loadBranches().catch(showError);
 })();
