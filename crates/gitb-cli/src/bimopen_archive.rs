@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Record-exact native 2027 archival history through the shared adapter writer.
 
-use crate::{adapter_save::Records, bimopen::NativeLimits};
+use crate::bimopen::NativeLimits;
 use clap::Subcommand;
 use gitb_bimopen::{
     AdapterLimits,
@@ -13,7 +13,7 @@ use gitb_core::{
     adapter::{
         AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
         RecordSource,
-        native::{ImportModel, NativeRecordSnapshot, import_new_model},
+        native::{ImportModel, NativeRecordSnapshot, StagedRecordSave},
     },
     tree::ChangeLimits,
 };
@@ -40,6 +40,9 @@ pub(crate) enum ArchiveCommand {
         expected_head: Option<ContentId>,
         #[arg(long, default_value = "Archive native model")]
         message: String,
+        /// Shared logical staging allowance for the record index and transient buffers.
+        #[arg(long)]
+        max_staging_bytes: Option<usize>,
         #[command(flatten)]
         limits: NativeLimits,
     },
@@ -112,11 +115,16 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
             transaction,
             expected_head,
             message,
+            max_staging_bytes,
             limits,
         } => {
             let limits = limits.adapter();
-            let mut cx = OperationContext::new(operation_limits(limits), &clock, &NeverCancelled)?;
-            let mut repo = Repository::open(path)?;
+            let mut budget = operation_limits(limits);
+            if let Some(max_staging_bytes) = max_staging_bytes {
+                budget.max_staging_bytes = max_staging_bytes;
+            }
+            let mut cx = OperationContext::new(budget, &clock, &NeverCancelled)?;
+            let mut repo = Repository::open(&path)?;
             let draft = Limits {
                 max_changes: limits.max_records.saturating_add(2).saturating_mul(2),
                 max_value_bytes: limits
@@ -129,25 +137,33 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                     .saturating_add(4096),
                 ..Limits::default()
             };
+            let max_spool_bytes = draft.max_commit_bytes;
             repo.set_limits(draft)?;
             let adapter = ArchiveAdapter::default();
             let incoming = ArchiveSource::open(source, limits)?;
-            let receipt = if let Some(base) = expected_head {
-                let previous = NativeRecordSnapshot::open(&repo, base, &mut cx)?;
-                if &previous.declaration().descriptor != adapter.descriptor() {
-                    return Err("predecessor is not a native 2027 archive".into());
-                }
-                let mut staged = Records::default();
-                incoming.visit(&mut staged, &mut cx)?;
-                let receipt = crate::adapter_save::replace(
-                    &previous,
-                    branch.clone(),
-                    transaction,
-                    message,
-                    staged,
-                    &mut cx,
-                )?;
-                if receipt.is_none() && repo.head(&branch)? != Some(base) {
+            let previous = expected_head
+                .map(|revision| NativeRecordSnapshot::open(&repo, revision, &mut cx))
+                .transpose()?;
+            if previous
+                .as_ref()
+                .is_some_and(|snapshot| &snapshot.declaration().descriptor != adapter.descriptor())
+            {
+                return Err("predecessor is not a native 2027 archive".into());
+            }
+            // The archive emits its table inventory in addition to the native rows.
+            let mut staged = StagedRecordSave::new(
+                &path,
+                max_spool_bytes,
+                limits.max_records.saturating_add(1),
+                &cx,
+            )?;
+            if let Err(error) = incoming.visit(&mut staged, &mut cx) {
+                let _ = staged.discard(&mut cx);
+                return Err(error.into());
+            }
+            let receipt = if let Some(previous) = &previous {
+                let receipt = staged.replace(previous, &branch, transaction, &message, &mut cx)?;
+                if receipt.is_none() && repo.head(&branch)? != Some(previous.revision()) {
                     return Err(gitb_core::Error::HeadChanged.into());
                 }
                 receipt
@@ -157,7 +173,7 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                     lineage: Vec::new(),
                     descriptor: adapter.descriptor().clone(),
                 };
-                Some(import_new_model(
+                Some(staged.import(
                     &repo,
                     &ImportModel {
                         branch: &branch,
@@ -165,7 +181,6 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                         declaration: &declaration,
                         message: &message,
                     },
-                    &incoming,
                     &mut cx,
                 )?)
             };

@@ -2299,3 +2299,26 @@ Whole-process RSS includes fixture/import/native caches, sequential default/quot
 
 
 This report describes the exact measured implementation named above. Later indexed comparison/adoption and mapped-candidate rebase APIs are documented separately in [the index guide](INCREMENTAL-REFERENCE-INDEX.md) and [native rebase guide](NATIVE-REBASE.md); their delivery does not extend this measurement scope.
+
+
+## Native 2027 archive staging (2026-12-02)
+
+The fixture contains 100,000 opaque native element rows of 1,024 bytes each.
+The second archive adds one row, removes one row and changes one payload.
+The two CLI builds ran sequentially against fresh repositories using their
+default limits. Every timed call includes normal durable acknowledgement.
+This was one debug-build sample per operation on Linux x86-64, an Intel Core
+i9-9880H and ext4. Filesystem caches and host load were uncontrolled.
+
+| Operation | Previous elapsed | Staged elapsed | Previous peak RSS | Staged peak RSS |
+|---|---:|---:|---:|---:|
+| First import | 56.54 s | 80.30 s | 373.6 MiB | 270.4 MiB |
+| Update | 32.91 s | 56.04 s | 343.2 MiB | 266.1 MiB |
+
+Staging lowered peak process RSS for this fixture by 27.6% at initial import
+and 22.5% at update. Both measured operations took longer. Both builds
+produced the same revision IDs, reported the same three row changes and
+exported matching native table inventories and row bytes. The input files
+retained their original hashes. The scan still reads the complete input.
+This sample does not qualify release latency, native editor interaction, or
+larger projects. [Raw observations](benchmarks/native-2027-archive-staging-2026-12-02.json)

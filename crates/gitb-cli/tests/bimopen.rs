@@ -521,7 +521,7 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
     }
     let original = std::fs::read(&old_file).unwrap();
     ok(&["init", path(&repo), "--project", PROJECT]);
-    let first = ok(&[
+    let first_request = [
         "bimopen",
         "archive",
         "import",
@@ -529,7 +529,8 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         path(&old_file),
         "--transaction",
         "11111111111111111111111111111111",
-    ]);
+    ];
+    let first = ok(&first_request);
     let first_id = first["revision"].as_str().unwrap();
     let update = [
         "bimopen",
@@ -542,10 +543,30 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         "--expected-head",
         first_id,
     ];
+    let directory_entries = || {
+        let mut entries: Vec<_> = std::fs::read_dir(&repo)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        entries.sort();
+        entries
+    };
+    let files_before = directory_entries();
+    let witness = repo.join(".gitb-storage/witness.json");
+    let floor_before = std::fs::read(&witness).unwrap();
+    fail(
+        &[update.as_slice(), &["--max-staging-bytes", "1"]].concat(),
+        "staging",
+    );
+    assert_eq!(directory_entries(), files_before);
+    assert_eq!(std::fs::read(&witness).unwrap(), floor_before);
     let next = ok(&update);
     let next_id = next["revision"].as_str().unwrap();
     assert_ne!(next_id, first_id);
     assert_eq!(ok(&update)["receipt"]["replayed"], true);
+    let first_retry = ok(&first_request);
+    assert_eq!(first_retry["revision"], first_id);
+    assert_eq!(first_retry["receipt"]["replayed"], true);
     let unchanged = ok(&[
         "bimopen",
         "archive",
@@ -573,7 +594,6 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         "head changed",
     );
 
-    let witness = repo.join(".gitb-storage/witness.json");
     let floor = std::fs::read(&witness).unwrap();
     let args = ["bimopen", "archive", "diff", path(&repo), first_id, next_id];
     let report = ok(&args);

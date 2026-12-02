@@ -1355,8 +1355,9 @@ large-model runtime qualification for this path remain open.
 ### Native 2027 record archive
 
 The 2027 archive uses the generic declaration, immutable history and
-guarded replacement writer. It preserves raw table addresses and values
-and the presence of empty optional tables. It streams export into a
+guarded replacement writer. Both initial imports and full-file updates use the
+shared disk-backed staging index and payload spool. They preserve raw table
+addresses, values and the presence of empty optional tables. The adapter streams export into a
 staged file and declares representation-only identities. This supports
 archival versioning and exchange of the newer layout. Host-qualified
 GUID identity, native validation and structured integration for that
@@ -1367,9 +1368,9 @@ verification as structured merge opening, generalized to compare two
 exact declarations without requiring a merge session. It reports row
 totals, optional sampled keys, and table-inventory changes separately.
 A 4,096-row core fixture checks equivalent logical budget accounting
-and lower opening work than separate endpoint scans. This is an
-operation-counter comparison. The large-model elapsed time for the
-archive command remains unmeasured.
+and lower opening work than separate endpoint scans. Elapsed time for archive
+diff remains unmeasured. The separate [100,000-element staging comparison](BENCHMARKS.md#native-2027-archive-staging-2026-12-02)
+records import and update latency, peak RSS and exact archive checks.
 
 ### Local review proposals and discussion
 
@@ -1545,9 +1546,9 @@ that follow the working local path.
 
 Profiles 2/3 retain their legacy domain-local binding semantics. Explicit profile 4 adds permanent project-wide key-role/subject/device reservations, rejecting conflicting retained histories during migration. Independent host roots and remembered policy checkpoints are implemented as a separate local integration. Organization-wide identity, root rotation/disaster recovery, shared latest-policy ordering, shared audit anchors and further local model-floor/recovery qualification remain open AUT/AUD work. The delivered local model/history floor is separate from shared admission or audit ordering; domain signatures, account-state persistence and software-key storage do not establish those shared properties.
 
-The initial local web view is implemented. It remains loopback-only and
-single-repository, with browser writes limited to unattributed comments on
-open local reviews. Richer web editing and collaboration remain future work;
+The local web view is implemented. It remains loopback-only and can open
+an explicitly configured local repository catalog. Browser writes are limited
+to unattributed comments on open local reviews. Richer web editing and collaboration remain future work;
 cross-application interoperability remains deferred until this goal is
 reached. No shared cross-application schema, producer-compatibility rule or
 new adapter implementation is authorized by that discussion.

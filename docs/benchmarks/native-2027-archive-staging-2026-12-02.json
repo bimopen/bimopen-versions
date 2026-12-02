@@ -1,0 +1,80 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "baseline_commit": "a5e5bf5e1a0299ba4727f3dd122f2840257aa258",
+  "build": "Rust 1.99.0 debug profile, Linux x86-64",
+  "environment": {
+    "cpu": "Intel Core i9-9880H",
+    "logical_cpus": 16,
+    "filesystem": "ext4",
+    "cache_and_load": "Host load and filesystem caches were uncontrolled."
+  },
+  "candidate_source_sha256": {
+    "Cargo.lock": "e8c2eb981ed9ab18750d48dfb39a422de9aa352cef71e938022daa325f49d3ed",
+    "crates/gitb-cli/src/bimopen_archive.rs": "92831312ea7c116b289721c4f81a3b6a51325022beac91f80010e9f575021ac5",
+    "crates/gitb-cli/src/main.rs": "2a3e81afa445395cab56757dfe367499ae9a5764fb4e21142bb04bd4fa415fba",
+    "crates/gitb-core/src/adapter/native/staged.rs": "e4445c865e55ab7e59fa8b491cde5e68f3408ff2bab4a40c4a1211c8c316e5d9"
+  },
+  "fixture": {
+    "native_version": 2027,
+    "elements_per_archive": 100000,
+    "opaque_payload_bytes_per_element": 1024,
+    "changed_element_id": 50001,
+    "removed_element_id": 10001,
+    "added_element_id": 100001,
+    "inputs_sha256": {
+      "before.bpr": "630842040e217baf4396f0c825543b8709d4ba1657c9da3652a1103a5fe33714",
+      "after.bpr": "641e8ec6cc0ff596755a43f5ff9d191ba612f2e4033de055ca251810071ae97f"
+    }
+  },
+  "method": "One observation per phase and build, in baseline/candidate order on separate fresh repositories. Default limits and normal durable acknowledgement. /usr/bin/time peak RSS and elapsed time. Export and verification are outside the timed phases.",
+  "observations": {
+    "before": {
+      "executable_sha256": "2a346da517f3396ea3acd2dc2f2f8e2cb576f50aee056025f9309ce5f643a167",
+      "phases": {
+        "first": {
+          "seconds": 56.54,
+          "peak_rss_kib": 382560,
+          "revision": "51562a468e72862b59b173c2e51dfd2d6624697cb6db97abf1027819da843c66"
+        },
+        "update": {
+          "seconds": 32.91,
+          "peak_rss_kib": 351440,
+          "revision": "6e4c9d26adc3215599cbd5100e819f68c409d401ab50740de5050a6f73391dff"
+        }
+      },
+      "row_diff_totals": {
+        "added": 1,
+        "modified": 1,
+        "removed": 1
+      }
+    },
+    "after": {
+      "executable_sha256": "cd3e70661c1d60d997bcdc8f583a8f16434cfee06e281829d2ef635c5725b780",
+      "phases": {
+        "first": {
+          "seconds": 80.3,
+          "peak_rss_kib": 276916,
+          "revision": "51562a468e72862b59b173c2e51dfd2d6624697cb6db97abf1027819da843c66"
+        },
+        "update": {
+          "seconds": 56.04,
+          "peak_rss_kib": 272460,
+          "revision": "6e4c9d26adc3215599cbd5100e819f68c409d401ab50740de5050a6f73391dff"
+        }
+      },
+      "row_diff_totals": {
+        "added": 1,
+        "modified": 1,
+        "removed": 1
+      }
+    }
+  },
+  "verification": {
+    "input_hashes_unchanged": true,
+    "exact_export_row_and_table_inventory_checks": true,
+    "verified_native_rows_per_export": 100003,
+    "initial_and_update_revisions_match": true
+  }
+}

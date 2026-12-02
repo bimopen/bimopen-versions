@@ -26,8 +26,16 @@ gitb bimopen archive export project.gitb "$REVISION" restored.bpr
 The first import requires an empty branch. Each update uses the exact
 predecessor and writes only changed projected records. An exact retry
 returns the original receipt. An unchanged input creates no receipt.
-Source files open read-only. Export stages and publishes a new path
-without replacing an existing file.
+Source files open read-only. Both import paths stage payloads and an
+ordered record index on private scratch storage in the repository directory.
+The update walks the checked predecessor and the incoming index in projected
+key order, then commits the exact changes. It still scans the complete file
+and predecessor. `--max-staging-bytes` sets the shared logical allowance for
+staged rows, keys, change references and transient buffers. Without an override,
+the allowance is four times `--max-total-bytes` plus four times 96 bytes per
+permitted native row. The payload spool has its own bound derived from the
+native input limits. These limits do not bound total disk usage or process RSS.
+Export stages and publishes a new path without replacing an existing file.
 
 The descriptor uses table name and native key as record addresses.
 Text keys retain their UTF-8 bytes, numeric keys use eight bytes

@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-mod adapter_save;
 mod bimopen;
 mod bimopen_archive;
 mod bimopen_edited;
