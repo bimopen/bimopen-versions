@@ -1,0 +1,99 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "build": "Rust 1.99.0 release profile, Linux x86-64",
+  "cpu": "Intel Core i9-9880H",
+  "filesystem": "ext4",
+  "baseline_commit": "3a53a314e735104c47592672b6509d7ff7aa48d2",
+  "candidate_commit": "8f6181c49246d62a9a75b2917c9292c232ee3b9b",
+  "executables_sha256": {
+    "baseline": "9691c6f8d0c6b4cb75b9d05e7bcc3e9c38e563292845a91f12a96abcdcc61fbe",
+    "candidate": "804341385b9086c870602aa3dcc6e0f19947ace9e2d71ac2b83a6ddf48eb5d2d"
+  },
+  "method": "Three sequential rounds in rotating order. Before each timed import, copy one verified seed with only the predecessor on main. Time the CLI import with its normal durable acknowledgement using GNU time. The ordinary candidate uses default settings; the indexed candidate passes --max-spool-bytes 8192. Copying, fixture preparation, diff, export and verification are outside the timers. Filesystem caches and host load were uncontrolled.",
+  "fixture": {
+    "elements": 100000,
+    "payload_bytes_per_element": 1024,
+    "added": 100001,
+    "modified": 50001,
+    "removed": 10001,
+    "inputs_sha256": {
+      "before.bpr": "630842040e217baf4396f0c825543b8709d4ba1657c9da3652a1103a5fe33714",
+      "after.bpr": "641e8ec6cc0ff596755a43f5ff9d191ba612f2e4033de055ca251810071ae97f"
+    }
+  },
+  "verification": {
+    "base_revision": "51562a468e72862b59b173c2e51dfd2d6624697cb6db97abf1027819da843c66",
+    "result_revision": "6e4c9d26adc3215599cbd5100e819f68c409d401ab50740de5050a6f73391dff",
+    "same_result_revision_all_samples": true,
+    "fresh_commits_all_samples": true,
+    "unchanged_archive_input_hashes": true,
+    "exact_native_rows_per_verified_export": 100003,
+    "verified_exports": 3,
+    "exact_table_inventory": true
+  },
+  "spool": {
+    "complete_payload_calculated_bytes": 107000230,
+    "indexed_limit_accepted_bytes": 2140,
+    "indexed_limit_refused_bytes": 2139,
+    "refusal_left_head_unchanged": true,
+    "scope": "Logical bytes of canonical record envelopes in the payload spool. Excludes the disk-backed index, filesystem overhead and other temporary files."
+  },
+  "samples": [
+    {
+      "round": 1,
+      "variant": "baseline",
+      "seconds": 5.04,
+      "peak_rss_kib": 254720
+    },
+    {
+      "round": 1,
+      "variant": "ordinary",
+      "seconds": 4.53,
+      "peak_rss_kib": 255280
+    },
+    {
+      "round": 1,
+      "variant": "indexed",
+      "seconds": 5.0,
+      "peak_rss_kib": 256168
+    },
+    {
+      "round": 2,
+      "variant": "ordinary",
+      "seconds": 4.19,
+      "peak_rss_kib": 255148
+    },
+    {
+      "round": 2,
+      "variant": "indexed",
+      "seconds": 4.09,
+      "peak_rss_kib": 255532
+    },
+    {
+      "round": 2,
+      "variant": "baseline",
+      "seconds": 4.3,
+      "peak_rss_kib": 255588
+    },
+    {
+      "round": 3,
+      "variant": "indexed",
+      "seconds": 3.71,
+      "peak_rss_kib": 255968
+    },
+    {
+      "round": 3,
+      "variant": "baseline",
+      "seconds": 4.12,
+      "peak_rss_kib": 255400
+    },
+    {
+      "round": 3,
+      "variant": "ordinary",
+      "seconds": 3.62,
+      "peak_rss_kib": 255920
+    }
+  ]
+}

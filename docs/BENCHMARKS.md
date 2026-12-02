@@ -2347,3 +2347,31 @@ The prototype took longer in this run. The ordinary path remains the default,
 and `--max-spool-bytes` opts into the indexed path for disk-constrained updates.
 This sample does not qualify release latency or the default path after its
 verified-hash reuse change. [Raw observations](benchmarks/native-2027-indexed-replacement-2026-12-02.json)
+
+### Release build measurements on fresh updates (2026-12-02)
+
+The release comparison used the same 100,000-element fixture. Each timed
+update started from an independent copy of a verified repository containing
+only the predecessor on `main`. The order rotated over three rounds. Each
+measurement includes durable acknowledgement. Fixture preparation, copying,
+diff and export were outside the update timers. Filesystem caches
+and host load were uncontrolled.
+
+| Update path | Elapsed median (range) | Peak RSS median | Payload spool |
+|---|---:|---:|---:|
+| Previous release build | 4.30 s (4.12–5.04) | 249.4 MiB | 102.0 MiB calculated |
+| Current release build, ordinary path | 4.19 s (3.62–4.53) | 249.3 MiB | 102.0 MiB calculated |
+| Current release build, indexed path | 4.09 s (3.71–5.00) | 250.0 MiB | 2,140 bytes verified |
+
+Every update created the same revision. An independent native reader checked
+all 100,003 rows and the exact table inventory in one export per variant.
+All archive input hashes matched. In a separate indexed run, a limit of
+2,139 bytes failed and left the branch head at its predecessor. The same update
+succeeded at 2,140 bytes, the sum of the two changed record envelopes. Spool
+sizes exclude the temporary indexes and filesystem overhead.
+
+The elapsed ranges overlapped and process RSS was similar on this host. The
+indexed path primarily changes payload spool usage for sparse edits. This
+fixture covers one native layout and one update size on Linux. Real
+building models, larger archives and interactive host edit batches require
+separate measurements. [Raw observations](benchmarks/native-2027-archive-release-2026-12-02.json)
