@@ -9,7 +9,7 @@ use gitb_core::{
     adapter::{
         AdapterDescriptor, IdentityKind, ModelAdapter, OperationContext, ReconstructionKind,
         RecordAddressRef, RecordRef, RecordSink, RecordSource, ReferenceCoverage,
-        native::NativeRecordSnapshot,
+        native::{NativeRecordSnapshot, stream_revision_records},
     },
 };
 use redb::{
@@ -422,9 +422,35 @@ pub fn export(
     if &snapshot.declaration().descriptor != ArchiveAdapter::default().descriptor() {
         return Err(Error::Invalid("revision is not a native 2027 archive"));
     }
-    write_staged(path.as_ref(), limits, |tx| {
+    export_records(path.as_ref(), limits, |output| {
+        snapshot.visit(output, cx).map_err(Error::from)
+    })
+}
+
+/// Reconstruct the verified archive in one full scan of the immutable revision.
+/// The complete native output is staged and verified before publication.
+pub fn export_single_pass(
+    repo: &Repository,
+    revision: ContentId,
+    path: impl AsRef<Path>,
+    limits: AdapterLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<usize> {
+    let adapter = ArchiveAdapter::default();
+    export_records(path.as_ref(), limits, |output| {
+        stream_revision_records(repo, revision, adapter.descriptor(), output, cx)
+            .map_err(Error::from)
+    })
+}
+
+fn export_records(
+    path: &Path,
+    limits: AdapterLimits,
+    visit: impl FnOnce(&mut Output<'_>) -> Result<()>,
+) -> Result<usize> {
+    write_staged(path, limits, |tx| {
         let mut output = Output::new(tx, limits)?;
-        snapshot.visit(&mut output, cx)?;
+        visit(&mut output)?;
         output.finish(tx)
     })
 }

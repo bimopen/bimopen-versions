@@ -78,6 +78,9 @@ pub(crate) enum ArchiveCommand {
         path: PathBuf,
         revision: ContentId,
         output: PathBuf,
+        /// Verify the revision while staging the native output in one full scan.
+        #[arg(long)]
+        single_pass: bool,
         #[command(flatten)]
         limits: NativeLimits,
     },
@@ -264,13 +267,18 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
             path,
             revision,
             output,
+            single_pass,
             limits,
         } => {
             let limits = limits.adapter();
             let mut cx =
                 OperationContext::new(operation_limits(limits, false), &clock, &NeverCancelled)?;
             let repo = Repository::open(path)?;
-            let rows = archive2027::export(&repo, revision, output, limits, &mut cx)?;
+            let rows = if single_pass {
+                archive2027::export_single_pass(&repo, revision, output, limits, &mut cx)?
+            } else {
+                archive2027::export(&repo, revision, output, limits, &mut cx)?
+            };
             json!({"revision":revision,"rows":rows,"native_format":2027,"archive_only":true})
         }
     })

@@ -2413,3 +2413,39 @@ and other allocations, so the spool budget cannot enforce a process memory
 limit. These observations cover synthetic archival operations on one Linux
 host. They do not measure host edit batches or rendering capacity.
 [Raw observations](benchmarks/native-2027-archive-release-scale-2026-12-02.json)
+
+### One-pass native archive export (2026-12-02)
+
+Both release builds exported the same retained revisions to new files. The
+one-pass prototype first checks the declared adapter through a bounded lookup.
+It then verifies the complete immutable revision while populating a private
+native database. Table inventory checks and file publication follow that scan.
+The preceding exporter scanned the full revision once before starting to
+reconstruct it and then scanned it again while writing. Timers include the
+whole command and durable output publication. Host load and filesystem caches
+were uncontrolled.
+
+| Elements | Samples per path | Previous elapsed | One-pass elapsed | Previous peak RSS | One-pass peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 100,000 | 3 | 8.42 s | 5.53 s | 209 MiB | 211 MiB |
+| 1,000,000 | 1 | 59.46 s | 117.12 s | 1095 MiB | 1098 MiB |
+
+The repeated row reports medians. The first pair at one million elements did
+not control cache state. Two follow-up pairs used the same preparation for
+both commands. One read the repository file before each timed command. The
+other requested targeted eviction of the file's cached pages before each
+command. The eviction request was advisory. The order also reversed between
+the two follow-up pairs.
+
+| Repository cache preparation | Previous elapsed | One-pass elapsed |
+|---|---:|---:|
+| Read before each run | 45.16 s | 51.38 s |
+| Eviction requested before each run | 188.54 s | 141.72 s |
+
+A separate native reader checked keys, exact row bytes and table inventory
+in all twelve exports. The retained repository witnesses and native input
+hashes remained unchanged. The one-pass path was faster in the repeated
+100,000-element test and did not show a consistent latency advantage at one
+million. GitB keeps the two-pass default and exposes the new path as
+`--single-pass`. These measurements use one Linux host and cover archival
+export. [Raw observations](benchmarks/native-2027-archive-one-pass-export-2026-12-02.json)

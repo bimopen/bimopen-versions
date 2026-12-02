@@ -1551,7 +1551,7 @@ mod native {
             AdapterDeclaration, Record, RecordAddress, RecordBatch, RecordChange, codec,
             native::{
                 FileImportOptions, ImportModel, NativeRecordSnapshot, export_file_model,
-                import_file_model, import_new_model, prepare_record_batch,
+                import_file_model, import_new_model, prepare_record_batch, stream_revision_records,
             },
         },
     };
@@ -2005,6 +2005,35 @@ mod native {
         expected.sort_by(|a, b| a.address.cmp(&b.address));
         assert_eq!(rows(&repository, receipt.revision), expected);
 
+        let stream_limits = OperationLimits {
+            max_records: 2 * EXPECTED.len(),
+            max_key_bytes: EXPECTED
+                .iter()
+                .map(|row| row.record.address.key.len())
+                .max()
+                .unwrap(),
+            max_value_bytes: EXPECTED
+                .iter()
+                .map(|row| row.record.value.len())
+                .max()
+                .unwrap(),
+            ..OperationLimits::default()
+        };
+        let mut streaming = OperationContext::new(stream_limits, &clock, &cancel).unwrap();
+        let mut collected = FullRows(Vec::new());
+        stream_revision_records(
+            &repository,
+            receipt.revision,
+            adapter.descriptor(),
+            &mut collected,
+            &mut streaming,
+        )
+        .unwrap();
+        collected.0.sort_by(|a, b| a.address.cmp(&b.address));
+        assert_eq!(collected.0, expected);
+        // The decoder and collecting sink each charge one record per row.
+        assert_eq!(streaming.work().records, 2 * EXPECTED.len());
+
         let mut output = FileOutput::default();
         let mut exporting =
             OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
@@ -2072,6 +2101,19 @@ mod native {
         let result = export_file_model(&snapshot, &mismatched, &mut output, &mut exporting);
         assert!(matches!(result, Err(Error::Invalid(_))));
         assert!(output.0.is_empty());
+
+        let mut streaming =
+            OperationContext::new(OperationLimits::default(), &clock, &cancel).unwrap();
+        let mut collected = FullRows(Vec::new());
+        let result = stream_revision_records(
+            &repository,
+            receipt.revision,
+            mismatched.descriptor(),
+            &mut collected,
+            &mut streaming,
+        );
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert!(collected.0.is_empty());
     }
 
     #[test]

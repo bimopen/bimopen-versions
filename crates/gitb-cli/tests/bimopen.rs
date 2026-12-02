@@ -641,7 +641,7 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
     let identical = ok(&["bimopen", "archive", "diff", path(&repo), next_id, next_id]);
     assert_eq!(identical["diff"]["selected_rows"], 0);
     assert_eq!(identical["diff"]["table_inventory"], Value::Null);
-    assert_eq!(std::fs::read(witness).unwrap(), floor);
+    assert_eq!(std::fs::read(&witness).unwrap(), floor);
 
     for (id, payload, cache) in [
         (first_id, b"first".as_slice(), true),
@@ -656,7 +656,26 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
             id,
             path(&destination),
         ];
-        assert_eq!(ok(&export)["rows"], 7);
+        let entries_before = temp.path().read_dir().unwrap().count();
+        fail(
+            &[export.as_slice(), &["--single-pass", "--max-records", "6"]].concat(),
+            "native record count",
+        );
+        assert!(!destination.exists());
+        assert_eq!(temp.path().read_dir().unwrap().count(), entries_before);
+        assert_eq!(std::fs::read(&witness).unwrap(), floor);
+        let tight = [
+            export.as_slice(),
+            &[
+                "--single-pass",
+                "--max-key-bytes",
+                "32",
+                "--max-record-bytes",
+                "32",
+            ],
+        ]
+        .concat();
+        assert_eq!(ok(&tight)["rows"], 7);
         fail(&export, "exist");
         let restored = ReadOnlyDatabase::open(&destination).unwrap();
         let tx = restored.begin_read().unwrap();

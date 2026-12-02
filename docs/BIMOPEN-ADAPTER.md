@@ -41,7 +41,13 @@ transient buffers. Without an override, the allowance is four times
 `--max-total-bytes` plus four times 96 bytes per permitted native row. The
 ordinary payload spool has its own bound derived from the native input limits.
 These limits do not bound total disk usage or process RSS.
-Export stages and publishes a new path without replacing an existing file.
+Export stages a private native database and checks the table inventory
+before publishing a new path. A verification or staging failure leaves no
+output, and publication never replaces an existing path. The default exporter
+verifies the entire projection before reconstructing it. Use `--single-pass`
+to verify the projection while staging its records. Both paths check the
+adapter declaration and exact record bytes. The single-pass path had variable
+latency at one million elements and is opt-in.
 
 The default archive budget permits one million native rows and 512 MiB of
 native keys and values. Metadata rows count toward these limits. For larger

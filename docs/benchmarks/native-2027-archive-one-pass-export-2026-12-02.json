@@ -1,0 +1,206 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "baseline_commit": "8f6181c49246d62a9a75b2917c9292c232ee3b9b",
+  "one_pass_prototype_sources_sha256": {
+    "Cargo.lock": "e8c2eb981ed9ab18750d48dfb39a422de9aa352cef71e938022daa325f49d3ed",
+    "crates/gitb-core/src/adapter/native.rs": "51fef79361d27bf7b46d0e84fbf641b150981feaff1f4c90687b4dd970d0c6cb",
+    "crates/gitb-bimopen/src/native/archive2027.rs": "b68db09863cb55d494b2d2c8832dec5a471044d56aacf780b7ebcea38bdaed5a"
+  },
+  "build": "Rust 1.99.0 release profile, Linux x86-64",
+  "cpu": "Intel Core i9-9880H",
+  "filesystem": "ext4",
+  "method": "Run both release builds sequentially against the same immutable revision in each GitB repository. Start each timed command with a new destination path. The full export timer includes staging, durable publication and process exit. Commands run in the sample order. An independent native reader verifies every export after the final timed command at each size. Host load and filesystem caches were uncontrolled. Load averages cover the 1, 5 and 15 minutes before each sample.",
+  "fixture": "Previously retained native 2027 revisions. The final archives have 1,024 opaque bytes per element, three metadata rows and four tables.",
+  "binary_sha256": {
+    "baseline": "804341385b9086c870602aa3dcc6e0f19947ace9e2d71ac2b83a6ddf48eb5d2d",
+    "candidate": "7402595b512e1cbf72e80960294eabbda2f581df91017fca9ef3a3935db9dce5"
+  },
+  "results": [
+    {
+      "elements": 100000,
+      "revision": "6e4c9d26adc3215599cbd5100e819f68c409d401ab50740de5050a6f73391dff",
+      "input_sha256": "641e8ec6cc0ff596755a43f5ff9d191ba612f2e4033de055ca251810071ae97f",
+      "limits": [],
+      "rows_verified_per_export": 100003,
+      "verified_exports": 6,
+      "repository_witness_unchanged": true,
+      "input_unchanged": true,
+      "samples": [
+        {
+          "round": 1,
+          "variant": "baseline",
+          "seconds": 13.97,
+          "peak_rss_kib": 213336,
+          "load_average_before": [
+            33.53,
+            29.07,
+            22.62
+          ]
+        },
+        {
+          "round": 1,
+          "variant": "candidate",
+          "seconds": 5.75,
+          "peak_rss_kib": 216348,
+          "load_average_before": [
+            33.94,
+            29.3,
+            22.76
+          ]
+        },
+        {
+          "round": 2,
+          "variant": "candidate",
+          "seconds": 5.43,
+          "peak_rss_kib": 216132,
+          "load_average_before": [
+            32.83,
+            29.22,
+            22.81
+          ]
+        },
+        {
+          "round": 2,
+          "variant": "baseline",
+          "seconds": 7.97,
+          "peak_rss_kib": 213864,
+          "load_average_before": [
+            32.05,
+            29.11,
+            22.81
+          ]
+        },
+        {
+          "round": 3,
+          "variant": "baseline",
+          "seconds": 8.42,
+          "peak_rss_kib": 213960,
+          "load_average_before": [
+            32.52,
+            29.26,
+            22.89
+          ]
+        },
+        {
+          "round": 3,
+          "variant": "candidate",
+          "seconds": 5.53,
+          "peak_rss_kib": 216688,
+          "load_average_before": [
+            32.76,
+            29.42,
+            23.01
+          ]
+        }
+      ]
+    },
+    {
+      "elements": 1000000,
+      "revision": "b78e5853a0507e8e2352babed43ba4a7e22f057a5b6043f9dfc08c860a6109ca",
+      "input_sha256": "540c6004d53a0a71a71a795646421313bee394e6658ea9b1e813270902158480",
+      "limits": [
+        "--max-records",
+        "1000010",
+        "--max-total-bytes",
+        "1100000000"
+      ],
+      "rows_verified_per_export": 1000003,
+      "verified_exports": 2,
+      "repository_witness_unchanged": true,
+      "input_unchanged": true,
+      "samples": [
+        {
+          "round": 1,
+          "variant": "candidate",
+          "seconds": 117.12,
+          "peak_rss_kib": 1124796,
+          "load_average_before": [
+            32.63,
+            29.6,
+            23.21
+          ]
+        },
+        {
+          "round": 1,
+          "variant": "baseline",
+          "seconds": 59.46,
+          "peak_rss_kib": 1121436,
+          "load_average_before": [
+            33.22,
+            30.82,
+            24.44
+          ]
+        }
+      ]
+    }
+  ],
+  "matched_cache_trials": {
+    "elements": 1000000,
+    "revision": "b78e5853a0507e8e2352babed43ba4a7e22f057a5b6043f9dfc08c860a6109ca",
+    "input_sha256": "540c6004d53a0a71a71a795646421313bee394e6658ea9b1e813270902158480",
+    "limits": [
+      "--max-records",
+      "1000010",
+      "--max-total-bytes",
+      "1100000000"
+    ],
+    "rows_verified_per_export": 1000003,
+    "verified_exports": 4,
+    "repository_witness_unchanged": true,
+    "input_unchanged": true,
+    "samples": [
+      {
+        "round": 1,
+        "variant": "baseline",
+        "seconds": 45.16,
+        "peak_rss_kib": 1122412,
+        "load_average_before": [
+          12.38,
+          24.66,
+          22.97
+        ],
+        "cache_preparation": "prewarm-repository-file"
+      },
+      {
+        "round": 1,
+        "variant": "candidate",
+        "seconds": 51.38,
+        "peak_rss_kib": 1124612,
+        "load_average_before": [
+          13.41,
+          23.07,
+          22.5
+        ],
+        "cache_preparation": "prewarm-repository-file"
+      },
+      {
+        "round": 2,
+        "variant": "candidate",
+        "seconds": 141.72,
+        "peak_rss_kib": 1124036,
+        "load_average_before": [
+          17.2,
+          22.64,
+          22.38
+        ],
+        "cache_preparation": "request-repository-cache-eviction"
+      },
+      {
+        "round": 2,
+        "variant": "baseline",
+        "seconds": 188.54,
+        "peak_rss_kib": 1120808,
+        "load_average_before": [
+          25.29,
+          23.55,
+          22.73
+        ],
+        "cache_preparation": "request-repository-cache-eviction"
+      }
+    ]
+  },
+  "matched_cache_method": "At one million elements, prime the repository file with sequential reads before each command in the first pair. In the second pair, request targeted eviction of cached pages for that same file with POSIX_FADV_DONTNEED before each command. The request is advisory. Reverse the command order in the second pair. Cache preparation and independent checks are outside the timers.",
+  "publication_choice": "The timed prototype selected one pass directly. The same algorithm is available behind --single-pass in the delivered CLI. The preceding two-pass path remains the default."
+}

@@ -6,9 +6,10 @@
 //! then inspect only selected records; they do not certify application semantics.
 //! Returned ordinary core requests still require the guarded native writer.
 use super::{
-    AdapterDeclaration, ByteSource, DecompositionReport, FileAdapter, IdentityKind,
-    OperationContext, OperationLimits, OperationScope, ReconstructionKind, ReconstructionReport,
-    RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource, codec,
+    AdapterDeclaration, AdapterDescriptor, ByteSource, DecompositionReport, FileAdapter,
+    IdentityKind, OperationContext, OperationLimits, OperationScope, ReconstructionKind,
+    ReconstructionReport, RecordAddressRef, RecordBatch, RecordRef, RecordSink, RecordSource,
+    codec,
 };
 use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
@@ -46,30 +47,31 @@ fn add(a: usize, b: usize) -> Result<usize> {
 pub(crate) fn envelope_len(namespace: usize, key: usize, value: usize) -> Result<usize> {
     add(30, add(namespace, add(key, value)?)?)
 }
-fn envelope_cap(cx: &OperationContext<'_>) -> Result<usize> {
-    let l = cx.limits();
-    Ok(
-        envelope_len(l.max_namespace_bytes, l.max_key_bytes, l.max_value_bytes)?
-            .max(l.max_metadata_bytes)
-            .min(cx.remaining_input_bytes()),
+fn record_envelope_cap(limits: OperationLimits) -> Result<usize> {
+    envelope_len(
+        limits.max_namespace_bytes,
+        limits.max_key_bytes,
+        limits.max_value_bytes,
     )
+}
+fn envelope_cap(cx: &OperationContext<'_>) -> Result<usize> {
+    let limits = cx.limits();
+    Ok(record_envelope_cap(limits)?
+        .max(limits.max_metadata_bytes)
+        .min(cx.remaining_input_bytes()))
 }
 
 fn read_point(
-    limits: OperationLimits,
+    maximum_bytes: usize,
     cx: &mut OperationContext<'_>,
     read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<u8>>> {
     charge_point_work(cx)?;
     // Check bounds before hashing or copying the stored value.
-    let cap = envelope_len(
-        limits.max_namespace_bytes,
-        limits.max_key_bytes,
-        limits.max_value_bytes,
-    )?
-    .min(envelope_cap(cx)?)
-    .min(cx.remaining_staging_bytes())
-    .min((cx.limits().max_work - cx.work().work).saturating_sub(4) / 2);
+    let cap = maximum_bytes
+        .min(envelope_cap(cx)?)
+        .min(cx.remaining_staging_bytes())
+        .min((cx.limits().max_work - cx.work().work).saturating_sub(4) / 2);
     let value = read(cap)?;
     if let Some(bytes) = &value {
         cx.charge_work(add(bytes.len(), 4)?)?;
@@ -103,8 +105,7 @@ fn read_declaration(
     cx: &mut OperationContext<'_>,
     read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<(ContentId, AdapterDeclaration)>> {
-    let cap = cx.remaining_metadata_bytes();
-    let manifest = read_point(cx.limits(), cx, |limit| read(limit.min(cap)))?;
+    let manifest = read_point(cx.remaining_metadata_bytes(), cx, read)?;
     let Some(bytes) = manifest else {
         return Ok(None);
     };
@@ -396,7 +397,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
     }
     fn value(&self, id: ElementId, cx: &mut OperationContext<'_>) -> Result<Option<Vec<u8>>> {
         self.ready(cx)?;
-        read_point(self.limits, cx, |cap| {
+        read_point(record_envelope_cap(self.limits)?, cx, |cap| {
             self.repository.value_bounded(self.revision, id, cap)
         })
     }
@@ -404,7 +405,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
     fn visit_encoded(
         &self,
         cx: &mut OperationContext<'_>,
-        mut visitor: impl FnMut(
+        visitor: impl FnMut(
             ElementId,
             ContentId,
             RecordRef<'_>,
@@ -413,28 +414,84 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         ) -> Result<()>,
     ) -> Result<()> {
         self.ready(cx)?;
-        let scope = cx.scope();
-        let mut found = false;
-        visit_with_context(self.repository, self.revision, cx, |id, blob, bytes, cx| {
-            if id == codec::manifest_id() {
-                cx.charge_input(bytes.len())?;
-                cx.charge_work(bytes.len())?;
-                if found || ContentId::hash(bytes) != self.declaration_id {
-                    return Err(invalid("adapter declaration changed"));
-                }
-                found = true;
-            } else {
-                visitor(id, blob, codec::decode_record(id, bytes, cx)?, bytes, cx)?;
-                check_scope(cx, &scope)?;
-            }
-            Ok(())
-        })?;
-        if !found {
-            return Err(invalid("missing generic adapter declaration"));
-        }
-        check_scope(cx, &scope)?;
+        visit_declared_records(
+            self.repository,
+            self.revision,
+            self.declaration_id,
+            cx,
+            visitor,
+        )?;
         self.ready(cx)
     }
+}
+
+/// Deliver one exact revision to an adapter that stages its output privately.
+/// The bounded declaration lookup must match the expected adapter before any
+/// records are delivered. The walk verifies that declaration again and checks
+/// every record and its address in one pinned native read. A callback can
+/// receive records before a later verification failure, so the caller may
+/// publish its output only after this function succeeds.
+pub fn stream_revision_records(
+    repository: &Repository,
+    revision: ContentId,
+    expected: &AdapterDescriptor,
+    sink: &mut dyn RecordSink,
+    cx: &mut OperationContext<'_>,
+) -> Result<()> {
+    cx.check()?;
+    repository.check_storage_health()?;
+    let capabilities = repository.local_draft_capabilities()?;
+    let (declaration_id, declaration) = read_revision_declaration(repository, revision, cx)?
+        .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+    if &declaration.descriptor != expected {
+        return Err(invalid(
+            "adapter descriptor does not match model declaration",
+        ));
+    }
+    visit_declared_records(
+        repository,
+        revision,
+        declaration_id,
+        cx,
+        |_, _, record, _, cx| sink.record(record, cx),
+    )?;
+    repository.check_local_draft_capabilities(capabilities)?;
+    repository.check_storage_health()
+}
+
+fn visit_declared_records(
+    repository: &Repository,
+    revision: ContentId,
+    declaration_id: ContentId,
+    cx: &mut OperationContext<'_>,
+    mut visitor: impl FnMut(
+        ElementId,
+        ContentId,
+        RecordRef<'_>,
+        &[u8],
+        &mut OperationContext<'_>,
+    ) -> Result<()>,
+) -> Result<()> {
+    let scope = cx.scope();
+    let mut found = false;
+    visit_with_context(repository, revision, cx, |id, blob, bytes, cx| {
+        if id == codec::manifest_id() {
+            cx.charge_input(bytes.len())?;
+            cx.charge_work(bytes.len())?;
+            if found || ContentId::hash(bytes) != declaration_id {
+                return Err(invalid("adapter declaration changed"));
+            }
+            found = true;
+        } else {
+            visitor(id, blob, codec::decode_record(id, bytes, cx)?, bytes, cx)?;
+            check_scope(cx, &scope)?;
+        }
+        Ok(())
+    })?;
+    if !found {
+        return Err(invalid("missing generic adapter declaration"));
+    }
+    check_scope(cx, &scope)
 }
 
 impl RecordSource for NativeRecordSnapshot<'_> {
@@ -964,9 +1021,8 @@ fn recover_record_batch_at_current_storage(
     }
     let mut values =
         repository.revision_values_at(&tx, batch.base, add(batch.changes.len(), 1)?)?;
-    let metadata = cx.remaining_metadata_bytes();
-    let manifest = read_point(cx.limits(), cx, |cap| {
-        values.value(codec::manifest_id(), cap.min(metadata))
+    let manifest = read_point(cx.remaining_metadata_bytes(), cx, |cap| {
+        values.value(codec::manifest_id(), cap)
     })?
     .ok_or_else(|| invalid("missing generic adapter declaration"))?;
     let (id, declaration) = decode_revision_declaration(repository.project(), &manifest, cx)?;
@@ -983,7 +1039,9 @@ fn recover_record_batch_at_current_storage(
     cx.release_staging(manifest.len())?;
     drop(manifest);
     let request = project_batch(batch, limits, cx.limits(), None, cx, |id, cx| {
-        read_point(cx.limits(), cx, |cap| values.value(id, cap))
+        read_point(record_envelope_cap(cx.limits())?, cx, |cap| {
+            values.value(id, cap)
+        })
     })?;
     let fingerprint = ContentId::hash(&crate::draft::request_bytes(
         repository.project(),
