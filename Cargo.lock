@@ -746,6 +746,7 @@ dependencies = [
  "gitb-bimopen",
  "gitb-core",
  "gitb-credentials",
+ "gitb-editor-client",
  "gitb-exchange",
  "gitb-trust",
  "hex",
@@ -787,6 +788,16 @@ dependencies = [
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
  "zeroize",
+]
+
+[[package]]
+name = "gitb-editor-client"
+version = "0.1.0"
+dependencies = [
+ "gitb-core",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

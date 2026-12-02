@@ -26,6 +26,7 @@ getrandom = "=0.4.3"
 hex.workspace = true
 
 [dev-dependencies]
+gitb-editor-client = { path = "../gitb-editor-client" }
 sha2.workspace = true
 tempfile.workspace = true
 redb.workspace = true

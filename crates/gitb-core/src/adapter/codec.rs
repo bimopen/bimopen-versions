@@ -105,6 +105,7 @@ pub fn encode_record(record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Re
 /// consumer has finished using the temporary buffer. This is useful for
 /// streaming paths that immediately spool the encoded bytes while also
 /// retaining other staged structures.
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub(crate) fn with_encoded_record<T>(
     record: RecordRef<'_>,
     cx: &mut OperationContext<'_>,

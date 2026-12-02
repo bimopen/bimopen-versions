@@ -1,0 +1,423 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Blocking client for the save lifecycle of a supervised `gitb serve-stdio`
+//! process. The host owns the child, its private pipes and the exact batch it
+//! must retain for recovery. Use the client from a background worker.
+
+use gitb_core::{ContentId, NodeId, ProjectId, TransactionId, adapter::RecordBatch};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
+use std::io::{self, Read, Write};
+
+const VERSION: u8 = 1;
+const MAX_FRAME_BYTES: usize = 8 << 20;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Input(&'static str),
+    #[error("invalid editor protocol: {0}")]
+    Protocol(&'static str),
+    #[error("editor connection is closed")]
+    Closed,
+    #[error("editor transport: {0}")]
+    Transport(#[from] io::Error),
+    #[error("editor refused the request ({code}): {message}")]
+    Remote {
+        code: String,
+        message: String,
+        terminal: bool,
+    },
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// The host obtains these independently of the unverified greeting. A
+/// physical replica change requires an explicit new target from the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditTarget {
+    pub project: ProjectId,
+    pub replica: NodeId,
+    pub branch: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct EditSession {
+    pub revision: ContentId,
+    pub declaration: ContentId,
+    pub records: usize,
+    pub record_bytes: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct DraftReceipt {
+    pub revision: ContentId,
+    pub durability: String,
+    pub attribution: String,
+    pub replayed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CommittedEdit {
+    pub receipt: DraftReceipt,
+    pub session: EditSession,
+    pub semantically_validated: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RecoveredEdit {
+    #[serde(deserialize_with = "present_option")]
+    pub receipt: Option<DraftReceipt>,
+    pub semantically_validated: bool,
+}
+
+/// One ordered edit connection. Local input errors and nonterminal remote
+/// refusals leave it usable. An I/O error, a terminal refusal or an invalid
+/// response closes it to further requests. A missing commit reply leaves the
+/// result unknown. Reconnect and recover using the retained original batch.
+pub struct EditorClient<R, W> {
+    input: R,
+    output: W,
+    target: EditTarget,
+    maximum_frame: usize,
+    last_id: u64,
+    pending: Option<u64>,
+    closed: bool,
+}
+
+impl<R: Read, W: Write> EditorClient<R, W> {
+    /// `input` reads from the child and `output` writes to the child.
+    pub fn connect(mut input: R, output: W, target: EditTarget) -> Result<Self> {
+        let greeting: Greeting = read_frame(&mut input, MAX_FRAME_BYTES)?;
+        if greeting.version != VERSION || greeting.event != "ready" {
+            return Err(Error::Protocol("unsupported editor greeting"));
+        }
+        if greeting.project != target.project
+            || greeting.replica != target.replica
+            || greeting.edit_branch.as_deref() != Some(&target.branch)
+            || greeting.shared_admission
+        {
+            return Err(Error::Protocol(
+                "editor target does not match expected local replica and branch",
+            ));
+        }
+        let maximum_frame = greeting.limits.frame_bytes.min(MAX_FRAME_BYTES);
+        if maximum_frame == 0 {
+            return Err(Error::Protocol("invalid editor frame limit"));
+        }
+        Ok(Self {
+            input,
+            output,
+            target,
+            maximum_frame,
+            last_id: 0,
+            pending: None,
+            closed: false,
+        })
+    }
+
+    pub fn head(&mut self) -> Result<Option<ContentId>> {
+        let branch = self.target.branch.clone();
+        let reply: Head = self.request(Request::Head { branch: &branch })?;
+        Ok(reply.head)
+    }
+
+    pub fn open_edit(&mut self, revision: ContentId) -> Result<EditSession> {
+        let reply: Opened = self.request(Request::OpenEdit { revision })?;
+        if reply.session.revision != revision {
+            return self.protocol_error("opened an unexpected revision");
+        }
+        Ok(reply.session)
+    }
+
+    /// The caller retains the exact batch for retries and acknowledgement
+    /// recovery. Preparing stages the batch. It does not publish a revision.
+    pub fn prepare_edit(&mut self, batch: &RecordBatch) -> Result<()> {
+        self.require_target(batch)?;
+        if self.pending.is_some() {
+            return Err(Error::Input(
+                "discard the retained edit before preparing another",
+            ));
+        }
+        let reply: Prepared = self.request(Request::PrepareEdit {
+            batch: batch.into(),
+        })?;
+        if reply.token != self.last_id {
+            return self.protocol_error("prepared token does not match its request");
+        }
+        self.pending = Some(reply.token);
+        Ok(())
+    }
+
+    /// Commit the current prepared batch. Repeating this call while the
+    /// connection survives asks for the existing receipt. The host must
+    /// handle an unknown outcome before sending any replacement edit.
+    pub fn commit_edit(&mut self) -> Result<CommittedEdit> {
+        let token = self.pending_token()?;
+        self.request(Request::CommitEdit { token })
+    }
+
+    /// Release the retained batch and token, including after a durable commit.
+    pub fn discard_edit(&mut self) -> Result<()> {
+        let token = self.pending_token()?;
+        let _: Done = self.request(Request::DiscardEdit { token })?;
+        self.pending = None;
+        Ok(())
+    }
+
+    pub fn close_edit(&mut self) -> Result<()> {
+        let _: Done = self.request(Request::CloseEdit)?;
+        Ok(())
+    }
+
+    /// Look up the exact saved batch. A verified miss leaves reconciliation
+    /// and any subsequent attempt to the host.
+    pub fn recover_edit(&mut self, batch: &RecordBatch) -> Result<RecoveredEdit> {
+        self.require_target(batch)?;
+        self.request(Request::RecoverEdit {
+            batch: batch.into(),
+        })
+    }
+
+    pub fn shutdown(mut self) -> Result<()> {
+        let _: Done = self.request(Request::Shutdown)?;
+        Ok(())
+    }
+
+    fn pending_token(&self) -> Result<u64> {
+        self.ensure_open()?;
+        self.pending.ok_or(Error::Input("no prepared editor batch"))
+    }
+
+    fn require_target(&self, batch: &RecordBatch) -> Result<()> {
+        self.ensure_open()?;
+        if batch.project != self.target.project || batch.branch != self.target.branch {
+            return Err(Error::Input("batch targets another project or branch"));
+        }
+        Ok(())
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        if self.closed {
+            Err(Error::Closed)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn protocol_error<T>(&mut self, message: &'static str) -> Result<T> {
+        self.closed = true;
+        Err(Error::Protocol(message))
+    }
+
+    fn request<T: DeserializeOwned>(&mut self, request: Request<'_>) -> Result<T> {
+        self.ensure_open()?;
+        let id = self
+            .last_id
+            .checked_add(1)
+            .ok_or(Error::Input("editor request IDs exhausted"))?;
+        let body = encode_frame(
+            &Envelope {
+                version: VERSION,
+                id,
+                request,
+            },
+            self.maximum_frame,
+        )?;
+        // A partial frame write or a lost reply ends this connection. The
+        // caller keeps the batch and can recover an uncertain commit later.
+        self.closed = true;
+        self.last_id = id;
+        self.output.write_all(&(body.len() as u32).to_be_bytes())?;
+        self.output.write_all(&body)?;
+        self.output.flush()?;
+        let reply: Reply<T> = read_frame(&mut self.input, self.maximum_frame)?;
+        if reply.version != VERSION || reply.id != id {
+            return Err(Error::Protocol("response does not match the request"));
+        }
+        match (
+            reply.ok,
+            reply.result,
+            reply.code,
+            reply.error,
+            reply.terminal,
+        ) {
+            (true, Some(result), None, None, None) => {
+                self.closed = false;
+                Ok(result)
+            }
+            (false, None, Some(code), Some(message), Some(terminal)) => {
+                self.closed = terminal;
+                Err(Error::Remote {
+                    code,
+                    message,
+                    terminal,
+                })
+            }
+            _ => Err(Error::Protocol("invalid response outcome")),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Greeting {
+    version: u8,
+    event: String,
+    project: ProjectId,
+    replica: NodeId,
+    edit_branch: Option<String>,
+    shared_admission: bool,
+    limits: GreetingLimits,
+}
+
+#[derive(Deserialize)]
+struct GreetingLimits {
+    frame_bytes: usize,
+}
+
+#[derive(Deserialize)]
+struct Reply<T> {
+    version: u8,
+    id: u64,
+    ok: bool,
+    result: Option<T>,
+    code: Option<String>,
+    error: Option<String>,
+    terminal: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    #[serde(deserialize_with = "present_option")]
+    head: Option<ContentId>,
+}
+
+#[derive(Deserialize)]
+struct Opened {
+    session: EditSession,
+}
+
+#[derive(Deserialize)]
+struct Prepared {
+    token: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Done {}
+
+fn present_option<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
+}
+
+#[derive(Serialize)]
+struct Envelope<'a> {
+    version: u8,
+    id: u64,
+    request: Request<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request<'a> {
+    Head { branch: &'a str },
+    OpenEdit { revision: ContentId },
+    PrepareEdit { batch: BatchRef<'a> },
+    CommitEdit { token: u64 },
+    DiscardEdit { token: u64 },
+    CloseEdit,
+    RecoverEdit { batch: BatchRef<'a> },
+    Shutdown,
+}
+
+#[derive(Serialize)]
+struct BatchRef<'a> {
+    base: ContentId,
+    declaration: ContentId,
+    transaction: TransactionId,
+    changes: ChangesRef<'a>,
+    message: &'a str,
+}
+
+impl<'a> From<&'a RecordBatch> for BatchRef<'a> {
+    fn from(batch: &'a RecordBatch) -> Self {
+        Self {
+            base: batch.base,
+            declaration: batch.declaration,
+            transaction: batch.transaction,
+            changes: ChangesRef(&batch.changes),
+            message: &batch.message,
+        }
+    }
+}
+
+struct ChangesRef<'a>(&'a [gitb_core::adapter::RecordChange]);
+
+impl Serialize for ChangesRef<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
+        for change in self.0 {
+            sequence.serialize_element(&ChangeRef {
+                namespace: &change.address.namespace,
+                key: &change.address.key,
+                expected_blob: change.expected_blob,
+                value: change.value.as_deref(),
+            })?;
+        }
+        sequence.end()
+    }
+}
+
+#[derive(Serialize)]
+struct ChangeRef<'a> {
+    namespace: &'a [u8],
+    key: &'a [u8],
+    expected_blob: Option<ContentId>,
+    value: Option<&'a [u8]>,
+}
+
+fn read_frame<T: DeserializeOwned>(input: &mut impl Read, maximum: usize) -> Result<T> {
+    let mut prefix = [0; 4];
+    input.read_exact(&mut prefix)?;
+    let size = u32::from_be_bytes(prefix) as usize;
+    if !(1..=maximum).contains(&size) {
+        return Err(Error::Protocol("invalid frame size"));
+    }
+    let mut bytes = vec![0; size];
+    input.read_exact(&mut bytes)?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Protocol("invalid response JSON"))
+}
+
+fn encode_frame(frame: &Envelope<'_>, maximum: usize) -> Result<Vec<u8>> {
+    struct BoundedBody {
+        bytes: Vec<u8>,
+        maximum: usize,
+    }
+    impl Write for BoundedBody {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > self.maximum - self.bytes.len() {
+                return Err(io::Error::other("editor request exceeds frame size"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut body = BoundedBody {
+        bytes: Vec::new(),
+        maximum,
+    };
+    serde_json::to_writer(&mut body, frame)
+        .map_err(|_| Error::Input("editor request exceeds frame size"))?;
+    Ok(body.bytes)
+}

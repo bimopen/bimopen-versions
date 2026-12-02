@@ -2500,3 +2500,156 @@ fn malformed_frames_close_the_connection_without_changes() {
             .is_none()
     );
 }
+
+#[test]
+fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
+    use gitb_core::adapter::{RecordAddress, RecordBatch, RecordChange};
+    use gitb_editor_client::{EditTarget, EditorClient, Error as ClientError};
+    use std::{cell::Cell, io, rc::Rc};
+
+    struct Gate {
+        input: ChildStdout,
+        disconnect: Rc<Cell<bool>>,
+    }
+    impl Read for Gate {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if self.disconnect.get() {
+                return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+            }
+            self.input.read(bytes)
+        }
+    }
+
+    let fixture = Fixture::new(true);
+    let target = {
+        let repository = Repository::open(&fixture.path).unwrap();
+        EditTarget {
+            project: fixture.project,
+            replica: repository.physical_replica_id().unwrap(),
+            branch: "main".into(),
+        }
+    };
+    let start = || {
+        fixture
+            .command(target.project)
+            .args(["--edit-branch", &target.branch])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let encode = |key, value| {
+        codec::encode_record(
+            RecordRef {
+                address: address(key),
+                value,
+            },
+            &mut context(),
+        )
+        .unwrap()
+    };
+    let change = |key: &[u8], expected_blob, value| RecordChange {
+        address: RecordAddress {
+            namespace: b"elements".to_vec(),
+            key: key.to_vec(),
+        },
+        expected_blob,
+        value,
+    };
+
+    let mut child = start();
+    let disconnect = Rc::new(Cell::new(false));
+    let input = Gate {
+        input: child.stdout.take().unwrap(),
+        disconnect: disconnect.clone(),
+    };
+    let mut client =
+        EditorClient::connect(input, child.stdin.take().unwrap(), target.clone()).unwrap();
+    assert_eq!(client.head().unwrap(), Some(fixture.base));
+    let session = client.open_edit(fixture.base).unwrap();
+    let first = RecordBatch {
+        project: target.project,
+        branch: target.branch.clone(),
+        base: fixture.base,
+        declaration: session.declaration,
+        transaction: TransactionId::from_bytes([61; 16]),
+        changes: vec![
+            change(
+                b"base",
+                Some(Repository::blob_id(&encode(b"base", b"original"))),
+                Some(vec![0, 255]),
+            ),
+            change(b"empty", None, Some(Vec::new())),
+        ],
+        message: "Save first host batch".into(),
+    };
+    assert_eq!(client.recover_edit(&first).unwrap().receipt, None);
+    client.prepare_edit(&first).unwrap();
+    assert!(matches!(
+        client.prepare_edit(&first),
+        Err(ClientError::Input(_))
+    ));
+    disconnect.set(true);
+    assert!(matches!(
+        client.commit_edit(),
+        Err(ClientError::Transport(_))
+    ));
+    assert!(matches!(client.commit_edit(), Err(ClientError::Closed)));
+    drop(client);
+    child.wait().unwrap();
+
+    let mut child = start();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target.clone(),
+    )
+    .unwrap();
+    let recovered = client.recover_edit(&first).unwrap();
+    assert!(!recovered.semantically_validated);
+    let first_receipt = recovered.receipt.unwrap();
+    assert!(first_receipt.replayed);
+    assert_eq!(first_receipt.durability, "local-durable");
+    assert_eq!(first_receipt.attribution, "unattributed-draft");
+    assert_eq!(client.head().unwrap(), Some(first_receipt.revision));
+    let session = client.open_edit(first_receipt.revision).unwrap();
+    assert_eq!(session.records, 2);
+    let second = RecordBatch {
+        base: first_receipt.revision,
+        transaction: TransactionId::from_bytes([62; 16]),
+        changes: vec![change(
+            b"empty",
+            Some(Repository::blob_id(&encode(b"empty", b""))),
+            None,
+        )],
+        message: "Delete a present empty value".into(),
+        ..first.clone()
+    };
+    client.prepare_edit(&second).unwrap();
+    let committed = client.commit_edit().unwrap();
+    assert!(!committed.semantically_validated && !committed.receipt.replayed);
+    assert_eq!(committed.session.revision, committed.receipt.revision);
+    assert_eq!(committed.session.records, 1);
+    let replayed = client.commit_edit().unwrap();
+    assert!(replayed.receipt.replayed);
+    assert_eq!(replayed.receipt.revision, committed.receipt.revision);
+    client.discard_edit().unwrap();
+    client.close_edit().unwrap();
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let repository = Repository::open(&fixture.path).unwrap();
+    let base_id = codec::record_id(address(b"base"), &mut context()).unwrap();
+    let empty_id = codec::record_id(address(b"empty"), &mut context()).unwrap();
+    let revision = committed.receipt.revision;
+    assert_eq!(repository.head("main").unwrap(), Some(revision));
+    assert_eq!(
+        repository.value_bounded(revision, base_id, 1024).unwrap(),
+        Some(encode(b"base", &[0, 255]))
+    );
+    assert_eq!(
+        repository.value_bounded(revision, empty_id, 1024).unwrap(),
+        None
+    );
+}

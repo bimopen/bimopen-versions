@@ -612,6 +612,24 @@ and any newer edit baseline.
 
 ## Save and recover
 
+A Rust host can use the [editor client crate](../crates/gitb-editor-client)
+with the child process's private pipes. `EditorClient::connect` takes an
+independently obtained project ID, physical replica ID and working branch.
+Read the physical replica ID with `gitb storage status` before starting the
+owner. The client checks the greeting before sending requests. The client exposes the save
+operations below and accepts the adapter contract's `RecordBatch` directly.
+It bounds frames, matches replies to requests and keeps prepared tokens
+within their connection. The host supervises the process and keeps the exact
+batch until it resolves any lost acknowledgement.
+
+Use the blocking client from a background worker. `open_edit` reports the
+retained baseline and declaration. `prepare_edit` stores its token in the
+client. Call `commit_edit` and `discard_edit` on that same client. If a
+response is lost, the connection stops accepting requests. Reconnect to
+that replica, then call `recover_edit` with the original batch. A verified
+miss is represented by an explicit `null` receipt. Batch capture and applying
+revisions to the host document remain the host adapter's responsibility.
+
 1. Call `open_edit` with the current branch `revision`. The result contains
    `session` with `revision`, `declaration`, `records`, and `record_bytes`.
    The baseline must use the generic adapter projection with exact-record
