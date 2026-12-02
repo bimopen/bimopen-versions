@@ -1,0 +1,1152 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "engine_source_commit": "5e5fadbb324123f2de801d25213b18129a34fcd8",
+  "build": "Rust release, Linux x86-64, Intel Core i9-9880H, ext4 on NVMe",
+  "sources_and_binaries_sha256": {
+    "Cargo.lock": "aa54b0b5149bd9293fda43d5bc7572bd231d7d047bde47c5958134dae7e96eb3",
+    "crates/gitb-cli/examples/editor_save_scale.rs": "be338899480abccefd4b82bbb10a659c9d03a06cb7815e9b96445281984f77f0",
+    "target/release/gitb": "2b9b3f090a2504943146f7c2fa1fabcc04ec34fd8780e41eb388ead47760c609",
+    "target/release/examples/editor_save_scale": "f9556c0dc6337a5f9ce227fe13288fcb5316084e71a73c6fd1d248d7013eea42"
+  },
+  "method": "Run one supervised GitB CLI child per connection using the Rust editor client. Import an initial exact-record fixture, start a fresh owner, time its opening, then rotate edit sizes in one session. Scatter changes over disjoint keys. Time prepare reply and local durable commit reply separately, and discard the token after each save. Reconnect after a clean shutdown and recover the original one-record receipt while a newer revision remains at the head. Verify every final record key and byte against an independent synthetic rule. Fixture generation, construction of the edit batch, startup, discard and verification are outside prepare-to-acknowledgement latency. Host load and filesystem cache were uncontrolled.",
+  "results": [
+    {
+      "baseline_limits": {
+        "input_bytes": 51200000,
+        "record_bytes": 51200000,
+        "records": 100000,
+        "seconds": 3600,
+        "work": 409600000
+      },
+      "connect_seconds": 0.009075152,
+      "exact_rows_verified": 100000,
+      "final_revision": "460634cbd6a1109d095fdc70314f1a533bd8722462dc9a20a3cb9394944b1ec4",
+      "historical_revision": "23dd1bb743a7a41ccf486182f4e5c1db4d0fe572b1e8d740e3b56a76daaaf166",
+      "initial_import_seconds": 4.735695322,
+      "initial_revision": "e664109a662055afc1aea56a1186e2e62385a5c5cfdcc5a8682b84db8d083538",
+      "modified_rows": 13212,
+      "open_edit_seconds": 1.118618417,
+      "payload_bytes_per_record": 8,
+      "reconnect_seconds": 0.008628634,
+      "records": 100000,
+      "recover_first_receipt_seconds": 0.001138349,
+      "samples": [
+        {
+          "acknowledgement_seconds": 0.015557913,
+          "commit_seconds": 0.013532948,
+          "discard_seconds": 0.000234627,
+          "prepare_seconds": 0.002024965,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.151716125,
+          "commit_seconds": 0.096872801,
+          "discard_seconds": 0.000209236,
+          "prepare_seconds": 0.054843324,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.120196528,
+          "commit_seconds": 0.603545315,
+          "discard_seconds": 0.000363819,
+          "prepare_seconds": 0.516651213,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.136727263,
+          "commit_seconds": 0.083671957,
+          "discard_seconds": 0.000237743,
+          "prepare_seconds": 0.053055306,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.085236402,
+          "commit_seconds": 0.57454605,
+          "discard_seconds": 0.000428388,
+          "prepare_seconds": 0.510690352,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.016257281,
+          "commit_seconds": 0.014011813,
+          "discard_seconds": 0.000258696,
+          "prepare_seconds": 0.002245468,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.165792296,
+          "commit_seconds": 0.590938321,
+          "discard_seconds": 0.000362931,
+          "prepare_seconds": 0.574853975,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.013581614,
+          "commit_seconds": 0.011529304,
+          "discard_seconds": 0.00021331,
+          "prepare_seconds": 0.00205231,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.129617246,
+          "commit_seconds": 0.087185913,
+          "discard_seconds": 0.00024714,
+          "prepare_seconds": 0.042431333,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.012524014,
+          "commit_seconds": 0.010514796,
+          "discard_seconds": 0.000159482,
+          "prepare_seconds": 0.002009218,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.115349211,
+          "commit_seconds": 0.083854966,
+          "discard_seconds": 0.000300521,
+          "prepare_seconds": 0.031494245,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.111494924,
+          "commit_seconds": 0.609053636,
+          "discard_seconds": 0.000863096,
+          "prepare_seconds": 0.502441288,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.1399299,
+          "commit_seconds": 0.085608762,
+          "discard_seconds": 0.000378734,
+          "prepare_seconds": 0.054321138,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.153371306,
+          "commit_seconds": 0.603331327,
+          "discard_seconds": 0.000709185,
+          "prepare_seconds": 0.550039979,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.035898274,
+          "commit_seconds": 0.028912221,
+          "discard_seconds": 0.000233549,
+          "prepare_seconds": 0.006986053,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.129037741,
+          "commit_seconds": 0.610836873,
+          "discard_seconds": 0.000356976,
+          "prepare_seconds": 0.518200868,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.022521638,
+          "commit_seconds": 0.020216441,
+          "discard_seconds": 0.000237955,
+          "prepare_seconds": 0.002305197,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.167521101,
+          "commit_seconds": 0.101894657,
+          "discard_seconds": 0.000242484,
+          "prepare_seconds": 0.065626444,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.012233455,
+          "commit_seconds": 0.010433027,
+          "discard_seconds": 0.000220773,
+          "prepare_seconds": 0.001800428,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.144862533,
+          "commit_seconds": 0.086840271,
+          "discard_seconds": 0.000270687,
+          "prepare_seconds": 0.058022262,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.323450567,
+          "commit_seconds": 0.800337186,
+          "discard_seconds": 0.002860921,
+          "prepare_seconds": 0.523113381,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.147713382,
+          "commit_seconds": 0.092758518,
+          "discard_seconds": 0.000259196,
+          "prepare_seconds": 0.054954864,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.138967624,
+          "commit_seconds": 0.589895362,
+          "discard_seconds": 0.000450746,
+          "prepare_seconds": 0.549072262,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.013633376,
+          "commit_seconds": 0.010985111,
+          "discard_seconds": 0.000209882,
+          "prepare_seconds": 0.002648265,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.22671239,
+          "commit_seconds": 0.718313528,
+          "discard_seconds": 0.000522038,
+          "prepare_seconds": 0.508398862,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.016747937,
+          "commit_seconds": 0.014532765,
+          "discard_seconds": 0.000211161,
+          "prepare_seconds": 0.002215172,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.14121348,
+          "commit_seconds": 0.087873578,
+          "discard_seconds": 0.000255013,
+          "prepare_seconds": 0.053339902,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.014514728,
+          "commit_seconds": 0.012381799,
+          "discard_seconds": 0.000219461,
+          "prepare_seconds": 0.002132929,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.141611889,
+          "commit_seconds": 0.089573216,
+          "discard_seconds": 0.000343216,
+          "prepare_seconds": 0.052038673,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.202426615,
+          "commit_seconds": 0.673374848,
+          "discard_seconds": 0.000431049,
+          "prepare_seconds": 0.529051767,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.155408277,
+          "commit_seconds": 0.086088051,
+          "discard_seconds": 0.000241334,
+          "prepare_seconds": 0.069320226,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.197058723,
+          "commit_seconds": 0.706054709,
+          "discard_seconds": 0.000330232,
+          "prepare_seconds": 0.491004014,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.014293866,
+          "commit_seconds": 0.011927098,
+          "discard_seconds": 0.000237458,
+          "prepare_seconds": 0.002366768,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.010588018,
+          "commit_seconds": 0.521080886,
+          "discard_seconds": 0.000344741,
+          "prepare_seconds": 0.489507132,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.012224097,
+          "commit_seconds": 0.010367435,
+          "discard_seconds": 0.000190785,
+          "prepare_seconds": 0.001856662,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.113948281,
+          "commit_seconds": 0.065964858,
+          "discard_seconds": 0.000204083,
+          "prepare_seconds": 0.047983423,
+          "records": 100
+        }
+      ],
+      "verification_seconds": 1.120397381,
+      "whole_run_seconds": 22.92,
+      "whole_run_peak_rss_kib": 178124,
+      "filesystem_output_blocks": 1789280,
+      "load_averages_before": [
+        33.8,
+        39.82,
+        37.48
+      ]
+    },
+    {
+      "baseline_limits": {
+        "input_bytes": 256000000,
+        "record_bytes": 256000000,
+        "records": 500000,
+        "seconds": 3600,
+        "work": 2048000000
+      },
+      "connect_seconds": 0.008976036,
+      "exact_rows_verified": 500000,
+      "final_revision": "72bd2721d8066e376303515268d398df5b8a163eb1e627bcee1800843405fd36",
+      "historical_revision": "b148650e985b3cbe30071dc5f9762b5a9df8609b776ad6ddeada9dd0cbfae1d5",
+      "initial_import_seconds": 19.034658321,
+      "initial_revision": "0d8d145f244881b3364499f3e77e668e1869024c03b53084f7d4a0f24d66994c",
+      "modified_rows": 13212,
+      "open_edit_seconds": 6.114439759,
+      "payload_bytes_per_record": 8,
+      "reconnect_seconds": 0.009014754,
+      "records": 500000,
+      "recover_first_receipt_seconds": 0.001729479,
+      "samples": [
+        {
+          "acknowledgement_seconds": 0.01993888,
+          "commit_seconds": 0.017758024,
+          "discard_seconds": 0.000353512,
+          "prepare_seconds": 0.002180856,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.207812052,
+          "commit_seconds": 0.153267913,
+          "discard_seconds": 0.000247327,
+          "prepare_seconds": 0.054544139,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.522208252,
+          "commit_seconds": 0.933419768,
+          "discard_seconds": 0.000982648,
+          "prepare_seconds": 0.588788484,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.176993114,
+          "commit_seconds": 0.1191205,
+          "discard_seconds": 0.000237913,
+          "prepare_seconds": 0.057872614,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.445548114,
+          "commit_seconds": 0.868371576,
+          "discard_seconds": 0.000463339,
+          "prepare_seconds": 0.577176538,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.015610599,
+          "commit_seconds": 0.012613805,
+          "discard_seconds": 0.000232143,
+          "prepare_seconds": 0.002996794,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.562577578,
+          "commit_seconds": 0.931105394,
+          "discard_seconds": 0.000363368,
+          "prepare_seconds": 0.631472184,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.0143205,
+          "commit_seconds": 0.011400403,
+          "discard_seconds": 0.000209957,
+          "prepare_seconds": 0.002920097,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.171978665,
+          "commit_seconds": 0.118658051,
+          "discard_seconds": 0.000252861,
+          "prepare_seconds": 0.053320614,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.023418655,
+          "commit_seconds": 0.017899405,
+          "discard_seconds": 0.000722141,
+          "prepare_seconds": 0.00551925,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.254188897,
+          "commit_seconds": 0.152130238,
+          "discard_seconds": 0.005194671,
+          "prepare_seconds": 0.102058659,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.479477967,
+          "commit_seconds": 0.907572524,
+          "discard_seconds": 0.000366514,
+          "prepare_seconds": 0.571905443,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.167692528,
+          "commit_seconds": 0.105206674,
+          "discard_seconds": 0.000261905,
+          "prepare_seconds": 0.062485854,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.427687319,
+          "commit_seconds": 0.865895932,
+          "discard_seconds": 0.000468675,
+          "prepare_seconds": 0.561791387,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.019966461,
+          "commit_seconds": 0.017172728,
+          "discard_seconds": 0.000189719,
+          "prepare_seconds": 0.002793733,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.3981071090000001,
+          "commit_seconds": 0.83605956,
+          "discard_seconds": 0.000372439,
+          "prepare_seconds": 0.562047549,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.015468136,
+          "commit_seconds": 0.013176172,
+          "discard_seconds": 0.000289825,
+          "prepare_seconds": 0.002291964,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.161451607,
+          "commit_seconds": 0.106674247,
+          "discard_seconds": 0.00023113,
+          "prepare_seconds": 0.05477736,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.015754654,
+          "commit_seconds": 0.013605627,
+          "discard_seconds": 0.000238382,
+          "prepare_seconds": 0.002149027,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.176114269,
+          "commit_seconds": 0.119860946,
+          "discard_seconds": 0.000276539,
+          "prepare_seconds": 0.056253323,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.557283713,
+          "commit_seconds": 0.927967804,
+          "discard_seconds": 0.000833181,
+          "prepare_seconds": 0.629315909,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.222036738,
+          "commit_seconds": 0.163761899,
+          "discard_seconds": 0.000266188,
+          "prepare_seconds": 0.058274839,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.519204644,
+          "commit_seconds": 0.92343909,
+          "discard_seconds": 0.000445152,
+          "prepare_seconds": 0.595765554,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.027276157,
+          "commit_seconds": 0.02503434,
+          "discard_seconds": 0.000223003,
+          "prepare_seconds": 0.002241817,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.450953793,
+          "commit_seconds": 0.910177653,
+          "discard_seconds": 0.000389449,
+          "prepare_seconds": 0.54077614,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.017668594,
+          "commit_seconds": 0.014440605,
+          "discard_seconds": 0.000211748,
+          "prepare_seconds": 0.003227989,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.189606156,
+          "commit_seconds": 0.125442457,
+          "discard_seconds": 0.000268172,
+          "prepare_seconds": 0.064163699,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.018219859,
+          "commit_seconds": 0.01603128,
+          "discard_seconds": 0.000213742,
+          "prepare_seconds": 0.002188579,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.231641547,
+          "commit_seconds": 0.17142281,
+          "discard_seconds": 0.000482351,
+          "prepare_seconds": 0.060218737,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.567424204,
+          "commit_seconds": 0.923422543,
+          "discard_seconds": 0.000416281,
+          "prepare_seconds": 0.644001661,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.185799451,
+          "commit_seconds": 0.117288953,
+          "discard_seconds": 0.000227846,
+          "prepare_seconds": 0.068510498,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.532916813,
+          "commit_seconds": 0.933029492,
+          "discard_seconds": 0.000430056,
+          "prepare_seconds": 0.599887321,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.019294742,
+          "commit_seconds": 0.01689424,
+          "discard_seconds": 0.000229694,
+          "prepare_seconds": 0.002400502,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.423743001,
+          "commit_seconds": 0.867582421,
+          "discard_seconds": 0.000625617,
+          "prepare_seconds": 0.55616058,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.016326173,
+          "commit_seconds": 0.011762764,
+          "discard_seconds": 0.000222173,
+          "prepare_seconds": 0.004563409,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.212149218,
+          "commit_seconds": 0.148727418,
+          "discard_seconds": 0.000244634,
+          "prepare_seconds": 0.0634218,
+          "records": 100
+        }
+      ],
+      "verification_seconds": 6.875822285,
+      "whole_run_seconds": 52.88,
+      "whole_run_peak_rss_kib": 350492,
+      "filesystem_output_blocks": 3565040,
+      "load_averages_before": [
+        28.3,
+        38.04,
+        36.96
+      ]
+    },
+    {
+      "baseline_limits": {
+        "input_bytes": 512000000,
+        "record_bytes": 512000000,
+        "records": 1000000,
+        "seconds": 3600,
+        "work": 4096000000
+      },
+      "connect_seconds": 0.009617166,
+      "exact_rows_verified": 1000000,
+      "final_revision": "91449913cd205037acc33b067e131fd873a4dc953bf99f74c360ca3c95e09ba5",
+      "historical_revision": "de36a465d398163524d457b5966be8cc42a27c9b188fafd40560364f7fcc1a9c",
+      "initial_import_seconds": 56.25101347,
+      "initial_revision": "c33a75604373f84b8de923a2c665111468b0fabcfe97b5570aee24a7410c4948",
+      "modified_rows": 13212,
+      "open_edit_seconds": 11.935436203,
+      "payload_bytes_per_record": 8,
+      "reconnect_seconds": 0.012205717,
+      "records": 1000000,
+      "recover_first_receipt_seconds": 0.001641732,
+      "samples": [
+        {
+          "acknowledgement_seconds": 0.014940018,
+          "commit_seconds": 0.012727115,
+          "discard_seconds": 0.000201878,
+          "prepare_seconds": 0.002212903,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.201298236,
+          "commit_seconds": 0.145265,
+          "discard_seconds": 0.000252361,
+          "prepare_seconds": 0.056033236,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.57164148,
+          "commit_seconds": 1.028360848,
+          "discard_seconds": 0.000389927,
+          "prepare_seconds": 0.543280632,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.170266286,
+          "commit_seconds": 0.11295318,
+          "discard_seconds": 0.000238333,
+          "prepare_seconds": 0.057313106,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.505712603,
+          "commit_seconds": 0.953588826,
+          "discard_seconds": 0.00103622,
+          "prepare_seconds": 0.552123777,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.033589789,
+          "commit_seconds": 0.027997154,
+          "discard_seconds": 0.000233176,
+          "prepare_seconds": 0.005592635,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.431494507,
+          "commit_seconds": 0.881385253,
+          "discard_seconds": 0.000375659,
+          "prepare_seconds": 0.550109254,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.013599398,
+          "commit_seconds": 0.011412188,
+          "discard_seconds": 0.000219654,
+          "prepare_seconds": 0.00218721,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.177162001,
+          "commit_seconds": 0.11907165,
+          "discard_seconds": 0.00025288,
+          "prepare_seconds": 0.058090351,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.013969857,
+          "commit_seconds": 0.011531057,
+          "discard_seconds": 0.000220508,
+          "prepare_seconds": 0.0024388,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.180746402,
+          "commit_seconds": 0.121917359,
+          "discard_seconds": 0.000227054,
+          "prepare_seconds": 0.058829043,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.468723388,
+          "commit_seconds": 0.925133109,
+          "discard_seconds": 0.000374166,
+          "prepare_seconds": 0.543590279,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.210290337,
+          "commit_seconds": 0.148220594,
+          "discard_seconds": 0.000253059,
+          "prepare_seconds": 0.062069743,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.396047118,
+          "commit_seconds": 0.876604314,
+          "discard_seconds": 0.000371417,
+          "prepare_seconds": 0.519442804,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.019510432,
+          "commit_seconds": 0.017254166,
+          "discard_seconds": 0.000214716,
+          "prepare_seconds": 0.002256266,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.453517203,
+          "commit_seconds": 0.905589554,
+          "discard_seconds": 0.000373293,
+          "prepare_seconds": 0.547927649,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.014925645,
+          "commit_seconds": 0.012661701,
+          "discard_seconds": 0.000205653,
+          "prepare_seconds": 0.002263944,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.176566096,
+          "commit_seconds": 0.116056775,
+          "discard_seconds": 0.000340103,
+          "prepare_seconds": 0.060509321,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.017083564,
+          "commit_seconds": 0.014755903,
+          "discard_seconds": 0.000212727,
+          "prepare_seconds": 0.002327661,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.193221008,
+          "commit_seconds": 0.133028969,
+          "discard_seconds": 0.00023072,
+          "prepare_seconds": 0.060192039,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.513853443,
+          "commit_seconds": 0.947263342,
+          "discard_seconds": 0.000410234,
+          "prepare_seconds": 0.566590101,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.176834325,
+          "commit_seconds": 0.116354763,
+          "discard_seconds": 0.000236756,
+          "prepare_seconds": 0.060479562,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.487394213,
+          "commit_seconds": 0.897451365,
+          "discard_seconds": 0.000350935,
+          "prepare_seconds": 0.589942848,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.013162834,
+          "commit_seconds": 0.011008679,
+          "discard_seconds": 0.000223419,
+          "prepare_seconds": 0.002154155,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.519783187,
+          "commit_seconds": 0.95865642,
+          "discard_seconds": 0.000387242,
+          "prepare_seconds": 0.561126767,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.013748708,
+          "commit_seconds": 0.011515433,
+          "discard_seconds": 0.000225069,
+          "prepare_seconds": 0.002233275,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.198086352,
+          "commit_seconds": 0.138468974,
+          "discard_seconds": 0.000636584,
+          "prepare_seconds": 0.059617378,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.015184745,
+          "commit_seconds": 0.012738172,
+          "discard_seconds": 0.000216523,
+          "prepare_seconds": 0.002446573,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.16635118,
+          "commit_seconds": 0.114387538,
+          "discard_seconds": 0.000242379,
+          "prepare_seconds": 0.051963642,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.518021992,
+          "commit_seconds": 0.956211635,
+          "discard_seconds": 0.000388141,
+          "prepare_seconds": 0.561810357,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.180699048,
+          "commit_seconds": 0.123862272,
+          "discard_seconds": 0.000227144,
+          "prepare_seconds": 0.056836776,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.57974754,
+          "commit_seconds": 1.016423252,
+          "discard_seconds": 0.000378576,
+          "prepare_seconds": 0.563324288,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.013940346,
+          "commit_seconds": 0.01183864,
+          "discard_seconds": 0.000242677,
+          "prepare_seconds": 0.002101706,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.616335266,
+          "commit_seconds": 1.044491362,
+          "discard_seconds": 0.000388526,
+          "prepare_seconds": 0.571843904,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.022255172,
+          "commit_seconds": 0.0200216,
+          "discard_seconds": 0.000309656,
+          "prepare_seconds": 0.002233572,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.219142037,
+          "commit_seconds": 0.147445474,
+          "discard_seconds": 0.000270011,
+          "prepare_seconds": 0.071696563,
+          "records": 100
+        }
+      ],
+      "verification_seconds": 10.530376578,
+      "whole_run_seconds": 99.66,
+      "whole_run_peak_rss_kib": 536952,
+      "filesystem_output_blocks": 5066480,
+      "load_averages_before": [
+        24.89,
+        35.51,
+        36.14
+      ]
+    },
+    {
+      "baseline_limits": {
+        "input_bytes": 5120000000,
+        "record_bytes": 5120000000,
+        "records": 10000000,
+        "seconds": 3600,
+        "work": 40960000000
+      },
+      "connect_seconds": 0.006116034,
+      "exact_rows_verified": 10000000,
+      "final_revision": "1c8849bb66ee23785de1524868acb13e9a9bd9dcf78a59692ddc7612fac03129",
+      "historical_revision": "0058b490d244ef031c85bfe49de8f2ca6554a1a6aa18f3834ef0b616eda21c18",
+      "initial_import_seconds": 685.309659524,
+      "initial_revision": "a4aa65122a2514f134b3955ea52d4ee4d6e5edb6c302148808bf3105b20a93b7",
+      "modified_rows": 13212,
+      "open_edit_seconds": 97.436931493,
+      "payload_bytes_per_record": 8,
+      "reconnect_seconds": 0.00564171,
+      "records": 10000000,
+      "recover_first_receipt_seconds": 0.001036574,
+      "samples": [
+        {
+          "acknowledgement_seconds": 0.011302403,
+          "commit_seconds": 0.010204793,
+          "discard_seconds": 0.000120655,
+          "prepare_seconds": 0.00109761,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.147123044,
+          "commit_seconds": 0.114763935,
+          "discard_seconds": 0.000200973,
+          "prepare_seconds": 0.032359109,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.2107730270000001,
+          "commit_seconds": 0.901632224,
+          "discard_seconds": 0.000274077,
+          "prepare_seconds": 0.309140803,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.15527132,
+          "commit_seconds": 0.125503194,
+          "discard_seconds": 0.000187378,
+          "prepare_seconds": 0.029768126,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.154084785,
+          "commit_seconds": 0.870173722,
+          "discard_seconds": 0.000260783,
+          "prepare_seconds": 0.283911063,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.009440496,
+          "commit_seconds": 0.008394297,
+          "discard_seconds": 0.000166911,
+          "prepare_seconds": 0.001046199,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.375495672,
+          "commit_seconds": 1.075361373,
+          "discard_seconds": 0.000222272,
+          "prepare_seconds": 0.300134299,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.011974961,
+          "commit_seconds": 0.010921585,
+          "discard_seconds": 0.000158109,
+          "prepare_seconds": 0.001053376,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.13656736,
+          "commit_seconds": 0.106750389,
+          "discard_seconds": 0.000197103,
+          "prepare_seconds": 0.029816971,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.010606216,
+          "commit_seconds": 0.009552916,
+          "discard_seconds": 0.00013585,
+          "prepare_seconds": 0.0010533,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.165204419,
+          "commit_seconds": 0.136606288,
+          "discard_seconds": 0.000158835,
+          "prepare_seconds": 0.028598131,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.291523977,
+          "commit_seconds": 1.002951501,
+          "discard_seconds": 0.000262779,
+          "prepare_seconds": 0.288572476,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.157545674,
+          "commit_seconds": 0.12869176,
+          "discard_seconds": 0.000233685,
+          "prepare_seconds": 0.028853914,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.244886877,
+          "commit_seconds": 0.958706291,
+          "discard_seconds": 0.000242708,
+          "prepare_seconds": 0.286180586,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.011063827,
+          "commit_seconds": 0.009939789,
+          "discard_seconds": 0.000148805,
+          "prepare_seconds": 0.001124038,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.262837315,
+          "commit_seconds": 0.969176433,
+          "discard_seconds": 0.000196652,
+          "prepare_seconds": 0.293660882,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.010365243,
+          "commit_seconds": 0.009195885,
+          "discard_seconds": 0.000198432,
+          "prepare_seconds": 0.001169358,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.150447564,
+          "commit_seconds": 0.116246574,
+          "discard_seconds": 0.000283799,
+          "prepare_seconds": 0.03420099,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.012693276,
+          "commit_seconds": 0.010650679,
+          "discard_seconds": 0.000166038,
+          "prepare_seconds": 0.002042597,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.185237915,
+          "commit_seconds": 0.151889001,
+          "discard_seconds": 0.000134798,
+          "prepare_seconds": 0.033348914,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.436610942,
+          "commit_seconds": 1.004096105,
+          "discard_seconds": 0.000269743,
+          "prepare_seconds": 0.432514837,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.175161522,
+          "commit_seconds": 0.124706078,
+          "discard_seconds": 0.000207169,
+          "prepare_seconds": 0.050455444,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.4256146570000001,
+          "commit_seconds": 1.088859311,
+          "discard_seconds": 0.000277596,
+          "prepare_seconds": 0.336755346,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.01175619,
+          "commit_seconds": 0.010329019,
+          "discard_seconds": 0.00015831,
+          "prepare_seconds": 0.001427171,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.459055884,
+          "commit_seconds": 1.055128855,
+          "discard_seconds": 0.000180569,
+          "prepare_seconds": 0.403927029,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.011804186,
+          "commit_seconds": 0.010638453,
+          "discard_seconds": 0.000141716,
+          "prepare_seconds": 0.001165733,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.13572346,
+          "commit_seconds": 0.103445129,
+          "discard_seconds": 0.000115014,
+          "prepare_seconds": 0.032278331,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 0.010469864,
+          "commit_seconds": 0.009401508,
+          "discard_seconds": 0.000154625,
+          "prepare_seconds": 0.001068356,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.137992738,
+          "commit_seconds": 0.107920242,
+          "discard_seconds": 0.000133123,
+          "prepare_seconds": 0.030072496,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.201834253,
+          "commit_seconds": 0.888391491,
+          "discard_seconds": 0.000237875,
+          "prepare_seconds": 0.313442762,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.131736975,
+          "commit_seconds": 0.10041618,
+          "discard_seconds": 0.000181017,
+          "prepare_seconds": 0.031320795,
+          "records": 100
+        },
+        {
+          "acknowledgement_seconds": 1.12493003,
+          "commit_seconds": 0.837852203,
+          "discard_seconds": 0.000311071,
+          "prepare_seconds": 0.287077827,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.010159319,
+          "commit_seconds": 0.009098198,
+          "discard_seconds": 0.000179327,
+          "prepare_seconds": 0.001061121,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 1.127436436,
+          "commit_seconds": 0.838876998,
+          "discard_seconds": 0.000278603,
+          "prepare_seconds": 0.288559438,
+          "records": 1000
+        },
+        {
+          "acknowledgement_seconds": 0.011781702,
+          "commit_seconds": 0.010669809,
+          "discard_seconds": 0.000164574,
+          "prepare_seconds": 0.001111893,
+          "records": 1
+        },
+        {
+          "acknowledgement_seconds": 0.148802982,
+          "commit_seconds": 0.114498662,
+          "discard_seconds": 0.000180022,
+          "prepare_seconds": 0.03430432,
+          "records": 100
+        }
+      ],
+      "verification_seconds": 118.286306588,
+      "whole_run_seconds": 919.64,
+      "whole_run_peak_rss_kib": 1737984,
+      "filesystem_output_blocks": 80775560,
+      "load_averages_before": [
+        22.38,
+        31.6,
+        34.67
+      ]
+    }
+  ]
+}

@@ -2449,3 +2449,40 @@ hashes remained unchanged. The one-pass path was faster in the repeated
 million. GitB keeps the two-pass default and exposes the new path as
 `--single-pass`. These measurements use one Linux host and cover archival
 export. [Raw observations](benchmarks/native-2027-archive-one-pass-export-2026-12-02.json)
+
+## Rust editor client incremental save scale (2026-12-02)
+
+The release probe opens a real `gitb serve-stdio` child from the Rust editor
+client. The fixture uses eight-byte opaque values and eight-byte keys. Each
+initial model takes one complete baseline scan when the edit session opens.
+Then one session submits 12 batches of each size, rotating the order and
+scattering modifications over disjoint keys. Save times include local pipe
+round trips, inspection of exact preimages, and a durable commit receipt.
+Batch construction, opening and discarding the retained token are timed
+separately or excluded from the acknowledgement measurement.
+
+| Model records | Open edit session | Save 1 record | Save 100 records | Save 1,000 records | Recover first receipt |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.12 s | 14.40 ms | 141.41 ms | 1146.17 ms | 1.14 ms |
+| 500,000 | 6.11 s | 17.94 ms | 187.70 ms | 1499.34 ms | 1.73 ms |
+| 1,000,000 | 11.94 s | 14.93 ms | 180.72 ms | 1509.78 ms | 1.64 ms |
+| 10,000,000 | 97.44 s | 11.18 ms | 149.63 ms | 1253.86 ms | 1.04 ms |
+
+The three save columns report medians across 12 batches each. Session opening
+and recovery each have one observation per model. The probe reconnects after
+all 36 saves, recovers the first exact receipt and confirms that the working
+branch still points to the latest revision. It then verifies every retained
+record against the fixture and all 13,212 changed keys. Filesystem caches and
+host load were uncontrolled. The raw report includes every timing, initial
+import, process peak RSS and the explicit baseline limits. These are local
+synthetic record measurements through the real client and child process.
+BIMopen document capture, geometry, multiple editors and network replication
+require separate qualification. [Raw observations](benchmarks/editor-client-incremental-save-scale-2026-12-02.json)
+
+To repeat the probe, choose a private `TMPDIR` with enough local disk space
+and use one of the model counts in the table:
+
+```sh
+cargo build --locked --release -p gitb-cli --bin gitb --example editor_save_scale
+target/release/examples/editor_save_scale target/release/gitb 100000
+```
