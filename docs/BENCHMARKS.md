@@ -2375,3 +2375,41 @@ indexed path primarily changes payload spool usage for sparse edits. This
 fixture covers one native layout and one update size on Linux. Real
 building models, larger archives and interactive host edit batches require
 separate measurements. [Raw observations](benchmarks/native-2027-archive-release-2026-12-02.json)
+
+### Native archive release scaling to one million elements (2026-12-02)
+
+The fixture used 1,024 opaque bytes per element and three metadata rows.
+At each size, both update paths started from separate copies of the same
+initial repository and made one addition, one removal and one modification.
+The indexed path used `--max-spool-bytes 8192`. Each cell reports one
+release-build observation. Import and update include durable acknowledgement.
+Filesystem caches and host load were uncontrolled.
+
+| Elements | Initial import | Ordinary update | Indexed update | Compare | Ordinary export |
+|---|---:|---:|---:|---:|---:|
+| 500,000 | 33.92 s / 668 MiB | 31.66 s / 1086 MiB | 37.74 s / 1086 MiB | 11.21 s / 968 MiB | 37.13 s / 985 MiB |
+| 1,000,000 | 101.88 s / 765 MiB | 87.25 s / 1262 MiB | 86.31 s / 1263 MiB | 25.96 s / 1067 MiB | 54.00 s / 1097 MiB |
+
+Each cell gives elapsed time and peak process RSS. Both update paths produced
+the same revision at each size. A separate native reader checked all 500,003
+or 1,000,003 rows, including their keys, exact payloads and table inventory,
+in both exports. All source archive hashes matched their starting values.
+
+The 500,000-element workflow used the default archive and comparison limits.
+At one million elements, the default initial import hit the 512 MiB native
+record-byte limit and left `main` empty. The successful run used
+`--max-records 1000010 --max-total-bytes 1100000000` for import and export.
+Its comparison used `--max-record-checks 5000000 --max-input-bytes 3221225472`.
+The byte limit concerns record keys and values. The physical container is
+also checked against its separate file-size limit.
+
+The comparison verifies both retained endpoints before the structural tree
+diff. The tree diff read 166 nodes at 500,000 elements and 160 nodes at one
+million. Endpoint verification still covers the full projections.
+
+Both update paths still scan the complete input. Indexed updates reduce the
+payload spool for sparse edits. Peak process RSS includes repository caches
+and other allocations, so the spool budget cannot enforce a process memory
+limit. These observations cover synthetic archival operations on one Linux
+host. They do not measure host edit batches or rendering capacity.
+[Raw observations](benchmarks/native-2027-archive-release-scale-2026-12-02.json)

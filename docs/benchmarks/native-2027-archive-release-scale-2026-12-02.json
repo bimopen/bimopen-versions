@@ -1,0 +1,140 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "commit": "8f6181c49246d62a9a75b2917c9292c232ee3b9b",
+  "executable_sha256": "804341385b9086c870602aa3dcc6e0f19947ace9e2d71ac2b83a6ddf48eb5d2d",
+  "build": "Rust 1.99.0 release profile, Linux x86-64",
+  "cpu": "Intel Core i9-9880H",
+  "filesystem": "ext4",
+  "method": "One sequential observation per operation and size. Both variants start against independent copies of the just-imported predecessor on main, and issue the same request; the indexed variant passes --max-spool-bytes 8192. At 500,000, ordinary runs before indexed; at 1,000,000, indexed runs before ordinary. GNU time measures wall time and process peak RSS. Import and update include normal durable acknowledgement; input generation, copying and independent export checks are excluded. Filesystem caches and host load were uncontrolled.",
+  "fixture": "Deterministic native 2027 archives with 1,024 opaque bytes per element, three metadata rows and four tables. Each update adds one element, removes one element and changes one payload. Each export was checked against the exact target keys, values and table inventory using a separate redb reader.",
+  "observations": [
+    {
+      "elements": 500000,
+      "archive_limits": [],
+      "diff_limits": [],
+      "input_sha256": {
+        "before.bpr": "5e5255983d358d4cb64b6e57dc922cd4af5389550ca4259b877b3d640252630c",
+        "after.bpr": "f46b44da2fb9972bd1d1d79eb49401a8bbdab9f48e0c39f7e1acd4c6b5397a1e"
+      },
+      "input_file_bytes": {
+        "before.bpr": 1077940224,
+        "after.bpr": 1077940224
+      },
+      "samples": {
+        "initial": {
+          "seconds": 33.92,
+          "peak_rss_kib": 683852
+        },
+        "ordinary": {
+          "seconds": 31.66,
+          "peak_rss_kib": 1111800
+        },
+        "indexed": {
+          "seconds": 37.74,
+          "peak_rss_kib": 1112048
+        },
+        "diff": {
+          "seconds": 11.21,
+          "peak_rss_kib": 991296
+        },
+        "export": {
+          "seconds": 37.13,
+          "peak_rss_kib": 1008444
+        },
+        "indexed_export": {
+          "seconds": 35.13,
+          "peak_rss_kib": 1008884
+        }
+      },
+      "before_revision": "4d41c926d528cfa1eb9344f16403d92b08dc6979d4ca9d79901b1ac2257c1f6b",
+      "after_revision": "8042fd29d7b41cf46a8ca3a5bd11611cf9c4b947b6fcc7d2784c5c9b0aa828e0",
+      "diff": {
+        "totals": {
+          "added": 1,
+          "modified": 1,
+          "removed": 1
+        },
+        "compared_keys": {
+          "removed": "10001",
+          "modified": "50001",
+          "added": "500001"
+        },
+        "opening_work": 1141654733,
+        "structural_node_reads": 166
+      },
+      "verified_native_rows_per_export": 500003,
+      "verified_exports": 2
+    },
+    {
+      "elements": 1000000,
+      "archive_limits": [
+        "--max-records",
+        "1000010",
+        "--max-total-bytes",
+        "1100000000"
+      ],
+      "diff_limits": [
+        "--max-record-checks",
+        "5000000",
+        "--max-input-bytes",
+        "3221225472"
+      ],
+      "input_sha256": {
+        "before.bpr": "cf47da04cb1f012e4f5adba26192363e6ab36f1d785f6f4c36bd5eef3f5dbec1",
+        "after.bpr": "540c6004d53a0a71a71a795646421313bee394e6658ea9b1e813270902158480"
+      },
+      "input_file_bytes": {
+        "before.bpr": 2155876352,
+        "after.bpr": 2155876352
+      },
+      "samples": {
+        "initial": {
+          "seconds": 101.88,
+          "peak_rss_kib": 783500
+        },
+        "indexed": {
+          "seconds": 86.31,
+          "peak_rss_kib": 1293384
+        },
+        "ordinary": {
+          "seconds": 87.25,
+          "peak_rss_kib": 1292572
+        },
+        "diff": {
+          "seconds": 25.96,
+          "peak_rss_kib": 1092832
+        },
+        "export": {
+          "seconds": 54.0,
+          "peak_rss_kib": 1123064
+        },
+        "indexed_export": {
+          "seconds": 47.86,
+          "peak_rss_kib": 1122708
+        }
+      },
+      "default_rejection": "configured limit exceeded: native total bytes",
+      "before_revision": "11f0d4b2de7b86bf075c461d2fbd4742cf274b2b5a13a05d4dbbf3b732dc5ef8",
+      "after_revision": "b78e5853a0507e8e2352babed43ba4a7e22f057a5b6043f9dfc08c860a6109ca",
+      "diff": {
+        "totals": {
+          "added": 1,
+          "modified": 1,
+          "removed": 1
+        },
+        "compared_keys": {
+          "removed": "10001",
+          "modified": "50001",
+          "added": "1000001"
+        },
+        "opening_work": 2280580544,
+        "structural_node_reads": 160
+      },
+      "verified_native_rows_per_export": 1000003,
+      "verified_exports": 2,
+      "default_rejection_left_main_empty": true
+    }
+  ]
+}

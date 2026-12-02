@@ -43,6 +43,13 @@ ordinary payload spool has its own bound derived from the native input limits.
 These limits do not bound total disk usage or process RSS.
 Export stages and publishes a new path without replacing an existing file.
 
+The default archive budget permits one million native rows and 512 MiB of
+native keys and values. Metadata rows count toward these limits. For larger
+inputs, choose `--max-records` and `--max-total-bytes` for both import and
+export. Archive comparison has separate `--max-record-checks` and
+`--max-input-bytes` limits. See the [one-million-element run](BENCHMARKS.md#native-archive-release-scaling-to-one-million-elements-2026-12-02)
+for the exact options and measured resource use.
+
 The descriptor uses table name and native key as record addresses.
 Text keys retain their UTF-8 bytes, numeric keys use eight bytes
 in big-endian order, and binary keys retain their exact bytes. All
