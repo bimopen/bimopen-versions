@@ -26,6 +26,125 @@ struct Incoming {
     value: StagedValue,
 }
 
+// A deferred entry holds a commitment, not an address in the payload spool.
+const DEFERRED_OFFSET: u64 = u64::MAX;
+
+struct SourceRead<'a, F, T> {
+    address: RecordAddressRef<'a>,
+    scope: OperationScope,
+    consume: Option<F>,
+    value: Option<T>,
+    refused: bool,
+}
+
+impl<F, T> RecordSink for SourceRead<'_, F, T>
+where
+    F: FnOnce(RecordRef<'_>, &mut OperationContext<'_>) -> Result<T>,
+{
+    fn record(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+        let result = (|| {
+            check_scope(cx, &self.scope)?;
+            if record.address != self.address {
+                return Err(invalid("indexed source returned another record"));
+            }
+            let consume = self
+                .consume
+                .take()
+                .ok_or_else(|| invalid("indexed source returned multiple records"))?;
+            self.value = Some(consume(record, cx)?);
+            Ok(())
+        })();
+        self.refused |= result.is_err();
+        result
+    }
+}
+
+fn read_indexed<T>(
+    source: &dyn RecordSource,
+    address: RecordAddressRef<'_>,
+    cx: &mut OperationContext<'_>,
+    consume: impl FnOnce(RecordRef<'_>, &mut OperationContext<'_>) -> Result<T>,
+) -> Result<T> {
+    let mut sink = SourceRead {
+        address,
+        scope: cx.scope(),
+        consume: Some(consume),
+        value: None,
+        refused: false,
+    };
+    let result = source.read(address, &mut sink, cx);
+    check_scope(cx, &sink.scope)?;
+    if !result? || sink.refused {
+        return Err(invalid(
+            "indexed source did not return one consistent record",
+        ));
+    }
+    sink.value
+        .ok_or_else(|| invalid("indexed source did not deliver the record"))
+}
+
+impl Incoming {
+    fn materialize(
+        &self,
+        source: Option<&dyn RecordSource>,
+        spool: &mut DraftSpool,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<StagedValue> {
+        match (self.value.offset, source) {
+            (DEFERRED_OFFSET, Some(source)) => {
+                read_indexed(source, self.address.as_ref(), cx, |record, cx| {
+                    codec::with_encoded_record(record, cx, |bytes, cx| {
+                        cx.charge_work(bytes.len())?;
+                        if bytes.len() != self.value.len {
+                            return Err(Error::Integrity("indexed record length changed".into()));
+                        }
+                        let value = spool.append(bytes)?;
+                        if value.digest != self.value.digest {
+                            return Err(Error::Integrity("indexed record content changed".into()));
+                        }
+                        Ok(value)
+                    })
+                })
+            }
+            (DEFERRED_OFFSET, None) | (_, Some(_)) => Err(Error::Integrity(
+                "staged record payload mode mismatch".into(),
+            )),
+            (_, None) => Ok(self.value),
+        }
+    }
+
+    fn matches(
+        &self,
+        source: Option<&dyn RecordSource>,
+        spool: &mut DraftSpool,
+        buffer: &mut [u8],
+        prior: (RecordRef<'_>, &[u8], ContentId),
+        cx: &mut OperationContext<'_>,
+    ) -> Result<bool> {
+        let (record, bytes, blob) = prior;
+        if self.value.len != bytes.len() || self.value.digest != blob {
+            return Ok(false);
+        }
+        match (self.value.offset, source) {
+            (DEFERRED_OFFSET, Some(source)) => {
+                read_indexed(source, self.address.as_ref(), cx, |current, cx| {
+                    cx.charge_work(current.value.len())?;
+                    if current.value != record.value {
+                        return Err(Error::Integrity(
+                            "indexed record differs from verified bytes".into(),
+                        ));
+                    }
+                    Ok(true)
+                })
+            }
+            (DEFERRED_OFFSET, None) | (_, Some(_)) => Err(Error::Integrity(
+                "staged record payload mode mismatch".into(),
+            )),
+            (_, None) => spool.matches(self.value, bytes, blob, buffer),
+        }
+    }
+}
+
 /// Private ordered index whose rows point into the private payload spool.
 /// The database is dropped before its owner-only directory is removed.
 struct DiskIndex {
@@ -637,7 +756,12 @@ impl StagedRecordSave {
         Ok(())
     }
 
-    fn stage(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+    fn stage(
+        &mut self,
+        record: RecordRef<'_>,
+        deferred: bool,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<()> {
         self.ready(cx)?;
         if self.index.len() >= self.maximum_records {
             return Err(Error::Limit("staged adapter records"));
@@ -645,7 +769,15 @@ impl StagedRecordSave {
         let id = codec::record_id(record.address, cx)?;
         codec::with_encoded_record(record, cx, |encoded, cx| {
             cx.charge_work(encoded.len())?;
-            let value = self.spool.append(encoded)?;
+            let value = if deferred {
+                StagedValue {
+                    offset: DEFERRED_OFFSET,
+                    len: encoded.len(),
+                    digest: crate::draft::blob_id(encoded),
+                }
+            } else {
+                self.spool.append(encoded)?
+            };
             self.index.insert(id, record.address, value, cx)?;
             Ok(())
         })
@@ -728,29 +860,72 @@ impl StagedRecordSave {
             cx,
         )?;
         if receipt.replayed {
-            self.verify_replay(repository, receipt.revision, request.declaration, cx)?;
+            self.verify_replay(repository, receipt.revision, request.declaration, None, cx)?;
         }
         Ok(receipt)
     }
 
     /// Save only changed records against an exact, checked predecessor.
     pub fn replace(
-        mut self,
+        self,
         snapshot: &NativeRecordSnapshot<'_>,
         branch: &str,
         transaction: TransactionId,
         message: &str,
         cx: &mut OperationContext<'_>,
     ) -> Result<Option<Receipt>> {
-        let mut outstanding_rows = 0;
-        let result = self.replace_inner(
-            snapshot,
+        self.replace_staged(snapshot, branch, transaction, message, None, cx)
+    }
+
+    /// Replace a checked projection from a repeatable, random-access source.
+    /// A complete visit indexes addresses and commitments; only new and changed
+    /// values are written to the payload spool. Point reads must agree with the
+    /// indexed commitments and compare equal byte-for-byte to retained values
+    /// before treating an address as unchanged.
+    pub fn replace_from_source(
+        mut self,
+        snapshot: &NativeRecordSnapshot<'_>,
+        branch: &str,
+        transaction: TransactionId,
+        message: &str,
+        source: &dyn RecordSource,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Option<Receipt>> {
+        let staged = (|| {
+            self.ready(cx)?;
+            if self.index.len() != 0 {
+                return Err(invalid(
+                    "indexed replacement requires an empty staging area",
+                ));
+            }
+            source.visit(&mut SourceIndex(&mut self), cx)?;
+            self.ready(cx)
+        })();
+        if let Err(error) = staged {
+            let _ = self.discard(cx);
+            return Err(error);
+        }
+        self.replace_staged(snapshot, branch, transaction, message, Some(source), cx)
+    }
+
+    fn replace_staged(
+        mut self,
+        snapshot: &NativeRecordSnapshot<'_>,
+        branch: &str,
+        transaction: TransactionId,
+        message: &str,
+        source: Option<&dyn RecordSource>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Option<Receipt>> {
+        let request = ModelRequest {
             branch,
             transaction,
+            expected_head: Some(snapshot.revision),
+            changes: &[],
             message,
-            cx,
-            &mut outstanding_rows,
-        );
+        };
+        let mut outstanding_rows = 0;
+        let result = self.replace_inner(snapshot, request, source, cx, &mut outstanding_rows);
         let index_staging = self.index.staging_reserved();
         drop(self);
         let row_cleanup = cx.release_staging(outstanding_rows);
@@ -775,9 +950,8 @@ impl StagedRecordSave {
     fn replace_inner(
         &mut self,
         snapshot: &NativeRecordSnapshot<'_>,
-        branch: &str,
-        transaction: TransactionId,
-        message: &str,
+        request: ModelRequest<'_>,
+        source: Option<&dyn RecordSource>,
         cx: &mut OperationContext<'_>,
         outstanding_rows: &mut usize,
     ) -> Result<Option<Receipt>> {
@@ -799,7 +973,7 @@ impl StagedRecordSave {
             };
             let mut staged_row = next_index(cx, outstanding_rows)?;
             self.spool.with_buffer(cx, |spool, buffer, cx| {
-                snapshot.visit_encoded(cx, |id, record, bytes, cx| {
+                snapshot.visit_encoded(cx, |id, digest, record, bytes, cx| {
                     cx.charge_work(bytes.len())?;
                     while staged_row
                         .as_ref()
@@ -808,11 +982,12 @@ impl StagedRecordSave {
                         cx.check()?;
                         let (staged_id, incoming, charge) =
                             staged_row.take().expect("row was checked");
+                        let value = incoming.materialize(source, spool, cx)?;
                         changes.insert(
                             staged_id,
                             StagedChange {
                                 expected: None,
-                                value: Some(incoming.value),
+                                value: Some(value),
                             },
                             cx,
                         )?;
@@ -831,18 +1006,18 @@ impl StagedRecordSave {
                     } else {
                         None
                     };
-                    let digest = crate::draft::blob_id(bytes);
                     if let Some((incoming, charge)) = incoming {
-                        if spool.matches(incoming.value, bytes, digest, buffer)? {
+                        if incoming.matches(source, spool, buffer, (record, bytes, digest), cx)? {
                             DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
                             staged_row = next_index(cx, outstanding_rows)?;
                             return Ok(());
                         }
+                        let value = incoming.materialize(source, spool, cx)?;
                         changes.insert(
                             id,
                             StagedChange {
                                 expected: Some(digest),
-                                value: Some(incoming.value),
+                                value: Some(value),
                             },
                             cx,
                         )?;
@@ -863,11 +1038,12 @@ impl StagedRecordSave {
             })?;
             while let Some((id, incoming, charge)) = staged_row.take() {
                 cx.check()?;
+                let value = incoming.materialize(source, &mut self.spool, cx)?;
                 changes.insert(
                     id,
                     StagedChange {
                         expected: None,
-                        value: Some(incoming.value),
+                        value: Some(value),
                     },
                     cx,
                 )?;
@@ -880,20 +1056,20 @@ impl StagedRecordSave {
             }
             let repository = snapshot.repository;
             let receipt = repository.commit_staged_draft(
-                ModelRequest {
-                    branch,
-                    transaction,
-                    expected_head: Some(snapshot.revision),
-                    changes: &[],
-                    message,
-                },
+                request,
                 snapshot.capabilities,
                 &mut self.spool,
                 &changes,
                 cx,
             )?;
             if receipt.replayed {
-                self.verify_replay(repository, receipt.revision, &snapshot.declaration, cx)?;
+                self.verify_replay(
+                    repository,
+                    receipt.revision,
+                    &snapshot.declaration,
+                    source,
+                    cx,
+                )?;
             }
             Ok(Some(receipt))
         })();
@@ -921,11 +1097,18 @@ impl StagedRecordSave {
         repository: &Repository,
         revision: ContentId,
         declaration: &AdapterDeclaration,
+        source: Option<&dyn RecordSource>,
         cx: &mut OperationContext<'_>,
     ) -> Result<()> {
         let mut outstanding_rows = 0;
-        let result =
-            self.verify_replay_inner(repository, revision, declaration, cx, &mut outstanding_rows);
+        let result = self.verify_replay_inner(
+            repository,
+            revision,
+            declaration,
+            source,
+            cx,
+            &mut outstanding_rows,
+        );
         let cleanup = cx.release_staging(outstanding_rows);
         match result {
             Ok(()) => cleanup,
@@ -941,6 +1124,7 @@ impl StagedRecordSave {
         repository: &Repository,
         revision: ContentId,
         declaration: &AdapterDeclaration,
+        source: Option<&dyn RecordSource>,
         cx: &mut OperationContext<'_>,
         outstanding_rows: &mut usize,
     ) -> Result<()> {
@@ -961,19 +1145,14 @@ impl StagedRecordSave {
         let mut staged_row = next_index(cx, outstanding_rows)?;
         self.spool
             .with_buffer(cx, |spool, buffer, cx| {
-                actual.visit_encoded(cx, |id, record, bytes, cx| {
+                actual.visit_encoded(cx, |id, blob, record, bytes, cx| {
                     cx.charge_work(bytes.len())?;
                     let Some((staged_id, incoming, charge)) = staged_row.take() else {
                         return Err(Error::Integrity("staged replay record missing".into()));
                     };
                     let matches = staged_id == id
                         && incoming.address.as_ref() == record.address
-                        && spool.matches(
-                            incoming.value,
-                            bytes,
-                            crate::draft::blob_id(bytes),
-                            buffer,
-                        )?;
+                        && incoming.matches(source, spool, buffer, (record, bytes, blob), cx)?;
                     DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
                     if !matches {
                         return Err(Error::Integrity("staged replay record mismatch".into()));
@@ -994,8 +1173,18 @@ impl StagedRecordSave {
 
 impl RecordSink for StagedRecordSave {
     fn record(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
-        let result = self.stage(record, cx);
+        let result = self.stage(record, false, cx);
         self.failed |= result.is_err();
+        result
+    }
+}
+
+struct SourceIndex<'a>(&'a mut StagedRecordSave);
+
+impl RecordSink for SourceIndex<'_> {
+    fn record(&mut self, record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
+        let result = self.0.stage(record, true, cx);
+        self.0.failed |= result.is_err();
         result
     }
 }
@@ -1043,6 +1232,115 @@ mod tests {
         cx: &mut OperationContext<'_>,
     ) -> Result<()> {
         index.insert(id, incoming.address.as_ref(), incoming.value, cx)
+    }
+
+    #[test]
+    fn indexed_replacement_spools_only_changed_records_and_refuses_source_drift() {
+        use crate::adapter::{ModelAdapter, opaque::OpaqueAdapter};
+
+        struct Source<'a> {
+            large: &'a [u8],
+            drift_at: Option<&'a [u8]>,
+        }
+        impl RecordSource for Source<'_> {
+            fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> Result<()> {
+                for (key, value) in [(b"large".as_slice(), self.large), (b"small", b"new")] {
+                    out.record(
+                        RecordRef {
+                            address: RecordAddressRef {
+                                namespace: b"test",
+                                key,
+                            },
+                            value,
+                        },
+                        cx,
+                    )?;
+                }
+                Ok(())
+            }
+            fn read(
+                &self,
+                address: RecordAddressRef<'_>,
+                out: &mut dyn RecordSink,
+                cx: &mut OperationContext<'_>,
+            ) -> Result<bool> {
+                let value = match address.key {
+                    key if Some(key) == self.drift_at => b"bad".as_slice(),
+                    b"large" => self.large,
+                    b"small" => b"new",
+                    _ => return Ok(false),
+                };
+                out.record(RecordRef { address, value }, cx)?;
+                Ok(true)
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let project = crate::ProjectId::from_bytes([32; 16]);
+        let repository = Repository::create(&root, project).unwrap();
+        let declaration = AdapterDeclaration {
+            project,
+            lineage: Vec::new(),
+            descriptor: OpaqueAdapter::default().descriptor().clone(),
+        };
+        let mut cx = context(OperationLimits::default());
+        let large = [37; 4096];
+        let mut initial = StagedRecordSave::new(&root, 8192, 2, &cx).unwrap();
+        for (key, value) in [(b"large".as_slice(), large.as_slice()), (b"small", b"old")] {
+            initial
+                .record(
+                    RecordRef {
+                        address: RecordAddressRef {
+                            namespace: b"test",
+                            key,
+                        },
+                        value,
+                    },
+                    &mut cx,
+                )
+                .unwrap();
+        }
+        let first = initial
+            .import(
+                &repository,
+                &ImportModel {
+                    branch: "main",
+                    transaction: TransactionId::from_bytes([1; 16]),
+                    declaration: &declaration,
+                    message: "Base",
+                },
+                &mut cx,
+            )
+            .unwrap();
+        let snapshot = NativeRecordSnapshot::open(&repository, first.revision, &mut cx).unwrap();
+        let transaction = TransactionId::from_bytes([2; 16]);
+        for key in [b"small".as_slice(), b"large"] {
+            let source = Source {
+                large: &large,
+                drift_at: Some(key),
+            };
+            let result = StagedRecordSave::new(&root, 128, 2, &cx)
+                .unwrap()
+                .replace_from_source(&snapshot, "main", transaction, "Replace", &source, &mut cx);
+            assert!(matches!(result, Err(Error::Integrity(_))));
+            assert_eq!(repository.head("main").unwrap(), Some(first.revision));
+        }
+        let source = Source {
+            large: &large,
+            drift_at: None,
+        };
+        let save = |cx: &mut OperationContext<'_>| {
+            StagedRecordSave::new(&root, 128, 2, cx)
+                .unwrap()
+                .replace_from_source(&snapshot, "main", transaction, "Replace", &source, cx)
+                .unwrap()
+                .unwrap()
+        };
+        let receipt = save(&mut cx);
+        assert!(!receipt.replayed);
+        let retry = save(&mut cx);
+        assert!(retry.replayed);
+        assert_eq!(retry.revision, receipt.revision);
     }
 
     #[test]

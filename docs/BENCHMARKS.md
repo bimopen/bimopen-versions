@@ -2322,3 +2322,28 @@ exported matching native table inventories and row bytes. The input files
 retained their original hashes. The scan still reads the complete input.
 This sample does not qualify release latency, native editor interaction, or
 larger projects. [Raw observations](benchmarks/native-2027-archive-staging-2026-12-02.json)
+
+
+### Indexed replacement with a smaller payload spool (2026-12-02)
+
+The follow-up reused the 100,000-element fixture and created one fresh
+branch at the same predecessor on each of two copies of the completed
+repository. Both copies already retained the previous update on their original
+branch. The debug runs used normal durable acknowledgement and uncontrolled
+filesystem caches and host load. Each row is a single observation.
+
+| Update path | Elapsed | Peak process RSS |
+|---|---:|---:|
+| Complete payload spool | 116.40 s | 265.0 MiB |
+| Indexed source prototype | 136.22 s | 261.3 MiB |
+
+Both produced the same revision and exactly one addition, one removal and one
+modification. Independent readers checked the exact table inventory and all
+100,003 native rows in both exports. The indexed path removes the spool copy
+of unchanged payloads by rereading the pinned source. A focused test verifies
+that a 4 KiB unchanged payload and one short edit can share a 128-byte spool,
+and that a source that changes between the visit and point read is refused.
+The prototype took longer in this run. The ordinary path remains the default,
+and `--max-spool-bytes` opts into the indexed path for disk-constrained updates.
+This sample does not qualify release latency or the default path after its
+verified-hash reuse change. [Raw observations](benchmarks/native-2027-indexed-replacement-2026-12-02.json)

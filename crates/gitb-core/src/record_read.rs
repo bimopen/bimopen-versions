@@ -204,12 +204,15 @@ mod native {
     impl<T, F> Objects for PreflightObjects<T, F>
     where
         T: ReadableTable<&'static [u8], &'static [u8]>,
-        F: for<'a> FnMut(RecordReadEvent<'a>) -> Result<()>,
+        F: for<'a> FnMut(RecordReadEvent<'a>, Option<ContentId>) -> Result<()>,
     {
         fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
-            (self.visitor)(RecordReadEvent::BeforeStructureHash {
-                max_encoded_bytes: MAX_NODE_BYTES,
-            })?;
+            (self.visitor)(
+                RecordReadEvent::BeforeStructureHash {
+                    max_encoded_bytes: MAX_NODE_BYTES,
+                },
+                None,
+            )?;
             self.inner.get_checked(id, Some(codec::NODE))
         }
         fn put(&mut self, _: &[u8]) -> Result<ContentId> {
@@ -372,7 +375,16 @@ mod native {
             &self,
             revision: ContentId,
             limits: RecordReadLimits,
-            visitor: impl FnMut(RecordReadEvent<'_>) -> Result<()>,
+            mut visitor: impl FnMut(RecordReadEvent<'_>) -> Result<()>,
+        ) -> Result<RecordReadReport> {
+            self.visit_records_preflight_with_blob(revision, limits, |event, _| visitor(event))
+        }
+
+        pub(crate) fn visit_records_preflight_with_blob(
+            &self,
+            revision: ContentId,
+            limits: RecordReadLimits,
+            visitor: impl FnMut(RecordReadEvent<'_>, Option<ContentId>) -> Result<()>,
         ) -> Result<RecordReadReport> {
             let tx = self.db.begin_read()?;
             let profile = crate::schema::read_profile(&tx)?;
@@ -393,9 +405,12 @@ mod native {
                 },
                 visitor,
             };
-            (store.visitor)(RecordReadEvent::BeforeStructureHash {
-                max_encoded_bytes: crate::revision::MAX_MERGE_REVISION_BYTES,
-            })?;
+            (store.visitor)(
+                RecordReadEvent::BeforeStructureHash {
+                    max_encoded_bytes: crate::revision::MAX_MERGE_REVISION_BYTES,
+                },
+                None,
+            )?;
             let revision =
                 crate::merge_store::envelope(&store.inner.table, revision, profile.has_dag())?;
             if revision.project() != self.project {
@@ -418,14 +433,17 @@ mod native {
                     let total = check_value_size(&report, limits, bytes.len().saturating_sub(4))?;
                     crate::codec::Reader::new(bytes, codec::BLOB)?;
                     let value = &bytes[4..];
-                    (store.visitor)(RecordReadEvent::BeforeHash {
-                        element,
-                        value_bytes: value.len(),
-                    })?;
+                    (store.visitor)(
+                        RecordReadEvent::BeforeHash {
+                            element,
+                            value_bytes: value.len(),
+                        },
+                        None,
+                    )?;
                     if ContentId::hash(bytes) != id {
                         return Err(Error::Integrity(format!("content hash mismatch: {id}")));
                     }
-                    (store.visitor)(RecordReadEvent::Verified { element, value })?;
+                    (store.visitor)(RecordReadEvent::Verified { element, value }, Some(id))?;
                     report.records += 1;
                     report.bytes = total;
                     Ok(())

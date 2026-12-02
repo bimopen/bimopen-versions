@@ -1355,9 +1355,12 @@ large-model runtime qualification for this path remain open.
 ### Native 2027 record archive
 
 The 2027 archive uses the generic declaration, immutable history and
-guarded replacement writer. Both initial imports and full-file updates use the
-shared disk-backed staging index and payload spool. They preserve raw table
-addresses, values and the presence of empty optional tables. The adapter streams export into a
+guarded replacement writer. The ordinary path stages the complete projection.
+A full-file update can explicitly bound payload scratch and spool only added
+or changed payloads. That path indexes addresses and commitments and uses
+pinned point reads to check exact prior bytes at unchanged addresses. Both
+paths preserve raw table addresses, values and the presence of empty optional
+tables. The adapter streams export into a
 staged file and declares representation-only identities. This supports
 archival versioning and exchange of the newer layout. Host-qualified
 GUID identity, native validation and structured integration for that

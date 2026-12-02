@@ -542,6 +542,8 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         "22222222222222222222222222222222",
         "--expected-head",
         first_id,
+        "--max-spool-bytes",
+        "160",
     ];
     let directory_entries = || {
         let mut entries: Vec<_> = std::fs::read_dir(&repo)
@@ -577,6 +579,8 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         "33333333333333333333333333333333",
         "--expected-head",
         next_id,
+        "--max-spool-bytes",
+        "0",
     ]);
     assert_eq!(unchanged["unchanged"], true);
     fail(
@@ -763,4 +767,69 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         assert_eq!(conformance.identities, CheckResult::Passed);
     }
     assert_eq!(std::fs::read(&old_file).unwrap(), original);
+}
+
+#[test]
+fn native_2027_replacement_replays_at_the_explicit_row_limit() {
+    use redb::{Database, TableDefinition};
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let before = temp.path().join("before.bpr");
+    let after = temp.path().join("after.bpr");
+    for (archive, byte) in [(&before, 1_u8), (&after, 2)] {
+        let db = Database::create(archive).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut meta = tx
+                .open_table(TableDefinition::<&str, &[u8]>::new("meta"))
+                .unwrap();
+            meta.insert("format", b"bimopen".as_slice()).unwrap();
+            meta.insert("format_version", 2027_u32.to_le_bytes().as_slice())
+                .unwrap();
+            meta.insert("header", [byte].as_slice()).unwrap();
+            let mut elements = tx
+                .open_table(TableDefinition::<u64, &[u8]>::new("elements"))
+                .unwrap();
+            for id in 1..=96 {
+                elements.insert(id, [byte].as_slice()).unwrap();
+            }
+            tx.open_table(TableDefinition::<u64, &[u8]>::new("types"))
+                .unwrap();
+            tx.open_table(TableDefinition::<u64, &[u8]>::new("views"))
+                .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    ok(&["init", path(&repo), "--project", PROJECT]);
+    let first = ok(&[
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&before),
+        "--transaction",
+        "11111111111111111111111111111111",
+        "--max-records",
+        "99",
+    ]);
+    let update = [
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&after),
+        "--transaction",
+        "22222222222222222222222222222222",
+        "--max-records",
+        "99",
+        "--expected-head",
+        first["revision"].as_str().unwrap(),
+        "--max-spool-bytes",
+        "8192",
+    ];
+    let second = ok(&update);
+    let retry = ok(&update);
+    assert_eq!(retry["revision"], second["revision"]);
+    assert_eq!(retry["receipt"]["replayed"], true);
 }

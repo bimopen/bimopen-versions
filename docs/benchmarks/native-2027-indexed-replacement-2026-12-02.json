@@ -1,0 +1,64 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-02",
+  "baseline_commit": "3a53a314e735104c47592672b6509d7ff7aa48d2",
+  "build": "Rust 1.99.0 debug profile, Linux x86-64",
+  "environment": {
+    "cpu": "Intel Core i9-9880H",
+    "logical_cpus": 16,
+    "filesystem": "ext4",
+    "cache_and_load": "Host load and filesystem caches were uncontrolled."
+  },
+  "indexed_path_source_sha256": {
+    "Cargo.lock": "e8c2eb981ed9ab18750d48dfb39a422de9aa352cef71e938022daa325f49d3ed",
+    "crates/gitb-core/src/record_read.rs": "379a88c320e88767d35e380bce5f645b293c7246a292d698001c3068bf2ddf98",
+    "crates/gitb-core/src/adapter/native/staged.rs": "6e9d591d709a8477e04fc252a3d1a754fdb9008d327dd1826456687777a08d18",
+    "crates/gitb-bimopen/src/native/archive2027.rs": "3e3a7a4924349073b4bbc1369ea43bc045df619e94d0712c80d0003bba5f42f1"
+  },
+  "fixture": {
+    "native_version": 2027,
+    "elements_per_archive": 100000,
+    "opaque_payload_bytes_per_element": 1024,
+    "changed_element_id": 50001,
+    "removed_element_id": 10001,
+    "added_element_id": 100001,
+    "inputs_sha256": {
+      "before.bpr": "630842040e217baf4396f0c825543b8709d4ba1657c9da3652a1103a5fe33714",
+      "after.bpr": "641e8ec6cc0ff596755a43f5ff9d191ba612f2e4033de055ca251810071ae97f"
+    }
+  },
+  "method": "One sequential baseline and prototype observation on copies of the same completed repository, each with a fresh branch at its initial revision. Both copies already contained the two immutable source revisions under the original branch. The prototype used indexed staging before the CLI made that path opt-in. Export and verification are outside both timers. Normal durable acknowledgement remains inside.",
+  "verification": {
+    "input_hashes_unchanged": true,
+    "exact_export_row_and_table_inventory_checks": true,
+    "verified_native_rows_per_export": 100003,
+    "result_revision_matches": true
+  },
+  "observations": {
+    "baseline": {
+      "executable_sha256": "cd3e70661c1d60d997bcdc8f583a8f16434cfee06e281829d2ef635c5725b780",
+      "seconds": 116.4,
+      "peak_rss_kib": 271384,
+      "base_revision": "51562a468e72862b59b173c2e51dfd2d6624697cb6db97abf1027819da843c66",
+      "revision": "f7a4b913fa6ce4a16641c08bc050a48da41a860ac985bb29c7f6e882cd7b538f",
+      "row_diff_totals": {
+        "added": 1,
+        "modified": 1,
+        "removed": 1
+      }
+    },
+    "candidate": {
+      "executable_sha256": "8ee57cd2667a8be3eb3b61b7c4d3cfbaa37e15c70b9302a4c40cbedb10571c52",
+      "seconds": 136.22,
+      "peak_rss_kib": 267564,
+      "base_revision": "51562a468e72862b59b173c2e51dfd2d6624697cb6db97abf1027819da843c66",
+      "revision": "f7a4b913fa6ce4a16641c08bc050a48da41a860ac985bb29c7f6e882cd7b538f",
+      "row_diff_totals": {
+        "added": 1,
+        "modified": 1,
+        "removed": 1
+      }
+    }
+  }
+}

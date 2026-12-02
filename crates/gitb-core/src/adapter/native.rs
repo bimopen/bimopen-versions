@@ -257,20 +257,27 @@ fn visit_with_context(
     repository: &Repository,
     revision: ContentId,
     cx: &mut OperationContext<'_>,
-    mut visitor: impl FnMut(crate::ElementId, &[u8], &mut OperationContext<'_>) -> Result<()>,
+    mut visitor: impl FnMut(crate::ElementId, ContentId, &[u8], &mut OperationContext<'_>) -> Result<()>,
 ) -> Result<()> {
     use crate::record_read::RecordReadEvent;
-    repository.visit_records_preflight(revision, read_limits(cx)?, |event| match event {
-        RecordReadEvent::BeforeStructureHash { max_encoded_bytes } => {
-            cx.charge_work(add(max_encoded_bytes, 1)?)
-        }
-        RecordReadEvent::BeforeHash { value_bytes, .. } => {
-            if value_bytes > cx.remaining_input_bytes() {
-                return Err(Error::Limit("adapter input bytes"));
+    repository.visit_records_preflight_with_blob(revision, read_limits(cx)?, |event, blob| {
+        match event {
+            RecordReadEvent::BeforeStructureHash { max_encoded_bytes } => {
+                cx.charge_work(add(max_encoded_bytes, 1)?)
             }
-            cx.charge_work(add(value_bytes, 4)?)
+            RecordReadEvent::BeforeHash { value_bytes, .. } => {
+                if value_bytes > cx.remaining_input_bytes() {
+                    return Err(Error::Limit("adapter input bytes"));
+                }
+                cx.charge_work(add(value_bytes, 4)?)
+            }
+            RecordReadEvent::Verified { element, value } => visitor(
+                element,
+                blob.expect("verified value has a blob ID"),
+                value,
+                cx,
+            ),
         }
-        RecordReadEvent::Verified { element, value } => visitor(element, value, cx),
     })?;
     Ok(())
 }
@@ -318,7 +325,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         let capabilities = repository.local_draft_capabilities()?;
         let mut declaration = None;
         let mut summary = SnapshotSummary::default();
-        visit_with_context(repository, revision, cx, |id, bytes, cx| {
+        visit_with_context(repository, revision, cx, |id, _, bytes, cx| {
             if id == codec::manifest_id() {
                 if declaration.is_some() {
                     return Err(invalid("duplicate adapter declaration"));
@@ -399,6 +406,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         cx: &mut OperationContext<'_>,
         mut visitor: impl FnMut(
             ElementId,
+            ContentId,
             RecordRef<'_>,
             &[u8],
             &mut OperationContext<'_>,
@@ -407,7 +415,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         self.ready(cx)?;
         let scope = cx.scope();
         let mut found = false;
-        visit_with_context(self.repository, self.revision, cx, |id, bytes, cx| {
+        visit_with_context(self.repository, self.revision, cx, |id, blob, bytes, cx| {
             if id == codec::manifest_id() {
                 cx.charge_input(bytes.len())?;
                 cx.charge_work(bytes.len())?;
@@ -416,7 +424,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
                 }
                 found = true;
             } else {
-                visitor(id, codec::decode_record(id, bytes, cx)?, bytes, cx)?;
+                visitor(id, blob, codec::decode_record(id, bytes, cx)?, bytes, cx)?;
                 check_scope(cx, &scope)?;
             }
             Ok(())
@@ -431,7 +439,7 @@ impl<'repo> NativeRecordSnapshot<'repo> {
 
 impl RecordSource for NativeRecordSnapshot<'_> {
     fn visit(&self, out: &mut dyn RecordSink, cx: &mut OperationContext<'_>) -> Result<()> {
-        self.visit_encoded(cx, |_, record, _, cx| out.record(record, cx))
+        self.visit_encoded(cx, |_, _, record, _, cx| out.record(record, cx))
     }
 
     fn read(

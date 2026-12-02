@@ -43,6 +43,9 @@ pub(crate) enum ArchiveCommand {
         /// Shared logical staging allowance for the record index and transient buffers.
         #[arg(long)]
         max_staging_bytes: Option<usize>,
+        /// Use a smaller payload spool by rereading indexed rows from the pinned input.
+        #[arg(long, requires = "expected_head")]
+        max_spool_bytes: Option<usize>,
         #[command(flatten)]
         limits: NativeLimits,
     },
@@ -87,15 +90,22 @@ impl Clock for ProcessClock {
     }
 }
 
-fn operation_limits(limits: AdapterLimits) -> OperationLimits {
+fn operation_limits(limits: AdapterLimits, indexed_update: bool) -> OperationLimits {
     let framed = limits
         .max_total_bytes
         .saturating_add(limits.max_records.saturating_mul(96));
+    // Indexed updates can charge a complete source visit, its staged envelopes,
+    // the predecessor checks, source point reads and replacement encodes, then
+    // reread the retained result and its source when returning an exact retry.
+    let record_passes = if indexed_update { 10 } else { 8 };
     OperationLimits {
         max_key_bytes: limits.max_key_bytes,
         max_value_bytes: limits.max_record_bytes,
-        max_records: limits.max_records.saturating_add(2).saturating_mul(8),
-        max_record_bytes: framed.saturating_mul(8),
+        max_records: limits
+            .max_records
+            .saturating_add(2)
+            .saturating_mul(record_passes),
+        max_record_bytes: framed.saturating_mul(record_passes),
         max_input_bytes: framed.saturating_mul(8),
         max_output_bytes: framed.saturating_mul(8),
         max_work: framed.saturating_mul(32),
@@ -116,10 +126,12 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
             expected_head,
             message,
             max_staging_bytes,
+            max_spool_bytes,
             limits,
         } => {
             let limits = limits.adapter();
-            let mut budget = operation_limits(limits);
+            let indexed_update = max_spool_bytes.is_some();
+            let mut budget = operation_limits(limits, indexed_update);
             if let Some(max_staging_bytes) = max_staging_bytes {
                 budget.max_staging_bytes = max_staging_bytes;
             }
@@ -137,7 +149,9 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                     .saturating_add(4096),
                 ..Limits::default()
             };
-            let max_spool_bytes = draft.max_commit_bytes;
+            let max_spool_bytes = max_spool_bytes
+                .unwrap_or(draft.max_commit_bytes)
+                .min(draft.max_commit_bytes);
             repo.set_limits(draft)?;
             let adapter = ArchiveAdapter::default();
             let incoming = ArchiveSource::open(source, limits)?;
@@ -157,12 +171,23 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                 limits.max_records.saturating_add(1),
                 &cx,
             )?;
-            if let Err(error) = incoming.visit(&mut staged, &mut cx) {
+            if !indexed_update && let Err(error) = incoming.visit(&mut staged, &mut cx) {
                 let _ = staged.discard(&mut cx);
                 return Err(error.into());
             }
             let receipt = if let Some(previous) = &previous {
-                let receipt = staged.replace(previous, &branch, transaction, &message, &mut cx)?;
+                let receipt = if indexed_update {
+                    staged.replace_from_source(
+                        previous,
+                        &branch,
+                        transaction,
+                        &message,
+                        &incoming,
+                        &mut cx,
+                    )?
+                } else {
+                    staged.replace(previous, &branch, transaction, &message, &mut cx)?
+                };
                 if receipt.is_none() && repo.head(&branch)? != Some(previous.revision()) {
                     return Err(gitb_core::Error::HeadChanged.into());
                 }
@@ -242,7 +267,8 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
             limits,
         } => {
             let limits = limits.adapter();
-            let mut cx = OperationContext::new(operation_limits(limits), &clock, &NeverCancelled)?;
+            let mut cx =
+                OperationContext::new(operation_limits(limits, false), &clock, &NeverCancelled)?;
             let repo = Repository::open(path)?;
             let rows = archive2027::export(&repo, revision, output, limits, &mut cx)?;
             json!({"revision":revision,"rows":rows,"native_format":2027,"archive_only":true})

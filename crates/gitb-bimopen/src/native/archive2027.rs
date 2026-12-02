@@ -13,8 +13,8 @@ use gitb_core::{
     },
 };
 use redb::{
-    Database, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable, Table,
-    TableDefinition, WriteTransaction,
+    Database, ReadOnlyDatabase, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
+    Table, TableDefinition, WriteTransaction,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -170,7 +170,10 @@ fn emit(
 
 /// Pinned read of a quiescent native 2027 export. Values remain opaque frames.
 pub struct ArchiveSource {
-    read: ReadTransaction,
+    text_tables: BTreeMap<&'static str, ReadOnlyTable<&'static str, &'static [u8]>>,
+    numeric_tables: BTreeMap<&'static str, ReadOnlyTable<u64, &'static [u8]>>,
+    blob_table: Option<ReadOnlyTable<&'static [u8], &'static [u8]>>,
+    _read: ReadTransaction,
     mask: u16,
     limits: AdapterLimits,
     _database: ReadOnlyDatabase,
@@ -208,16 +211,30 @@ impl ArchiveSource {
         if !valid_inventory(mask) {
             return Err(Error::Invalid("missing required native 2027 table"));
         }
+        let present = |name| bit(name).is_some_and(|bit| mask & bit != 0);
+        let text_tables = TEXT
+            .into_iter()
+            .filter(|name| present(name))
+            .map(|name| Ok((name, read.open_table(text(name))?)))
+            .collect::<CoreResult<_>>()?;
+        let numeric_tables = NUMERIC
+            .into_iter()
+            .filter(|name| present(name))
+            .map(|name| Ok((name, read.open_table(numeric(name))?)))
+            .collect::<CoreResult<_>>()?;
+        let blob_table = present(BLOBS)
+            .then(|| read.open_table(blobs()))
+            .transpose()
+            .map_err(storage)?;
         Ok(Self {
-            read,
+            text_tables,
+            numeric_tables,
+            blob_table,
+            _read: read,
             mask,
             limits,
             _database: database,
         })
-    }
-
-    fn has(&self, name: &str) -> bool {
-        bit(name).is_some_and(|bit| self.mask & bit != 0)
     }
 }
 impl RecordSource for ArchiveSource {
@@ -229,20 +246,20 @@ impl RecordSource for ArchiveSource {
                 .map_err(core)?;
             emit(name.as_bytes(), key, value, sink, cx)
         };
-        for name in TEXT.into_iter().filter(|name| self.has(name)) {
-            for entry in self.read.open_table(text(name))?.iter()? {
+        for (&name, table) in &self.text_tables {
+            for entry in table.iter()? {
                 let (key, value) = entry?;
                 row(name, key.value().as_bytes(), value.value())?;
             }
         }
-        for name in NUMERIC.into_iter().filter(|name| self.has(name)) {
-            for entry in self.read.open_table(numeric(name))?.iter()? {
+        for (&name, table) in &self.numeric_tables {
+            for entry in table.iter()? {
                 let (key, value) = entry?;
                 row(name, &key.value().to_be_bytes(), value.value())?;
             }
         }
-        if self.has(BLOBS) {
-            for entry in self.read.open_table(blobs())?.iter()? {
+        if let Some(table) = &self.blob_table {
+            for entry in table.iter()? {
                 let (key, value) = entry?;
                 row(BLOBS, key.value(), value.value())?;
             }
@@ -265,23 +282,22 @@ impl RecordSource for ArchiveSource {
         let Ok(name) = std::str::from_utf8(address.namespace) else {
             return Ok(false);
         };
-        if !self.has(name) {
-            return Ok(false);
-        }
-        let value = if TEXT.contains(&name) {
+        let value = if let Some(table) = self.text_tables.get(name) {
             let Ok(key) = std::str::from_utf8(address.key) else {
                 return Ok(false);
             };
-            self.read.open_table(text(name))?.get(key)?
-        } else if NUMERIC.contains(&name) {
+            table.get(key)?
+        } else if let Some(table) = self.numeric_tables.get(name) {
             let Ok(key) = address.key.try_into() else {
                 return Ok(false);
             };
-            self.read
-                .open_table(numeric(name))?
-                .get(u64::from_be_bytes(key))?
+            table.get(u64::from_be_bytes(key))?
+        } else if name == BLOBS
+            && let Some(table) = &self.blob_table
+        {
+            table.get(address.key)?
         } else {
-            self.read.open_table(blobs())?.get(address.key)?
+            return Ok(false);
         };
         if let Some(value) = value {
             let value = value.value();
