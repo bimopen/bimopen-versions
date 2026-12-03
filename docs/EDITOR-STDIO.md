@@ -692,7 +692,19 @@ After importing the model delta, place the complete directory created by
 at `INBOX/<scene-index>/`. Use the lowercase expected index digest as the
 directory name. Publish the directory after its copy is complete. A cached
 SSH download can [write the package to the inbox](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
-while the editor remains open. Send:
+while the editor remains open. If the sender has configured the revision
+scene subsystem, a worker can discover and deliver the package without
+opening the local repository:
+
+```sh
+gitb exchange transfer fetch-scenes-ssh HOST CACHE INBOX --project PROJECT --revision REVISION
+```
+
+Use the project ID from the verified editor greeting and the exact retained
+revision. A `not_published` result allows a later retry after geometry is
+published. With `partial`, repeat the command to resume. When the result
+is `delivered`, use `package.scene_index` in the editor request:
+
 
 ```json
 {"op":"import_scene_package","expected_index":"SCENE_INDEX"}

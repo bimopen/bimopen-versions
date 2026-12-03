@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Foreground synchronization with bounded retry and one JSON event per pass.
 
-use super::{CacheMaintenanceBudget, DeltaSshArgs, PendingSync, Result, ssh, unpack_cached_scenes};
+use super::{
+    CacheMaintenanceBudget, DeltaSshArgs, PendingSync, Result, SceneDeliveryReport, SceneFetch,
+    ssh, unpack_cached_scenes,
+};
 #[path = "exchange_watch_retirement.rs"]
 mod retirement;
 use clap::Args;
@@ -139,7 +142,7 @@ impl SceneWatchArgs {
         args: &DeltaSshArgs,
         head: ContentId,
         inbox: &std::path::Path,
-    ) -> Result<Value> {
+    ) -> Result<SceneDeliveryReport> {
         let started = Instant::now();
         let limits = args.transfer.limits(args.native.exchange());
         let target = Repository::open(&args.target)?;
@@ -149,33 +152,19 @@ impl SceneWatchArgs {
         let project = target.project();
         drop(target);
 
-        let fetched = ssh::fetch_scenes(
-            ssh::Endpoint {
+        SceneFetch {
+            endpoint: ssh::Endpoint {
                 subsystem: self.scene_subsystem.as_deref().unwrap_or("gitb-scenes"),
                 ..args.endpoint()
             },
-            &args.cache,
-            (project, head),
-            args.max_chunks_per_run,
-            limits,
-            started,
-        )?;
-        let Some((download, index)) = fetched else {
-            return Ok(json!({"state": "not_published", "revision": head}));
-        };
-        if !download.transport_complete {
-            return Ok(json!({"state": "partial", "revision": head, "transfer": download}));
-        }
-        let package = unpack_cached_scenes(
-            &args.cache,
+            cache: &args.cache,
             inbox,
-            download.transfer_id,
-            index,
-            Some((project, head)),
+            project,
+            revision: head,
+            max_chunks: args.max_chunks_per_run,
             limits,
-            started,
-        )?;
-        Ok(json!({"state": "delivered", "revision": head, "package": package}))
+        }
+        .deliver(started)
     }
 }
 
@@ -243,10 +232,10 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                 && delivered_head != Some(head)
             {
                 let report = watch.scenes.discover(args, head, inbox)?;
-                if report["state"] == "delivered" {
+                if matches!(report, SceneDeliveryReport::Delivered { .. }) {
                     delivered_head = Some(head);
                 }
-                scene = Some(report);
+                scene = Some(serde_json::to_value(report)?);
             }
             Ok(())
         })();

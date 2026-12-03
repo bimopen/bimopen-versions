@@ -97,6 +97,8 @@ pub(crate) enum TransferCommand {
     },
     /// Serve scene packages from an explicitly published revision directory.
     ServeScenes(Box<ServeScenesArgs>),
+    /// Discover a revision scene over SSH and deliver it to an editor inbox.
+    FetchScenesSsh(Box<FetchScenesSshArgs>),
     /// Fetch missing chunks over SSH into the verified local cache.
     FetchSsh {
         host: String,
@@ -342,6 +344,27 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct FetchScenesSshArgs {
+    host: String,
+    cache: PathBuf,
+    inbox: PathBuf,
+    #[arg(long)]
+    project: ProjectId,
+    #[arg(long)]
+    revision: ContentId,
+    #[arg(long, default_value = "gitb-scenes")]
+    subsystem: String,
+    #[arg(long)]
+    ssh_config: Option<PathBuf>,
+    #[arg(long, default_value_t = usize::MAX)]
+    max_chunks_per_run: usize,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
 }
 
 #[derive(Args)]
@@ -1046,6 +1069,62 @@ fn open_cached_delta(
     Ok(receiver)
 }
 
+struct SceneFetch<'a> {
+    endpoint: ssh::Endpoint<'a>,
+    cache: &'a Path,
+    inbox: &'a Path,
+    project: ProjectId,
+    revision: ContentId,
+    max_chunks: usize,
+    limits: Limits,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum SceneDeliveryReport {
+    NotPublished {
+        revision: ContentId,
+    },
+    Partial {
+        revision: ContentId,
+        transfer: stream::DownloadReport,
+    },
+    Delivered {
+        revision: ContentId,
+        package: crate::scenes::transport::UnpackedTransfer,
+    },
+}
+
+impl SceneFetch<'_> {
+    fn deliver(self, started: Instant) -> Result<SceneDeliveryReport> {
+        let fetched = ssh::fetch_scenes(
+            self.endpoint,
+            self.cache,
+            (self.project, self.revision),
+            self.max_chunks,
+            self.limits,
+            started,
+        )?;
+        let revision = self.revision;
+        let Some((transfer, index)) = fetched else {
+            return Ok(SceneDeliveryReport::NotPublished { revision });
+        };
+        if !transfer.transport_complete {
+            return Ok(SceneDeliveryReport::Partial { revision, transfer });
+        }
+        let package = unpack_cached_scenes(
+            self.cache,
+            self.inbox,
+            transfer.transfer_id,
+            index,
+            Some((self.project, revision)),
+            self.limits,
+            started,
+        )?;
+        Ok(SceneDeliveryReport::Delivered { revision, package })
+    }
+}
+
 fn unpack_cached_scenes(
     cache: &Path,
     inbox: &Path,
@@ -1284,6 +1363,22 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             Value::Null
         }
+        TransferCommand::FetchScenesSsh(args) => serde_json::to_value(
+            SceneFetch {
+                endpoint: ssh::Endpoint {
+                    host: &args.host,
+                    subsystem: &args.subsystem,
+                    config: args.ssh_config.as_deref(),
+                },
+                cache: &args.cache,
+                inbox: &args.inbox,
+                project: args.project,
+                revision: args.revision,
+                max_chunks: args.max_chunks_per_run,
+                limits: args.transfer.limits(args.native.exchange()),
+            }
+            .deliver(started)?,
+        )?,
         TransferCommand::FetchSsh {
             host,
             cache,
