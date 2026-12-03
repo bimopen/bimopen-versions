@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Loopback-only browser view of one selected repository with bounded local review comments.
 
+use crate::scenes::LocalScenes;
 use clap::Args;
 use gitb_core::{
     ContentId, ProjectId, Repository, RevisionEnvelope, TransactionId,
@@ -44,9 +45,7 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
 const SCENE_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
 const SCENE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const BAD_REQUEST: u16 = 400;
-mod scene_files;
 mod workspace;
-use scene_files::LocalScenes;
 
 #[derive(Args)]
 pub(crate) struct WebArgs {

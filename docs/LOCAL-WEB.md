@@ -61,6 +61,25 @@ scenes under `scenes` in the repository. Later sessions automatically open
 those scenes for the corresponding revisions. Keep that directory when
 copying the local repository. Portable backup and exchange currently omit it.
 
+Use the scene commands to manage the same archive with the web service
+stopped. The format host supplies a GBSC file generated from the exact
+retained revision:
+
+```sh
+gitb scene status ./project.gitb "$REVISION"
+gitb scene attach ./project.gitb "$REVISION" ./model.gbsc
+gitb scene export ./project.gitb "$REVISION" ./shared-model.gbsc
+```
+
+Status reports `available: false` for a retained revision with no saved scene.
+A corrupt scene or an unknown revision produces an error. Attach verifies the
+complete file and its project, revision and adapter declaration before saving.
+It accepts files up to 32 MiB and can be retried with the same bytes. Export
+writes the original GBSC bytes to a new file. Give that file to a participant
+who already has the exact model revision. They can attach it to their copy and
+open the model in the viewer. Only one GitB process owns the repository at a
+time, including an editor service started with `serve-stdio`.
+
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
 the printed link in a browser on the same computer. It displays the selected

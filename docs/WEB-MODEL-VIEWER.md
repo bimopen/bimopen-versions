@@ -71,10 +71,13 @@ revision. Retrying an identical attachment is safe. A different payload
 for the same revision is rejected. Subsequent sessions load only the
 requested archived scene, verify its checksum and recheck the project,
 revision and adapter declaration before serving it. Copy the `scenes`
-directory alongside the repository to keep these renderings. GitB's portable
-backup and exchange formats currently carry only model history. The local
-command reports a missing scene with `503`; production regeneration requires
-the format host to supply scene output for the exact revision.
+directory alongside the repository to keep these renderings. The
+[local scene commands](LOCAL-WEB.md) can also check, attach and export one
+verified GBSC for an exact retained revision. The exported bytes can travel
+separately and be attached on another replica of the same model history.
+GitB's portable backup and exchange currently omit the archive. The local
+web endpoint reports a missing scene with `503`. Automatic regeneration
+requires a handoff to the format host for the exact revision.
 
 The browser incrementally reads frames, checks the exact project/revision,
 descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
