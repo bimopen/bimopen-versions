@@ -209,6 +209,10 @@ impl<R: Read, W: Write> Download<R, W> {
         })
     }
 
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
     /// The cache root must already exist with the usual private permissions.
     /// Completed chunks survive both protocol errors and lost acknowledgments.
     pub fn receive(self, cache: &Path, max_chunks: usize) -> Result<DownloadReport> {

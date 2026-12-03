@@ -521,8 +521,35 @@ with a separate transfer deadline. The scene subsystem defaults to
 that the verified package is present in the inbox. The editor or a standalone
 `scene unpack` still checks the adapter bindings when installing it. A scene
 transport failure leaves already received model history retained. Each watcher
-delivers one explicitly pinned scene package. Selection of arbitrary newly
-published scenes remains a separate operation.
+delivers one explicitly pinned scene package in this mode.
+
+To discover scenes for successive received branch tips instead, configure a
+scene subsystem for the same project and publish each prepared directory
+under its exact revision ID:
+
+```sh
+gitb scene pack SOURCE SCENE_SET --revision REVISION
+gitb exchange transfer prepare-scenes SCENE_SET PUBLISHED/REVISION --expected-index SCENE_INDEX
+```
+
+```text
+Subsystem gitb-scenes /usr/local/bin/gitb exchange transfer serve-scenes /srv/gitb/scenes --project PROJECT
+```
+
+```sh
+gitb exchange transfer watch-ssh project-source TARGET CACHE --discover-scenes-inbox INBOX
+```
+
+This opt-in mode trusts the authenticated host to advertise a manifest for
+the received revision. Each request carries the exact project and revision.
+The endpoint serves only prepared directories from the configured root.
+The receiver checks the manifest, project, index and requested revision before
+making any package available. If no package has been published, the result
+is `not_published`, and later passes can retry while that revision is the
+observed tip. An incomplete local publication is also unavailable until its
+manifest becomes visible. A running watcher skips a successfully delivered
+tip. The fixed package mode still supports independent digest pins for both
+the manifest and index.
 
 The default successful interval is five seconds. SSH interruption
 and storage contention trigger exponential backoff, capped at

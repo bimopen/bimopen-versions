@@ -95,6 +95,8 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+    /// Serve scene packages from an explicitly published revision directory.
+    ServeScenes(Box<ServeScenesArgs>),
     /// Fetch missing chunks over SSH into the verified local cache.
     FetchSsh {
         host: String,
@@ -340,6 +342,17 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct ServeScenesArgs {
+    directory: PathBuf,
+    #[arg(long)]
+    project: ProjectId,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
 }
 
 #[derive(Args)]
@@ -1258,6 +1271,15 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 &artifact,
                 &manifest,
                 transfer.limits(native.exchange()),
+                started,
+            )?;
+            Value::Null
+        }
+        TransferCommand::ServeScenes(args) => {
+            ssh::serve_scenes(
+                &args.directory,
+                args.project,
+                args.transfer.limits(args.native.exchange()),
                 started,
             )?;
             Value::Null

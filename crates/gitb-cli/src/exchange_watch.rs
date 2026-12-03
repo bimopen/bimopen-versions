@@ -53,8 +53,11 @@ struct SceneWatchArgs {
     scene_index: Option<ContentId>,
     #[arg(long, requires = "scene_revision")]
     scene_inbox: Option<PathBuf>,
-    #[arg(long, default_value = "gitb-transfer")]
-    scene_subsystem: String,
+    /// Discover a published scene for each received branch tip.
+    #[arg(long, conflicts_with = "scene_revision")]
+    discover_scenes_inbox: Option<PathBuf>,
+    #[arg(long)]
+    scene_subsystem: Option<String>,
 }
 
 struct SceneDelivery<'a> {
@@ -80,7 +83,7 @@ impl SceneWatchArgs {
                 manifest,
                 index,
                 inbox,
-                subsystem: &self.scene_subsystem,
+                subsystem: self.scene_subsystem.as_deref().unwrap_or("gitb-transfer"),
                 complete: false,
             })),
             _ => Err("scene delivery requires revision, manifest, index and inbox".into()),
@@ -130,6 +133,52 @@ impl SceneDelivery<'_> {
     }
 }
 
+impl SceneWatchArgs {
+    fn discover(
+        &self,
+        args: &DeltaSshArgs,
+        head: ContentId,
+        inbox: &std::path::Path,
+    ) -> Result<Value> {
+        let started = Instant::now();
+        let limits = args.transfer.limits(args.native.exchange());
+        let target = Repository::open(&args.target)?;
+        if target.first_received_delta(&[head])? != Some(head) {
+            return Err("scene discovery requires the matching retained model revision".into());
+        }
+        let project = target.project();
+        drop(target);
+
+        let fetched = ssh::fetch_scenes(
+            ssh::Endpoint {
+                subsystem: self.scene_subsystem.as_deref().unwrap_or("gitb-scenes"),
+                ..args.endpoint()
+            },
+            &args.cache,
+            (project, head),
+            args.max_chunks_per_run,
+            limits,
+            started,
+        )?;
+        let Some((download, index)) = fetched else {
+            return Ok(json!({"state": "not_published", "revision": head}));
+        };
+        if !download.transport_complete {
+            return Ok(json!({"state": "partial", "revision": head, "transfer": download}));
+        }
+        let package = unpack_cached_scenes(
+            &args.cache,
+            inbox,
+            download.transfer_id,
+            index,
+            Some((project, head)),
+            limits,
+            started,
+        )?;
+        Ok(json!({"state": "delivered", "revision": head, "package": package}))
+    }
+}
+
 fn emit(output: &mut impl Write, event: &Value) -> Result<()> {
     serde_json::to_writer(&mut *output, event)?;
     output.write_all(b"\n")?;
@@ -146,6 +195,7 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
     }
 
     let mut scenes = watch.scenes.delivery()?;
+    let mut delivered_head = None;
     let mut pending = PendingSync::new(args.resume);
     let mut reuse = ssh::Reuse::new(watch.session_rounds);
     let mut retirement = watch
@@ -177,12 +227,26 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
             if let Some(retirement) = retirement.as_mut() {
                 retirement.queue(&sync);
             }
+            let head = match &sync {
+                super::SyncPass::AlreadyRetained { head, .. } => Some(*head),
+                super::SyncPass::Received { transfer, .. } => Some(transfer.selection.head),
+                super::SyncPass::Partial { .. } => None,
+            };
             result = Some(serde_json::to_value(sync)?);
             if let Some(retirement) = retirement.as_mut() {
                 retired = retirement.run_pending(args)?;
             }
             if let Some(delivery) = scenes.as_mut() {
                 scene = delivery.poll(args)?;
+            } else if let (Some(inbox), Some(head)) =
+                (watch.scenes.discover_scenes_inbox.as_deref(), head)
+                && delivered_head != Some(head)
+            {
+                let report = watch.scenes.discover(args, head, inbox)?;
+                if report["state"] == "delivered" {
+                    delivered_head = Some(head);
+                }
+                scene = Some(report);
             }
             Ok(())
         })();

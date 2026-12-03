@@ -27,6 +27,7 @@ pub(crate) fn owns_stdout(command: &ExchangeCommand) -> bool {
         command,
         ExchangeCommand::Transfer {
             command: transfer::TransferCommand::Serve { .. }
+                | transfer::TransferCommand::ServeScenes(_)
                 | transfer::TransferCommand::ServeDelta { .. }
                 | transfer::TransferCommand::ServeReplica { .. }
                 | transfer::TransferCommand::WatchSsh { .. }

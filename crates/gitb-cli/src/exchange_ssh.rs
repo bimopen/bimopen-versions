@@ -132,6 +132,107 @@ pub(super) fn fetch(
     })
 }
 
+const SCENE_REQUEST: &[u8; 8] = b"GBSCGET1";
+
+pub(super) fn serve_scenes(
+    root: &Path,
+    project: ProjectId,
+    limits: Limits,
+    started: Instant,
+) -> Result<()> {
+    if crate::scenes::check_directory(root)?.is_none() {
+        return Err("published scene directory is missing".into());
+    }
+    with_server(limits, started, |mut input, mut output| {
+        let mut request = [0; 56];
+        input.read_exact(&mut request)?;
+        if &request[..8] != SCENE_REQUEST || &request[8..24] != project.as_bytes() {
+            return Err("scene request has an unexpected protocol or project".into());
+        }
+        let revision = ContentId::from_bytes(request[24..].try_into()?);
+        let package = root.join(revision.to_string());
+        if crate::scenes::check_directory(&package)?.is_none() {
+            output.write_all(&[0])?;
+            output.flush()?;
+            return Ok(());
+        }
+        let manifest_path = package.join("manifest.bin");
+        match std::fs::symlink_metadata(&manifest_path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                output.write_all(&[0])?;
+                output.flush()?;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let (manifest, id) = manifest_file(&manifest_path, limits, started)?;
+        if !manifest.is_scene_set() || manifest.project != project {
+            return Err("published scene transfer has an unexpected kind or project".into());
+        }
+        let index = manifest.checksum;
+        let sender = Sender::open(
+            &package.join("scene-set.bin"),
+            manifest,
+            remaining(limits, started)?,
+        )?;
+        output.write_all(&[1])?;
+        output.write_all(id.as_bytes())?;
+        output.write_all(index.as_bytes())?;
+        output.flush()?;
+        Ok(stream::serve(
+            input,
+            output,
+            sender,
+            remaining(limits, started)?,
+        )?)
+    })
+}
+
+pub(super) fn fetch_scenes(
+    endpoint: Endpoint<'_>,
+    cache: &Path,
+    selection: (ProjectId, ContentId),
+    max_chunks: usize,
+    limits: Limits,
+    started: Instant,
+) -> Result<Option<(stream::DownloadReport, ContentId)>> {
+    with_ssh(endpoint, limits, started, |mut input, mut output| {
+        output.write_all(SCENE_REQUEST)?;
+        output.write_all(selection.0.as_bytes())?;
+        output.write_all(selection.1.as_bytes())?;
+        output.flush()?;
+        let mut status = [0];
+        input.read_exact(&mut status)?;
+        match status {
+            [0] => return Ok(None),
+            [1] => {}
+            _ => return Err("unknown scene advertisement status".into()),
+        }
+        let mut id = [0; 32];
+        let mut index = [0; 32];
+        input.read_exact(&mut id)?;
+        input.read_exact(&mut index)?;
+        let index = ContentId::from_bytes(index);
+        let download = stream::Download::connect(
+            input,
+            output,
+            ContentId::from_bytes(id),
+            remaining(limits, started)?,
+        )?;
+        if !download.manifest().is_scene_set()
+            || download.manifest().project != selection.0
+            || download.manifest().checksum != index
+        {
+            return Err(
+                "advertised scene manifest differs from the requested project or index".into(),
+            );
+        }
+        initialize_cache(cache)?;
+        Ok(Some((download.receive(cache, max_chunks)?, index)))
+    })
+}
+
 pub(super) fn fetch_replica(
     endpoint: Endpoint<'_>,
     cache: &Path,
