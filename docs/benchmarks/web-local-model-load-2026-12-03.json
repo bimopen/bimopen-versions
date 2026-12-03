@@ -1,0 +1,1537 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-03",
+  "baseline_source_commit": "a78b78bf3013245fe854bfde0a277f21d43bf650",
+  "candidate_viewer_sha256": "ad6ef2062bcfbf890c4ca1239e67016affce59ca98aa1b02cbe6537944f5674f",
+  "binaries_sha256": {
+    "baseline": "c76813e931ffdbe9eef217ea6353668fa0de8869df273c1c401cc4c00577c69b",
+    "candidate": "0b6f3fdd73ac2d97b8ee81fc640f6a53a9dfebf8782db2542796d85900740a40"
+  },
+  "environment": {
+    "os": "Linux 7.0.0-43-generic x86-64",
+    "cpu": "Intel Core i9-9880H",
+    "browser_engine": "Chromium 157.0.8103.78, headless",
+    "webgl_backend": "ANGLE Vulkan 1.3.0 with SwiftShader software rendering",
+    "node": "22.22.1"
+  },
+  "method": [
+    "Recover a private copy of the house history, select the exact retained revision and serve verified archive bytes via the ordinary loopback viewer.",
+    "Run five cold and warm pairs per binary and scene. Alternate variant order and scene order. A cold trial uses a new browser process, profile and GitB service. A warm trial reopens the model in the same page. For available scenes, wait 500 ms after the measured cold interactions before returning to the project. Filesystem caches and ambient load are uncontrolled.",
+    "Measure from opening the file entry to the MutationObserver that sees the scene controls ready or the unavailable status. The next animation-frame callback is a separate scheduling proxy. Record response duration through browser network events and time the first WebGL context call around the actual browser API.",
+    "The orientation and list selection samples use their ordinary UI handlers and the next animation-frame callback. Total browser PSS is one process-tree snapshot after the warm trial, including browser overhead. The service RSS is its process high-water mark.",
+    "Measure unavailable-scene handling on the same retained edited revision in a copy without archived geometry. Files remain outside the published result."
+  ],
+  "available": {
+    "workloads": [
+      {
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "coverage": "partial",
+        "objects": 35,
+        "vertices": 28692,
+        "triangles": 9564,
+        "bytes": 495659,
+        "sha256": "a656603ae0902f4ed23ba4f36a96771f219c535ce9d76580f181c89af867d3bd"
+      },
+      {
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "coverage": "partial",
+        "objects": 36,
+        "vertices": 29220,
+        "triangles": 9740,
+        "bytes": 505429,
+        "sha256": "1a15f6494bf0576281b6aec8665bb757b3650db4607c88c8a42d1fa04ac4f038"
+      }
+    ],
+    "trials": [
+      {
+        "variant": "baseline",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 0,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 857.9,
+          "next_frame_ms": 858.1,
+          "webgl_context_ms": 459.7,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 2.3000001907348633
+          },
+          "list_selection": {
+            "handler_ms": 155.79999995231628,
+            "next_frame_ms": 166
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.599,
+          "time_to_headers_ms": 5.054,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 86.7,
+          "next_frame_ms": 87.8,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.2,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 15.700000047683716
+          },
+          "list_selection": {
+            "handler_ms": 97.5,
+            "next_frame_ms": 99.29999995231628
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.967,
+          "time_to_headers_ms": 4.632,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14264,
+        "browser_tree_after_warm": {
+          "pss_kib": 380706,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 0,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 851.6,
+          "next_frame_ms": 851.8,
+          "webgl_context_ms": 478.1,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.40000009536743164,
+            "next_frame_ms": 2.3000001907348633
+          },
+          "list_selection": {
+            "handler_ms": 172.29999995231628,
+            "next_frame_ms": 176
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.754,
+          "time_to_headers_ms": 3.458,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 123,
+          "next_frame_ms": 131.1,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 16.59999990463257
+          },
+          "list_selection": {
+            "handler_ms": 94.09999990463257,
+            "next_frame_ms": 96.59999990463257
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.795,
+          "time_to_headers_ms": 4.979,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14976,
+        "browser_tree_after_warm": {
+          "pss_kib": 385552,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 0,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 526.4,
+          "next_frame_ms": 526.6,
+          "webgl_context_ms": 477.2,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.39999985694885254,
+            "next_frame_ms": 5.299999952316284
+          },
+          "list_selection": {
+            "handler_ms": 368,
+            "next_frame_ms": 373.39999985694885
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.832,
+          "time_to_headers_ms": 3.493,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 219.9,
+          "next_frame_ms": 220,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.20000004768371582,
+            "next_frame_ms": 6.6000001430511475
+          },
+          "list_selection": {
+            "handler_ms": 111.20000004768372,
+            "next_frame_ms": 118.29999995231628
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 19.009,
+          "time_to_headers_ms": 15.418,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14432,
+        "browser_tree_after_warm": {
+          "pss_kib": 376789,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 0,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 523.4,
+          "next_frame_ms": 523.6,
+          "webgl_context_ms": 468.6,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 5.200000047683716
+          },
+          "list_selection": {
+            "handler_ms": 339.59999990463257,
+            "next_frame_ms": 344.59999990463257
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.788,
+          "time_to_headers_ms": 3.542,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 217.4,
+          "next_frame_ms": 217.5,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 11.400000095367432
+          },
+          "list_selection": {
+            "handler_ms": 103.29999995231628,
+            "next_frame_ms": 105.79999995231628
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 26.531,
+          "time_to_headers_ms": 22.631,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14512,
+        "browser_tree_after_warm": {
+          "pss_kib": 381277,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 1,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 740.8,
+          "next_frame_ms": 741,
+          "webgl_context_ms": 624,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.6,
+          "orientation": {
+            "handler_ms": 0.7000000476837158,
+            "next_frame_ms": 3.200000047683716
+          },
+          "list_selection": {
+            "handler_ms": 201.5,
+            "next_frame_ms": 204.60000014305115
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 7.117,
+          "time_to_headers_ms": 5.732,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 123.8,
+          "next_frame_ms": 123.9,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 1,
+          "orientation": {
+            "handler_ms": 0.3000001907348633,
+            "next_frame_ms": 14.900000095367432
+          },
+          "list_selection": {
+            "handler_ms": 93.79999995231628,
+            "next_frame_ms": 99.79999995231628
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 12.247,
+          "time_to_headers_ms": 9.651,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14268,
+        "browser_tree_after_warm": {
+          "pss_kib": 384382,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 1,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 501,
+          "next_frame_ms": 501.2,
+          "webgl_context_ms": 433.1,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 20.3,
+          "orientation": {
+            "handler_ms": 0.40000009536743164,
+            "next_frame_ms": 5.099999904632568
+          },
+          "list_selection": {
+            "handler_ms": 342.60000014305115,
+            "next_frame_ms": 346.80000019073486
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.608,
+          "time_to_headers_ms": 3.706,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 202.8,
+          "next_frame_ms": 202.9,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 5.200000047683716
+          },
+          "list_selection": {
+            "handler_ms": 116.89999985694885,
+            "next_frame_ms": 120.20000004768372
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 10.765,
+          "time_to_headers_ms": 8.675,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14616,
+        "browser_tree_after_warm": {
+          "pss_kib": 378281,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 1,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 851.5,
+          "next_frame_ms": 851.7,
+          "webgl_context_ms": 470.5,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.39999985694885254,
+            "next_frame_ms": 2.299999952316284
+          },
+          "list_selection": {
+            "handler_ms": 155.09999990463257,
+            "next_frame_ms": 288.2000000476837
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.257,
+          "time_to_headers_ms": 4.004,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 129.3,
+          "next_frame_ms": 129.9,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.6,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 8.200000047683716
+          },
+          "list_selection": {
+            "handler_ms": 115.90000009536743,
+            "next_frame_ms": 118.40000009536743
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 8.236,
+          "time_to_headers_ms": 6.217,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 15052,
+        "browser_tree_after_warm": {
+          "pss_kib": 385085,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 1,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 769.1,
+          "next_frame_ms": 769.5,
+          "webgl_context_ms": 307.6,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 2.799999952316284
+          },
+          "list_selection": {
+            "handler_ms": 165.90000009536743,
+            "next_frame_ms": 168.5
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.081,
+          "time_to_headers_ms": 4.573,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 101.7,
+          "next_frame_ms": 102.8,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 16.899999856948853
+          },
+          "list_selection": {
+            "handler_ms": 96.79999995231628,
+            "next_frame_ms": 99
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.896,
+          "time_to_headers_ms": 3.652,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14900,
+        "browser_tree_after_warm": {
+          "pss_kib": 380625,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 2,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 829.6,
+          "next_frame_ms": 829.8,
+          "webgl_context_ms": 468.4,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 4.599999904632568
+          },
+          "list_selection": {
+            "handler_ms": 123.90000009536743,
+            "next_frame_ms": 126.70000004768372
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.005,
+          "time_to_headers_ms": 3.614,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 118.7,
+          "next_frame_ms": 119.8,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 16.199999809265137
+          },
+          "list_selection": {
+            "handler_ms": 117.30000019073486,
+            "next_frame_ms": 119.80000019073486
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 7.601,
+          "time_to_headers_ms": 5.446,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14888,
+        "browser_tree_after_warm": {
+          "pss_kib": 383850,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 2,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 740.7,
+          "next_frame_ms": 740.9,
+          "webgl_context_ms": 312.3,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.39999985694885254,
+            "next_frame_ms": 2.6999998092651367
+          },
+          "list_selection": {
+            "handler_ms": 164.10000014305115,
+            "next_frame_ms": 166.20000004768372
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.525,
+          "time_to_headers_ms": 5.011,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 117.4,
+          "next_frame_ms": 118.8,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.20000004768371582,
+            "next_frame_ms": 16.799999952316284
+          },
+          "list_selection": {
+            "handler_ms": 91.40000009536743,
+            "next_frame_ms": 94.10000014305115
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.126,
+          "time_to_headers_ms": 4.622,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14872,
+        "browser_tree_after_warm": {
+          "pss_kib": 381087,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 2,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 691.5,
+          "next_frame_ms": 691.7,
+          "webgl_context_ms": 628.1,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 1.9,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 2.3999998569488525
+          },
+          "list_selection": {
+            "handler_ms": 220.70000004768372,
+            "next_frame_ms": 223.90000009536743
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.843,
+          "time_to_headers_ms": 3.607,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 119.9,
+          "next_frame_ms": 120,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.6,
+          "orientation": {
+            "handler_ms": 0.20000004768371582,
+            "next_frame_ms": 3.1000001430511475
+          },
+          "list_selection": {
+            "handler_ms": 115,
+            "next_frame_ms": 121.19999980926514
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 11.159,
+          "time_to_headers_ms": 8.903,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14396,
+        "browser_tree_after_warm": {
+          "pss_kib": 378724,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 2,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 516.2,
+          "next_frame_ms": 516.4,
+          "webgl_context_ms": 466.2,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.39999985694885254,
+            "next_frame_ms": 5.599999904632568
+          },
+          "list_selection": {
+            "handler_ms": 331.90000009536743,
+            "next_frame_ms": 334
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.025,
+          "time_to_headers_ms": 3.738,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 222.9,
+          "next_frame_ms": 222.9,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.3000001907348633,
+            "next_frame_ms": 13.900000095367432
+          },
+          "list_selection": {
+            "handler_ms": 98.70000004768372,
+            "next_frame_ms": 100.90000009536743
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 25.435,
+          "time_to_headers_ms": 21.588,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14304,
+        "browser_tree_after_warm": {
+          "pss_kib": 380093,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 3,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 796.2,
+          "next_frame_ms": 796.6,
+          "webgl_context_ms": 736,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 2.700000047683716
+          },
+          "list_selection": {
+            "handler_ms": 235.20000004768372,
+            "next_frame_ms": 238.20000004768372
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.108,
+          "time_to_headers_ms": 3.68,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 144.8,
+          "next_frame_ms": 145,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.7,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 2.4000000953674316
+          },
+          "list_selection": {
+            "handler_ms": 108.70000004768372,
+            "next_frame_ms": 113.09999990463257
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 20.601,
+          "time_to_headers_ms": 17.239,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14224,
+        "browser_tree_after_warm": {
+          "pss_kib": 381745,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 3,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 510.6,
+          "next_frame_ms": 510.8,
+          "webgl_context_ms": 461.3,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.40000009536743164,
+            "next_frame_ms": 5.1000001430511475
+          },
+          "list_selection": {
+            "handler_ms": 343,
+            "next_frame_ms": 346.69999980926514
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.723,
+          "time_to_headers_ms": 3.552,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 200,
+          "next_frame_ms": 200.1,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.20000004768371582,
+            "next_frame_ms": 4.400000095367432
+          },
+          "list_selection": {
+            "handler_ms": 122.39999985694885,
+            "next_frame_ms": 124.39999985694885
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 27.594,
+          "time_to_headers_ms": 21.829,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14680,
+        "browser_tree_after_warm": {
+          "pss_kib": 377022,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 3,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 836.6,
+          "next_frame_ms": 836.7,
+          "webgl_context_ms": 468.8,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.6,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 3.4000000953674316
+          },
+          "list_selection": {
+            "handler_ms": 166.40000009536743,
+            "next_frame_ms": 169.60000014305115
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.863,
+          "time_to_headers_ms": 4.024,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 103.8,
+          "next_frame_ms": 103.8,
+          "webgl_context_ms": 0.1,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 9.299999952316284
+          },
+          "list_selection": {
+            "handler_ms": 104.60000014305115,
+            "next_frame_ms": 109
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.324,
+          "time_to_headers_ms": 4.678,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14836,
+        "browser_tree_after_warm": {
+          "pss_kib": 384058,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 3,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 767.2,
+          "next_frame_ms": 767.5,
+          "webgl_context_ms": 318.6,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.5,
+            "next_frame_ms": 2.700000047683716
+          },
+          "list_selection": {
+            "handler_ms": 169.59999990463257,
+            "next_frame_ms": 172.69999980926514
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.295,
+          "time_to_headers_ms": 4.601,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 116.2,
+          "next_frame_ms": 123.1,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.6,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 16.699999809265137
+          },
+          "list_selection": {
+            "handler_ms": 106.10000014305115,
+            "next_frame_ms": 108.70000004768372
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 7.599,
+          "time_to_headers_ms": 5.722,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14768,
+        "browser_tree_after_warm": {
+          "pss_kib": 377296,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 4,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 844.6,
+          "next_frame_ms": 844.9,
+          "webgl_context_ms": 480.1,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.7000000476837158,
+            "next_frame_ms": 2.799999952316284
+          },
+          "list_selection": {
+            "handler_ms": 175,
+            "next_frame_ms": 309.10000014305115
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 5.194,
+          "time_to_headers_ms": 3.632,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 105,
+          "next_frame_ms": 112.2,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.8,
+          "orientation": {
+            "handler_ms": 0.39999985694885254,
+            "next_frame_ms": 16.799999952316284
+          },
+          "list_selection": {
+            "handler_ms": 106.40000009536743,
+            "next_frame_ms": 109
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 9.057,
+          "time_to_headers_ms": 6.327,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14784,
+        "browser_tree_after_warm": {
+          "pss_kib": 384729,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 4,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 746.1,
+          "next_frame_ms": 746.4,
+          "webgl_context_ms": 303.4,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.5999999046325684,
+            "next_frame_ms": 3
+          },
+          "list_selection": {
+            "handler_ms": 174.39999985694885,
+            "next_frame_ms": 177.09999990463257
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 6.009,
+          "time_to_headers_ms": 4.745,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 135.1,
+          "next_frame_ms": 135.9,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.6,
+          "orientation": {
+            "handler_ms": 0.2999999523162842,
+            "next_frame_ms": 16.40000009536743
+          },
+          "list_selection": {
+            "handler_ms": 96.39999985694885,
+            "next_frame_ms": 98.59999990463257
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 9.247,
+          "time_to_headers_ms": 7.155,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14272,
+        "browser_tree_after_warm": {
+          "pss_kib": 381442,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "original",
+        "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+        "sample": 4,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 508.7,
+          "next_frame_ms": 508.8,
+          "webgl_context_ms": 457.8,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.6000001430511475,
+            "next_frame_ms": 5.1000001430511475
+          },
+          "list_selection": {
+            "handler_ms": 338,
+            "next_frame_ms": 342.7000000476837
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.854,
+          "time_to_headers_ms": 3.451,
+          "body_bytes": 495659
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 25.3,
+          "next_frame_ms": 25.4,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "orientation": {
+            "handler_ms": 0.19999980926513672,
+            "next_frame_ms": 3.6999998092651367
+          },
+          "list_selection": {
+            "handler_ms": 182.5,
+            "next_frame_ms": 185
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 7.646,
+          "time_to_headers_ms": 6.116,
+          "body_bytes": 495659
+        },
+        "service_peak_rss_kib": 14380,
+        "browser_tree_after_warm": {
+          "pss_kib": 375303,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 4,
+        "cold": {
+          "status": "Partial scene",
+          "interactive_ms": 838.2,
+          "next_frame_ms": 838.6,
+          "webgl_context_ms": 775.4,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "orientation": {
+            "handler_ms": 0.7000000476837158,
+            "next_frame_ms": 3
+          },
+          "list_selection": {
+            "handler_ms": 225.29999995231628,
+            "next_frame_ms": 228.29999995231628
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 4.947,
+          "time_to_headers_ms": 3.69,
+          "body_bytes": 505429
+        },
+        "warm": {
+          "status": "Partial scene",
+          "interactive_ms": 130,
+          "next_frame_ms": 130.1,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "orientation": {
+            "handler_ms": 0.20000004768371582,
+            "next_frame_ms": 11.700000047683716
+          },
+          "list_selection": {
+            "handler_ms": 99,
+            "next_frame_ms": 101.79999995231628
+          },
+          "viewport": [
+            866,
+            564
+          ],
+          "request_ms": 14.891,
+          "time_to_headers_ms": 11.533,
+          "body_bytes": 505429
+        },
+        "service_peak_rss_kib": 14560,
+        "browser_tree_after_warm": {
+          "pss_kib": 385366,
+          "observed_processes": 15
+        }
+      }
+    ]
+  },
+  "unavailable": {
+    "workloads": [
+      {
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "coverage": "partial",
+        "objects": 36,
+        "vertices": 29220,
+        "triangles": 9740,
+        "bytes": 505429,
+        "sha256": "1a15f6494bf0576281b6aec8665bb757b3650db4607c88c8a42d1fa04ac4f038"
+      }
+    ],
+    "trials": [
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 0,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 505.8,
+          "next_frame_ms": 505.9,
+          "webgl_context_ms": 486.5,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "request_ms": 1.191,
+          "time_to_headers_ms": 0.39,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 260.3,
+          "next_frame_ms": 260.7,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 239.1,
+          "request_ms": 1.421,
+          "time_to_headers_ms": 0.471,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 13384,
+        "browser_tree_after_warm": {
+          "pss_kib": 327036,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 0,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 12.4,
+          "next_frame_ms": 224.2,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.61,
+          "time_to_headers_ms": 0.636,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 2.4,
+          "next_frame_ms": 28.4,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.205,
+          "time_to_headers_ms": 0.455,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 13840,
+        "browser_tree_after_warm": {
+          "pss_kib": 291539,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 1,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 13.1,
+          "next_frame_ms": 224.7,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.083,
+          "time_to_headers_ms": 0.42,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 2.2,
+          "next_frame_ms": 25.4,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.308,
+          "time_to_headers_ms": 0.544,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 13912,
+        "browser_tree_after_warm": {
+          "pss_kib": 290813,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 1,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 493.5,
+          "next_frame_ms": 493.7,
+          "webgl_context_ms": 475.2,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.5,
+          "request_ms": 1.312,
+          "time_to_headers_ms": 0.373,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 300.2,
+          "next_frame_ms": 300.4,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 278.2,
+          "request_ms": 1.482,
+          "time_to_headers_ms": 0.474,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 14332,
+        "browser_tree_after_warm": {
+          "pss_kib": 325273,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 2,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 504.6,
+          "next_frame_ms": 504.7,
+          "webgl_context_ms": 485.2,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "request_ms": 1.439,
+          "time_to_headers_ms": 0.449,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 282,
+          "next_frame_ms": 282.2,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 260.2,
+          "request_ms": 1.675,
+          "time_to_headers_ms": 0.527,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 14088,
+        "browser_tree_after_warm": {
+          "pss_kib": 326889,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 2,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 12,
+          "next_frame_ms": 219.9,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.14,
+          "time_to_headers_ms": 0.371,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 2.2,
+          "next_frame_ms": 27.3,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.468,
+          "time_to_headers_ms": 0.524,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 13608,
+        "browser_tree_after_warm": {
+          "pss_kib": 292164,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 3,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 13.3,
+          "next_frame_ms": 222.1,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.304,
+          "time_to_headers_ms": 0.434,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 2.8,
+          "next_frame_ms": 28.3,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.788,
+          "time_to_headers_ms": 0.567,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 13832,
+        "browser_tree_after_warm": {
+          "pss_kib": 291302,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 3,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 490.9,
+          "next_frame_ms": 490.9,
+          "webgl_context_ms": 470.6,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.4,
+          "request_ms": 1.328,
+          "time_to_headers_ms": 0.443,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 270.9,
+          "next_frame_ms": 303,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 246.7,
+          "request_ms": 1.76,
+          "time_to_headers_ms": 0.572,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 14260,
+        "browser_tree_after_warm": {
+          "pss_kib": 331307,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "baseline",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 4,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 341.3,
+          "next_frame_ms": 341.3,
+          "webgl_context_ms": 314.8,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 0.3,
+          "request_ms": 1.467,
+          "time_to_headers_ms": 0.458,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 324.7,
+          "next_frame_ms": 324.7,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 1,
+          "program_checks_ms": 301.4,
+          "request_ms": 1.761,
+          "time_to_headers_ms": 0.673,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 14260,
+        "browser_tree_after_warm": {
+          "pss_kib": 317816,
+          "observed_processes": 15
+        }
+      },
+      {
+        "variant": "candidate",
+        "branch": "main",
+        "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+        "sample": 4,
+        "cold": {
+          "status": "Unavailable",
+          "interactive_ms": 12,
+          "next_frame_ms": 221.4,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.024,
+          "time_to_headers_ms": 0.38,
+          "body_bytes": 57
+        },
+        "warm": {
+          "status": "Unavailable",
+          "interactive_ms": 2.2,
+          "next_frame_ms": 28.7,
+          "webgl_context_ms": 0,
+          "webgl_context_calls": 0,
+          "program_checks_ms": 0,
+          "request_ms": 1.585,
+          "time_to_headers_ms": 0.512,
+          "body_bytes": 57
+        },
+        "service_peak_rss_kib": 13980,
+        "browser_tree_after_warm": {
+          "pss_kib": 291458,
+          "observed_processes": 15
+        }
+      }
+    ]
+  }
+}

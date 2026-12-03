@@ -55,6 +55,7 @@ function browser() {
   let pixelId = 0;
   let draws = 0;
   let released = 0;
+  let contextRequests = 0;
   const passes = [];
   const graphics = new Proxy({
     NO_ERROR: 0,
@@ -99,7 +100,7 @@ function browser() {
         setPointerCapture() {},
         querySelectorAll: () => [],
         getBoundingClientRect: () => ({ left: 30, top: 50, width: 400, height: 300 }),
-        querySelector: node, getContext: () => graphics, clientWidth: 400, clientHeight: 300,
+        querySelector: node, getContext: () => { contextRequests += 1; return graphics; }, clientWidth: 400, clientHeight: 300,
         classList: { remove() {}, toggle() {} }, value: "", dataset: {}, style: {},
       });
     }
@@ -115,7 +116,7 @@ function browser() {
   });
   return {
     viewer: window.GitBModelViewer.mount({ token: "fixture" }), requests, node,
-    draws: () => draws, released: () => released,
+    draws: () => draws, released: () => released, contextRequests: () => contextRequests,
     pickPixel: (id) => { pixelId = id; }, pickedPixels, camera, passes, uploads, ranges,
   };
 }
@@ -239,6 +240,22 @@ test("leaving the viewer aborts a pending request and ignores its late response"
   assert.equal(node("#model-scene-status").textContent, "Waiting");
   viewer.setActive(true);
   assert.equal(requests.length, 2);
+});
+
+test("missing and foreign revision scenes never initialize WebGL", async () => {
+  for (const scene of [
+    { ok: false, status: 503, text: async () => "No saved scene." },
+    comparisonScene("foreign", [[1, "Foreign wall", 0, "3 m"]]),
+  ]) {
+    const { viewer, requests, node, contextRequests } = browser();
+    viewer.selectRevision("project", "saved", "main");
+    viewer.setActive(true);
+    assert.equal(contextRequests(), 0);
+    requests[0].resolve(scene);
+    await tick();
+    assert.equal(contextRequests(), 0);
+    assert.equal(node("#model-scene-status").textContent, "Unavailable");
+  }
 });
 
 test("click selects the visible object, background clears it, and drag reverses both axes", async () => {

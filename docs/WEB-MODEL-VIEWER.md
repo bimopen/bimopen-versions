@@ -82,7 +82,9 @@ requires a handoff to the format host for the exact revision.
 The browser incrementally reads frames, checks the exact project/revision,
 descriptor bounds, per-object geometry, cumulative object/vertex/index/byte
 limits and completion counters, then displays the complete scene in a WebGL 2
-viewport. Middle drag pans the model, while right drag or Shift with middle
+viewport. The viewer opens the graphics context after receiving the descriptor
+for the selected revision. A comparison also checks that the two descriptors
+are compatible before initializing its renderer. Middle drag pans the model, while right drag or Shift with middle
 drag orbits it. Primary drag also orbits unless the Pan tool is active. The
 wheel zooms around the cursor. The orientation cube follows the camera and
 its faces choose one of six orthographic directions. Home resets rotation,

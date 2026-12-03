@@ -1061,8 +1061,11 @@
       if (level !== "detail" && !(auto && level === "preview")) {
         throw new Error("The service returned an unexpected scene level.");
       }
-      reader.onLevel?.(level);
-      return { ...await parseScene(response, projectId, revisionId, reader, signal), level };
+      const scene = await parseScene(response, projectId, revisionId, {
+        ...reader,
+        onDescriptor: (descriptor, version) => reader.onDescriptor?.(descriptor, version, level),
+      }, signal);
+      return { ...scene, level };
     }
 
     function showScene(next, loaded, counts, partial) {
@@ -1117,23 +1120,31 @@
       const budget = { bytes: 0, objects: 0, vertices: 0, indices: 0, presentation: 0 };
       let failedSide = "";
       let candidate = null;
+      const prepare = (descriptor, retainKeys = false) => {
+        signal.throwIfAborted();
+        candidate = createRenderer(canvas);
+        candidate.descriptor = descriptor;
+        candidate.comparison = Boolean(base);
+        candidate.retainKeys = retainKeys;
+      };
       clear(base ? "Loading comparison…" : "Loading revision…",
         base ? "Reading the base and target scenes." : "Reading the adapter scene for this exact saved revision.", "Loading");
       try {
-        candidate = createRenderer(canvas);
         let loaded;
         let counts = null;
         let partial = false;
-        candidate.comparison = Boolean(base);
         if (base === current) {
           loaded = await readRevision(currentProject, current, {
-            budget, onMesh: (mesh) => candidate.add(mesh, "unchanged"),
+            budget,
+            onDescriptor: (descriptor) => prepare(descriptor),
+            onMesh: (mesh) => candidate.add(mesh, "unchanged"),
           }, signal);
-          candidate.descriptor = loaded.descriptor;
           counts = { added: 0, modified: 0, removed: 0, unchanged: candidate.objects.length, unknown: 0 };
           partial = loaded.descriptor.geometry_coverage !== "complete";
         } else if (base) {
-          const diff = window.GitBSceneDiff.createDiff(candidate.add);
+          const diff = window.GitBSceneDiff.createDiff((mesh, change, previousDetails, previousMesh) => {
+            candidate.add(mesh, change, previousDetails, previousMesh);
+          });
           failedSide = "Base revision: ";
           const source = await readRevision(currentProject, base, { budget, onMesh: diff.base }, signal);
           failedSide = "Target revision: ";
@@ -1144,7 +1155,7 @@
               if (source.wireVersion !== wireVersion) {
                 throw new Error("The scenes use different wire versions. Export both revisions with the same settings.");
               }
-              candidate.descriptor = diff.pair(source.descriptor, target);
+              prepare(diff.pair(source.descriptor, target));
               failedSide = "Target revision: ";
             },
             onMesh: diff.target,
@@ -1156,24 +1167,23 @@
         } else {
           loaded = await readRevision(currentProject, current, {
             budget,
-            onLevel: (level) => { candidate.retainKeys = level === "preview"; },
-            onMesh: candidate.add,
+            onDescriptor: (descriptor, _, level) => prepare(descriptor, level === "preview"),
+            onMesh: (mesh) => candidate.add(mesh),
           }, signal, true);
-          candidate.descriptor = loaded.descriptor;
           if (loaded.level === "preview") {
             signal.throwIfAborted();
             candidate.finish();
             showScene(candidate, loaded, null, false);
             candidate = null;
             const preview = renderer.descriptor;
-            candidate = createRenderer(canvas);
-            candidate.retainKeys = true;
             loaded = await readRevision(currentProject, current, {
               budget: { bytes: 0, objects: 0, vertices: 0, indices: 0, presentation: 0 },
-              onDescriptor: (detail) => checkRefinement(preview, detail),
-              onMesh: candidate.add,
+              onDescriptor(detail) {
+                checkRefinement(preview, detail);
+                prepare(detail, true);
+              },
+              onMesh: (mesh) => candidate.add(mesh),
             }, signal);
-            candidate.descriptor = loaded.descriptor;
           }
         }
         signal.throwIfAborted();

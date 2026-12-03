@@ -7,6 +7,45 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Local viewer on retained model revisions (2026-12-03)
+
+The release CLI served two exact revisions of a house to a headless browser
+using the SwiftShader software backend on Linux. Each variant ran five
+cold and warm pairs per scene. Cold runs opened a new browser profile and
+service. Warm runs reopened the same model from the same page. Filesystem
+caches and ambient load were uncontrolled.
+
+The table reports median milliseconds from opening the model entry until the
+controls became usable or the view reported unavailable. The candidate opens
+WebGL after accepting a descriptor for the selected revision.
+
+| Scene | Objects | Cold before | Cold after | Warm before | Warm after |
+|---|---:|---:|---:|---:|---:|
+| House original | 35 | 829.6 | 510.6 | 105.0 | 200.0 |
+| House edited | 36 | 836.6 | 740.8 | 123.0 | 144.8 |
+| House edited, scene unavailable | — | 493.5 | 12.4 | 282.0 | 2.2 |
+
+Available scenes transferred 495,659 and 505,429 bytes in roughly 5–21 ms
+across the reported medians. A cold WebGL context took about 460–624 ms.
+The candidate made zero WebGL context requests for the unavailable scene.
+In that case the cold next-animation-frame callback had a median of 493.7
+ms before and 222.1 ms after. This is a frame scheduling proxy.
+
+The candidate's warm ready medians increased on both available scenes.
+For the original revision its five warm samples ranged from
+25.3–219.9 ms. On the candidate
+the first orientation change reached the next animation-frame callback in
+roughly 3–12 ms by median. Selecting an element from the list took 102–347
+ms by median. The GitB service high-water RSS stayed below 15 MiB in all
+available-scene trials. Browser process-tree PSS after the candidate's warm
+trials was about 368–373 MiB by median, including browser overhead.
+
+Both revisions have partial geometry coverage. These results cover a small
+real model and software WebGL. Production comparison with permanent element
+identities, GPU picking, pan and orbit latency under load, browser peak memory
+and large buildings remain separate qualification work.
+[Raw measurements and source hashes](benchmarks/web-local-model-load-2026-12-03.json)
+
 ## WebGL scene uploads (2026-12-03)
 
 On Linux with an Intel Core i9-9880H, a headless Chromium-based browser used
