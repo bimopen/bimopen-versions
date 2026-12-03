@@ -11,6 +11,8 @@
   const MAX_KEY_BYTES = 4096;
   const MAX_PRESENTATION_BYTES = 16 * 1024;
   const MAX_TOTAL_PRESENTATION_BYTES = 16 * 1024 * 1024;
+  const UPLOAD_VERTICES = 8192;
+  const UPLOAD_INDICES = 24576;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const QUARTER_TURN = Math.PI / 2;
   const views = new Map([
@@ -179,7 +181,7 @@
     };
     const meshBuffers = () => ({
       vao: gl.createVertexArray(), positionBuffer: null, indexBuffer: null,
-      positionCapacity: 0, indexCapacity: 0, positionBytes: 0, indexBytes: 0, indexCount: 0,
+      positionCapacity: 0, indexCapacity: 0, positionBytes: 0, indexBytes: 0, indexCount: 0, batch: null,
     });
     const state = {
       ...meshBuffers(), gl, program, locations, previous: null,
@@ -221,14 +223,9 @@
       return [next, nextCapacity];
     };
 
-    function uploadMesh(buffers, { positions, indices }) {
+    function uploadGeometry(buffers, positions, indices) {
       gl.bindVertexArray(buffers.vao);
       gl.enableVertexAttribArray(locations.position);
-      const vertexStart = buffers.positionBytes / 12;
-      if (vertexStart + positions.length / 3 > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
-      if (buffers.indexCount + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
-      for (let i = 0; i < indices.length; i += 1) indices[i] += vertexStart;
-
       [buffers.positionBuffer, buffers.positionCapacity] = grow(buffers.positionBuffer, buffers.positionCapacity,
         buffers.positionBytes + positions.byteLength, buffers.positionBytes, gl.ARRAY_BUFFER);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffers.positionBuffer);
@@ -244,19 +241,78 @@
       buffers.indexCount += indices.length;
     }
 
+    function fillColors(colors, from, to, [red, green, blue, alpha]) {
+      for (let i = from; i < to; i += 4) {
+        colors[i] = red;
+        colors[i + 1] = green;
+        colors[i + 2] = blue;
+        colors[i + 3] = alpha;
+      }
+    }
+
+    function uploadColors(colors, bytes) {
+      [state.colorBuffer, state.colorCapacity] = grow(state.colorBuffer, state.colorCapacity,
+        state.colorBytes + bytes, state.colorBytes, gl.ARRAY_BUFFER);
+      gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
+      while (bytes > 0) {
+        const length = Math.min(colors.length, bytes);
+        gl.bufferSubData(gl.ARRAY_BUFFER, state.colorBytes, colors.subarray(0, length));
+        state.colorBytes += length;
+        bytes -= length;
+      }
+      gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+    }
+
+    function flushBatch(buffers) {
+      const { batch } = buffers;
+      if (!batch?.indicesUsed) return;
+      uploadGeometry(buffers, batch.positions.subarray(0, batch.positionsUsed),
+        batch.indices.subarray(0, batch.indicesUsed));
+      if (batch.colors) uploadColors(batch.colors, batch.positionsUsed / 3 * 4);
+      batch.positionsUsed = 0;
+      batch.indicesUsed = 0;
+    }
+
+    function queueMesh(buffers, { positions, indices }, palette) {
+      const batch = buffers.batch ??= {
+        positions: new Float32Array(UPLOAD_VERTICES * 3),
+        indices: new Uint32Array(UPLOAD_INDICES),
+        colors: palette ? new Uint8Array(UPLOAD_VERTICES * 4) : null,
+        positionsUsed: 0,
+        indicesUsed: 0,
+      };
+      const vertexCount = positions.length / 3;
+      const vertexStart = buffers.positionBytes / 12 + batch.positionsUsed / 3;
+      if (vertexStart + vertexCount > MAX_VERTICES) throw new Error("This scene exceeds the browser vertex limit.");
+      if (buffers.indexCount + batch.indicesUsed + indices.length > MAX_INDICES) throw new Error("This scene exceeds the browser triangle index limit.");
+
+      if (batch.positionsUsed + positions.length > batch.positions.length ||
+          batch.indicesUsed + indices.length > batch.indices.length) flushBatch(buffers);
+      if (positions.length > batch.positions.length || indices.length > batch.indices.length) {
+        // A single large mesh already owns its decoded arrays.
+        for (let i = 0; i < indices.length; i += 1) indices[i] += vertexStart;
+        uploadGeometry(buffers, positions, indices);
+        if (palette) {
+          const colorBytes = vertexCount * 4;
+          fillColors(batch.colors, 0, Math.min(batch.colors.length, colorBytes), palette);
+          uploadColors(batch.colors, colorBytes);
+        }
+        return;
+      }
+
+      batch.positions.set(positions, batch.positionsUsed);
+      for (let i = 0; i < indices.length; i += 1) batch.indices[batch.indicesUsed + i] = indices[i] + vertexStart;
+      if (palette) fillColors(batch.colors, batch.positionsUsed / 3 * 4,
+        (batch.positionsUsed / 3 + vertexCount) * 4, palette);
+      batch.positionsUsed += positions.length;
+      batch.indicesUsed += indices.length;
+    }
+
     state.add = (mesh, change, previousDetails, previousMesh) => {
       const { positions, color, indices, label, details } = mesh;
-      const firstIndex = state.indexCount;
-      uploadMesh(state, mesh);
+      const firstIndex = state.indexCount + (state.batch?.indicesUsed ?? 0);
       const palette = change ? window.GitBSceneDiff.styles[change].rgba : color;
-      const colors = new Uint8Array(positions.length / 3 * 4);
-      for (let i = 0; i < colors.length; i += 4) colors.set(palette, i);
-      [state.colorBuffer, state.colorCapacity] = grow(state.colorBuffer, state.colorCapacity,
-        state.colorBytes + colors.byteLength, state.colorBytes, gl.ARRAY_BUFFER);
-      gl.bindBuffer(gl.ARRAY_BUFFER, state.colorBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, state.colorBytes, colors);
-      gl.vertexAttribPointer(locations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      state.colorBytes += colors.byteLength;
+      queueMesh(state, mesh, palette);
 
       const context = change === "unchanged" || change === "unknown";
       const category = details?.category || "Uncategorized elements";
@@ -268,8 +324,19 @@
       });
       if (previousMesh) {
         state.previous ??= meshBuffers();
-        uploadMesh(state.previous, previousMesh);
+        queueMesh(state.previous, previousMesh);
       }
+    };
+
+    state.finish = () => {
+      for (const buffers of [state, state.previous]) {
+        if (!buffers) continue;
+        flushBatch(buffers);
+        buffers.batch = null;
+      }
+      const error = gl.getError();
+      if (error === gl.OUT_OF_MEMORY) throw new Error("The browser ran out of graphics memory for this scene.");
+      if (error !== gl.NO_ERROR) throw new Error(`The browser refused a model graphics upload (WebGL error ${error}).`);
     };
 
     state.dispose = () => {
@@ -1016,6 +1083,7 @@
           candidate.descriptor = loaded.descriptor;
         }
         signal.throwIfAborted();
+        candidate.finish();
         renderer = candidate;
         candidate = null;
         objects = renderer.objects;

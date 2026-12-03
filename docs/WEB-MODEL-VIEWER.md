@@ -95,8 +95,12 @@ control. Closed meshes with consistent winding produce hatched fills through
 WebGL stencil counting. Open or inconsistent meshes can produce incomplete or
 incorrect fills. GPUs without a stencil buffer still support clipping. The
 cut also limits which mesh faces can be picked. GPU
-buffers are not drawn until the complete marker and end of stream are verified;
-incomplete scenes are discarded. The selected revision and declared units,
+buffers are not drawn until the complete marker and end of stream are verified.
+Small meshes share upload batches of up to 8,192 vertices or 24,576 indices.
+A larger mesh uses its decoded arrays directly. Fixed upload scratch uses
+224 KiB for the current model and up to 192 KiB for previous shapes in a
+comparison. This is separate from decoded scene memory and GPU buffers.
+See the [upload measurements](BENCHMARKS.md#webgl-scene-uploads-2026-12-03). The selected revision and declared units,
 coordinate system, identity coverage and geometry coverage remain visible.
 The browser uses a right-handed coordinate system with Y up. Adapters
 convert positions and winding to that convention before writing a scene.

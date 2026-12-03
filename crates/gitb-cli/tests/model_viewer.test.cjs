@@ -50,6 +50,8 @@ function browser() {
   const requests = [];
   const pickedPixels = [];
   const camera = new Map();
+  const uploads = [];
+  const ranges = [];
   let pixelId = 0;
   let draws = 0;
   let released = 0;
@@ -72,7 +74,12 @@ function browser() {
       pixel[0] = pixelId;
       pickedPixels.push(camera.get("viewport"));
     },
-    drawElements: () => { draws += 1; passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter")]); },
+    bufferSubData: (_, offset, values) => uploads.push({ offset, values: values.slice() }),
+    drawElements: (_, count, __, offset) => {
+      draws += 1;
+      ranges.push({ pass: camera.get("drawPass"), count, offset });
+      passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter")]);
+    },
     drawArrays: () => { passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter"), camera.get("dashed")]); },
     deleteProgram: () => { released += 1; },
   }, {
@@ -109,11 +116,75 @@ function browser() {
   return {
     viewer: window.GitBModelViewer.mount({ token: "fixture" }), requests, node,
     draws: () => draws, released: () => released,
-    pickPixel: (id) => { pixelId = id; }, pickedPixels, camera, passes,
+    pickPixel: (id) => { pixelId = id; }, pickedPixels, camera, passes, uploads, ranges,
   };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("batched uploads preserve colors, rebased indices and selection across a large mesh", async () => {
+  const { viewer, requests, node, draws, uploads, ranges, pickPixel } = browser();
+  const vertexCounts = [3, 3, 8193, 3, 3];
+  const descriptor = Buffer.from(JSON.stringify({
+    protocol_version: 1, project: "project", revision: "batch", object_count: vertexCounts.length,
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] }, geometry_coverage: "complete", units: "m",
+  }));
+  let logicalBytes = 0;
+  const meshes = vertexCounts.map((count, index) => {
+    const key = Buffer.from(String(index));
+    const label = Buffer.from(`Mesh ${index}`);
+    const mesh = Buffer.alloc(20 + key.length + label.length + count * 12 + 12);
+    [key.length, label.length, count, 3].forEach((value, i) => mesh.writeUInt32BE(value, i * 4));
+    mesh.set([index, 20, 40, 255], 16);
+    mesh.set(key, 20);
+    mesh.set(label, 20 + key.length);
+    mesh.writeUInt32LE(1, mesh.length - 8);
+    mesh.writeUInt32LE(2, mesh.length - 4);
+    logicalBytes += mesh.length - 16;
+    return frame(2, mesh);
+  });
+  const footer = Buffer.alloc(32);
+  [5, 8205, 15, logicalBytes].forEach((value, index) => footer.writeBigUInt64BE(BigInt(value), index * 8));
+  let finish;
+  viewer.selectRevision("project", "batch", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from([71, 66, 83, 67, 0, 1]));
+      controller.enqueue(frame(1, descriptor));
+      for (const mesh of meshes) controller.enqueue(mesh);
+      finish = () => {
+        controller.enqueue(frame(3, footer));
+        controller.close();
+      };
+    },
+  }) });
+  await tick();
+  assert.equal(draws(), 0);
+  finish();
+  await tick();
+  assert.equal(draws(), 1);
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+
+  const indices = uploads.filter(({ values }) => values.constructor.name === "Uint32Array");
+  assert.deepEqual(indices.map(({ offset, values }) => [offset, Array.from(values)]), [
+    [0, [0, 1, 2, 3, 4, 5]],
+    [24, [6, 7, 8]],
+    [36, [8199, 8200, 8201, 8202, 8203, 8204]],
+  ]);
+  const colors = uploads.filter(({ values }) => values.constructor.name === "Uint8Array");
+  assert.deepEqual(colors.map(({ offset, values }) => [offset, values.length, values[0]]),
+    [[0, 24, 0], [24, 32768, 2], [32792, 4, 2], [32796, 24, 3]]);
+  assert.equal(colors[0].values[12], 1);
+  assert.equal(colors[3].values[12], 4);
+
+  const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 50, clientY: 80 };
+  pickPixel(4);
+  node("#model-canvas").fire("pointerdown", pointer);
+  node("#model-canvas").fire("pointerup", pointer);
+  assert.equal(node("#model-selection").textContent, "Selected: Mesh 3");
+  assert.ok(ranges.some(({ pass, count, offset }) => pass === 2 && count === 3 && offset === 36));
+});
 
 test("a stale stream cannot draw or replace the active scene", async () => {
   const { viewer, requests, node, draws, released } = browser();

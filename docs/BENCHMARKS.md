@@ -7,6 +7,28 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## WebGL scene uploads (2026-12-03)
+
+On Linux with an Intel Core i9-9880H, a headless Chromium-based browser used
+WebGL 2 through the SwiftShader software backend. Each variant submitted the
+same predecoded geometry and waited for the graphics command queue. The
+table reports the median of seven runs with alternating order. Upload calls
+count `bufferSubData` separately from the timed runs.
+
+| Scene | Objects | Uploads before | Uploads after | Before (ms) | After (ms) |
+|---|---:|---:|---:|---:|---:|
+| House (partial) | 36 | 108 | 15 | 5.0 | 2.3 |
+| Synthetic triangles | 1,000 | 3,000 | 3 | 7.6 | 1.4 |
+| Synthetic triangles | 10,000 | 30,000 | 12 | 46.7 | 9.5 |
+| Synthetic triangles | 100,000 | 300,000 | 111 | 255.1 | 56.9 |
+
+Both implementations upload the same geometry and color payload. The house
+fixture contains 36 objects and has partial coverage. The synthetic rows
+use one triangle per element. These measurements cover mesh submission only.
+Full scene loading, GPU memory, drawing, interaction latency and large real
+models require separate qualification.
+[Raw measurements and source hashes](benchmarks/webgl-scene-upload-2026-12-03.json)
+
 ## Disk-backed staged import and full replacement (2026-12-01)
 
 The release example `gitb-core/examples/staged_record_import_scale.rs`
