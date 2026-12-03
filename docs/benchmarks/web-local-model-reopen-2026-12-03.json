@@ -1,0 +1,582 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-03",
+  "baseline_source_commit": "7a50d5aba3213e3ab7fdeb936c83a9cc76b823e6",
+  "candidate_viewer_sha256": "0089b8b1a46c20032306c6716f3ede4d6733da3f0409d7d0a10f177d634f412c",
+  "binaries_sha256": {
+    "baseline": "0b6f3fdd73ac2d97b8ee81fc640f6a53a9dfebf8782db2542796d85900740a40",
+    "candidate": "77b8d718bca0692d0ff098f93bacc4aebf07f025626dc91e448efeffe370db94"
+  },
+  "environment": "Linux x86-64, Intel Core i9-9880H, headless Chromium 157.0.8103.78, ANGLE Vulkan with SwiftShader",
+  "method": [
+    "Serve two retained house revisions through the loopback viewer using their exact archived scene files.",
+    "Run five cold and warm pairs per binary and revision, alternating variant order and scene order. A cold trial uses a new browser process, profile and GitB service. A warm trial reopens the same model from the same page.",
+    "On the cold view, change orientation and select an element from the list. Wait 500 ms after those interactions, return to project files and reopen the same revision. Record scene transfer, selection and orientation before the warm interactions.",
+    "Record time from opening the file entry to the controls being usable and to the subsequent animation-frame callback. Filesystem caches and ambient load are uncontrolled."
+  ],
+  "workloads": [
+    {
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "coverage": "partial",
+      "objects": 35,
+      "vertices": 28692,
+      "triangles": 9564,
+      "bytes": 495659,
+      "sha256": "a656603ae0902f4ed23ba4f36a96771f219c535ce9d76580f181c89af867d3bd"
+    },
+    {
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "coverage": "partial",
+      "objects": 36,
+      "vertices": 29220,
+      "triangles": 9740,
+      "bytes": 505429,
+      "sha256": "1a15f6494bf0576281b6aec8665bb757b3650db4607c88c8a42d1fa04ac4f038"
+    }
+  ],
+  "trials": [
+    {
+      "variant": "baseline",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 0,
+      "service_peak_rss_kib": 14904,
+      "browser_tree_after_warm": {
+        "pss_kib": 380460,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 513.8,
+        "next_frame_ms": 513.9,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 213.7,
+        "next_frame_ms": 213.7,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 0,
+      "service_peak_rss_kib": 15224,
+      "browser_tree_after_warm": {
+        "pss_kib": 380443,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 519,
+        "next_frame_ms": 519.1,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 233.8,
+        "next_frame_ms": 233.9,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 0,
+      "service_peak_rss_kib": 13764,
+      "browser_tree_after_warm": {
+        "pss_kib": 370330,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 526.5,
+        "next_frame_ms": 526.7,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 2.7,
+        "next_frame_ms": 13.3,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 0,
+      "service_peak_rss_kib": 13920,
+      "browser_tree_after_warm": {
+        "pss_kib": 375728,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 804.4,
+        "next_frame_ms": 804.6,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 5.5,
+        "next_frame_ms": 8.6,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 1,
+      "service_peak_rss_kib": 14192,
+      "browser_tree_after_warm": {
+        "pss_kib": 377356,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 800.9,
+        "next_frame_ms": 801.2,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 5.5,
+        "next_frame_ms": 13.8,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 1,
+      "service_peak_rss_kib": 14068,
+      "browser_tree_after_warm": {
+        "pss_kib": 377113,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 727,
+        "next_frame_ms": 727.4,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 6.4,
+        "next_frame_ms": 6.5,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 1,
+      "service_peak_rss_kib": 15228,
+      "browser_tree_after_warm": {
+        "pss_kib": 379428,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 515.6,
+        "next_frame_ms": 515.8,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 222.5,
+        "next_frame_ms": 222.6,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 1,
+      "service_peak_rss_kib": 14928,
+      "browser_tree_after_warm": {
+        "pss_kib": 383690,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 824.4,
+        "next_frame_ms": 824.7,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 114.1,
+        "next_frame_ms": 114.1,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 2,
+      "service_peak_rss_kib": 14972,
+      "browser_tree_after_warm": {
+        "pss_kib": 379541,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 503.6,
+        "next_frame_ms": 504,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 190.6,
+        "next_frame_ms": 190.7,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 2,
+      "service_peak_rss_kib": 15108,
+      "browser_tree_after_warm": {
+        "pss_kib": 378178,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 504,
+        "next_frame_ms": 504.2,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 198.4,
+        "next_frame_ms": 198.6,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 2,
+      "service_peak_rss_kib": 13920,
+      "browser_tree_after_warm": {
+        "pss_kib": 369972,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 507.3,
+        "next_frame_ms": 507.5,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 11.5,
+        "next_frame_ms": 11.7,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 2,
+      "service_peak_rss_kib": 13808,
+      "browser_tree_after_warm": {
+        "pss_kib": 369423,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 504.8,
+        "next_frame_ms": 505.1,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 10.6,
+        "next_frame_ms": 17.6,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 3,
+      "service_peak_rss_kib": 14012,
+      "browser_tree_after_warm": {
+        "pss_kib": 371382,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 504.1,
+        "next_frame_ms": 504.3,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 4,
+        "next_frame_ms": 12.9,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 3,
+      "service_peak_rss_kib": 13828,
+      "browser_tree_after_warm": {
+        "pss_kib": 375790,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 801.9,
+        "next_frame_ms": 802.4,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 5.5,
+        "next_frame_ms": 5.5,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 3,
+      "service_peak_rss_kib": 14980,
+      "browser_tree_after_warm": {
+        "pss_kib": 380561,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 514.8,
+        "next_frame_ms": 514.9,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 231.2,
+        "next_frame_ms": 231.2,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 3,
+      "service_peak_rss_kib": 14868,
+      "browser_tree_after_warm": {
+        "pss_kib": 381268,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 534.4,
+        "next_frame_ms": 534.6,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 200.5,
+        "next_frame_ms": 200.5,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 4,
+      "service_peak_rss_kib": 15032,
+      "browser_tree_after_warm": {
+        "pss_kib": 376437,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 506,
+        "next_frame_ms": 506.1,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 35.8,
+        "next_frame_ms": 35.9,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "baseline",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 4,
+      "service_peak_rss_kib": 14956,
+      "browser_tree_after_warm": {
+        "pss_kib": 379532,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 499.5,
+        "next_frame_ms": 499.8,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 184.2,
+        "next_frame_ms": 197.2,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "original",
+      "revision": "2ca8fe2fb78bbb5b9ad64091fe57c5b87a4282a2a749bd0a948d308917c43a69",
+      "sample": 4,
+      "service_peak_rss_kib": 14212,
+      "browser_tree_after_warm": {
+        "pss_kib": 370898,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 504.9,
+        "next_frame_ms": 505.1,
+        "body_bytes": 495659,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 10.9,
+        "next_frame_ms": 13.1,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    },
+    {
+      "variant": "candidate",
+      "branch": "main",
+      "revision": "3b7430bed634e79eaabbad233dadb72c1121ed750cd7f864cc20560a45b8bc00",
+      "sample": 4,
+      "service_peak_rss_kib": 14124,
+      "browser_tree_after_warm": {
+        "pss_kib": 371050,
+        "observed_processes": 15
+      },
+      "cold": {
+        "interactive_ms": 515.6,
+        "next_frame_ms": 515.8,
+        "body_bytes": 505429,
+        "webgl_context_calls": 1,
+        "orientation_at_ready": "home",
+        "selection_preserved_at_ready": false
+      },
+      "warm": {
+        "interactive_ms": 3.3,
+        "next_frame_ms": 15.2,
+        "body_bytes": 0,
+        "webgl_context_calls": 0,
+        "orientation_at_ready": "left",
+        "selection_preserved_at_ready": true
+      }
+    }
+  ]
+}

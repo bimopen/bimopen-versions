@@ -7,6 +7,28 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Reopening a retained view (2026-12-03)
+
+The viewer can retain one verified small model when returning to the project.
+The same two house scenes were measured with software WebGL. Each revision
+and variant ran five cold and warm pairs with alternating order. Warm trials
+reopened the same revision within the same page after changing its
+orientation, selecting one element and allowing a 500 ms settling interval.
+
+Median time from opening the model entry to its next animation-frame callback,
+in milliseconds:
+
+| Scene | Objects | Cold before | Cold after | Warm before | Warm after |
+|---|---:|---:|---:|---:|---:|
+| House original | 35 | 513.9 | 526.7 | 190.7 | 11.7 |
+| House edited | 36 | 514.9 | 515.8 | 222.6 | 13.8 |
+
+The candidate issued no scene request on the ten warm reopens and preserved
+both camera orientation and selection. Both house scenes fit the retention
+budget and have partial coverage. A cache miss or a view outside that budget
+still uses the ordinary load path. The callback is a frame scheduling proxy.
+[Raw measurements and source hashes](benchmarks/web-local-model-reopen-2026-12-03.json)
+
 ## Local viewer on retained model revisions (2026-12-03)
 
 The release CLI served two exact revisions of a house to a headless browser

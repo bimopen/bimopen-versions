@@ -16,22 +16,22 @@ function frame(kind, bytes) {
   return Buffer.concat([header, bytes]);
 }
 
-function triangleScene(revision, present = false) {
+function triangleScene(revision, present = false, vertices = 3) {
   const descriptor = Buffer.from(JSON.stringify({
     protocol_version: 1, project: "project", revision, object_count: 1,
     bounds: { min: [0, 0, 0], max: [1, 1, 0] },
     geometry_coverage: present ? "partial" : "complete", identity_coverage: "none", units: "m",
   }));
-  const triangle = Buffer.alloc(20 + 1 + 4 + 36 + 12);
-  for (const [index, value] of [1, 4, 3, 3].entries()) triangle.writeUInt32BE(value, index * 4);
+  const triangle = Buffer.alloc(20 + 1 + 4 + vertices * 12 + 12);
+  for (const [index, value] of [1, 4, vertices, 3].entries()) triangle.writeUInt32BE(value, index * 4);
   triangle.fill(255, 16, 20);
   triangle.write("kwall", 20);
   triangle.writeFloatLE(1, 25 + 12);
   triangle.writeFloatLE(1, 25 + 28);
-  triangle.writeUInt32LE(1, 25 + 36 + 4);
-  triangle.writeUInt32LE(2, 25 + 36 + 8);
+  triangle.writeUInt32LE(1, triangle.length - 8);
+  triangle.writeUInt32LE(2, triangle.length - 4);
   const footer = Buffer.alloc(32);
-  for (const [index, value] of [1n, 3n, 3n, 57n].entries()) footer.writeBigUInt64BE(value, index * 8);
+  for (const [index, value] of [1n, BigInt(vertices), 3n, BigInt(triangle.length - 16)].entries()) footer.writeBigUInt64BE(value, index * 8);
   const description = present ? [
     frame(4, Buffer.from(JSON.stringify({ omissions: ["Roof omitted"] }))),
     frame(5, Buffer.from(JSON.stringify({
@@ -225,6 +225,8 @@ test("a stale stream cannot draw or replace the active scene", async () => {
   assert.equal(node("#model-scene-status").textContent, "Complete scene");
 
   viewer.setActive(false);
+  assert.equal(released(), 1);
+  viewer.selectRevision("project", "third", "design");
   assert.equal(released(), 2);
   assert.equal(node("#model-object-search").disabled, true);
 });
@@ -238,6 +240,63 @@ test("leaving the viewer aborts a pending request and ignores its late response"
   requests[0].resolve({ ok: false, status: 503, text: async () => "Unavailable" });
   await tick();
   assert.equal(node("#model-scene-status").textContent, "Waiting");
+  viewer.setActive(true);
+  assert.equal(requests.length, 2);
+});
+
+test("reopening the same verified small scene reuses its buffers, camera and selection", async () => {
+  const { viewer, requests, node, draws, released, camera } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("saved", [[7, "Wall", 0, "3 m"]]));
+  await tick();
+
+  const orientation = node("#model-orientation");
+  orientation.value = "left";
+  orientation.fire("change");
+  node("#model-section").fire("click");
+  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  const yaw = camera.get("yaw");
+  const drawn = draws();
+
+  viewer.setActive(false);
+  assert.equal(draws(), drawn);
+  assert.equal(released(), 0);
+  viewer.selectRevision("project", "saved", "other branch");
+  viewer.setActive(true);
+  assert.equal(requests.length, 1);
+  assert.ok(draws() > drawn);
+  assert.equal(camera.get("yaw"), yaw);
+  assert.equal(node("#model-section").attributes.get("aria-pressed"), "true");
+  assert.equal(node("#model-selection").textContent, "Selected: Wall");
+
+  viewer.setActive(false);
+  let preventions = 0;
+  node("#model-canvas").fire("webglcontextlost", { preventDefault() { preventions += 1; } });
+  assert.equal(preventions, 1);
+  assert.ok(released() > 0);
+  viewer.setActive(true);
+  assert.equal(requests.length, 1);
+  node("#model-canvas").fire("webglcontextrestored");
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url, /revision=saved$/);
+});
+
+test("hiding a scene above the retention budget releases its buffers", async () => {
+  const { viewer, requests, node, released } = browser();
+  viewer.selectRevision("project", "large", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("large", false, 350000)) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+
+  viewer.setActive(false);
+  assert.equal(released(), 1);
   viewer.setActive(true);
   assert.equal(requests.length, 2);
 });

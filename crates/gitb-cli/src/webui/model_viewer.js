@@ -13,6 +13,9 @@
   const MAX_TOTAL_PRESENTATION_BYTES = 16 * 1024 * 1024;
   const UPLOAD_VERTICES = 8192;
   const UPLOAD_INDICES = 24576;
+  const REOPEN_WIRE_BYTES = 4 * 1024 * 1024;
+  const REOPEN_GPU_BYTES = 16 * 1024 * 1024;
+  const REOPEN_OBJECTS = 4096;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const QUARTER_TURN = Math.PI / 2;
   const views = new Map([
@@ -186,7 +189,7 @@
     const state = {
       ...meshBuffers(), gl, program, locations, previous: null,
       colorBuffer: null, colorCapacity: 0, colorBytes: 0,
-      objects: [], descriptor: null, selected: -1, comparison: false, retainKeys: false,
+      objects: [], descriptor: null, selected: -1, comparison: false, retainKeys: false, verifiedBytes: null,
       pickTarget: null,
       outline: null, outlineUnavailable: false,
       yaw: views.get("home")[0], pitch: views.get("home")[1], zoom: 1,
@@ -949,6 +952,18 @@
     return { descriptor, coverage, wireVersion: version };
   }
 
+  function canRetainScene(state) {
+    if (!state || state.comparison || state.verifiedBytes === null ||
+        state.verifiedBytes > REOPEN_WIRE_BYTES || state.objects.length > REOPEN_OBJECTS) return false;
+    const meshBytes = state.positionCapacity + state.indexCapacity + state.colorCapacity;
+    // Allow four bytes per pixel for each of the mask and depth attachments.
+    const outlineBytes = state.outline ? state.outline.width * state.outline.height * 8 : 0;
+    const pickBytes = state.pickTarget ? state.colorBytes + 8 : 0;
+    // The section box uses one small buffer for its faces and edges.
+    const sectionBytes = state.sectionGeometry ? 1024 : 0;
+    return meshBytes + outlineBytes + pickBytes + sectionBytes <= REOPEN_GPU_BYTES;
+  }
+
   function checkRefinement(preview, detail) {
     for (const field of ["adapter_declaration", "coordinate_system", "units", "geometry_scope"]) {
       if (!preview[field] || preview[field] !== detail[field]) {
@@ -1013,6 +1028,7 @@
     let project = null;
     let pending = null;
     let renderer = null;
+    let contextLost = false;
     let objects = [];
     let drag = null;
     let panMode = false;
@@ -1065,7 +1081,7 @@
         ...reader,
         onDescriptor: (descriptor, version) => reader.onDescriptor?.(descriptor, version, level),
       }, signal);
-      return { ...scene, level };
+      return { ...scene, level, bytes: reader.budget.bytes };
     }
 
     function showScene(next, loaded, counts, partial) {
@@ -1080,6 +1096,7 @@
       } else {
         currentOrientation = "home";
       }
+      next.verifiedBytes = loaded.level === "detail" ? loaded.bytes : null;
       renderer = next;
       objects = next.objects;
       viewport.classList.toggle("has-scene", objects.length > 0);
@@ -1110,7 +1127,7 @@
     }
 
     async function load() {
-      if (!active || !revision || !project || pending || renderer) return;
+      if (!active || !revision || !project || pending || renderer || contextLost) return;
       const request = new AbortController();
       pending = request;
       const { signal } = request;
@@ -1426,6 +1443,7 @@
     });
 
     function drawViewport() {
+      if (!active || !renderer) return;
       draw(renderer, canvas);
       if (!renderer.section) return;
       const { min, max } = renderer.section;
@@ -1580,7 +1598,16 @@
       renderer.zoom = zoom;
       drawViewport();
     }, { passive: false });
-    new ResizeObserver(() => { if (renderer) drawViewport(); }).observe(viewport);
+    canvas.addEventListener("webglcontextlost", (event) => {
+      event.preventDefault();
+      contextLost = true;
+      reset();
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      contextLost = false;
+      load();
+    });
+    new ResizeObserver(drawViewport).observe(viewport);
 
     return {
       selectRevision(projectId, revisionId, branchName) {
@@ -1612,8 +1639,15 @@
       setActive(visible) {
         if (active === visible) return;
         active = visible;
-        if (active) load();
-        else reset();
+        if (active) {
+          if (renderer) drawCamera();
+          else load();
+        } else if (pending || !canRetainScene(renderer)) {
+          reset();
+        } else {
+          drag = null;
+          sectionDrag = null;
+        }
       },
     };
   }

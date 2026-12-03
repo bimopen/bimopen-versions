@@ -136,7 +136,13 @@ continues to use detail scenes for both revisions.
 
 The project home lets the user choose a branch and open its model in a
 dedicated viewer bound to the exact selected revision. The file list and
-history are separate views. The Compare tab opens two branch heads in the same
+history are separate views. Leaving the viewer can retain one verified detail
+scene for immediate reopening at the same project and revision. The retained
+view includes its camera, section and selected element. Retention allows up
+to 4 MiB of scene wire data, 4,096 elements and 16 MiB of estimated model,
+picking and outline buffer allocations. Browser and driver overhead are
+outside these logical limits. Revision changes and graphics context loss
+release the retained view. The Compare tab opens two branch heads in the same
 3D viewport. Branch history can open a revision against its single parent. Record details remain
 available from either entry point, including when a scene is unavailable.
 
