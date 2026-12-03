@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Foreground synchronization with bounded retry and one JSON event per pass.
 
-use super::{CacheMaintenanceBudget, DeltaSshArgs, PendingSync, Result, ssh};
+use super::{CacheMaintenanceBudget, DeltaSshArgs, PendingSync, Result, ssh, unpack_cached_scenes};
 #[path = "exchange_watch_retirement.rs"]
 mod retirement;
 use clap::Args;
+use gitb_core::{ContentId, Repository};
 use retirement::Retirement;
 use serde_json::{Value, json};
 use std::{
     io::{self, Write},
+    path::PathBuf,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Args)]
@@ -35,7 +37,97 @@ pub(crate) struct WatchArgs {
     #[arg(long)]
     retire_completed: bool,
     #[command(flatten)]
+    scenes: Box<SceneWatchArgs>,
+    #[command(flatten)]
     maintenance: CacheMaintenanceBudget,
+}
+
+#[derive(Args)]
+struct SceneWatchArgs {
+    /// Revision that must already have been received before fetching scenes.
+    #[arg(long, requires_all = ["scene_manifest", "scene_index", "scene_inbox"])]
+    scene_revision: Option<ContentId>,
+    #[arg(long, requires = "scene_revision")]
+    scene_manifest: Option<ContentId>,
+    #[arg(long, requires = "scene_revision")]
+    scene_index: Option<ContentId>,
+    #[arg(long, requires = "scene_revision")]
+    scene_inbox: Option<PathBuf>,
+    #[arg(long, default_value = "gitb-transfer")]
+    scene_subsystem: String,
+}
+
+struct SceneDelivery<'a> {
+    revision: ContentId,
+    manifest: ContentId,
+    index: ContentId,
+    inbox: &'a std::path::Path,
+    subsystem: &'a str,
+    complete: bool,
+}
+
+impl SceneWatchArgs {
+    fn delivery(&self) -> Result<Option<SceneDelivery<'_>>> {
+        match (
+            self.scene_revision,
+            self.scene_manifest,
+            self.scene_index,
+            self.scene_inbox.as_deref(),
+        ) {
+            (None, None, None, None) => Ok(None),
+            (Some(revision), Some(manifest), Some(index), Some(inbox)) => Ok(Some(SceneDelivery {
+                revision,
+                manifest,
+                index,
+                inbox,
+                subsystem: &self.scene_subsystem,
+                complete: false,
+            })),
+            _ => Err("scene delivery requires revision, manifest, index and inbox".into()),
+        }
+    }
+}
+
+impl SceneDelivery<'_> {
+    fn poll(&mut self, args: &DeltaSshArgs) -> Result<Option<Value>> {
+        if self.complete {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let limits = args.transfer.limits(args.native.exchange());
+        let target = Repository::open(&args.target)?;
+        if target.first_received_delta(&[self.revision])? != Some(self.revision) {
+            return Ok(None);
+        }
+        let project = target.project();
+        drop(target);
+
+        let download = ssh::fetch(
+            ssh::Endpoint {
+                subsystem: self.subsystem,
+                ..args.endpoint()
+            },
+            &args.cache,
+            self.manifest,
+            args.max_chunks_per_run,
+            limits,
+            started,
+        )?;
+        if !download.transport_complete {
+            return Ok(Some(json!({"state": "partial", "transfer": download})));
+        }
+        let package = unpack_cached_scenes(
+            &args.cache,
+            self.inbox,
+            self.manifest,
+            self.index,
+            Some((project, self.revision)),
+            limits,
+            started,
+        )?;
+        self.complete = true;
+        Ok(Some(json!({"state": "delivered", "package": package})))
+    }
 }
 
 fn emit(output: &mut impl Write, event: &Value) -> Result<()> {
@@ -53,6 +145,7 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
         return Err("watch requires a positive payload chunk allowance".into());
     }
 
+    let mut scenes = watch.scenes.delivery()?;
     let mut pending = PendingSync::new(args.resume);
     let mut reuse = ssh::Reuse::new(watch.session_rounds);
     let mut retirement = watch
@@ -67,6 +160,7 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
         let last = watch.attempts == Some(attempt);
         let mut result = None;
         let mut retired = None;
+        let mut scene = None;
         let pass = (|| -> Result<()> {
             if let Some(retirement) = retirement.as_mut()
                 && let Some(report) = retirement.run_pending(args)?
@@ -87,6 +181,9 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
             if let Some(retirement) = retirement.as_mut() {
                 retired = retirement.run_pending(args)?;
             }
+            if let Some(delivery) = scenes.as_mut() {
+                scene = delivery.poll(args)?;
+            }
             Ok(())
         })();
         let delay = match pass {
@@ -98,6 +195,9 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                     "api_version": 1, "ok": true, "attempt": attempt, "result": result,
                     "retry_in_seconds": delay, "resume": pending.resume,
                 });
+                if let Some(delivery) = scene {
+                    event["scene_delivery"] = delivery;
+                }
                 if let Some(report) = retired {
                     event["retirement"] = json!(report);
                 }

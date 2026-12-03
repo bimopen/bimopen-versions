@@ -108,25 +108,39 @@ pub(crate) struct UnpackedTransfer {
     scenes: crate::scenes::SceneArchiveReport,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SceneTarget {
+    pub project: ProjectId,
+    pub index: ContentId,
+    pub revision: Option<ContentId>,
+}
+
+impl SceneTarget {
+    fn check(self, set: &SceneSet) -> Result<()> {
+        if set.project != self.project
+            || self
+                .revision
+                .is_some_and(|revision| set.revisions.binary_search(&revision).is_err())
+        {
+            return Err(Error::Integrity(
+                "scene set differs from the requested project or revision".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn unpack(
     file: impl Read,
     length: u64,
     inbox: &Path,
-    expected_project: ProjectId,
-    expected_index: ContentId,
+    target: SceneTarget,
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<UnpackedTransfer> {
-    let destination = inbox.join(expected_index.to_string());
+    let destination = inbox.join(target.index.to_string());
     if check_directory(&destination)?.is_some() {
-        return verify_published(
-            &destination,
-            length,
-            expected_project,
-            expected_index,
-            max_bytes,
-            deadline,
-        );
+        return verify_published(&destination, length, target, max_bytes, deadline);
     }
 
     let mut file = BufReader::new(file);
@@ -139,8 +153,9 @@ pub(crate) fn unpack(
     }
     let mut index = vec![0; index_len];
     file.read_exact(&mut index)?;
-    let set = decode_index(&index, max_bytes, Some(expected_index))?;
-    if set.project != expected_project || carrier_bytes(&set, index.len(), max_bytes)? != length {
+    let set = decode_index(&index, max_bytes, Some(target.index))?;
+    target.check(&set)?;
+    if carrier_bytes(&set, index.len(), max_bytes)? != length {
         return Err(Error::Invalid(
             "scene carrier contents differ from the manifest".into(),
         ));
@@ -184,15 +199,10 @@ pub(crate) fn unpack(
     write_synced(&stage.path().join(INDEX), &index)?;
     check_scene_time(deadline)?;
     match publish_directory(stage.path(), &destination, SCENES, INDEX) {
-        Ok(()) => Ok(unpacked(set, expected_index)),
-        Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => verify_published(
-            &destination,
-            length,
-            expected_project,
-            expected_index,
-            max_bytes,
-            deadline,
-        ),
+        Ok(()) => Ok(unpacked(set, target.index)),
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
+            verify_published(&destination, length, target, max_bytes, deadline)
+        }
         Err(error) => Err(error),
     }
 }
@@ -200,13 +210,13 @@ pub(crate) fn unpack(
 fn verify_published(
     destination: &Path,
     length: u64,
-    expected_project: ProjectId,
-    expected_index: ContentId,
+    target: SceneTarget,
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<UnpackedTransfer> {
-    let (index, set) = read_index(destination, max_bytes, Some(expected_index))?;
-    if set.project != expected_project || carrier_bytes(&set, index.len(), max_bytes)? != length {
+    let (index, set) = read_index(destination, max_bytes, Some(target.index))?;
+    target.check(&set)?;
+    if carrier_bytes(&set, index.len(), max_bytes)? != length {
         return Err(Error::Integrity(
             "published scene set differs from the manifest".into(),
         ));
@@ -230,7 +240,7 @@ fn verify_published(
     check_scene_time(deadline)?;
     sync_archive_directory(destination)?;
     sync_archive_directory(super::output_parent(destination))?;
-    Ok(unpacked(set, expected_index))
+    Ok(unpacked(set, target.index))
 }
 
 fn unpacked(set: SceneSet, scene_index: ContentId) -> UnpackedTransfer {

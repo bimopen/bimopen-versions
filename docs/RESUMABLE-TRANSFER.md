@@ -505,6 +505,25 @@ and a code when available. A null retry delay marks the last pass.
 Exit with the foreground interrupt key or set `--attempts` for a
 finite run.
 
+For a fixed revision with a prepared scene transfer on the same host, add:
+
+```sh
+gitb exchange transfer watch-ssh project-source TARGET CACHE \
+  --scene-revision REVISION --scene-manifest SCENE_TRANSFER_ID \
+  --scene-index SCENE_INDEX --scene-inbox INBOX
+```
+
+The watcher checks the exact received revision before requesting the
+scene artifact. Scene chunks use the same cache and per-pass chunk allowance,
+with a separate transfer deadline. The scene subsystem defaults to
+`gitb-transfer` and can be selected with `--scene-subsystem`. A
+`scene_delivery` result reports `partial` or `delivered`. The latter confirms
+that the verified package is present in the inbox. The editor or a standalone
+`scene unpack` still checks the adapter bindings when installing it. A scene
+transport failure leaves already received model history retained. Each watcher
+delivers one explicitly pinned scene package. Selection of arbitrary newly
+published scenes remains a separate operation.
+
 The default successful interval is five seconds. SSH interruption
 and storage contention trigger exponential backoff, capped at
 60 seconds by default. Use `--interval-seconds` and

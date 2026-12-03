@@ -1033,6 +1033,45 @@ fn open_cached_delta(
     Ok(receiver)
 }
 
+fn unpack_cached_scenes(
+    cache: &Path,
+    inbox: &Path,
+    expected_manifest: ContentId,
+    expected_index: ContentId,
+    revision: Option<(ProjectId, ContentId)>,
+    limits: Limits,
+    started: Instant,
+) -> Result<crate::scenes::transport::UnpackedTransfer> {
+    let deadline = started
+        .checked_add(limits.max_duration)
+        .ok_or(gitb_core::Error::Limit("scene transfer duration"))?;
+    let receiver = Receiver::open_existing(cache, expected_manifest, remaining(limits, started)?)?;
+    let manifest = receiver.manifest();
+    if !manifest.is_scene_set()
+        || manifest.checksum != expected_index
+        || revision.is_some_and(|(project, _)| project != manifest.project)
+    {
+        return Err("unexpected scene set transfer, project or index identity".into());
+    }
+    if crate::scenes::check_directory(inbox)?.is_none()
+        || inbox.canonicalize()?.starts_with(cache.canonicalize()?)
+    {
+        return Err("scene inbox must be a real directory outside the transfer cache".into());
+    }
+    Ok(crate::scenes::transport::unpack(
+        receiver.scene_blocks()?,
+        manifest.total_bytes,
+        inbox,
+        crate::scenes::transport::SceneTarget {
+            project: manifest.project,
+            index: expected_index,
+            revision: revision.map(|(_, revision)| revision),
+        },
+        limits.max_bundle_bytes,
+        deadline,
+    )?)
+}
+
 pub(super) fn run(command: TransferCommand) -> Result<Value> {
     let output_limit = match &command {
         TransferCommand::CacheList {
@@ -1168,30 +1207,14 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 transfer,
             } = *args;
             let limits = transfer.limits(native.exchange());
-            let deadline = started
-                .checked_add(limits.max_duration)
-                .ok_or(gitb_core::Error::Limit("scene transfer duration"))?;
-            let receiver =
-                Receiver::open_existing(&cache, expected_manifest, remaining(limits, started)?)?;
-            let manifest = receiver.manifest();
-            if !manifest.is_scene_set() || manifest.checksum != expected_index {
-                return Err("unexpected scene set transfer or index identity".into());
-            }
-            if crate::scenes::check_directory(&inbox)?.is_none()
-                || inbox.canonicalize()?.starts_with(cache.canonicalize()?)
-            {
-                return Err(
-                    "scene inbox must be a real directory outside the transfer cache".into(),
-                );
-            }
-            serde_json::to_value(crate::scenes::transport::unpack(
-                receiver.scene_blocks()?,
-                manifest.total_bytes,
+            serde_json::to_value(unpack_cached_scenes(
+                &cache,
                 &inbox,
-                manifest.project,
+                expected_manifest,
                 expected_index,
-                limits.max_bundle_bytes,
-                deadline,
+                None,
+                limits,
+                started,
             )?)?
         }
         TransferCommand::Receive {
