@@ -318,6 +318,72 @@ pub(crate) fn set_with_proofs(
     Ok(result.root)
 }
 
+/// Replace values at a strictly ordered set of existing keys. Shared paths
+/// are visited once. The existing topology and unchanged subtrees are kept.
+/// The caller checks all preimages first and aborts its write on any error.
+#[cfg(any(test, all(feature = "native-store", not(target_family = "wasm"))))]
+pub(crate) fn replace_existing_sorted(
+    store: &mut impl Objects,
+    root: Option<ContentId>,
+    replacements: &[(ElementId, ContentId)],
+    proofs: &mut impl ShapeProofs,
+) -> Result<Option<ContentId>> {
+    if replacements.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+        return Err(Error::Invalid(
+            "tree replacements must have strictly ordered keys".into(),
+        ));
+    }
+    struct Walk<'a, O, P> {
+        store: &'a mut O,
+        proofs: &'a mut P,
+    }
+    impl<O: Objects, P: ShapeProofs> Walk<'_, O, P> {
+        fn visit(
+            &mut self,
+            root: Option<ContentId>,
+            replacements: &[(ElementId, ContentId)],
+            depth: usize,
+            lower: Option<ElementId>,
+            upper: Option<ElementId>,
+            parent: Option<ElementId>,
+        ) -> Result<Option<ContentId>> {
+            if replacements.is_empty() {
+                return Ok(root);
+            }
+            let id = root.ok_or_else(|| {
+                Error::Integrity("missing tree key during value replacement".into())
+            })?;
+            bounded(depth)?;
+            let mut node = Node::load(self.store, id)?;
+            if lower.is_some_and(|key| node.key <= key)
+                || upper.is_some_and(|key| node.key >= key)
+                || parent.is_some_and(|key| !above(key, node.key))
+            {
+                return Err(Error::Integrity("invalid persistent tree order".into()));
+            }
+            let pivot = replacements.partition_point(|(key, _)| *key < node.key);
+            let (left, right) = replacements.split_at(pivot);
+            let (value, right) = match right.split_first() {
+                Some(((key, value), remaining)) if *key == node.key => (*value, remaining),
+                _ => (node.value, right),
+            };
+            let key = Some(node.key);
+            let left = self.visit(node.left, left, depth + 1, lower, key, key)?;
+            let right = self.visit(node.right, right, depth + 1, key, upper, key)?;
+            if (node.left, node.right, node.value) == (left, right, value) {
+                return Ok(Some(id));
+            }
+            (node.left, node.right, node.value) = (left, right, value);
+            let height = self.proofs.lookup(id);
+            Ok(Some(save_proven(self.store, &node, height, self.proofs)?))
+        }
+    }
+    proof_health(proofs)?;
+    let root = Walk { store, proofs }.visit(root, replacements, 0, None, None, None)?;
+    proof_health(proofs)?;
+    Ok(root)
+}
+
 /// Resolve exact child heights bottom-up. A trusted hit checks its intrinsic
 /// height at the NEW physical placement; it is never an old absolute depth.
 /// Only actual nonempty proof fetches spend the existing shared allowance.
@@ -744,6 +810,48 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn grouped_value_replacement_matches_sequential_edits_with_fewer_writes() {
+        let mut grouped = Memory::default();
+        let entries: Vec<_> = (0..256).map(|id| (key(id), value(id))).collect();
+        let original = build(&mut grouped, &entries).unwrap();
+        let replacements: Vec<_> = (32..96).map(|id| (key(id), value(id + 256))).collect();
+        let mut sequential = Memory {
+            objects: grouped.objects.clone(),
+            ..Memory::default()
+        };
+        let mut expected = original;
+        for &(key, value) in &replacements {
+            expected = set(&mut sequential, expected, key, Some(value)).unwrap();
+        }
+        grouped.writes = 0;
+        let result =
+            replace_existing_sorted(&mut grouped, original, &replacements, &mut NoShapeProofs)
+                .unwrap();
+        assert_eq!(result, expected);
+        assert!(grouped.writes < sequential.writes);
+        assert_eq!(
+            get(&mut grouped, original, key(48)).unwrap(),
+            Some(value(48))
+        );
+        grouped.writes = 0;
+        assert_eq!(
+            replace_existing_sorted(&mut grouped, result, &replacements, &mut NoShapeProofs)
+                .unwrap(),
+            result
+        );
+        assert_eq!(grouped.writes, 0);
+        assert!(matches!(
+            replace_existing_sorted(
+                &mut grouped,
+                original,
+                &[(key(999), value(0))],
+                &mut NoShapeProofs
+            ),
+            Err(Error::Integrity(_))
+        ));
+    }
+
     #[test]
     fn randomized_edits_match_ordered_map_and_keep_old_roots() {
         let mut store = Memory::default();

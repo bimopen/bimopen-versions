@@ -1027,8 +1027,19 @@ impl Repository {
             }
             let mut changes: Vec<_> = request.changes.iter().collect();
             changes.sort_unstable_by_key(|c| c.element);
-            let mut initial = Vec::new();
+            let mut entries = Vec::new();
             let empty = root.is_none();
+            // Value-only drafts keep the same topology. Coalesce shared paths
+            // so the durable transaction stages only their final versions.
+            let grouped = !empty
+                && changes.len() > 1
+                && merge_parents.is_none()
+                && options.budget.is_none()
+                && options.staging_limit.is_none()
+                && options.deadline.is_none()
+                && changes
+                    .iter()
+                    .all(|change| change.expected.is_some() && change.value.is_some());
             for chunk in changes.chunks(MAX_HASH_BATCH_VALUES) {
                 // Keep budget ownership and all native state on this thread.
                 // Worker metadata is reserved before any parallel allocation.
@@ -1076,9 +1087,9 @@ impl Repository {
                             }
                         }
                     };
-                    if empty {
+                    if empty || grouped {
                         if let Some(value) = value {
-                            initial.push((change.element, value));
+                            entries.push((change.element, value));
                         }
                     } else {
                         root = tree::set_with_proofs(
@@ -1099,7 +1110,10 @@ impl Repository {
                 }
             }
             if empty {
-                root = tree::build_with_proofs(&mut store, &initial, &mut shape_proofs)?;
+                root = tree::build_with_proofs(&mut store, &entries, &mut shape_proofs)?;
+            } else if grouped {
+                root =
+                    tree::replace_existing_sorted(&mut store, root, &entries, &mut shape_proofs)?;
             }
             let encoded = match merge_parents {
                 None => Revision {

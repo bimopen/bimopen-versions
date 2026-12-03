@@ -649,6 +649,9 @@ revisions to the host document remain the host adapter's responsibility.
    `receipt`, the advancing `session`, and `semantically_validated: false`.
    If the connection survives, the parent can retry with the same token and a
    new request ID. The original revision is returned with `replayed: true`.
+   An ordinary draft that replaces several existing values writes their
+   shared tree paths together after checking every preimage. This preserves
+   the same revision and receipt as applying the replacements individually.
 4. Call `discard_edit` with the exact token to release the in-memory slot.
    Discard never reverses a committed revision. After discarding, send the
    next batch against the advancing revision or use `close_edit` to drop the

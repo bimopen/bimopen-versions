@@ -2514,3 +2514,30 @@ Each cell is the median of 24 samples per batch size and build for the
 100,000-record fixture, or 12 for the 1,000,000-record fixture. The raw report
 includes the spread within each trial and separates preparation from durable
 commit. [Raw observations](benchmarks/editor-prepare-shared-read-2026-12-02.json)
+
+### Grouped writes for value-only editor batches (2026-12-02)
+
+For an ordinary draft that replaces several existing values, the writer
+verifies every preimage, then stages the affected tree paths together. It
+retains each final shared node once and preserves the original tree shape.
+Canonical revision bytes and the guarded durable transaction stay the same.
+
+The release A/B run reused the editor client and benchmark driver with both
+CLI builds. Each run opened a fresh synthetic exact-record model, submitted
+36 durable saves, recovered the first receipt after reconnecting, and verified
+every record. Initial, first-save and final revisions matched across builds.
+Filesystem caches and host load were uncontrolled.
+
+| Model records | Batch records | Previous commit | Grouped commit | Previous total to durable receipt | Grouped total to durable receipt |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1 | 10.71 ms | 10.97 ms | 12.76 ms | 12.74 ms |
+| 100,000 | 100 | 68.45 ms | 55.10 ms | 77.83 ms | 64.91 ms |
+| 100,000 | 1,000 | 446.23 ms | 278.22 ms | 502.72 ms | 351.46 ms |
+| 1,000,000 | 1 | 12.14 ms | 12.27 ms | 14.14 ms | 14.35 ms |
+| 1,000,000 | 100 | 136.53 ms | 102.95 ms | 149.94 ms | 115.93 ms |
+| 1,000,000 | 1,000 | 1038.05 ms | 601.73 ms | 1149.56 ms | 714.85 ms |
+
+Each cell is the median of 24 samples per batch size and build for the
+100,000-record fixture, or 12 for the 1,000,000-record fixture. The raw report
+includes the spread within each trial and separates preparation from durable
+commit. [Raw observations](benchmarks/editor-grouped-writer-2026-12-02.json)

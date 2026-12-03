@@ -656,6 +656,55 @@ mod tests {
             .collect()
     }
     #[test]
+    fn grouped_draft_keeps_exact_receipts_and_recovers_with_its_final_nodes() {
+        let (directory, repository, _, before) = fixture();
+        let replacements = request(
+            7,
+            Some(before),
+            vec![
+                change(3, Some(b"three"), Some(b"third")),
+                change(1, Some(b""), Some(b"")),
+                change(2, Some(b"two"), Some(b"second")),
+            ],
+        );
+        let after = repository.commit(&replacements).unwrap().revision;
+        repository
+            .verify_draft_revision(after, &replacements, Limits::default())
+            .unwrap();
+        let latest = repository
+            .commit(&request(
+                8,
+                Some(after),
+                vec![change(1, Some(b""), Some(b"later"))],
+            ))
+            .unwrap()
+            .revision;
+        drop(repository);
+
+        let (replica, _) = Repository::recover_completed_storage(
+            directory.path().join("model"),
+            directory.path().join("recovered"),
+            crate::RecoveryLimits::default(),
+        )
+        .unwrap();
+        let receipt = replica.commit(&replacements).unwrap();
+        assert!(receipt.replayed);
+        assert_eq!(receipt.revision, after);
+        assert_eq!(replica.head("main").unwrap(), Some(latest));
+        replica
+            .verify_draft_revision(after, &replacements, Limits::default())
+            .unwrap();
+        assert_eq!(
+            replica.value(after, key(2)).unwrap(),
+            Some(b"second".to_vec())
+        );
+        assert_eq!(
+            replica.value(before, key(2)).unwrap(),
+            Some(b"two".to_vec())
+        );
+    }
+
+    #[test]
     fn exact_initial_bulk_sparse_delete_and_empty_model_replay_without_writes() {
         let (_directory, repository, first, revision) = fixture();
         let before = inventory(&repository);
