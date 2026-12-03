@@ -1662,6 +1662,80 @@ fn transfer_stream_reuses_verified_chunks_after_truncated_payload() {
 }
 
 #[test]
+fn scene_carrier_reopens_verified_blocks_without_an_assembled_file() {
+    use gitb_exchange::transfer::{REPLICA_BLOCK_BYTES, build_scene_set_manifest};
+    use std::io::Read;
+
+    let source = private_tempdir();
+    let carrier = source.path().join("derived-artifact");
+    // Opaque transport bytes. Scene framing is exercised separately by the CLI.
+    let mut bytes = vec![3; REPLICA_BLOCK_BYTES];
+    bytes.extend_from_slice(b"trailing block");
+    fs::write(&carrier, &bytes).unwrap();
+    let limits = Limits::default();
+    let index = ContentId::hash(b"scene index");
+    let manifest = build_scene_set_manifest(&carrier, PROJECT, index, limits).unwrap();
+    assert!(manifest.is_scene_set());
+    assert!(!manifest.is_replica());
+    assert_eq!(manifest.chunks.len(), 2);
+    let mut wrong = manifest.clone();
+    wrong.chunks[0].length -= 1;
+    assert!(wrong.validate(limits).is_err());
+    let id = manifest.id(limits).unwrap();
+    let mut sender = Sender::open(&carrier, manifest.clone(), limits).unwrap();
+    let cache = private_tempdir();
+    let mut receiver = Receiver::open(cache.path(), manifest, limits).unwrap();
+    assert!(
+        receiver
+            .receive_chunk(0, &sender.read_chunk(0).unwrap())
+            .unwrap()
+    );
+    assert!(
+        receiver
+            .scene_blocks()
+            .unwrap()
+            .read_to_end(&mut Vec::new())
+            .is_err()
+    );
+    drop(receiver);
+
+    let mut receiver = Receiver::resume_existing(cache.path(), id, limits).unwrap();
+    assert_eq!(receiver.missing().unwrap(), vec![1]);
+    assert!(
+        receiver
+            .receive_chunk(1, &sender.read_chunk(1).unwrap())
+            .unwrap()
+    );
+    let mut received = Vec::new();
+    receiver
+        .scene_blocks()
+        .unwrap()
+        .read_to_end(&mut received)
+        .unwrap();
+    assert_eq!(received, bytes);
+    let corrupt = cache
+        .path()
+        .join("chunks")
+        .join(receiver.manifest().chunks[1].hash.to_string());
+    fs::write(corrupt, b"wrong bytes!!!").unwrap();
+    assert!(
+        receiver
+            .scene_blocks()
+            .unwrap()
+            .read_to_end(&mut Vec::new())
+            .is_err()
+    );
+    assert!(
+        !cache
+            .path()
+            .join("transfers")
+            .join(id.to_string())
+            .join("assembled.bundle")
+            .exists()
+    );
+}
+
+#[test]
 fn transfer_stream_refuses_mismatched_manifest_and_unbounded_or_repeated_requests() {
     use gitb_exchange::transfer::stream::{Download, serve};
     use std::io::Cursor;

@@ -11,7 +11,7 @@ use gitb_core::{ContentId, DeltaImport, Error, MaintenanceLimits, ProjectId, Rep
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufReader, Read, Write},
+    io::{self, BufReader, Cursor, Read, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -22,6 +22,38 @@ pub struct Receiver {
     transfer: PathBuf,
     manifest: Manifest,
     id: ContentId,
+}
+
+struct SceneBlocks<'a> {
+    receiver: &'a Receiver,
+    next: usize,
+    block: Cursor<Vec<u8>>,
+}
+
+impl Read for SceneBlocks<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        let receiver = self.receiver;
+        receiver.owner.deadline.check().map_err(io::Error::other)?;
+        if self.block.position() == self.block.get_ref().len() as u64 {
+            let Some(chunk) = receiver.manifest.chunks.get(self.next) else {
+                return Ok(0);
+            };
+            let path = receiver.chunk_path(self.next).map_err(io::Error::other)?;
+            let bytes = cache::read_bounded(&path, chunk.length as usize, receiver.owner.deadline)
+                .map_err(io::Error::other)?;
+            if bytes.len() as u64 != chunk.length || ContentId::hash(&bytes) != chunk.hash {
+                return Err(io::Error::other(
+                    "cached scene block differs from the manifest",
+                ));
+            }
+            self.block = Cursor::new(bytes);
+            self.next += 1;
+        }
+        self.block.read(output)
+    }
 }
 
 /// Separate artifact rejection from a failure returned by the native owner.
@@ -183,6 +215,20 @@ impl Receiver {
             .try_into()
             .map_err(|_| invalid("invalid retained delta prefix length"))?;
         super::stream::check_delta_prefix(&self.manifest, &prefix)
+    }
+
+    /// Read one scene carrier out of the verified cache, keeping at most one
+    /// fixed-size block and without materializing another complete carrier.
+    /// The caller validates the domain framing and publishes only after EOF.
+    pub fn scene_blocks(&self) -> Result<impl Read + '_> {
+        if !self.manifest.is_scene_set() {
+            return Err(invalid("expected a retained scene set transfer"));
+        }
+        Ok(SceneBlocks {
+            receiver: self,
+            next: 0,
+            block: Cursor::new(Vec::new()),
+        })
     }
 
     pub fn id(&self) -> ContentId {
@@ -400,6 +446,9 @@ impl Receiver {
             ));
         }
         self.owner.deadline.check()?;
+        if self.manifest.is_scene_set() {
+            return Err(invalid("scene set transfer requires scene unpacking"));
+        }
         // Native staging requires a real directory, under the caller's trusted
         // private staging policy. It is independent of the cache namespace.
         let metadata = fs::symlink_metadata(staging)?;

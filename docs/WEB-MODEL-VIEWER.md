@@ -6,9 +6,10 @@ The WebGL 2 viewer supports the orientation cube, pan, orbit and cursor
 zoom, element search grouped by category, a properties panel, and a section
 box with six movable faces and filled cuts. Geometry and element descriptions
 come from the format host. The local service can open an archived scene for
-an exact retained revision, even when the host is unavailable. The production
-BIMopen plugin handoff, portable scene transport, and large-model
-qualification remain open.
+an exact retained revision, even when the host is unavailable. Selected
+archived scenes can travel as [resumable SSH artifacts](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions).
+The production BIMopen plugin handoff, automatic paired scene and history
+delivery, and large-model qualification remain open.
 
 The portable [`adapter::scene` Rust API](../crates/gitb-core/src/adapter/scene.rs)
 binds scene metadata to an exact project and revision, checks declared bounds,

@@ -12,6 +12,7 @@ use gitb_core::{
 #[path = "support/empty_scene.rs"]
 mod scene_fixture;
 use gitb_editor_client::{EditTarget, EditorClient, Error as ClientError};
+use gitb_exchange::transfer::{Limits, stream::Download};
 use scene_fixture::{EmptyScene, empty_scene};
 use serde_json::{Value, json};
 use std::{
@@ -291,6 +292,91 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     assert_eq!(selected["scenes"]["count"], 2);
     assert!(!call(&pack_args).status.success());
     let index = selected["scene_index"].as_str().unwrap();
+    let prepared = directory.path().join("prepared-scenes");
+    let prepare = [
+        "exchange",
+        "transfer",
+        "prepare-scenes",
+        selection_text,
+        prepared.to_str().unwrap(),
+        "--expected-index",
+        index,
+    ];
+    let wrong = ContentId::hash(b"incorrect index").to_string();
+    let mut wrong_prepare = prepare;
+    wrong_prepare[6] = &wrong;
+    assert!(!call(&wrong_prepare).status.success());
+    assert!(!prepared.exists());
+    let transport = run(&prepare);
+    assert_eq!(transport["scene_index"], index);
+    assert_eq!(transport["project"], project.to_string());
+    assert!(!call(&prepare).status.success());
+
+    let carrier = prepared.join("scene-set.bin");
+    let manifest = prepared.join("manifest.bin");
+    let transfer_id = transport["transfer_id"].as_str().unwrap();
+    let cache = tempfile::tempdir_in(directory.path()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(cache.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let download = |chunks| {
+        let mut server = Command::new(env!("CARGO_BIN_EXE_gitb"))
+            .args(["exchange", "transfer", "serve"])
+            .arg(&carrier)
+            .arg(&manifest)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let report = Download::connect(
+            server.stdout.take().unwrap(),
+            server.stdin.take().unwrap(),
+            transfer_id.parse().unwrap(),
+            Limits::default(),
+        )
+        .unwrap()
+        .receive(cache.path(), chunks)
+        .unwrap();
+        assert!(server.wait().unwrap().success());
+        report
+    };
+    let unpack_transport = [
+        "exchange",
+        "transfer",
+        "unpack-scenes",
+        cache.path().to_str().unwrap(),
+        inbox.path().to_str().unwrap(),
+        "--expected-manifest",
+        transfer_id,
+        "--expected-index",
+        index,
+    ];
+    let staged_package = inbox.path().join(index);
+    assert!(!download(0).transport_complete);
+    assert!(!call(&unpack_transport).status.success());
+    assert!(!staged_package.exists());
+    assert!(download(usize::MAX).transport_complete);
+    let mut wrong_unpack = unpack_transport;
+    wrong_unpack[8] = &wrong;
+    assert!(!call(&wrong_unpack).status.success());
+    assert!(!staged_package.exists());
+    let published = run(&unpack_transport);
+    assert_eq!(published["scenes"], selected["scenes"]);
+    assert_eq!(
+        fs::read(staged_package.join("scene-set.json")).unwrap(),
+        fs::read(selection.join("scene-set.json")).unwrap()
+    );
+    for name in [format!("{rev}.gbsc"), format!("{rev}.preview.gbsc")] {
+        assert_eq!(
+            fs::read(staged_package.join("scenes").join(&name)).unwrap(),
+            fs::read(selection.join("scenes").join(name)).unwrap()
+        );
+    }
+    assert!(!call(&unpack_transport).status.success());
+
     let transfer_target = directory.path().join("after-model-sync");
     let transfer_path = transfer_target.to_str().unwrap();
     run(&[
@@ -304,7 +390,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         "scene",
         "unpack",
         transfer_path,
-        selection_text,
+        staged_package.to_str().unwrap(),
         "--expected-index",
         index,
     ];

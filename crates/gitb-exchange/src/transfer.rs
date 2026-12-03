@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded, resumable local transfer of canonical archives, model deltas and
-//! reference-event artifacts. Native intake verifies each selected scope.
+//! reference-event artifacts, and scene sets. Domain intake verifies the selected scope.
 mod maintenance;
 mod manifest;
 pub use maintenance::discovery::{
@@ -18,7 +18,7 @@ pub mod stream;
 use gitb_core::{ContentId, ProjectId};
 pub use manifest::{
     REPLICA_BLOCK_BYTES, build_delta_manifest, build_event_manifest, build_manifest,
-    build_replica_manifest, read_chunk,
+    build_replica_manifest, build_scene_set_manifest, read_chunk,
 };
 pub use receiver::{DeltaPublishError, Receiver};
 pub use sender::Sender;
@@ -84,7 +84,7 @@ pub struct Manifest {
     pub exchange_profile: u8,
     pub backup_profile: u8,
     pub checksum: ContentId,
-    /// Backup snapshot, selected model head or event ID, depending on the payload.
+    /// Backup snapshot, selected model head, event ID or scene index.
     pub backup_snapshot: ContentId,
     pub total_bytes: u64,
     pub chunks: Vec<Chunk>,

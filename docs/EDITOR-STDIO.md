@@ -690,7 +690,9 @@ capability indicates that the operation is unavailable on the connection.
 After importing the model delta, place the complete directory created by
 [scene pack](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
 at `INBOX/<scene-index>/`. Use the lowercase expected index digest as the
-directory name. Publish the directory after its copy is complete. Send:
+directory name. Publish the directory after its copy is complete. A cached
+SSH download can [write the package to the inbox](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
+while the editor remains open. Send:
 
 ```json
 {"op":"import_scene_package","expected_index":"SCENE_INDEX"}

@@ -559,18 +559,22 @@ impl CacheOwner {
                     return Err(invalid("unexpected transfer staging entry"));
                 }
                 let file = file?;
-                let bound = match file.file_name().to_str() {
-                    Some("manifest.bin") => self.limits.max_manifest_bytes as u64,
-                    Some("assembled.bundle") => self.limits.max_bundle_bytes,
-                    _ => {
-                        return Err(invalid(
-                            "unknown or interrupted transfer temporary requires explicit cleanup",
-                        ));
-                    }
-                };
-                let length =
-                    regular(&file.path())?.ok_or_else(|| invalid("transfer file disappeared"))?;
-                if length > bound {
+                if !matches!(
+                    file.file_name().to_str(),
+                    Some("manifest.bin" | "assembled.bundle")
+                ) {
+                    return Err(invalid(
+                        "unknown or interrupted transfer temporary requires explicit cleanup",
+                    ));
+                }
+            }
+            // Classify interrupted publications before checking link counts,
+            // regardless of the filesystem's directory iteration order.
+            for (name, bound) in [
+                ("manifest.bin", self.limits.max_manifest_bytes as u64),
+                ("assembled.bundle", self.limits.max_bundle_bytes),
+            ] {
+                if regular(&entry.path().join(name))?.is_some_and(|length| length > bound) {
                     return Err(Error::Limit("retained transfer file bytes"));
                 }
             }

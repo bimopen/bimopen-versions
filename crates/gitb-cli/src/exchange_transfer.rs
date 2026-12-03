@@ -67,6 +67,10 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+    /// Verify a packed scene set and write a carrier and its transfer manifest.
+    PrepareScenes(Box<PrepareScenesArgs>),
+    /// Publish a complete cached scene package to an editor inbox.
+    UnpackScenes(Box<UnpackScenesArgs>),
     /// Receive missing complete chunks from an exact exported artifact.
     Receive {
         cache: PathBuf,
@@ -336,6 +340,32 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct PrepareScenesArgs {
+    scene_set: PathBuf,
+    output: PathBuf,
+    #[arg(long)]
+    expected_index: ContentId,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
+}
+
+#[derive(Args)]
+pub(crate) struct UnpackScenesArgs {
+    cache: PathBuf,
+    inbox: PathBuf,
+    #[arg(long)]
+    expected_manifest: ContentId,
+    #[arg(long)]
+    expected_index: ContentId,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
 }
 
 #[derive(Args)]
@@ -1107,6 +1137,62 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
                 "event":report.event,"artifact_kind":report.kind,"total_chunks":prepared.chunks.len(),
                 "total_bytes":prepared.total_bytes})
+        }
+        TransferCommand::PrepareScenes(args) => {
+            let PrepareScenesArgs {
+                scene_set,
+                output,
+                expected_index,
+                native,
+                transfer,
+            } = *args;
+            let limits = transfer.limits(native.exchange());
+            let deadline = started
+                .checked_add(limits.max_duration)
+                .ok_or(gitb_core::Error::Limit("scene transfer duration"))?;
+            serde_json::to_value(crate::scenes::transport::prepare(
+                &scene_set,
+                &output,
+                expected_index,
+                limits,
+                deadline,
+            )?)?
+        }
+        TransferCommand::UnpackScenes(args) => {
+            let UnpackScenesArgs {
+                cache,
+                inbox,
+                expected_manifest,
+                expected_index,
+                native,
+                transfer,
+            } = *args;
+            let limits = transfer.limits(native.exchange());
+            let deadline = started
+                .checked_add(limits.max_duration)
+                .ok_or(gitb_core::Error::Limit("scene transfer duration"))?;
+            let receiver =
+                Receiver::open_existing(&cache, expected_manifest, remaining(limits, started)?)?;
+            let manifest = receiver.manifest();
+            if !manifest.is_scene_set() || manifest.checksum != expected_index {
+                return Err("unexpected scene set transfer or index identity".into());
+            }
+            if crate::scenes::check_directory(&inbox)?.is_none()
+                || inbox.canonicalize()?.starts_with(cache.canonicalize()?)
+            {
+                return Err(
+                    "scene inbox must be a real directory outside the transfer cache".into(),
+                );
+            }
+            serde_json::to_value(crate::scenes::transport::unpack(
+                receiver.scene_blocks()?,
+                manifest.total_bytes,
+                &inbox,
+                manifest.project,
+                expected_index,
+                limits.max_bundle_bytes,
+                deadline,
+            )?)?
         }
         TransferCommand::Receive {
             cache,

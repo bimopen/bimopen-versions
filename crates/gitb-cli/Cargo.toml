@@ -22,13 +22,13 @@ tempfile.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 getrandom = "=0.4.3"
 hex.workspace = true
 ctrlc = { version = "=3.5.2", features = ["termination"] }
 
 [dev-dependencies]
 gitb-editor-client = { path = "../gitb-editor-client" }
-sha2.workspace = true
 tempfile.workspace = true
 redb.workspace = true
 

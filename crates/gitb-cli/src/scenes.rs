@@ -24,7 +24,7 @@ use std::{
 
 #[path = "scene_package.rs"]
 mod package;
-pub(crate) use package::UnpackedScenes;
+pub(crate) use package::{UnpackedScenes, transport};
 
 const MAX_FILE_COUNT: usize = 16;
 pub(crate) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -424,6 +424,42 @@ pub(crate) struct SceneArchiveReport {
 
 type SceneEntries = BTreeMap<(ContentId, SceneLevel), PathBuf>;
 
+struct SceneInventory {
+    fingerprint: Vec<u8>,
+    count: usize,
+    bytes: u64,
+}
+
+impl SceneInventory {
+    fn new() -> Self {
+        Self {
+            fingerprint: b"gitb-scene-set-v1".to_vec(),
+            count: 0,
+            bytes: 0,
+        }
+    }
+
+    fn add(&mut self, revision: ContentId, level: SceneLevel, bytes: u64, digest: ContentId) {
+        self.fingerprint.extend_from_slice(revision.as_bytes());
+        self.fingerprint.push(match level {
+            SceneLevel::Detail => 0,
+            SceneLevel::Preview => 1,
+        });
+        self.fingerprint.extend_from_slice(&bytes.to_be_bytes());
+        self.fingerprint.extend_from_slice(digest.as_bytes());
+        self.bytes += bytes + 32;
+        self.count += 1;
+    }
+
+    fn report(self) -> SceneArchiveReport {
+        SceneArchiveReport {
+            count: self.count,
+            bytes: self.bytes,
+            digest: ContentId::hash(&self.fingerprint),
+        }
+    }
+}
+
 pub(crate) fn copy_archive(
     repository: &Repository,
     source: &Path,
@@ -517,12 +553,10 @@ fn copy_entries(
     deadline: Instant,
 ) -> Result<SceneArchiveReport> {
     create_archive_directory(destination)?;
-    let mut fingerprint = b"gitb-scene-set-v1".to_vec();
-    let mut total_bytes = 0u64;
-    let count = entries.len();
+    let mut inventory = SceneInventory::new();
     for (&(revision, level), path) in entries {
         check_scene_time(deadline)?;
-        let remaining = max_bytes - total_bytes;
+        let remaining = max_bytes - inventory.bytes;
         let payload_limit = remaining
             .checked_sub(32)
             .ok_or(Error::Limit("scene archive bytes"))?
@@ -540,22 +574,11 @@ fn copy_entries(
         }
         let digest = ContentId::hash(&bytes);
         write_scene_entry(destination, revision, level, &bytes, digest)?;
-        total_bytes += bytes.len() as u64 + 32;
-        fingerprint.extend_from_slice(revision.as_bytes());
-        fingerprint.push(match level {
-            SceneLevel::Detail => 0,
-            SceneLevel::Preview => 1,
-        });
-        fingerprint.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-        fingerprint.extend_from_slice(digest.as_bytes());
+        inventory.add(revision, level, bytes.len() as u64, digest);
     }
     sync_archive_directory(destination)?;
     check_scene_time(deadline)?;
-    Ok(SceneArchiveReport {
-        count,
-        bytes: total_bytes,
-        digest: ContentId::hash(&fingerprint),
-    })
+    Ok(inventory.report())
 }
 
 fn ensure_archive(root: &Path) -> Result<PathBuf> {
@@ -645,7 +668,7 @@ fn verified_revision_with_time(
     Ok(descriptor.revision)
 }
 
-fn check_directory(path: &Path) -> Result<Option<()>> {
+pub(crate) fn check_directory(path: &Path) -> Result<Option<()>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => {
             #[cfg(windows)]

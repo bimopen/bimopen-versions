@@ -1,8 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Resumable local transfer
+# Resumable artifact transfer
 
-The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta or reference-event artifact in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
+The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta, reference-event artifact or revision scene set in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
 
 The private cache supports local artifacts and authenticated SSH sessions. The [offline exchange contract](OFFLINE-EXCHANGE.md) governs history union and catalog publication. User identity, peer enrollment and shared admission follow separate contracts.
 
@@ -63,6 +63,24 @@ preparation pass checks canonical wire framing and bytes. The
 native import separately verifies the selected dependency closure
 and typed publication evidence. Existing event artifacts keep
 their wire encodings.
+
+### Revision scene set manifests
+
+Scene sets use manifest magic `GBSCMAN1`, profile pair `(5, 0)` and
+the same manifest header and descriptor widths. Both checksum fields
+contain the SHA-256 of the original `scene-set.json` index. The
+manifest identity commits to the project, index and each ordered
+1 MiB block of the carrier. Only the final block can be shorter.
+The ordinary archive, delta, event and replica formats are unchanged.
+
+The carrier starts with `GBSCSET1`, an unsigned 32-bit big-endian
+index length and the original index. Each entry contains the 32-byte
+revision ID, one level byte (0 for detail and 1 for preview), an
+unsigned 64-bit big-endian length and the original wrapped scene.
+The wrapper starts with the existing scene checksum. Entries are
+ordered by revision ID and level. The receiver checks the whole
+index, the order, per-entry sizes and checksums, and the aggregate
+scene-set digest. It derives filenames from the IDs and levels.
 
 ## Sender and receiver owners
 
@@ -168,10 +186,40 @@ The default byte budget is 4 GiB, including the index and scene checksums.
 A package may select up to 256 revisions. If installation is interrupted,
 retry the same package and expected index. Scenes already installed with
 identical bytes count as `already_present`. The directory can travel over a
-shared folder, removable storage or an external file transfer. The ordinary
-SSH and resumable transfer commands continue to carry model history. A running
-editor can [receive the prepared scene package](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit)
-through its private inbox after importing the cached delta.
+shared folder or removable storage.
+
+To send the same package over resumable SSH, prepare one fixed artifact:
+
+```sh
+gitb exchange transfer prepare-scenes SCENE_SET PREPARED --expected-index SCENE_INDEX
+```
+
+Serve `PREPARED/scene-set.bin` and `PREPARED/manifest.bin` with
+`gitb exchange transfer serve` as a [configured SSH subsystem](#fetch-a-prepared-artifact-over-ssh).
+Give the recipient the printed `transfer_id` and `scene_index` through a
+trusted channel. The recipient can repeat the download with the same IDs:
+
+```sh
+gitb exchange transfer fetch-ssh HOST CACHE --expected-manifest TRANSFER_ID --max-chunks-per-run 64
+gitb exchange transfer unpack-scenes CACHE INBOX --expected-manifest TRANSFER_ID --expected-index SCENE_INDEX
+```
+
+The existing, private `INBOX` must be outside `CACHE`. Unpacking rechecks
+each block as it reads it, holds one cached block at a time, and writes the
+original package to `INBOX/SCENE_INDEX` without a reconstructed carrier file.
+It publishes the index last and refuses to replace an existing package.
+An interrupted directory publication can leave its reserved name present
+without the index. Inspect that destination before attempting publication again.
+The transfer defaults to 64 MiB of carrier bytes and a 30-second budget per
+command. The editor has its own separate intake limits.
+
+After receiving the matching model revisions, install the package with
+`gitb scene unpack TARGET INBOX/SCENE_INDEX --expected-index SCENE_INDEX`, or
+use the [live editor package intake](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit).
+Installation checks the target project, revisions and adapter bindings.
+Scene transfer and model history are selected separately. A configured
+endpoint serves only its prepared artifact, and a transfer identity is a
+content pin. SSH authentication does not establish a scene author's identity.
 
 ### Resume a reference event
 
