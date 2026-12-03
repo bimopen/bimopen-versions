@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Blocking client for the save lifecycle of a supervised `gitb serve-stdio`
+//! Blocking client for the save and scene lifecycle of a supervised `gitb serve-stdio`
 //! process. The host owns the child, its private pipes and the exact batch it
 //! must retain for recovery. Use the client from a background worker.
 
@@ -73,6 +73,15 @@ pub struct RecoveredEdit {
     pub semantically_validated: bool,
 }
 
+/// Availability of a verified archived scene for one retained revision.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SceneStatus {
+    pub revision: ContentId,
+    pub available: bool,
+    #[serde(deserialize_with = "present_option")]
+    pub scene_bytes: Option<usize>,
+}
+
 /// One ordered edit connection. Local input errors and nonterminal remote
 /// refusals leave it usable. An I/O error, a terminal refusal or an invalid
 /// response closes it to further requests. A missing commit reply leaves the
@@ -82,6 +91,7 @@ pub struct EditorClient<R, W> {
     output: W,
     target: EditTarget,
     maximum_frame: usize,
+    scene_file_bytes: Option<usize>,
     last_id: u64,
     pending: Option<u64>,
     closed: bool,
@@ -112,6 +122,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             output,
             target,
             maximum_frame,
+            scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             last_id: 0,
             pending: None,
             closed: false,
@@ -179,6 +190,42 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         self.request(Request::RecoverEdit {
             batch: batch.into(),
         })
+    }
+
+    /// Maximum GBSC file size if the child has a configured scene inbox.
+    pub fn scene_file_limit(&self) -> Option<usize> {
+        self.scene_file_bytes
+    }
+
+    pub fn scene_status(&mut self, revision: ContentId) -> Result<SceneStatus> {
+        self.request_scene(revision, Request::SceneStatus { revision })
+    }
+
+    /// The host publishes the complete GBSC as `<digest>.gbsc` in the
+    /// configured inbox. Keep those bytes until the reply or an exact retry.
+    pub fn attach_scene(&mut self, revision: ContentId, digest: ContentId) -> Result<SceneStatus> {
+        let reply = self.request_scene(revision, Request::AttachScene { revision, digest })?;
+        if !reply.available {
+            return self.protocol_error("scene attachment did not report an archived scene");
+        }
+        Ok(reply)
+    }
+
+    fn request_scene(&mut self, revision: ContentId, request: Request<'_>) -> Result<SceneStatus> {
+        self.ensure_open()?;
+        let limit = self
+            .scene_file_bytes
+            .ok_or(Error::Input("editor scene inbox is unavailable"))?;
+        let reply: SceneStatus = self.request(request)?;
+        if reply.revision != revision
+            || reply.available != reply.scene_bytes.is_some()
+            || reply
+                .scene_bytes
+                .is_some_and(|size| !(1..=limit).contains(&size))
+        {
+            return self.protocol_error("invalid scene status");
+        }
+        Ok(reply)
     }
 
     pub fn shutdown(mut self) -> Result<()> {
@@ -270,6 +317,7 @@ struct Greeting {
     edit_branch: Option<String>,
     shared_admission: bool,
     limits: GreetingLimits,
+    scene_file_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -324,13 +372,32 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
-    Head { branch: &'a str },
-    OpenEdit { revision: ContentId },
-    PrepareEdit { batch: BatchRef<'a> },
-    CommitEdit { token: u64 },
-    DiscardEdit { token: u64 },
+    Head {
+        branch: &'a str,
+    },
+    SceneStatus {
+        revision: ContentId,
+    },
+    AttachScene {
+        revision: ContentId,
+        digest: ContentId,
+    },
+    OpenEdit {
+        revision: ContentId,
+    },
+    PrepareEdit {
+        batch: BatchRef<'a>,
+    },
+    CommitEdit {
+        token: u64,
+    },
+    DiscardEdit {
+        token: u64,
+    },
     CloseEdit,
-    RecoverEdit { batch: BatchRef<'a> },
+    RecoverEdit {
+        batch: BatchRef<'a>,
+    },
     Shutdown,
 }
 

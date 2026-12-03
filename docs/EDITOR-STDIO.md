@@ -20,6 +20,7 @@ allows read requests by default. `--edit-branch` enables editor batches on
 one existing branch, `--allow-branch-create` enables creating ordinary
 local branches, `--allow-branch-delete` enables guarded deletion of ordinary
 local branches, and `--receive-cache` independently enables delta intake.
+`--scene-inbox` enables the [host scene handoff](#archive-a-host-generated-scene).
 The `received`, `exchange`, `review`, `workflow`, and `rebase` branch
 namespaces are reserved. The command uses inherited streams and the local
 account's repository permissions. Keep both pipes private to the supervising
@@ -100,7 +101,8 @@ The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
 `structured_integration`, `structured_replay`, `local_branch_integration`, `integration_preview`,
 `integration_workspace_pages`, `revision_declarations`,
-`guarded_overlay_comparison`, `limits`, and `shared_admission: false`.
+`guarded_overlay_comparison`, `scene_file_bytes`, `limits`, and
+`shared_admission: false`.
 Compare both project and replica to the expected identity when reconnecting
 after an interrupted edit. Clients can ignore additional greeting fields.
 
@@ -609,6 +611,50 @@ revision before reopening an edit baseline. For a lost response, retry
 the exact selection, transaction and message, including after a reconnect.
 Retained success returns the original receipt and preserves newer work
 and any newer edit baseline.
+
+## Archive a host-generated scene
+
+Start the child with `--scene-inbox DIRECTORY` to attach presentation scenes
+while it owns the project. Provide a pre-existing, account-private producer
+directory with trusted parents outside the repository. On Unix its group and
+other permission bits must be clear. On Windows the host must set suitable
+access controls. The greeting advertises `scene_file_bytes` as 33,554,432
+with the inbox enabled. Treat a null or missing field as unavailable.
+
+After a successful save, use the revision in the save receipt. A host opening
+an older version uses that exact retained revision. The host generates a
+complete GBSC file for the chosen revision as described in the
+[viewer format](WEB-MODEL-VIEWER.md). An intentionally partial scene still
+needs valid framing and explicit coverage. Compute SHA-256 over the full
+GBSC file, then publish the complete file under the name
+`<lowercase-sha256>.gbsc` in the inbox. Write to a temporary file before
+renaming when producing a file directly there.
+
+| Operation | Request fields besides `op` | Result |
+| --- | --- | --- |
+| `scene_status` | `revision` | `revision`, `available`, `scene_bytes` |
+| `attach_scene` | `revision`, `digest` | The same fields for the archived scene |
+
+The request carries the digest as a content ID. GitB selects the file in the
+configured directory and checks its byte limit, digest, complete scene data,
+project, exact revision and retained adapter declaration before archiving.
+`scene_status` reports `available: false` and `scene_bytes: null` for
+a retained revision with no archived scene. An invalid scene produces a
+nonterminal input error. A model storage or integrity failure retains its
+ordinary terminal handling.
+
+Model save and scene attachment have separate acknowledgments. If the scene
+reply is lost, keep the same input and retry attachment with the same revision
+and digest after reconnecting, or query the revision's scene status if only
+availability is needed. A different scene for the same revision is refused.
+After acknowledgment, the host may remove the inbox file. GitB leaves the
+inbox untouched and uses the same scene archive as the local WebUI. The
+handoff leaves the current edit and prepared batch in place and runs
+synchronously. Call it from the host's background worker.
+
+The Rust editor client exposes these operations as `scene_file_limit`,
+`scene_status` and `attach_scene`. Scene generation and its timing remain
+host responsibilities.
 
 ## Save and recover
 

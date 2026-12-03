@@ -12,10 +12,11 @@ use gitb_core::{
         },
     },
 };
+use gitb_editor_client::{EditTarget, EditorClient, Error as ClientError};
 use serde_json::{Value, json};
 use std::{
     fs,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -189,6 +190,99 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         report["snapshot"].as_str().unwrap(),
     ]);
     assert_eq!(run(&["scene", "status", replica_path, &rev]), missing);
+    let inbox = tempfile::tempdir_in(directory.path()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(inbox.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let target = EditTarget {
+        project,
+        replica: Repository::open(&replica)
+            .unwrap()
+            .physical_replica_id()
+            .unwrap(),
+        branch: "main".into(),
+    };
+    let launch = |with_inbox: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gitb"));
+        command
+            .args([
+                "serve-stdio",
+                replica_path,
+                "--project",
+                &project.to_string(),
+            ])
+            .args(["--edit-branch", &target.branch])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if with_inbox {
+            command.arg("--scene-inbox").arg(inbox.path());
+        }
+        let mut child = command.spawn().unwrap();
+        let client = EditorClient::connect(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+            target.clone(),
+        )
+        .unwrap();
+        (child, client)
+    };
+    let (mut child, mut client) = launch(false);
+    assert_eq!(client.scene_file_limit(), None);
+    assert!(matches!(
+        client.scene_status(revision),
+        Err(ClientError::Input(_))
+    ));
+    assert_eq!(client.head().unwrap(), Some(other));
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let (mut child, mut client) = launch(true);
+    assert_eq!(client.scene_file_limit(), Some(32 << 20));
+    assert!(!client.scene_status(revision).unwrap().available);
+    let digest = ContentId::hash(&bytes);
+    let staged = inbox.path().join(format!("{digest}.gbsc"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&exported, &staged).unwrap();
+        assert!(matches!(
+            client.attach_scene(revision, digest),
+            Err(ClientError::Remote {
+                terminal: false,
+                ..
+            })
+        ));
+        fs::remove_file(&staged).unwrap();
+    }
+    fs::write(&staged, b"wrong bytes").unwrap();
+    assert!(matches!(
+        client.attach_scene(revision, digest),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
+    assert!(!client.scene_status(revision).unwrap().available);
+
+    fs::write(&staged, &bytes).unwrap();
+    assert!(matches!(
+        client.attach_scene(other, digest),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
+    let attached = client.attach_scene(revision, digest).unwrap();
+    assert_eq!(attached.scene_bytes, Some(bytes.len()));
+    assert_eq!(client.attach_scene(revision, digest).unwrap(), attached);
+    assert_eq!(client.scene_status(revision).unwrap(), attached);
+    assert!(!client.scene_status(other).unwrap().available);
+    assert_eq!(client.head().unwrap(), Some(other));
+    assert_eq!(fs::read(&staged).unwrap(), bytes);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+
     assert_eq!(
         run(&["scene", "attach", replica_path, &rev, export]),
         available
@@ -218,4 +312,15 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         .success()
     );
     assert!(!rejected.exists());
+    let (mut child, mut client) = launch(true);
+    assert!(matches!(
+        client.scene_status(revision),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
+    assert_eq!(client.head().unwrap(), Some(other));
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
 }

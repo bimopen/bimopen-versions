@@ -4,14 +4,14 @@
 
 use clap::Subcommand;
 use gitb_core::{
-    ContentId, Error, Repository,
+    ContentId, Error, Repository, Result,
     adapter::{
         Clock, NeverCancelled, OperationContext, OperationLimits,
         native::read_revision_declaration,
         scene::{SceneLimits, wire::verify_scene},
     },
 };
-use serde_json::{Value, json};
+use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs,
@@ -20,8 +20,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const MAX_FILE_COUNT: usize = 16;
 pub(crate) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -45,7 +43,7 @@ pub(crate) enum SceneCommand {
     },
 }
 
-pub(crate) fn run(command: SceneCommand) -> Result<Value> {
+pub(crate) fn run(command: SceneCommand) -> Result<SceneStatus> {
     match command {
         SceneCommand::Attach {
             path,
@@ -54,18 +52,11 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
         } => {
             let repo = Repository::open(&path)?;
             let bytes = read_export(&input, MAX_FILE_BYTES)?;
-            if verified_revision(&repo, &bytes)? != revision {
-                return Err(Error::Invalid("local scene names another revision".into()).into());
-            }
-            let archive = ensure_archive(&path)?;
-            save_scene(&archive, revision, &bytes)?;
-            Ok(summary(revision, Some(bytes.len())))
+            attach(&repo, &path, revision, &bytes, ContentId::hash(&bytes))
         }
         SceneCommand::Status { path, revision } => {
             let repo = Repository::open(&path)?;
-            repo.revision(revision)?;
-            let bytes = read_archived(&repo, &path.join("scenes"), revision)?;
-            Ok(summary(revision, bytes.as_ref().map(Vec::len)))
+            status(&repo, &path, revision)
         }
         SceneCommand::Export {
             path,
@@ -83,8 +74,7 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
             if !fs::symlink_metadata(parent)?.is_dir() {
                 return Err(Error::Invalid(
                     "scene output requires an existing real parent directory".into(),
-                )
-                .into());
+                ));
             }
             publish_file(parent, &output, &bytes)?;
             Ok(summary(revision, Some(bytes.len())))
@@ -92,8 +82,112 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
     }
 }
 
-fn summary(revision: ContentId, size: Option<usize>) -> Value {
-    json!({"revision": revision, "available": size.is_some(), "scene_bytes": size})
+#[derive(Serialize)]
+pub(crate) struct SceneStatus {
+    revision: ContentId,
+    available: bool,
+    scene_bytes: Option<usize>,
+}
+
+fn summary(revision: ContentId, size: Option<usize>) -> SceneStatus {
+    SceneStatus {
+        revision,
+        available: size.is_some(),
+        scene_bytes: size,
+    }
+}
+
+fn status(repo: &Repository, path: &Path, revision: ContentId) -> Result<SceneStatus> {
+    repo.revision(revision)?;
+    let bytes = read_archived(repo, &path.join("scenes"), revision)?;
+    Ok(summary(revision, bytes.as_ref().map(Vec::len)))
+}
+
+fn attach(
+    repo: &Repository,
+    path: &Path,
+    revision: ContentId,
+    bytes: &[u8],
+    digest: ContentId,
+) -> Result<SceneStatus> {
+    if verified_revision(repo, bytes)? != revision {
+        return Err(Error::Invalid("local scene names another revision".into()));
+    }
+    let archive = ensure_archive(path)?;
+    save_scene(&archive, revision, bytes, digest)?;
+    Ok(summary(revision, Some(bytes.len())))
+}
+
+/// Host-controlled read-only producer directory, distinct from the archive and
+/// repository. An editor request selects a digest, never a path.
+pub(crate) struct SceneInbox {
+    repository: PathBuf,
+    directory: PathBuf,
+}
+
+impl SceneInbox {
+    pub(crate) fn open(repository: &Path, directory: &Path) -> Result<Self> {
+        check_inbox(directory)?;
+        let repository = repository.canonicalize()?;
+        let directory = directory.canonicalize()?;
+        if directory.starts_with(&repository) || repository.starts_with(&directory) {
+            return Err(Error::Invalid(
+                "scene inbox and repository must be separate".into(),
+            ));
+        }
+        Ok(Self {
+            repository,
+            directory,
+        })
+    }
+
+    pub(crate) fn status(&self, repo: &Repository, revision: ContentId) -> Result<SceneStatus> {
+        status(repo, &self.repository, revision)
+    }
+
+    pub(crate) fn attach(
+        &self,
+        repo: &Repository,
+        revision: ContentId,
+        digest: ContentId,
+    ) -> Result<SceneStatus> {
+        check_inbox(&self.directory)?;
+        let bytes = read_export(&scene_path(&self.directory, digest), MAX_FILE_BYTES)?;
+        if ContentId::hash(&bytes) != digest {
+            return Err(Error::Invalid(
+                "scene inbox file does not match its digest".into(),
+            ));
+        }
+        attach(repo, &self.repository, revision, &bytes, digest)
+    }
+}
+
+fn check_inbox(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(Error::Invalid(
+            "scene inbox must be a non-symlink directory".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(Error::Invalid(
+                "scene inbox permissions must be private".into(),
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(Error::Invalid(
+                "scene inbox reparse points are unsupported".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn read_export(path: &Path, maximum: usize) -> Result<Vec<u8>> {
@@ -117,9 +211,9 @@ impl LocalScenes {
             let bytes = read_export(path, remaining.min(MAX_FILE_BYTES))?;
             let revision = verified_revision(repository, &bytes)?;
             if scenes.contains_key(&revision) {
-                return Err(
-                    Error::Invalid("multiple local scenes name the same revision".into()).into(),
-                );
+                return Err(Error::Invalid(
+                    "multiple local scenes name the same revision".into(),
+                ));
             }
             remaining -= bytes.len();
             scenes.insert(revision, Arc::new(bytes));
@@ -142,7 +236,7 @@ impl LocalScenes {
         };
         if save {
             for (revision, bytes) in &self.temporary {
-                save_scene(&archive, *revision, bytes)?;
+                save_scene(&archive, *revision, bytes, ContentId::hash(bytes))?;
             }
             self.temporary.clear();
         }
@@ -191,9 +285,9 @@ fn read_archived(
         return Ok(None);
     };
     if verified_revision(repository, &bytes)? != revision {
-        return Err(
-            Error::Integrity("saved scene revision differs from its address".into()).into(),
-        );
+        return Err(Error::Invalid(
+            "saved scene revision differs from its address".into(),
+        ));
     }
     Ok(Some(bytes))
 }
@@ -215,14 +309,14 @@ fn verified_revision(repository: &Repository, bytes: &[u8]) -> Result<ContentId>
     let mut context = OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
     let (descriptor, _) = verify_scene(bytes, limits, &mut context)?;
     if descriptor.project != repository.project() {
-        return Err(Error::Invalid("local scene names another project".into()).into());
+        return Err(Error::Invalid("local scene names another project".into()));
     }
     let expected = read_revision_declaration(repository, descriptor.revision, &mut context)?
         .map(|(declaration_id, _)| declaration_id);
     if expected != Some(descriptor.adapter_declaration) {
-        return Err(
-            Error::Invalid("local scene adapter declaration differs from revision".into()).into(),
-        );
+        return Err(Error::Invalid(
+            "local scene adapter declaration differs from revision".into(),
+        ));
     }
     Ok(descriptor.revision)
 }
@@ -230,7 +324,9 @@ fn verified_revision(repository: &Repository, bytes: &[u8]) -> Result<ContentId>
 fn check_directory(path: &Path) -> Result<Option<()>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(Some(())),
-        Ok(_) => Err(Error::Invalid("scene archive must be a non-symlink directory".into()).into()),
+        Ok(_) => Err(Error::Invalid(
+            "scene archive must be a non-symlink directory".into(),
+        )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -248,30 +344,24 @@ fn read_scene_file(path: &Path) -> Result<Option<Vec<u8>>> {
         "saved scene bytes",
     ) {
         Ok(bytes) => bytes,
-        Err(error)
-            if error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
-        {
-            return Ok(None);
-        }
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let Some((hash, bytes)) = wrapped.split_at_checked(32) else {
-        return Err(Error::Integrity("saved scene checksum is missing".into()).into());
+        return Err(Error::Invalid("saved scene checksum is missing".into()));
     };
     if hash != ContentId::hash(bytes).as_bytes() {
-        return Err(Error::Integrity("saved scene checksum differs".into()).into());
+        return Err(Error::Invalid("saved scene checksum differs".into()));
     }
     let mut bytes = wrapped;
     bytes.drain(..32);
     Ok(Some(bytes))
 }
 
-fn save_scene(archive: &Path, revision: ContentId, bytes: &[u8]) -> Result<()> {
+fn save_scene(archive: &Path, revision: ContentId, bytes: &[u8], digest: ContentId) -> Result<()> {
     let path = scene_path(archive, revision);
     let mut temporary = tempfile::NamedTempFile::new_in(archive)?;
-    temporary.write_all(ContentId::hash(bytes).as_bytes())?;
+    temporary.write_all(digest.as_bytes())?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
     match temporary.persist_noclobber(&path) {
@@ -280,8 +370,7 @@ fn save_scene(archive: &Path, revision: ContentId, bytes: &[u8]) -> Result<()> {
             if read_scene_file(&path)?.as_deref() != Some(bytes) {
                 return Err(Error::Invalid(
                     "this revision already has a different saved scene".into(),
-                )
-                .into());
+                ));
             }
         }
         Err(error) => return Err(error.error.into()),

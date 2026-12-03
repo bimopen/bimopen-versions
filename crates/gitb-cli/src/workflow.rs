@@ -309,7 +309,12 @@ fn invalid(message: &str) -> Error {
 }
 
 fn read(path: &Path, maximum: usize) -> Result<Vec<u8>> {
-    crate::input::read_regular(path, maximum, "workflow", "workflow input bytes")
+    Ok(crate::input::read_regular(
+        path,
+        maximum,
+        "workflow",
+        "workflow input bytes",
+    )?)
 }
 
 pub(crate) fn graph_limits(limits: MaintenanceLimits) -> GraphLimits {

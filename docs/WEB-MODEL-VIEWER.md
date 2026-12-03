@@ -209,8 +209,11 @@ exact revision guards as other repository reads.
    an exact retained model revision and supplies GUIDs, coordinate metadata,
    coverage and bounds. GitB consumes it as a presentation artifact. BIMopen
    retains responsibility for generating geometry. Wire attachment already
-   supports individual previews; production headless export and the plugin
-   handoff require coordination with the host.
+   supports individual previews. The
+   [editor service handoff](EDITOR-STDIO.md#archive-a-host-generated-scene)
+   lets a supervising host attach the scene after saving a revision, while
+   the service owns the repository. Production headless export and calling
+   this handoff from the plugin require coordination with the host.
 2. Qualify visual comparison using production plugin output and representative
    revisions with stable identities and complete scope coverage.
 3. Bound geometry by spatial blocks and levels of detail. Load a coarse view

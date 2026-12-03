@@ -97,7 +97,12 @@ pub(crate) enum RebaseCommand {
 }
 
 pub(crate) fn read_input(path: &Path, maximum: usize) -> Result<Vec<u8>> {
-    crate::input::read_regular(path, maximum, "rebase", "rebase input bytes")
+    Ok(crate::input::read_regular(
+        path,
+        maximum,
+        "rebase",
+        "rebase input bytes",
+    )?)
 }
 fn json_input<T: DeserializeOwned>(path: &Path, maximum: usize, label: &'static str) -> Result<T> {
     serde_json::from_slice(&read_input(path, maximum)?)

@@ -11,7 +11,10 @@ mod history;
 mod integration;
 #[path = "editor_replay.rs"]
 mod replay;
-use crate::exchange::{ExchangeBudget, TransferBudget, receive_cached_delta};
+use crate::{
+    exchange::{ExchangeBudget, TransferBudget, receive_cached_delta},
+    scenes::{MAX_FILE_BYTES as SCENE_FILE_BYTES, SceneInbox, SceneStatus},
+};
 use clap::Args;
 use gitb_core::{
     ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MAX_BRANCH_PAGE_ROWS,
@@ -70,6 +73,9 @@ pub(crate) struct ServiceArgs {
     /// Enable verified delta intake from this one private transfer cache.
     #[arg(long)]
     receive_cache: Option<PathBuf>,
+    /// Enable scene attachment from this private producer directory.
+    #[arg(long)]
+    scene_inbox: Option<PathBuf>,
     #[command(flatten, next_help_heading = "Repository maintenance limits")]
     native: ExchangeBudget,
     #[command(flatten, next_help_heading = "Remote intake limits")]
@@ -140,6 +146,13 @@ enum Request {
     },
     RevisionDeclaration {
         revision: ContentId,
+    },
+    SceneStatus {
+        revision: ContentId,
+    },
+    AttachScene {
+        revision: ContentId,
+        digest: ContentId,
     },
     ReadValues {
         revision: ContentId,
@@ -303,6 +316,7 @@ enum Reply {
         declaration_id: Option<ContentId>,
         declaration: Option<Box<AdapterDeclaration>>,
     },
+    Scene(SceneStatus),
     Values {
         revision: ContentId,
         values: Vec<SelectedValue>,
@@ -375,6 +389,7 @@ struct Service<'repo> {
     allow_branch_create: bool,
     allow_branch_delete: bool,
     intake: Option<Intake>,
+    scene_inbox: Option<SceneInbox>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
     history: history::History,
@@ -525,6 +540,12 @@ impl<'repo> Service<'repo> {
         Ok(self.revert_plan.as_ref().expect("selected revert plan"))
     }
 
+    fn scene_inbox(&self) -> Result<&SceneInbox> {
+        self.scene_inbox
+            .as_ref()
+            .ok_or_else(|| invalid("editor was launched without a scene inbox"))
+    }
+
     fn request(&mut self, id: u64, request: Request) -> Result<Reply> {
         self.repo.check_storage_health()?;
         self.comparisons.refresh()?;
@@ -599,6 +620,12 @@ impl<'repo> Service<'repo> {
                     declaration,
                 })
             }
+            Request::SceneStatus { revision } => Ok(Reply::Scene(
+                self.scene_inbox()?.status(self.repo, revision)?,
+            )),
+            Request::AttachScene { revision, digest } => Ok(Reply::Scene(
+                self.scene_inbox()?.attach(self.repo, revision, digest)?,
+            )),
             Request::ReadValues { revision, elements } => {
                 let values = self
                     .repo
@@ -1036,6 +1063,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         None
     };
     let delta_intake = intake.is_some();
+    let scene_inbox = args
+        .scene_inbox
+        .as_deref()
+        .map(|inbox| SceneInbox::open(&args.path, inbox))
+        .transpose()?;
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
     let structured_replay = branch.is_some() && repo.supports_ref_events()?;
     let ready = json!({
@@ -1046,6 +1078,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "cached_delta_pages":delta_intake,
             "received_branch_pages":true,
             "revision_declarations":true,
+            "scene_file_bytes":scene_inbox.as_ref().map(|_| SCENE_FILE_BYTES),
             "guarded_overlay_comparison":true,
             "structured_integration":structured_integration,
             "structured_replay":structured_replay,
@@ -1073,6 +1106,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             allow_branch_create: args.allow_branch_create,
             allow_branch_delete: args.allow_branch_delete,
             intake,
+            scene_inbox,
             maintenance: native.maintenance,
             baseline_limits,
             history: history::History::default(),
