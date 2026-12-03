@@ -90,6 +90,38 @@ Full scene loading, GPU memory, drawing, interaction latency and large real
 models require separate qualification.
 [Raw measurements and source hashes](benchmarks/webgl-scene-upload-2026-12-03.json)
 
+## Full browser scene loads (2026-12-03)
+
+The release CLI served one real scene and three synthetic scenes over
+loopback to headless Chromium with software WebGL (SwiftShader). Each
+workload ran three times with a new browser profile and server process.
+The scene file was supplied at startup, so the timings begin after the
+server has opened and verified it. The browser received and decoded the
+scene, uploaded geometry, and displayed the normal viewer. No coarse preview
+was supplied.
+
+| Scene | Objects | Wire bytes | Open to next frame (ms) | Request (ms) | Browser PSS (MiB) | Server peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| House edited (partial) | 36 | 505,429 | 532.6 | 2.2 | 446.5 | 14.5 |
+| Synthetic triangle grid | 1,000 | 85,607 | 677.5 | 1.8 | 415.6 | 13.8 |
+| Synthetic triangle grid | 10,000 | 850,610 | 804.2 | 2.5 | 430.5 | 14.9 |
+| Synthetic triangle grid | 100,000 | 8,500,611 | 1,180.6 | 1,076.3 | 498.5 | 26.4 |
+
+Values are medians. A frame callback measures scheduling, not display
+presentation. Request duration is measured by Chromium and can overlap
+rendering setup or reflect browser backpressure. Browser PSS is the
+process-tree snapshot after interaction, not a high-water mark or a
+measurement of VRAM. On the 100,000-object scene, the three cold frame
+samples were 1,026.7, 1,180.6 and 1,282.6 ms. An orientation change reached
+the next frame callback in 14.0 ms by median, and selection from the
+element list reached it in 250.8 ms.
+
+Synthetic elements are single triangles and have no properties. These
+runs establish a full browser load for that workload; they do not
+qualify large buildings, scene generation, GPU picking, remote network
+capacity, or peak browser memory.
+[Raw measurements and source hashes](benchmarks/web-full-scene-load-2026-12-03.json)
+
 ## Viewer scene decoding (2026-12-03)
 
 The viewer parser was run in Node.js on Linux, using 64 KiB input chunks
