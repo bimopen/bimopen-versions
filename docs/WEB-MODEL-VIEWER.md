@@ -75,7 +75,19 @@ directory alongside the repository to keep these renderings. The
 [local scene commands](LOCAL-WEB.md) can also check, attach and export one
 verified GBSC for an exact retained revision. The exported bytes can travel
 separately and be attached on another replica of the same model history.
-GitB's portable backup and exchange currently omit the archive. The local
+[Backups with scenes](LOCAL-WEB.md#back-up-a-project-with-archived-scenes)
+carry this archive with canonical history. The directory uses
+`history.gitb`, `scenes/`, and `scene-index.json`. The version-1 index
+binds the project and snapshot to a scene count, byte count and SHA-256
+commitment. The commitment hashes the ASCII domain string `gitb-scene-set-v1`
+followed by each entry in ascending revision and level order. Each entry
+contains the 32-byte revision, one level byte (0 for detail and 1 for preview),
+the raw GBSC length as a big-endian unsigned 64-bit integer and its 32-byte
+SHA-256 digest. The index's byte count includes the 32-byte wrapper on every
+archived file. The result reports the digest of the complete index file so
+that callers can pin it independently.
+
+Plain backup files and incremental exchange carry the model history. The local
 web endpoint reports a missing scene with `503`. Automatic regeneration
 requires a handoff to the format host for the exact revision.
 

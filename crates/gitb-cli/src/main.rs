@@ -14,6 +14,7 @@ mod opaque;
 mod rebase;
 mod revert;
 mod review;
+mod scene_backup;
 mod scenes;
 mod storage;
 mod trust;
@@ -290,6 +291,9 @@ enum Command {
     Backup {
         path: PathBuf,
         output: PathBuf,
+        /// Create a directory with the history backup and its archived scenes.
+        #[arg(long)]
+        include_scenes: bool,
         #[command(flatten)]
         limits: MaintenanceArgs,
     },
@@ -299,6 +303,9 @@ enum Command {
         destination: PathBuf,
         #[arg(long)]
         expected_snapshot: Option<ContentId>,
+        /// Independently expected index digest for a backup with scenes.
+        #[arg(long)]
+        expected_scene_index: Option<ContentId>,
         #[command(flatten)]
         limits: MaintenanceArgs,
     },
@@ -501,7 +508,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         }
         Command::Capabilities => json!({
             "profile": "gitb-local-draft-v1",
-            "local_scenes":{"attach":true,"status":true,"export":true,"editor_inbox":true,"max_scene_bytes":scenes::MAX_FILE_BYTES,"max_preview_scene_bytes":scenes::MAX_PREVIEW_BYTES},
+            "local_scenes":{"attach":true,"status":true,"export":true,"editor_inbox":true,"max_scene_bytes":scenes::MAX_FILE_BYTES,"max_preview_scene_bytes":scenes::MAX_PREVIEW_BYTES,"portable_backup":true},
             "local_web_ui":{"editor_preview":true,"read_only":true,"loopback_only":true,"shared_sync":false,"revision_history":true,"local_reviews":true},
             "editor_stdio":{"protocol_version":1,"local_draft_only":true,"initial_record_stream_version":1,"record_batches":true,"delta_offers":true,"cached_delta_intake":true,"cached_delta_pages":true,"structured_integration":true,"integration_workspace_pages":true,"local_branch_integration":true,"integration_preview":true,"revision_history":true,"revision_declarations":true,"record_history":true,"background_comparison":true,"guarded_overlay_comparison":true,"revision_value_pages":true,"branch_pages":true,"received_branch_pages":true,"branch_creation":true,"branch_deletion":true,"revert":true,"shared_admission":false},
             "implemented": ["atomic-local-drafts", "immutable-revisions", "incremental-model-roots", "historical-point-reads", "local-branches", "idempotent-retry", "integrity-inspection", "snapshot-backup", "staged-restore", "signed-action-inspection", "persistent-authority-journal", "retained-signed-proposals", "atomic-signed-local-edits", "deduplicated-edit-resources", "proof-based-credential-lifecycle", "protected-software-key-provider", "public-enrollment-transfer", "independent-host-root-pins", "durable-policy-floors", "recoverable-policy-coordination", "bimopen-native-v2-local-archives", "bimopen-exact-record-diff", "bimopen-persistent-local-integration", "bimopen-bounded-incremental-integration", "local-multiple-parent-merge-dag", "offline-history-exchange", "stable-branch-advertisements", "guarded-generic-linear-source-rebase", "local-rebase-cancellation", "bounded-parallel-blob-hashing", "bimopen-clean-native-record-rebase", "bimopen-recognized-reference-inspection", "bimopen-edited-record-solutions", "bimopen-candidate-reference-impact"],
@@ -693,21 +700,47 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         Command::Backup {
             path,
             output,
+            include_scenes,
             limits,
-        } => serde_json::to_value(Repository::open(path)?.export_backup(output, limits.limits())?)?,
+        } => {
+            if include_scenes {
+                serde_json::to_value(scene_backup::export(&path, &output, limits.limits())?)?
+            } else {
+                serde_json::to_value(
+                    Repository::open(path)?.export_backup(output, limits.limits())?,
+                )?
+            }
+        }
         Command::Restore {
             backup,
             destination,
             expected_snapshot,
+            expected_scene_index,
             limits,
         } => {
-            let (_repository, report) = Repository::restore_backup(
-                backup,
-                destination,
-                expected_snapshot,
-                limits.limits(),
-            )?;
-            serde_json::to_value(report)?
+            if std::fs::symlink_metadata(&backup)?.is_dir() {
+                serde_json::to_value(scene_backup::restore(
+                    &backup,
+                    &destination,
+                    expected_snapshot,
+                    expected_scene_index,
+                    limits.limits(),
+                )?)?
+            } else {
+                if expected_scene_index.is_some() {
+                    return Err(gitb_core::Error::Invalid(
+                        "an expected scene index requires a backup with scenes".into(),
+                    )
+                    .into());
+                }
+                let (_repository, report) = Repository::restore_backup(
+                    backup,
+                    destination,
+                    expected_snapshot,
+                    limits.limits(),
+                )?;
+                serde_json::to_value(report)?
+            }
         }
         Command::Init { path, project } => {
             let repo = Repository::create(path, project)?;

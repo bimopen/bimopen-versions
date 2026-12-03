@@ -27,7 +27,7 @@ pub(crate) const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PREVIEW_OBJECTS: usize = 10_000;
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SceneLevel {
     #[default]
@@ -329,6 +329,108 @@ impl LocalScenes {
     }
 }
 
+const MAX_BACKUP_SCENES: usize = 4096;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SceneArchiveReport {
+    pub(crate) count: usize,
+    pub(crate) bytes: u64,
+    pub(crate) digest: ContentId,
+}
+
+pub(crate) fn copy_archive(
+    repository: &Repository,
+    source: &Path,
+    destination: &Path,
+    max_bytes: u64,
+    deadline: Instant,
+    required: bool,
+) -> Result<SceneArchiveReport> {
+    let check_time = || {
+        if Instant::now() >= deadline {
+            return Err(Error::Limit("scene backup duration"));
+        }
+        Ok(())
+    };
+    check_time()?;
+    let mut entries = BTreeMap::new();
+    if check_directory(source)?.is_some() {
+        for entry in fs::read_dir(source)? {
+            check_time()?;
+            if entries.len() == MAX_BACKUP_SCENES {
+                return Err(Error::Limit("backup scene count"));
+            }
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name
+                .to_str()
+                .ok_or_else(|| Error::Invalid("invalid scene archive file name".into()))?;
+            let (id, level) = if let Some(id) = name.strip_suffix(".preview.gbsc") {
+                (id, SceneLevel::Preview)
+            } else if let Some(id) = name.strip_suffix(".gbsc") {
+                (id, SceneLevel::Detail)
+            } else {
+                return Err(Error::Invalid("invalid scene archive file name".into()));
+            };
+            let revision: ContentId = id.parse()?;
+            if id != revision.to_string()
+                || entries.insert((revision, level), entry.path()).is_some()
+            {
+                return Err(Error::Invalid(
+                    "noncanonical or duplicate scene archive file name".into(),
+                ));
+            }
+        }
+    } else if required {
+        return Err(Error::Invalid("backup scenes directory is missing".into()));
+    }
+
+    let mut directory = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.recursive(false).create(destination)?;
+    let mut fingerprint = b"gitb-scene-set-v1".to_vec();
+    let mut total_bytes = 0u64;
+    let count = entries.len();
+    for ((revision, level), path) in entries {
+        check_time()?;
+        let remaining = max_bytes - total_bytes;
+        let payload_limit = remaining
+            .checked_sub(32)
+            .ok_or(Error::Limit("backup scene bytes"))?
+            .min(level.max_bytes() as u64) as usize;
+        let bytes = read_scene_file(&path, payload_limit)?
+            .ok_or_else(|| Error::Invalid("backup scene file disappeared".into()))?;
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        if time_left.is_zero() {
+            return Err(Error::Limit("scene backup duration"));
+        }
+        if verified_revision_with_time(repository, &bytes, level, time_left)? != revision {
+            return Err(Error::Invalid("backup scene names another revision".into()));
+        }
+        let digest = ContentId::hash(&bytes);
+        save_scene(destination, revision, level, &bytes, digest)?;
+        total_bytes += bytes.len() as u64 + 32;
+        fingerprint.extend_from_slice(revision.as_bytes());
+        fingerprint.push(match level {
+            SceneLevel::Detail => 0,
+            SceneLevel::Preview => 1,
+        });
+        fingerprint.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        fingerprint.extend_from_slice(digest.as_bytes());
+    }
+    check_time()?;
+    Ok(SceneArchiveReport {
+        count,
+        bytes: total_bytes,
+        digest: ContentId::hash(&fingerprint),
+    })
+}
+
 fn ensure_archive(root: &Path) -> Result<PathBuf> {
     let archive = root.join("scenes");
     match fs::create_dir(&archive) {
@@ -377,6 +479,20 @@ fn verified_revision(
     bytes: &[u8],
     level: SceneLevel,
 ) -> Result<ContentId> {
+    verified_revision_with_time(
+        repository,
+        bytes,
+        level,
+        OperationLimits::default().max_duration,
+    )
+}
+
+fn verified_revision_with_time(
+    repository: &Repository,
+    bytes: &[u8],
+    level: SceneLevel,
+    time_left: Duration,
+) -> Result<ContentId> {
     let mut limits = SceneLimits {
         max_scene_bytes: level.max_bytes(),
         ..SceneLimits::default()
@@ -385,7 +501,9 @@ fn verified_revision(
         limits.max_objects = MAX_PREVIEW_OBJECTS;
     }
     let clock = SceneClock(Instant::now());
-    let mut context = OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+    let mut operations = OperationLimits::default();
+    operations.max_duration = operations.max_duration.min(time_left);
+    let mut context = OperationContext::new(operations, &clock, &NeverCancelled)?;
     let (descriptor, _) = verify_scene(bytes, limits, &mut context)?;
     if descriptor.project != repository.project() {
         return Err(Error::Invalid("local scene names another project".into()));

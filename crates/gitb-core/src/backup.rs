@@ -541,6 +541,48 @@ impl Repository {
         Self::restore_backup_checked(source, destination, Some(snapshot), Some(project), limits)
     }
 
+    /// Restore a backup and one derived-data directory under the same staging
+    /// boundary. The caller verifies and fills the supplied staging path.
+    /// The attachment never becomes part of the model snapshot commitment.
+    pub fn restore_backup_with_attachment<T>(
+        source: &Path,
+        destination: &Path,
+        expected_snapshot: Option<ContentId>,
+        limits: MaintenanceLimits,
+        name: &str,
+        prepare: impl FnOnce(&Self, &Path, &BackupReport) -> Result<T>,
+    ) -> Result<(Self, BackupReport, T)> {
+        if name.is_empty()
+            || name.len() > 32
+            || matches!(name, "con" | "prn" | "aux" | "nul")
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+        {
+            return Err(Error::Invalid(
+                "invalid backup attachment directory name".into(),
+            ));
+        }
+        let (repo, staging, report) =
+            Self::stage_backup_restore(source, destination, expected_snapshot, None, limits)?;
+        let attachment = staging.path().join("attachment");
+        let prepared = prepare(&repo, &attachment, &report);
+        drop(repo);
+        let prepared = prepared?;
+        if !fs::symlink_metadata(&attachment)?.is_dir() {
+            return Err(Error::Invalid(
+                "backup attachment must be a non-symlink directory".into(),
+            ));
+        }
+        sync_directory(&attachment)?;
+        publish_closed_repository_with_attachment(
+            &staging.path().join("repository"),
+            destination,
+            Some((&attachment, name)),
+        )?;
+        Ok((Repository::open(destination)?, report, prepared))
+    }
+
     fn restore_backup_checked(
         source: &Path,
         destination: &Path,
@@ -548,6 +590,25 @@ impl Repository {
         expected_project: Option<ProjectId>,
         limits: MaintenanceLimits,
     ) -> Result<(Self, BackupReport)> {
+        let (repo, staging, report) = Self::stage_backup_restore(
+            source,
+            destination,
+            expected_snapshot,
+            expected_project,
+            limits,
+        )?;
+        drop(repo);
+        publish_closed_repository(&staging.path().join("repository"), destination)?;
+        Ok((Repository::open(destination)?, report))
+    }
+
+    fn stage_backup_restore(
+        source: &Path,
+        destination: &Path,
+        expected_snapshot: Option<ContentId>,
+        expected_project: Option<ProjectId>,
+        limits: MaintenanceLimits,
+    ) -> Result<(Self, tempfile::TempDir, BackupReport)> {
         let parent = parent_of(destination);
         let start = Instant::now();
         if destination.try_exists()? {
@@ -857,10 +918,9 @@ impl Repository {
             },
             ..limits
         })?;
-        drop(repo);
-        publish_closed_repository(&staging.path().join("repository"), destination)?;
         Ok((
-            Repository::open(destination)?,
+            repo,
+            staging,
             BackupReport {
                 project,
                 snapshot,
@@ -876,12 +936,24 @@ impl Repository {
 /// A failed publication is uncertain and leaves destination
 /// evidence rather than claiming no state could have become visible.
 pub(crate) fn publish_closed_repository(source: &Path, destination: &Path) -> Result<()> {
+    publish_closed_repository_with_attachment(source, destination, None)
+}
+
+fn publish_closed_repository_with_attachment(
+    source: &Path,
+    destination: &Path,
+    attachment: Option<(&Path, &str)>,
+) -> Result<()> {
     fs::create_dir(destination)?;
     let publish: Result<()> = (|| {
         fs::rename(
             source.join(".gitb-storage"),
             destination.join(".gitb-storage"),
         )?;
+        if let Some((path, name)) = attachment {
+            fs::rename(path, destination.join(name))?;
+            sync_directory(destination)?;
+        }
         fs::rename(
             source.join("repository.redb"),
             destination.join("repository.redb"),

@@ -312,6 +312,69 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     );
     assert_eq!(fs::read(preview_export).unwrap(), bytes);
 
+    let package = directory.path().join("portable-project");
+    let package_text = package.to_str().unwrap();
+    let packed = run(&["backup", replica_path, package_text, "--include-scenes"]);
+    assert_eq!(packed["snapshot"], report["snapshot"]);
+    assert_eq!(packed["scenes"]["count"], 2);
+    assert_eq!(packed["scenes"]["bytes"], (bytes.len() + 32) * 2);
+    let index = packed["scene_index"].as_str().unwrap();
+    let path = directory.path().join("full-restore");
+    let restored = path.to_str().unwrap();
+    let snapshot = packed["snapshot"].as_str().unwrap();
+    let result = run(&[
+        "restore",
+        package_text,
+        restored,
+        "--expected-snapshot",
+        snapshot,
+        "--expected-scene-index",
+        index,
+    ]);
+    assert_eq!(result, packed);
+    assert_eq!(
+        run(&["head", restored, "--branch", "main"])["head"],
+        json!(other)
+    );
+    assert_eq!(run(&["scene", "status", restored, &rev]), available);
+    assert_eq!(
+        run(&["scene", "status", restored, &rev, "--level", "preview"]),
+        available
+    );
+    let exact = directory.path().join("restored-detail.gbsc");
+    assert_eq!(
+        run(&["scene", "export", restored, &rev, exact.to_str().unwrap()]),
+        available
+    );
+    assert_eq!(fs::read(exact).unwrap(), bytes);
+    assert!(
+        !call(&["backup", replica_path, package_text, "--include-scenes"])
+            .status
+            .success()
+    );
+
+    let rejected_path = directory.path().join("incomplete-restore");
+    let rejected_text = rejected_path.to_str().unwrap();
+    assert!(
+        !call(&[
+            "restore",
+            package_text,
+            rejected_text,
+            "--expected-scene-index",
+            &ContentId::hash(b"incorrect index").to_string(),
+        ])
+        .status
+        .success()
+    );
+    assert!(!rejected_path.exists());
+    fs::remove_file(package.join("scenes").join(format!("{rev}.preview.gbsc"))).unwrap();
+    assert!(
+        !call(&["restore", package_text, rejected_text])
+            .status
+            .success()
+    );
+    assert!(!rejected_path.exists());
+
     fs::write(
         replica.join("scenes").join(format!("{rev}.gbsc")),
         b"corrupt",

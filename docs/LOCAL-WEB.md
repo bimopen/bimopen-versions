@@ -59,7 +59,7 @@ attachment as a rendering supplied by the generating host. Geometry
 coverage is shown in the viewer. Add `--save-scenes` to retain the supplied
 scenes under `scenes` in the repository. Later sessions automatically open
 those scenes for the corresponding revisions. Keep that directory when
-copying the local repository. Portable backup and exchange currently omit it.
+copying the local repository. A backup can also include the archived scenes.
 
 Use the scene commands to manage the same archive with the web service
 stopped. The format host supplies a GBSC file generated from the exact
@@ -81,6 +81,27 @@ open the model in the viewer. Only one GitB process owns the repository at a
 time, including an editor service started with `serve-stdio`. A host using
 that service can [deliver a scene through the editor session](EDITOR-STDIO.md#archive-a-host-generated-scene). It can also
 [open a read-only preview in the same process](EDITOR-STDIO.md#preview-the-project-while-editing).
+
+## Back up a project with archived scenes
+
+```sh
+gitb backup ./project.gitb ./portable-project --include-scenes
+gitb restore ./portable-project ./restored.gitb \
+  --expected-snapshot "$SNAPSHOT" --expected-scene-index "$SCENE_INDEX"
+```
+
+Copy the entire output directory. It contains the ordinary history backup,
+the archived preview and detail scenes, and a versioned scene index. The
+backup report gives the history `snapshot` and the separate `scene_index`
+digest. Retain the expected digests independently when verifying a received
+copy. The ordinary `bytes` field counts history. `scenes.bytes` counts all
+archived scene files including their checksums.
+
+The byte budget covers history, scenes, and index together. The deadline is
+shared. A package can contain up to 4,096 scene files. Restore verifies
+checksums, exact revision and adapter bindings, and the complete scene set in
+private staging before publishing the destination. The restored repository
+can serve both levels immediately.
 
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
