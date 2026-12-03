@@ -85,6 +85,34 @@ pub struct SceneStatus {
     pub scene_bytes: Option<usize>,
 }
 
+/// Bounds advertised for scene package verification and preparation.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct ScenePackageLimits {
+    pub max_bytes: u64,
+    pub max_seconds: u64,
+    pub max_revisions: usize,
+}
+
+/// Commitment and size of the selected verified scene files.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ScenePackageSummary {
+    pub count: usize,
+    pub bytes: u64,
+    pub digest: ContentId,
+}
+
+/// Receipt for a scene-only operation on an already retained model history.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ScenePackageReceipt {
+    pub version: u8,
+    pub project: ProjectId,
+    pub revisions: Vec<ContentId>,
+    pub scene_index: ContentId,
+    pub scenes: ScenePackageSummary,
+    pub installed: usize,
+    pub already_present: usize,
+}
+
 /// One ordered edit connection. Local input errors and nonterminal remote
 /// refusals leave it usable. An I/O error, a terminal refusal or an invalid
 /// response closes it to further requests. A missing commit reply leaves the
@@ -96,6 +124,7 @@ pub struct EditorClient<R, W> {
     maximum_frame: usize,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
+    scene_package_limits: Option<ScenePackageLimits>,
     web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
@@ -129,6 +158,11 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         {
             return Err(Error::Protocol("invalid editor web preview URL"));
         }
+        if greeting.scene_package_limits.is_some_and(|limits| {
+            limits.max_bytes == 0 || limits.max_seconds == 0 || limits.max_revisions == 0
+        }) {
+            return Err(Error::Protocol("invalid editor scene package limits"));
+        }
         Ok(Self {
             input,
             output,
@@ -136,6 +170,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             maximum_frame,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
+            scene_package_limits: greeting.scene_package_limits,
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
@@ -305,6 +340,36 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply)
     }
 
+    /// The package is installed from `<index>/` within the configured scene inbox.
+    pub fn import_scene_package(
+        &mut self,
+        expected_index: ContentId,
+    ) -> Result<ScenePackageReceipt> {
+        self.ensure_open()?;
+        let limits = self
+            .scene_package_limits
+            .ok_or(Error::Input("editor scene package intake is unavailable"))?;
+        let receipt: ScenePackageReceipt =
+            self.request(Request::ImportScenePackage { expected_index })?;
+        if receipt.version != 1
+            || receipt.scene_index != expected_index
+            || receipt.project != self.target.project
+            || !(1..=limits.max_revisions).contains(&receipt.revisions.len())
+            || !receipt.revisions.windows(2).all(|pair| pair[0] < pair[1])
+            || !(receipt.revisions.len()..=receipt.revisions.len().saturating_mul(2))
+                .contains(&receipt.scenes.count)
+            || receipt.installed.checked_add(receipt.already_present) != Some(receipt.scenes.count)
+            || !(1..=limits.max_bytes).contains(&receipt.scenes.bytes)
+        {
+            return self.protocol_error("invalid scene package receipt");
+        }
+        Ok(receipt)
+    }
+
+    pub fn scene_package_limits(&self) -> Option<ScenePackageLimits> {
+        self.scene_package_limits
+    }
+
     pub fn shutdown(mut self) -> Result<()> {
         let _: Done = self.request(Request::Shutdown)?;
         Ok(())
@@ -396,6 +461,7 @@ struct Greeting {
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
+    scene_package_limits: Option<ScenePackageLimits>,
     web_preview_url: Option<String>,
 }
 
@@ -480,6 +546,9 @@ enum Request<'a> {
         digest: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
+    },
+    ImportScenePackage {
+        expected_index: ContentId,
     },
     OpenEdit {
         revision: ContentId,

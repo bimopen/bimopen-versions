@@ -3,23 +3,22 @@
 //! Portable selection of derived scene data for an existing model history.
 
 use super::{
-    SceneArchiveReport, SceneEntries, SceneLevel, ScenePackageLimits, archive_entries,
-    check_directory, check_scene_time, copy_entries, create_archive_directory, ensure_archive,
-    private_archive_stage, read_scene_file, sync_archive_directory,
+    SCENE_PACKAGE_REVISION_LIMIT, SceneArchiveReport, SceneEntries, SceneLevel, ScenePackageLimits,
+    archive_entries, check_directory, check_scene_time, copy_entries, create_archive_directory,
+    ensure_archive, private_archive_stage, read_scene_file, sync_archive_directory,
 };
 use gitb_core::{ContentId, Error, ProjectId, Repository, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 const INDEX: &str = "scene-set.json";
 const SCENES: &str = "scenes";
 const VERSION: u8 = 1;
-const MAX_REVISIONS: usize = 256;
 const MAX_INDEX_BYTES: usize = 32 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -40,7 +39,7 @@ pub(super) struct PackedScenes {
 }
 
 #[derive(Serialize)]
-pub(super) struct UnpackedScenes {
+pub(crate) struct UnpackedScenes {
     #[serde(flatten)]
     set: SceneSet,
     scene_index: ContentId,
@@ -160,6 +159,17 @@ pub(super) fn unpack(
     expected_index: Option<ContentId>,
     limits: ScenePackageLimits,
 ) -> Result<UnpackedScenes> {
+    let repo = Repository::open(path)?;
+    prepare_unpack(&repo, path, input, expected_index, limits)?.publish()
+}
+
+pub(super) fn prepare_unpack(
+    repo: &Repository,
+    path: &Path,
+    input: &Path,
+    expected_index: Option<ContentId>,
+    limits: ScenePackageLimits,
+) -> Result<PreparedSceneSet> {
     let deadline = package_deadline(&limits)?;
     if check_directory(input)?.is_none() {
         return Err(Error::Invalid("scene package directory is missing".into()));
@@ -184,7 +194,6 @@ pub(super) fn unpack(
     check_revisions(&set.revisions)?;
     check_bytes(limits.max_bytes, index.len(), set.scenes.bytes)?;
 
-    let repo = Repository::open(path)?;
     if repo.project() != set.project {
         return Err(Error::Invalid("scene package names another project".into()));
     }
@@ -193,7 +202,7 @@ pub(super) fn unpack(
         repo.revision(revision)?;
     }
     let entries = archive_entries(&input.join(SCENES), deadline, true)?;
-    if entries.len() != set.scenes.count || entries.len() > MAX_REVISIONS * 2 {
+    if entries.len() != set.scenes.count || entries.len() > SCENE_PACKAGE_REVISION_LIMIT * 2 {
         return Err(Error::Invalid(
             "scene package count differs from the index".into(),
         ));
@@ -208,7 +217,7 @@ pub(super) fn unpack(
 
     let stage = private_archive_stage(path, ".gitb-scene-set-")?;
     let staged_scenes = stage.path().join(SCENES);
-    let observed = copy_entries(&repo, &entries, &staged_scenes, set.scenes.bytes, deadline)?;
+    let observed = copy_entries(repo, &entries, &staged_scenes, set.scenes.bytes, deadline)?;
     if observed != set.scenes {
         return Err(Error::Invalid(
             "scene package bytes differ from the index".into(),
@@ -233,31 +242,52 @@ pub(super) fn unpack(
     }
 
     check_scene_time(deadline)?;
-    let installed = fresh.len();
-    let publication: Result<()> = (|| {
-        ensure_archive(path)?;
-        for (staged, target) in fresh {
-            tempfile::TempPath::try_from_path(staged)?
-                .persist_noclobber(target)
-                .map_err(|error| error.error)?;
-        }
-        sync_archive_directory(&destination)
-    })();
-    publication.map_err(|error| {
-        Error::StorageUncertain(format!(
-            "scene installation requires inspection or exact retry: {error}"
-        ))
-    })?;
-    Ok(UnpackedScenes {
+    Ok(PreparedSceneSet {
+        _stage: stage,
+        repository: path.to_owned(),
+        fresh,
         set,
         scene_index,
-        installed,
-        already_present: entries.len() - installed,
     })
 }
 
+pub(super) struct PreparedSceneSet {
+    _stage: tempfile::TempDir,
+    repository: PathBuf,
+    fresh: Vec<(PathBuf, PathBuf)>,
+    set: SceneSet,
+    scene_index: ContentId,
+}
+
+impl PreparedSceneSet {
+    pub(super) fn publish(self) -> Result<UnpackedScenes> {
+        let installed = self.fresh.len();
+        let publication: Result<()> = (|| {
+            let archive = ensure_archive(&self.repository)?;
+            for (staged, target) in self.fresh {
+                tempfile::TempPath::try_from_path(staged)?
+                    .persist_noclobber(target)
+                    .map_err(|error| error.error)?;
+            }
+            sync_archive_directory(&archive)
+        })();
+        publication.map_err(|error| {
+            Error::StorageUncertain(format!(
+                "scene installation requires inspection or exact retry: {error}"
+            ))
+        })?;
+        let already_present = self.set.scenes.count - installed;
+        Ok(UnpackedScenes {
+            set: self.set,
+            scene_index: self.scene_index,
+            installed,
+            already_present,
+        })
+    }
+}
+
 fn check_revisions(revisions: &[ContentId]) -> Result<()> {
-    if revisions.is_empty() || revisions.len() > MAX_REVISIONS {
+    if revisions.is_empty() || revisions.len() > SCENE_PACKAGE_REVISION_LIMIT {
         return Err(Error::Limit("scene package revision count"));
     }
     if !revisions.windows(2).all(|pair| pair[0] < pair[1]) {

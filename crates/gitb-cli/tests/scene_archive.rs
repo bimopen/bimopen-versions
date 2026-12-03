@@ -6,13 +6,13 @@ use gitb_core::{
         AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
         codec,
         opaque::OpaqueAdapter,
-        scene::{
-            Bounds3, GeometryCoverage, IdentityCoverage, SCENE_PROTOCOL_VERSION, SceneDescriptor,
-            SceneLimits, SceneProvider, SceneSink, wire::write_scene,
-        },
+        scene::{SceneLimits, wire::write_scene},
     },
 };
+#[path = "support/empty_scene.rs"]
+mod scene_fixture;
 use gitb_editor_client::{EditTarget, EditorClient, Error as ClientError};
+use scene_fixture::{EmptyScene, empty_scene};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -24,27 +24,6 @@ struct TestClock(Instant);
 impl Clock for TestClock {
     fn now(&self) -> Duration {
         self.0.elapsed()
-    }
-}
-
-struct EmptyScene(SceneDescriptor);
-impl SceneProvider for EmptyScene {
-    fn describe_scene(
-        &self,
-        _: ProjectId,
-        _: ContentId,
-        _: &mut OperationContext<'_>,
-    ) -> gitb_core::Result<SceneDescriptor> {
-        Ok(self.0.clone())
-    }
-
-    fn stream_scene(
-        &self,
-        _: &SceneDescriptor,
-        _: &mut dyn SceneSink,
-        _: &mut OperationContext<'_>,
-    ) -> gitb_core::Result<()> {
-        Ok(())
     }
 }
 
@@ -118,25 +97,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         .revision;
     drop(repo);
 
-    let scene = EmptyScene(SceneDescriptor {
-        protocol_version: SCENE_PROTOCOL_VERSION,
-        project,
-        revision,
-        adapter_declaration,
-        scene_id: ContentId::hash(b"scene"),
-        generator_id: "fixture".into(),
-        generator_version: "1".into(),
-        coordinate_system: "right-handed-y-up".into(),
-        units: "m".into(),
-        geometry_scope: "model".into(),
-        bounds: Bounds3 {
-            min: [0.; 3],
-            max: [0.; 3],
-        },
-        object_count: 0,
-        identity_coverage: IdentityCoverage::Permanent,
-        geometry_coverage: GeometryCoverage::Complete,
-    });
+    let scene = empty_scene(project, revision, adapter_declaration);
     let mut bytes = Vec::new();
     write_scene(
         &scene,

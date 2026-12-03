@@ -14,7 +14,9 @@ mod replay;
 use crate::{
     exchange::{ExchangeBudget, TransferBudget, receive_cached_delta},
     scenes::{
-        MAX_FILE_BYTES as SCENE_FILE_BYTES, MAX_PREVIEW_BYTES, SceneInbox, SceneLevel, SceneStatus,
+        EDITOR_SCENE_PACKAGE_BYTES, EDITOR_SCENE_PACKAGE_SECONDS,
+        MAX_FILE_BYTES as SCENE_FILE_BYTES, MAX_PREVIEW_BYTES, SCENE_PACKAGE_REVISION_LIMIT,
+        SceneInbox, SceneLevel, SceneStatus, UnpackedScenes,
     },
     web::EditorPreview,
 };
@@ -164,6 +166,9 @@ enum Request {
         digest: ContentId,
         #[serde(default)]
         level: SceneLevel,
+    },
+    ImportScenePackage {
+        expected_index: ContentId,
     },
     ReadValues {
         revision: ContentId,
@@ -328,6 +333,7 @@ enum Reply {
         declaration: Option<Box<AdapterDeclaration>>,
     },
     Scene(SceneStatus),
+    ScenePackage(UnpackedScenes),
     Values {
         revision: ContentId,
         values: Vec<SelectedValue>,
@@ -641,6 +647,10 @@ impl<'repo> Service<'repo> {
             } => Ok(Reply::Scene(
                 self.scene_inbox()?
                     .attach(self.repo, revision, digest, level)?,
+            )),
+            Request::ImportScenePackage { expected_index } => Ok(Reply::ScenePackage(
+                self.scene_inbox()?
+                    .import_package(self.repo, expected_index)?,
             )),
             Request::ReadValues { revision, elements } => {
                 let values = self
@@ -1090,7 +1100,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         .web_preview
         .then(|| EditorPreview::start(&args.path, Arc::clone(&repo)))
         .transpose()?;
-    let ready = json!({
+    let mut ready = json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "branch_create":args.allow_branch_create,
             "branch_delete":args.allow_branch_delete,"shared_admission":false,
@@ -1121,6 +1131,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["scene_package_limits"] = json!(scene_inbox.as_ref().map(|_| json!({
+        "max_bytes": EDITOR_SCENE_PACKAGE_BYTES,
+        "max_seconds": EDITOR_SCENE_PACKAGE_SECONDS,
+        "max_revisions": SCENE_PACKAGE_REVISION_LIMIT,
+    })));
     thread::scope(|scope| {
         let service = Service {
             repo: &repo,

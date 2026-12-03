@@ -169,7 +169,9 @@ A package may select up to 256 revisions. If installation is interrupted,
 retry the same package and expected index. Scenes already installed with
 identical bytes count as `already_present`. The directory can travel over a
 shared folder, removable storage or an external file transfer. The ordinary
-SSH and resumable transfer commands continue to carry model history.
+SSH and resumable transfer commands continue to carry model history. A running
+editor can [receive the prepared scene package](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit)
+through its private inbox after importing the cached delta.
 
 ### Resume a reference event
 

@@ -94,6 +94,38 @@ fn only_a_private_loopback_preview_url_is_accepted() {
 }
 
 #[test]
+fn the_scene_package_receipt_must_match_the_requested_index() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["scene_package_limits"] = json!({"max_bytes":4096,"max_seconds":3,"max_revisions":4});
+    let index = ContentId::hash(b"scene index");
+    let result = json!({
+        "version":1,"project":target.project,"revisions":[ContentId::hash(b"revision")],
+        "scene_index":index,"scenes":{"count":1,"bytes":256,"digest":ContentId::hash(b"scene set")},
+        "installed":1,"already_present":0,
+    });
+    let accepted = json!({"version":1,"id":1,"ok":true,"result":result});
+    let mut wrong = result;
+    wrong["scene_index"] = json!(ContentId::hash(b"other index"));
+    let rejected = json!({"version":1,"id":2,"ok":true,"result":wrong});
+    let mut output = Vec::new();
+    let mut client =
+        EditorClient::connect(frames(&[ready, accepted, rejected]), &mut output, target).unwrap();
+    assert_eq!(client.scene_package_limits().unwrap().max_revisions, 4);
+    assert_eq!(client.import_scene_package(index).unwrap().installed, 1);
+    assert!(matches!(
+        client.import_scene_package(index),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+    let mut written = Cursor::new(output);
+    assert_eq!(
+        read_frame::<Value>(&mut written, MAX_FRAME_BYTES).unwrap(),
+        json!({"version":1,"id":1,"request":{"op":"import_scene_package","expected_index":index}})
+    );
+}
+
+#[test]
 fn invalid_batch_input_writes_nothing_and_does_not_consume_a_request_id() {
     let target = target();
     let ready = greeting(&target, 512);

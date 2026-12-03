@@ -24,11 +24,15 @@ use std::{
 
 #[path = "scene_package.rs"]
 mod package;
+pub(crate) use package::UnpackedScenes;
 
 const MAX_FILE_COUNT: usize = 16;
 pub(crate) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PREVIEW_OBJECTS: usize = 10_000;
+pub(crate) const EDITOR_SCENE_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const EDITOR_SCENE_PACKAGE_SECONDS: u64 = 30;
+pub(crate) const SCENE_PACKAGE_REVISION_LIMIT: usize = 256;
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, ValueEnum)]
@@ -248,6 +252,30 @@ impl SceneInbox {
             repository,
             directory,
         })
+    }
+
+    pub(crate) fn import_package(
+        &self,
+        repo: &Repository,
+        expected_index: ContentId,
+    ) -> Result<UnpackedScenes> {
+        check_inbox(&self.directory)?;
+        let input = self.directory.join(expected_index.to_string());
+        let prepared = package::prepare_unpack(
+            repo,
+            &self.repository,
+            &input,
+            Some(expected_index),
+            ScenePackageLimits {
+                max_bytes: EDITOR_SCENE_PACKAGE_BYTES,
+                max_seconds: EDITOR_SCENE_PACKAGE_SECONDS,
+            },
+        )?;
+        // Scene-only installation can be retried on this connection. Native
+        // repository errors from verification above keep their own codes.
+        prepared
+            .publish()
+            .map_err(|error| Error::Io(io::Error::other(error)))
     }
 
     pub(crate) fn status(
@@ -619,7 +647,18 @@ fn verified_revision_with_time(
 
 fn check_directory(path: &Path) -> Result<Option<()>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(Some(())),
+        Ok(metadata) if metadata.is_dir() => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(Error::Invalid(
+                        "scene directory reparse points are unsupported".into(),
+                    ));
+                }
+            }
+            Ok(Some(()))
+        }
         Ok(_) => Err(Error::Invalid(
             "scene archive must be a non-symlink directory".into(),
         )),

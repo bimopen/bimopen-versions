@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "support/empty_scene.rs"]
+mod scene_fixture;
+
 struct TestClock;
 impl Clock for TestClock {
     fn now(&self) -> Duration {
@@ -1593,8 +1596,11 @@ fn guarded_branch_deletion_requires_capability_and_retains_history() {
 }
 
 fn transfer(args: &[&str]) -> Value {
+    gitb(&[&["exchange", "transfer"], args].concat())
+}
+
+fn gitb(args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_gitb"))
-        .args(["exchange", "transfer"])
         .args(args)
         .output()
         .unwrap();
@@ -2258,6 +2264,56 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
         Default::default(),
     )
     .unwrap();
+    use gitb_core::adapter::{
+        native::read_revision_declaration,
+        scene::{SceneLimits, wire::write_scene},
+    };
+    let declaration = read_revision_declaration(&repo, remote, &mut context())
+        .unwrap()
+        .unwrap()
+        .0;
+    drop(repo);
+    let scene_file = directory.join("derived.gbsc");
+    let scene = scene_fixture::empty_scene(fixture.project, remote, declaration);
+    write_scene(
+        &scene,
+        fixture.project,
+        remote,
+        File::create(&scene_file).unwrap(),
+        SceneLimits::default(),
+        &mut context(),
+    )
+    .unwrap();
+    let source_path = source.path.to_str().unwrap();
+    let remote_id = remote.to_string();
+    gitb(&[
+        "scene",
+        "attach",
+        source_path,
+        &remote_id,
+        scene_file.to_str().unwrap(),
+    ]);
+    let package = directory.join("scene-package");
+    let packed = gitb(&[
+        "scene",
+        "pack",
+        source_path,
+        package.to_str().unwrap(),
+        "--revision",
+        &remote_id,
+    ]);
+    let index = packed["scene_index"].as_str().unwrap();
+    let inbox = directory.join("scene-inbox");
+    let mut inbox_builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        inbox_builder.mode(0o700);
+    }
+    inbox_builder.recursive(false).create(&inbox).unwrap();
+    fs::rename(package, inbox.join(index)).unwrap();
+    let inbox = inbox.to_str().unwrap();
+    let import_scene = json!({"op":"import_scene_package","expected_index":index});
     let artifact = artifact.to_str().unwrap();
     let manifest = manifest.to_str().unwrap();
     let cache = cache.to_str().unwrap();
@@ -2268,7 +2324,14 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
 
     let mut editor = Editor::start(
         &fixture,
-        &["--edit-branch", "main", "--receive-cache", cache],
+        &[
+            "--edit-branch",
+            "main",
+            "--receive-cache",
+            cache,
+            "--scene-inbox",
+            inbox,
+        ],
     );
     let offer = editor.ok(json!({"op":"offer_delta","branches":["main"],"limit":16}));
     assert_eq!(offer["offer"]["project"], json!(fixture.project));
@@ -2281,6 +2344,9 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
         2,
     );
     let token = editor.ok(json!({"op":"prepare_edit","batch":local}))["token"].clone();
+    editor.refuse(import_scene.clone(), "missing_object");
+    assert!(!fixture.path.join("scenes").exists());
+
     let first_received_page = json!({"op":"received_branches","after":null,"limit":1});
     let earlier_row = json!({"name":earlier,"head":fixture.base,"kind":"received"});
     assert_eq!(
@@ -2331,6 +2397,18 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     assert_eq!(delta["head"], json!(remote));
     assert_eq!(delta["received_ref"], alias);
     assert_eq!(delta["ref_created"], true);
+    let imported = editor.ok(import_scene.clone());
+    assert_eq!(imported["installed"], 1);
+    assert_eq!(imported["already_present"], 0);
+    assert_eq!(imported["scene_index"], index);
+    assert_eq!(imported["revisions"], json!([remote]));
+    assert_eq!(imported["scenes"], packed["scenes"]);
+    assert_eq!(editor.ok(import_scene.clone())["already_present"], 1);
+    assert_eq!(
+        editor.ok(json!({"op":"scene_status","revision":remote}))["available"],
+        true
+    );
+
     let first_page = editor.ok(first_received_page.clone());
     assert_eq!(
         first_page,
@@ -2360,7 +2438,11 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     assert_ne!(local_revision, json!(remote));
     editor.shutdown();
 
-    let mut restarted = Editor::start(&fixture, &["--receive-cache", cache]);
+    let mut restarted = Editor::start(
+        &fixture,
+        &["--receive-cache", cache, "--scene-inbox", inbox],
+    );
+    assert_eq!(restarted.ok(import_scene)["already_present"], 1);
     assert_eq!(restarted.ok(first_received_page), first_page);
     assert_eq!(restarted.ok(second_received_page), remote_page);
     let discovered = restarted.ok(cached);

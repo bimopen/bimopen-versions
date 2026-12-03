@@ -679,6 +679,37 @@ scene. The corresponding Rust methods are `preview_scene_file_limit`,
 detail. The two levels have independent archive entries and acknowledgments.
 Scene generation and its timing remain host responsibilities.
 
+### Receive a scene package during an edit
+
+A service launched with `--scene-inbox` advertises `scene_package_limits`
+with `max_bytes`, `max_seconds` and `max_revisions`. Current limits are
+128 MiB including the index and checksums, 30 seconds for cooperative
+verification and preparation, and 256 revisions. A missing or null
+capability indicates that the operation is unavailable on the connection.
+
+After importing the model delta, place the complete directory created by
+[scene pack](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
+at `INBOX/<scene-index>/`. Use the lowercase expected index digest as the
+directory name. Publish the directory after its copy is complete. Send:
+
+```json
+{"op":"import_scene_package","expected_index":"SCENE_INDEX"}
+```
+
+The service resolves the package within the configured inbox and verifies
+the index, scene checksums, retained revisions, adapter declarations and
+local scene conflicts before installation. Its response reports the project,
+revisions, scene commitment, index digest, and counts of `installed` and
+`already_present` scene files. The prepared edit, working branch and received
+references remain in place. The same-process preview can open the installed
+geometry immediately.
+
+Keep the exact package until installation is acknowledged. A sidecar I/O
+failure can be retried on the same connection. If the reply is lost, reconnect
+and retry with the same index. The Rust client exposes
+`scene_package_limits()` and `import_scene_package()`. Schedule this
+synchronous request on the host's background worker.
+
 ## Save and recover
 
 A Rust host can use the [editor client crate](../crates/gitb-editor-client)
