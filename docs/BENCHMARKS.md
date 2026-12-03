@@ -90,6 +90,27 @@ Full scene loading, GPU memory, drawing, interaction latency and large real
 models require separate qualification.
 [Raw measurements and source hashes](benchmarks/webgl-scene-upload-2026-12-03.json)
 
+## Viewer scene decoding (2026-12-03)
+
+The viewer parser was run in Node.js on Linux, using 64 KiB input chunks
+and seven timed pairs with alternating order after two warmup pairs.
+The candidate uses chunk views for contiguous reads and groups the mesh
+body into a single read. Both variants validate the same bounds, indices
+and completion marker. The times below cover decoding only.
+
+| Scene | Objects | Wire bytes | Before (ms) | After (ms) |
+|---|---:|---:|---:|---:|
+| House edited (partial) | 36 | 505,429 | 29.6 | 30.8 |
+| Synthetic triangles | 1,000 | 81,203 | 16.2 | 9.4 |
+| Synthetic triangles | 10,000 | 810,204 | 165.6 | 91.6 |
+| Synthetic triangles | 100,000 | 8,100,205 | 1,848.8 | 998.9 |
+
+The house sample showed no improvement. The synthetic rows use one
+triangle per element. The test does not include HTTP, WebGL, camera
+interaction, scene generation, or browser peak memory. Larger measured
+building fixtures are still needed for a capacity claim.
+[Raw measurements and source hashes](benchmarks/web-scene-decode-2026-12-03.json)
+
 ## Disk-backed staged import and full replacement (2026-12-01)
 
 The release example `gitb-core/examples/staged_record_import_scale.rs`

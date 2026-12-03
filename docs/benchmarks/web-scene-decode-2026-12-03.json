@@ -1,0 +1,140 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-03",
+  "measurement": "Viewer GBSC parser, serial decoding only, 64 KiB input chunks, two warmups and seven timed trials in alternating order",
+  "node": "v22.22.1",
+  "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+  "platform": "linux",
+  "baseline_commit": "6e353a713fb8041b7aefb6db6e36b41e285737cc",
+  "source_sha256": {
+    "before": "0089b8b1a46c20032306c6716f3ede4d6733da3f0409d7d0a10f177d634f412c",
+    "after": "90f312ccf7d010398e6be5383415e228dcc21a24b20e325382fd71a8088b79ec"
+  },
+  "results": [
+    {
+      "fixture": "house_edited",
+      "objects": 36,
+      "coverage": "partial",
+      "bytes": 505429,
+      "sha256": "1a15f6494bf0576281b6aec8665bb757b3650db4607c88c8a42d1fa04ac4f038",
+      "milliseconds": {
+        "before": [
+          43.211,
+          34.678,
+          40.198,
+          28.517,
+          29.394,
+          27.083,
+          29.584
+        ],
+        "after": [
+          36.818,
+          30.763,
+          37.314,
+          30.259,
+          28.168,
+          26.012,
+          34.494
+        ]
+      },
+      "medians": {
+        "before": 29.584,
+        "after": 30.763
+      }
+    },
+    {
+      "fixture": "triangles_1000",
+      "objects": 1000,
+      "coverage": "complete",
+      "bytes": 81203,
+      "sha256": "1463b2bdac4d58df20061f34e46af252195d1ee44d4fd70c46260fbf769a0572",
+      "milliseconds": {
+        "before": [
+          28.422,
+          15.435,
+          16.123,
+          14.782,
+          16.945,
+          16.249,
+          16.71
+        ],
+        "after": [
+          8.8,
+          9.26,
+          9.59,
+          9.821,
+          8.209,
+          9.358,
+          9.747
+        ]
+      },
+      "medians": {
+        "before": 16.249,
+        "after": 9.358
+      }
+    },
+    {
+      "fixture": "triangles_10000",
+      "objects": 10000,
+      "coverage": "complete",
+      "bytes": 810204,
+      "sha256": "5f138c9efed4404d71513d72ef748cd7d088e9d66541483c89666095f3195be6",
+      "milliseconds": {
+        "before": [
+          165.312,
+          165.61,
+          169.34,
+          160.364,
+          169.589,
+          165.535,
+          174.659
+        ],
+        "after": [
+          90.204,
+          96.08,
+          91.578,
+          101.456,
+          95.119,
+          90.233,
+          89.819
+        ]
+      },
+      "medians": {
+        "before": 165.61,
+        "after": 91.578
+      }
+    },
+    {
+      "fixture": "triangles_100000",
+      "objects": 100000,
+      "coverage": "complete",
+      "bytes": 8100205,
+      "sha256": "09b125db7a1b2a4edd3cc29723d4aef88605eb813c71cfa8eebb1e0024d5396a",
+      "milliseconds": {
+        "before": [
+          1560.554,
+          1742.676,
+          1864.853,
+          2653.354,
+          3135.684,
+          1848.813,
+          1766.814
+        ],
+        "after": [
+          896.452,
+          930.09,
+          998.942,
+          1063.51,
+          1577.881,
+          974.085,
+          1936.07
+        ]
+      },
+      "medians": {
+        "before": 1848.813,
+        "after": 998.942
+      }
+    }
+  ]
+}

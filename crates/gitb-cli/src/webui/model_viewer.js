@@ -33,49 +33,55 @@
     constructor(reader, budget) {
       this.reader = reader;
       this.budget = budget;
-      this.chunks = [];
+      this.chunk = new Uint8Array(0);
       this.offset = 0;
       this.done = false;
+    }
+
+    async advance() {
+      while (!this.done && this.offset === this.chunk.byteLength) {
+        const next = await this.reader.read();
+        if (next.done) {
+          this.done = true;
+          return;
+        }
+        this.budget.bytes += next.value.byteLength;
+        if (this.budget.bytes > MAX_SCENE_BYTES) throw new Error("The requested geometry exceeds the 512 MiB browser limit.");
+        this.chunk = next.value;
+        this.offset = 0;
+      }
     }
 
     async readExact(length) {
       if (!Number.isSafeInteger(length) || length < 0 || length > MAX_SCENE_BYTES) {
         throw new Error("The scene contains an invalid frame size.");
       }
+      if (length === 0) return new Uint8Array(0);
+      if (this.offset === this.chunk.byteLength) await this.advance();
+      if (this.done) throw new Error("The scene ended before its completion marker.");
+      const available = this.chunk.byteLength - this.offset;
+      if (available >= length) {
+        const output = this.chunk.subarray(this.offset, this.offset + length);
+        this.offset += length;
+        return output;
+      }
+
       const output = new Uint8Array(length);
       let written = 0;
       while (written < length) {
-        if (this.chunks.length === 0) {
-          if (this.done) throw new Error("The scene ended before its completion marker.");
-          const next = await this.reader.read();
-          if (next.done) {
-            this.done = true;
-            throw new Error("The scene ended before its completion marker.");
-          }
-          this.budget.bytes += next.value.byteLength;
-          if (this.budget.bytes > MAX_SCENE_BYTES) throw new Error("The requested geometry exceeds the 512 MiB browser limit.");
-          this.chunks.push(next.value);
-        }
-        const chunk = this.chunks[0];
-        const count = Math.min(length - written, chunk.byteLength - this.offset);
-        output.set(chunk.subarray(this.offset, this.offset + count), written);
+        if (this.offset === this.chunk.byteLength) await this.advance();
+        if (this.done) throw new Error("The scene ended before its completion marker.");
+        const count = Math.min(length - written, this.chunk.byteLength - this.offset);
+        output.set(this.chunk.subarray(this.offset, this.offset + count), written);
         written += count;
         this.offset += count;
-        if (this.offset === chunk.byteLength) {
-          this.chunks.shift();
-          this.offset = 0;
-        }
       }
       return output;
     }
 
     async assertEnd() {
-      if (this.chunks.length !== 0 || this.offset !== 0) throw new Error("The scene has unexpected trailing bytes.");
-      if (!this.done) {
-        const next = await this.reader.read();
-        if (!next.done) throw new Error("The scene has unexpected trailing bytes.");
-        this.done = true;
-      }
+      await this.advance();
+      if (!this.done) throw new Error("The scene has unexpected trailing bytes.");
     }
   }
 
@@ -822,7 +828,7 @@
     if (!response.body) throw new Error("This browser cannot stream the model scene.");
     const reader = new SceneReader(response.body.getReader(), budget);
     const header = await reader.readExact(6);
-    const version = new DataView(header.buffer).getUint16(4, false);
+    const version = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint16(4, false);
     if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || ![1, 2].includes(version)) {
       throw new Error("The adapter returned an unsupported scene format.");
     }
@@ -891,7 +897,7 @@
         const labelBytes = u32be(metadata, 4);
         const vertexCount = u32be(metadata, 8);
         const indexCount = u32be(metadata, 12);
-        const color = metadata.subarray(16, 20);
+        const color = Uint8Array.from(metadata.subarray(16, 20));
         const geometryBytes = vertexCount * 12 + indexCount * 4;
         if (keyBytes < 1 || keyBytes > MAX_KEY_BYTES || labelBytes < 1 || labelBytes > MAX_LABEL_BYTES ||
             vertexCount < 1 || vertexCount > 2_000_000 || indexCount < 3 || indexCount > 6_000_000 || indexCount % 3 !== 0 ||
@@ -903,11 +909,13 @@
             logicalBytes + length - 16 > MAX_SCENE_BYTES) {
           throw new Error("The scene exceeds its declared object count or a browser resource limit.");
         }
-        const key = await reader.readExact(keyBytes);
-        if (key.length === 0) throw new Error("The adapter returned an empty element key.");
-        const label = decoder.decode(await reader.readExact(labelBytes));
-        const vertexRaw = await reader.readExact(vertexCount * 12);
-        const vertexView = new DataView(vertexRaw.buffer, vertexRaw.byteOffset, vertexRaw.byteLength);
+        const payload = await reader.readExact(length - 20);
+        signal.throwIfAborted();
+        // Keys and colors can outlive an HTTP chunk during comparison and refinement.
+        const key = Uint8Array.from(payload.subarray(0, keyBytes));
+        const geometryStart = keyBytes + labelBytes;
+        const label = decoder.decode(payload.subarray(keyBytes, geometryStart));
+        const vertexView = new DataView(payload.buffer, payload.byteOffset + geometryStart, vertexCount * 12);
         const positions = new Float32Array(vertexCount * 3);
         const bounds = descriptor.bounds;
         for (let i = 0; i < positions.length; i += 1) {
@@ -917,9 +925,7 @@
           const axis = i % 3;
           if (value < bounds.min[axis] || value > bounds.max[axis]) throw new Error("The adapter returned geometry outside its declared bounds.");
         }
-        const indexRaw = await reader.readExact(indexCount * 4);
-        signal.throwIfAborted();
-        const indexView = new DataView(indexRaw.buffer, indexRaw.byteOffset, indexRaw.byteLength);
+        const indexView = new DataView(payload.buffer, payload.byteOffset + geometryStart + vertexCount * 12, indexCount * 4);
         const indices = new Uint32Array(indexCount);
         for (let i = 0; i < indexCount; i += 1) {
           const value = indexView.getUint32(i * 4, true);

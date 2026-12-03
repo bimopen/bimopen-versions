@@ -187,6 +187,31 @@ test("batched uploads preserve colors, rebased indices and selection across a la
   assert.ok(ranges.some(({ pass, count, offset }) => pass === 2 && count === 3 && offset === 36));
 });
 
+test("the viewer decodes split frames from offset views and rejects trailing data", async () => {
+  for (const trailing of [false, true]) {
+    const { viewer, requests, draws } = browser();
+    const revision = "split-stream";
+    viewer.selectRevision("project", revision, "main");
+    viewer.setActive(true);
+    const bytes = Buffer.concat(triangleScene(revision, true));
+    requests[0].resolve({ ok: true, body: new ReadableStream({
+      start(controller) {
+        for (let offset = 0; offset < bytes.length;) {
+          const length = offset === 0 ? 13 : Math.min(7, bytes.length - offset);
+          const storage = new Uint8Array(length + 4);
+          storage.set(bytes.subarray(offset, offset + length), 3);
+          controller.enqueue(storage.subarray(3, 3 + length));
+          offset += length;
+        }
+        if (trailing) controller.enqueue(new Uint8Array([0]));
+        controller.close();
+      },
+    }) });
+    await tick();
+    assert.equal(draws(), trailing ? 0 : 1);
+  }
+});
+
 test("a stale stream cannot draw or replace the active scene", async () => {
   const { viewer, requests, node, draws, released } = browser();
   const [firstFrame] = triangleScene("first");
