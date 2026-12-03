@@ -139,6 +139,8 @@ scan the entire branch catalog.
 
 This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide
-GitHub-style review and branch protection. The single process owns the local
-repository while it runs; close it before opening the same repository from a
-second GitB process.
+GitHub-style review and branch protection. The process owns the local
+repositories for the session. Press Ctrl-C in the terminal to stop it before
+opening any of them from another GitB process. On Unix, SIGTERM and SIGHUP
+also request an orderly stop. The service interrupts any open connection and
+finishes an active repository operation before releasing the repositories.

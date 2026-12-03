@@ -18,9 +18,14 @@ use gitb_core::{
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -137,29 +142,94 @@ struct HistoryIndex {
     graph: Arc<gitb_core::revision_graph::GraphResult<Vec<ContentId>>>,
 }
 
+#[derive(Default)]
+struct WebStop {
+    requested: AtomicBool,
+    active: Mutex<Option<TcpStream>>,
+}
+
+impl WebStop {
+    fn requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    fn active(&self) -> MutexGuard<'_, Option<TcpStream>> {
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn request(&self) {
+        self.requested.store(true, Ordering::Release);
+        if let Some(stream) = self.active().as_ref() {
+            // Wake blocked socket I/O. Any synchronous repository operation
+            // already under way still completes on the serving thread.
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
 pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let stop = Arc::new(WebStop::default());
+    let stop_on_signal = Arc::clone(&stop);
+    let (incoming, connections) = mpsc::sync_channel(1);
+    let wake = incoming.clone();
+    ctrlc::set_handler(move || {
+        stop_on_signal.request();
+        // A full queue already wakes the serving thread.
+        let _ = wake.try_send(None);
+    })?;
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
-    let address = listener.local_addr()?;
-    let host = address.to_string();
+    let host = listener.local_addr()?.to_string();
     let mut token = [0_u8; 32];
     getrandom::fill(&mut token)?;
     let token_text = hex::encode(token);
     let session = WebSession { host, token };
     let mut service = workspace::Workspace::open(args, session.clone())?;
+    if stop.requested() {
+        return Ok(());
+    }
+
+    // Only the serving thread owns the workspace. A blocking accept can stay
+    // parked until process exit without delaying the repository close.
+    thread::Builder::new()
+        .name("gitb-web-accept".into())
+        .spawn(move || {
+            loop {
+                let connection = listener.accept();
+                let failed = match &connection {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    result => result.is_err(),
+                };
+                if incoming.send(Some(connection)).is_err() || failed {
+                    break;
+                }
+            }
+        })?;
     eprintln!(
         "GitB local web view: http://{}/#{}\nPress Ctrl-C to stop.",
         session.host, token_text
     );
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
-                if accept_peer(stream.peer_addr()?) {
-                    let _ = handle_connection(&mut service, stream);
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
+    while !stop.requested() {
+        let Some(connection) = connections.recv()? else {
+            break;
+        };
+        if stop.requested() {
+            break;
         }
+        let (stream, peer) = connection?;
+        if !accept_peer(peer) {
+            continue;
+        }
+        {
+            let mut active = stop.active();
+            if stop.requested() {
+                break;
+            }
+            *active = Some(stream.try_clone()?);
+        }
+        let _ = handle_connection(&mut service, stream, &stop);
+        drop(stop.active().take());
     }
     Ok(())
 }
@@ -174,11 +244,19 @@ struct WebService {
     history_index: Option<HistoryIndex>,
 }
 
-fn handle_connection(service: &mut workspace::Workspace, mut stream: TcpStream) -> io::Result<()> {
+fn handle_connection(
+    service: &mut workspace::Workspace,
+    mut stream: TcpStream,
+    stop: &WebStop,
+) -> io::Result<()> {
     stream.set_read_timeout(Some(READ_IDLE_TIMEOUT))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     stream.set_nodelay(true)?;
-    let response = match read_request(&mut stream) {
+    let request = read_request(&mut stream);
+    if stop.requested() {
+        return Ok(());
+    }
+    let response = match request {
         Ok(request) => service.respond(request),
         Err(status) => Response::text(status, "Bad request"),
     };

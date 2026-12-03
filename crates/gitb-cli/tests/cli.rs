@@ -75,6 +75,130 @@ fn cli_end_to_end_draft_retry_and_error_channels() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn web_workspace_releases_all_repositories_on_interrupt_and_termination() {
+    use gitb_core::Repository;
+    use std::{
+        fs::{self, File},
+        io::Write,
+        net::TcpStream,
+        process::{Child, Stdio},
+        time::{Duration, Instant},
+    };
+
+    struct WebProcess(Child);
+
+    impl Drop for WebProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let directory = tempfile::TempDir::new().unwrap();
+    let mut repositories = Vec::new();
+    let mut entries = Vec::new();
+    let request = directory.path().join("request.json");
+    fs::write(
+        &request,
+        serde_json::to_vec(&json!({
+            "branch": "main",
+            "transaction": "00000000000000000000000000000003",
+            "expected_head": null,
+            "message": "Retain a wall",
+            "changes": [{
+                "element": "00000000000000000000000000000004",
+                "expected": null,
+                "value": [1, 2, 3]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for (name, project) in [
+        ("model-a", "00000000000000000000000000000001"),
+        ("model-b", "00000000000000000000000000000002"),
+    ] {
+        let path = directory.path().join(name);
+        let path_text = path.to_str().unwrap();
+        result(&call(&["init", path_text, "--project", project]));
+        let revision = result(&call(&[
+            "commit",
+            path_text,
+            "--request",
+            request.to_str().unwrap(),
+        ]))["result"]["revision"]
+            .as_str()
+            .unwrap()
+            .parse::<gitb_core::ContentId>()
+            .unwrap();
+        repositories.push((path, revision));
+        entries.push(json!({"slug": name, "path": name, "project": project, "title": name}));
+    }
+    let manifest = directory.path().join("workspace.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!({
+            "profile": {"name": "Local designer", "handle": "designer"},
+            "repositories": entries,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    for signal in ["INT", "TERM", "HUP"] {
+        let log = directory.path().join("web.log");
+        let mut server = WebProcess(
+            Command::new(env!("CARGO_BIN_EXE_gitb"))
+                .args(["web", "--workspace"])
+                .arg(&manifest)
+                .stdout(Stdio::null())
+                .stderr(File::create(&log).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let startup_deadline = Instant::now() + Duration::from_secs(10);
+        let address = loop {
+            let log = fs::read_to_string(&log).unwrap();
+            if let Some((address, _)) = log
+                .strip_prefix("GitB local web view: http://")
+                .and_then(|line| line.split_once("/#"))
+            {
+                break address.parse::<std::net::SocketAddr>().unwrap();
+            }
+            assert!(server.0.try_wait().unwrap().is_none(), "{log}");
+            assert!(Instant::now() < startup_deadline, "web startup timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+
+        assert!(
+            Command::new("kill")
+                .args(["-s", signal, &server.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let stop_deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < stop_deadline, "web shutdown timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success(), "web exited on SIG{signal} with {status}");
+
+        for (path, revision) in &repositories {
+            let repository = Repository::open(path).unwrap();
+            repository.check_storage_health().unwrap();
+            assert_eq!(repository.head("main").unwrap(), Some(*revision));
+        }
+    }
+}
+
 #[test]
 fn branch_delete_uses_exact_head_and_keeps_history_readable() {
     let t = tempfile::TempDir::new().unwrap();
