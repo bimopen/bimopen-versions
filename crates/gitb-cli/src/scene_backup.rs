@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Optional packaging of the canonical history backup and derived scenes.
 
-use crate::scenes::{SceneArchiveReport, copy_archive};
+use crate::scenes::{
+    SceneArchiveReport, copy_archive, create_archive_directory, private_archive_stage,
+    sync_archive_directory,
+};
 use gitb_core::{BackupReport, ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,13 +56,7 @@ pub(crate) fn export(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let mut temporary = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        temporary.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let staging = temporary.prefix(".gitb-scene-backup-").tempdir_in(parent)?;
+    let staging = private_archive_stage(parent, ".gitb-scene-backup-")?;
     let repo = Repository::open(source)?;
     let history = repo.export_backup(
         staging.path().join(HISTORY),
@@ -94,20 +91,14 @@ pub(crate) fn export(
     drop(repo);
 
     remaining_time(limits, deadline)?;
-    let mut directory = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    directory.recursive(false).create(output)?;
+    create_archive_directory(output)?;
     let publish: Result<()> = (|| {
         fs::rename(staging.path().join(SCENES), output.join(SCENES))?;
         fs::rename(staging.path().join(INDEX), output.join(INDEX))?;
-        sync_directory(output)?;
+        sync_archive_directory(output)?;
         fs::rename(staging.path().join(HISTORY), output.join(HISTORY))?;
-        sync_directory(output)?;
-        sync_directory(parent)?;
+        sync_archive_directory(output)?;
+        sync_archive_directory(parent)?;
         Ok(())
     })();
     publish.map_err(|error| {
@@ -229,12 +220,4 @@ fn parent_of(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
-}
-
-fn sync_directory(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }

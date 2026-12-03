@@ -145,6 +145,32 @@ byte and row caps bound the artifact, while the native maintenance
 caps govern verification of the potentially larger closures. The
 source and target profile rules follow [portable incremental bundles](OFFLINE-EXCHANGE.md#portable-incremental-bundles).
 
+### Send the scenes selected for retained revisions
+
+After the receiving repository retains the model delta, send the matching
+archived scenes as a separate portable directory:
+
+```sh
+gitb scene pack SOURCE SCENE_SET --revision HEAD
+gitb scene unpack TARGET SCENE_SET --expected-index SCENE_INDEX
+```
+
+Repeat `--revision` to include additional retained revisions. Copy the full
+directory and save the reported `scene_index` independently. The packer
+includes the available detail and preview levels and reports selected revisions
+without any scene in `missing_revisions`. The receiver verifies the complete
+set and the exact project, revisions, and adapter bindings before installing
+an entry. The current model branches and received references keep their heads.
+Identical scene files are reusable. A different file at the same revision and
+level causes a conflict before installation.
+
+The default byte budget is 4 GiB, including the index and scene checksums.
+A package may select up to 256 revisions. If installation is interrupted,
+retry the same package and expected index. Scenes already installed with
+identical bytes count as `already_present`. The directory can travel over a
+shared folder, removable storage or an external file transfer. The ordinary
+SSH and resumable transfer commands continue to carry model history.
+
 ### Resume a reference event
 
 After [exporting an event](OFFLINE-EXCHANGE.md#transfer-a-retained-reference-event),

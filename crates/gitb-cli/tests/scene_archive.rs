@@ -312,6 +312,93 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     );
     assert_eq!(fs::read(preview_export).unwrap(), bytes);
 
+    let selection = directory.path().join("scene-set");
+    let selection_text = selection.to_str().unwrap();
+    let pack_args = [
+        "scene",
+        "pack",
+        replica_path,
+        selection_text,
+        "--revision",
+        &rev,
+        "--revision",
+        &other.to_string(),
+    ];
+    let selected = run(&pack_args);
+    assert_eq!(selected["revisions"], json!([revision]));
+    assert_eq!(selected["missing_revisions"], json!([other]));
+    assert_eq!(selected["scenes"]["count"], 2);
+    assert!(!call(&pack_args).status.success());
+    let index = selected["scene_index"].as_str().unwrap();
+    let transfer_target = directory.path().join("after-model-sync");
+    let transfer_path = transfer_target.to_str().unwrap();
+    run(&[
+        "restore",
+        backup,
+        transfer_path,
+        "--expected-snapshot",
+        report["snapshot"].as_str().unwrap(),
+    ]);
+    let unpack = [
+        "scene",
+        "unpack",
+        transfer_path,
+        selection_text,
+        "--expected-index",
+        index,
+    ];
+    let limited = [unpack.as_slice(), &["--max-bytes", "1"]].concat();
+    assert!(!call(&limited).status.success());
+    assert!(!transfer_target.join("scenes").exists());
+
+    let mut conflicting = EmptyScene(scene.0.clone());
+    conflicting.0.scene_id = ContentId::hash(b"different scene");
+    let mut conflict = Vec::new();
+    write_scene(
+        &conflicting,
+        project,
+        revision,
+        &mut conflict,
+        SceneLimits::default(),
+        &mut cx,
+    )
+    .unwrap();
+    let conflicting_file = directory.path().join("conflict.gbsc");
+    fs::write(&conflicting_file, conflict).unwrap();
+    run(&[
+        "scene",
+        "attach",
+        transfer_path,
+        &rev,
+        conflicting_file.to_str().unwrap(),
+        "--level",
+        "preview",
+    ]);
+    assert!(!call(&unpack).status.success());
+    assert_eq!(run(&["scene", "status", transfer_path, &rev]), missing);
+    fs::remove_file(
+        transfer_target
+            .join("scenes")
+            .join(format!("{rev}.preview.gbsc")),
+    )
+    .unwrap();
+
+    let installed = run(&unpack);
+    assert_eq!(installed["installed"], 2);
+    assert_eq!(installed["already_present"], 0);
+    let replayed = run(&unpack);
+    assert_eq!(replayed["installed"], 0);
+    assert_eq!(replayed["already_present"], 2);
+    assert_eq!(
+        run(&["head", transfer_path, "--branch", "main"])["head"],
+        json!(other)
+    );
+    assert_eq!(run(&["scene", "status", transfer_path, &rev]), available);
+    assert_eq!(
+        run(&["scene", "status", transfer_path, &rev, "--level", "preview"]),
+        available
+    );
+
     let package = directory.path().join("portable-project");
     let package_text = package.to_str().unwrap();
     let packed = run(&["backup", replica_path, package_text, "--include-scenes"]);

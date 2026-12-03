@@ -87,8 +87,11 @@ SHA-256 digest. The index's byte count includes the 32-byte wrapper on every
 archived file. The result reports the digest of the complete index file so
 that callers can pin it independently.
 
-Plain backup files and incremental exchange carry the model history. The local
-web endpoint reports a missing scene with `503`. Automatic regeneration
+Plain backup files and incremental exchange carry the model history. A
+[scene selection package](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
+can accompany a delta. It reuses the scene set commitment with a version-1
+`scene-set.json` index that lists the retained revisions instead of a full
+backup snapshot. The local web endpoint reports a missing scene with `503`. Automatic regeneration
 requires a handoff to the format host for the exact revision.
 
 The browser incrementally reads frames, checks the exact project/revision,

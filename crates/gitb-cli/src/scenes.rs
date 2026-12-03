@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exact-revision scene archives shared by the CLI and the local web viewer.
 
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use gitb_core::{
     ContentId, Error, Repository, Result,
     adapter::{
@@ -12,6 +12,7 @@ use gitb_core::{
     },
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
@@ -20,6 +21,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+#[path = "scene_package.rs"]
+mod package;
 
 const MAX_FILE_COUNT: usize = 16;
 pub(crate) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -76,10 +80,39 @@ pub(crate) enum SceneCommand {
         #[arg(long, default_value_t = SceneLevel::Detail, value_enum)]
         level: SceneLevel,
     },
+    /// Package both available scene levels for explicitly selected revisions.
+    Pack {
+        path: PathBuf,
+        output: PathBuf,
+        #[arg(long, required = true)]
+        revision: Vec<ContentId>,
+        #[command(flatten)]
+        limits: ScenePackageLimits,
+    },
+    /// Add scenes for revisions already retained by the local repository.
+    Unpack {
+        path: PathBuf,
+        input: PathBuf,
+        /// Independently expected index digest printed by pack.
+        #[arg(long)]
+        expected_index: Option<ContentId>,
+        #[command(flatten)]
+        limits: ScenePackageLimits,
+    },
 }
 
-pub(crate) fn run(command: SceneCommand) -> Result<SceneStatus> {
-    match command {
+#[derive(Args)]
+pub(crate) struct ScenePackageLimits {
+    /// Maximum total package bytes, including scene checksums and index.
+    #[arg(long, default_value_t = 4 * 1024 * 1024 * 1024)]
+    max_bytes: u64,
+    /// Cooperative duration for validating and preparing the package.
+    #[arg(long, default_value_t = 600)]
+    max_seconds: u64,
+}
+
+pub(crate) fn run(command: SceneCommand) -> Result<Value> {
+    let report = match command {
         SceneCommand::Attach {
             path,
             revision,
@@ -127,7 +160,29 @@ pub(crate) fn run(command: SceneCommand) -> Result<SceneStatus> {
             publish_file(parent, &output, &bytes)?;
             Ok(summary(revision, Some(bytes.len())))
         }
-    }
+        SceneCommand::Pack {
+            path,
+            output,
+            revision,
+            limits,
+        } => {
+            return scene_json(package::pack(&path, &output, revision, limits)?);
+        }
+        SceneCommand::Unpack {
+            path,
+            input,
+            expected_index,
+            limits,
+        } => {
+            return scene_json(package::unpack(&path, &input, expected_index, limits)?);
+        }
+    }?;
+    scene_json(report)
+}
+
+fn scene_json(report: impl Serialize) -> Result<Value> {
+    serde_json::to_value(report)
+        .map_err(|error| Error::Invalid(format!("could not encode scene report: {error}")))
 }
 
 #[derive(Serialize)]
@@ -339,6 +394,8 @@ pub(crate) struct SceneArchiveReport {
     pub(crate) digest: ContentId,
 }
 
+type SceneEntries = BTreeMap<(ContentId, SceneLevel), PathBuf>;
+
 pub(crate) fn copy_archive(
     repository: &Repository,
     source: &Path,
@@ -347,19 +404,25 @@ pub(crate) fn copy_archive(
     deadline: Instant,
     required: bool,
 ) -> Result<SceneArchiveReport> {
-    let check_time = || {
-        if Instant::now() >= deadline {
-            return Err(Error::Limit("scene backup duration"));
-        }
-        Ok(())
-    };
-    check_time()?;
+    let entries = archive_entries(source, deadline, required)?;
+    copy_entries(repository, &entries, destination, max_bytes, deadline)
+}
+
+fn check_scene_time(deadline: Instant) -> Result<()> {
+    if Instant::now() >= deadline {
+        return Err(Error::Limit("scene archive duration"));
+    }
+    Ok(())
+}
+
+fn archive_entries(source: &Path, deadline: Instant, required: bool) -> Result<SceneEntries> {
+    check_scene_time(deadline)?;
     let mut entries = BTreeMap::new();
     if check_directory(source)?.is_some() {
         for entry in fs::read_dir(source)? {
-            check_time()?;
+            check_scene_time(deadline)?;
             if entries.len() == MAX_BACKUP_SCENES {
-                return Err(Error::Limit("backup scene count"));
+                return Err(Error::Limit("scene archive count"));
             }
             let entry = entry?;
             let name = entry.file_name();
@@ -383,9 +446,13 @@ pub(crate) fn copy_archive(
             }
         }
     } else if required {
-        return Err(Error::Invalid("backup scenes directory is missing".into()));
+        return Err(Error::Invalid("scene archive directory is missing".into()));
     }
 
+    Ok(entries)
+}
+
+pub(crate) fn create_archive_directory(destination: &Path) -> Result<()> {
     let mut directory = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -393,27 +460,58 @@ pub(crate) fn copy_archive(
         directory.mode(0o700);
     }
     directory.recursive(false).create(destination)?;
+    Ok(())
+}
+
+pub(crate) fn private_archive_stage(parent: &Path, prefix: &str) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.prefix(prefix).tempdir_in(parent)?)
+}
+
+pub(crate) fn sync_archive_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn copy_entries(
+    repository: &Repository,
+    entries: &SceneEntries,
+    destination: &Path,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<SceneArchiveReport> {
+    create_archive_directory(destination)?;
     let mut fingerprint = b"gitb-scene-set-v1".to_vec();
     let mut total_bytes = 0u64;
     let count = entries.len();
-    for ((revision, level), path) in entries {
-        check_time()?;
+    for (&(revision, level), path) in entries {
+        check_scene_time(deadline)?;
         let remaining = max_bytes - total_bytes;
         let payload_limit = remaining
             .checked_sub(32)
-            .ok_or(Error::Limit("backup scene bytes"))?
+            .ok_or(Error::Limit("scene archive bytes"))?
             .min(level.max_bytes() as u64) as usize;
-        let bytes = read_scene_file(&path, payload_limit)?
-            .ok_or_else(|| Error::Invalid("backup scene file disappeared".into()))?;
+        let bytes = read_scene_file(path, payload_limit)?
+            .ok_or_else(|| Error::Invalid("scene archive file disappeared".into()))?;
         let time_left = deadline.saturating_duration_since(Instant::now());
         if time_left.is_zero() {
-            return Err(Error::Limit("scene backup duration"));
+            return Err(Error::Limit("scene archive duration"));
         }
         if verified_revision_with_time(repository, &bytes, level, time_left)? != revision {
-            return Err(Error::Invalid("backup scene names another revision".into()));
+            return Err(Error::Invalid(
+                "scene archive file names another revision".into(),
+            ));
         }
         let digest = ContentId::hash(&bytes);
-        save_scene(destination, revision, level, &bytes, digest)?;
+        write_scene_entry(destination, revision, level, &bytes, digest)?;
         total_bytes += bytes.len() as u64 + 32;
         fingerprint.extend_from_slice(revision.as_bytes());
         fingerprint.push(match level {
@@ -423,7 +521,8 @@ pub(crate) fn copy_archive(
         fingerprint.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
         fingerprint.extend_from_slice(digest.as_bytes());
     }
-    check_time()?;
+    sync_archive_directory(destination)?;
+    check_scene_time(deadline)?;
     Ok(SceneArchiveReport {
         count,
         bytes: total_bytes,
@@ -558,6 +657,17 @@ fn save_scene(
     bytes: &[u8],
     digest: ContentId,
 ) -> Result<()> {
+    write_scene_entry(archive, revision, level, bytes, digest)?;
+    sync_archive_directory(archive)
+}
+
+fn write_scene_entry(
+    archive: &Path,
+    revision: ContentId,
+    level: SceneLevel,
+    bytes: &[u8],
+    digest: ContentId,
+) -> Result<()> {
     let path = level.archive_entry(archive, revision);
     let mut temporary = tempfile::NamedTempFile::new_in(archive)?;
     temporary.write_all(digest.as_bytes())?;
@@ -574,8 +684,6 @@ fn save_scene(
         }
         Err(error) => return Err(error.error.into()),
     }
-    #[cfg(unix)]
-    fs::File::open(archive)?.sync_all()?;
     Ok(())
 }
 

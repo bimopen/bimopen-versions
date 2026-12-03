@@ -101,7 +101,9 @@ The byte budget covers history, scenes, and index together. The deadline is
 shared. A package can contain up to 4,096 scene files. Restore verifies
 checksums, exact revision and adapter bindings, and the complete scene set in
 private staging before publishing the destination. The restored repository
-can serve both levels immediately.
+can serve both levels immediately. For a replica that already has the desired
+history, send a [scene selection package](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
+instead of a full backup.
 
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open
