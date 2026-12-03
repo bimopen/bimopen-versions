@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
     time::Instant,
 };
@@ -117,6 +117,18 @@ pub(crate) fn unpack(
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<UnpackedTransfer> {
+    let destination = inbox.join(expected_index.to_string());
+    if check_directory(&destination)?.is_some() {
+        return verify_published(
+            &destination,
+            length,
+            expected_project,
+            expected_index,
+            max_bytes,
+            deadline,
+        );
+    }
+
     let mut file = BufReader::new(file);
     if read_array::<8>(&mut file)? != *MAGIC {
         return Err(Error::Invalid("unsupported scene carrier version".into()));
@@ -171,18 +183,63 @@ pub(crate) fn unpack(
     sync_archive_directory(&files)?;
     write_synced(&stage.path().join(INDEX), &index)?;
     check_scene_time(deadline)?;
-    publish_directory(
-        stage.path(),
-        &inbox.join(expected_index.to_string()),
-        SCENES,
-        INDEX,
-    )?;
-    Ok(UnpackedTransfer {
+    match publish_directory(stage.path(), &destination, SCENES, INDEX) {
+        Ok(()) => Ok(unpacked(set, expected_index)),
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => verify_published(
+            &destination,
+            length,
+            expected_project,
+            expected_index,
+            max_bytes,
+            deadline,
+        ),
+        Err(error) => Err(error),
+    }
+}
+
+fn verify_published(
+    destination: &Path,
+    length: u64,
+    expected_project: ProjectId,
+    expected_index: ContentId,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<UnpackedTransfer> {
+    let (index, set) = read_index(destination, max_bytes, Some(expected_index))?;
+    if set.project != expected_project || carrier_bytes(&set, index.len(), max_bytes)? != length {
+        return Err(Error::Integrity(
+            "published scene set differs from the manifest".into(),
+        ));
+    }
+    let entries = package_entries(destination, &set, deadline)?;
+    let mut inventory = SceneInventory::new();
+    for ((revision, level), source) in entries {
+        let (mut source, size) = crate::input::open_regular(
+            &source,
+            level.max_bytes() + 32,
+            "saved scene",
+            "saved scene bytes",
+        )?;
+        let size = size as u64;
+        check_entry_length(&inventory, &set, level, size)?;
+        let digest = copy_wrapped(&mut source, &mut io::sink(), size, deadline)?;
+        check_eof(&mut source)?;
+        inventory.add(revision, level, size - 32, digest);
+    }
+    check_inventory(inventory, &set)?;
+    check_scene_time(deadline)?;
+    sync_archive_directory(destination)?;
+    sync_archive_directory(super::output_parent(destination))?;
+    Ok(unpacked(set, expected_index))
+}
+
+fn unpacked(set: SceneSet, scene_index: ContentId) -> UnpackedTransfer {
+    UnpackedTransfer {
         project: set.project,
-        scene_index: expected_index,
+        scene_index,
         revisions: set.revisions,
         scenes: set.scenes,
-    })
+    }
 }
 
 fn check_entry_length(

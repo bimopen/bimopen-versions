@@ -375,7 +375,15 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             fs::read(selection.join("scenes").join(name)).unwrap()
         );
     }
+    assert_eq!(run(&unpack_transport), published);
+    let victim = staged_package.join("scenes").join(format!("{rev}.gbsc"));
+    let original = fs::read(&victim).unwrap();
+    let mut damaged = original.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&victim, &damaged).unwrap();
     assert!(!call(&unpack_transport).status.success());
+    assert_eq!(fs::read(&victim).unwrap(), damaged);
+    fs::write(&victim, original).unwrap();
 
     let transfer_target = directory.path().join("after-model-sync");
     let transfer_path = transfer_target.to_str().unwrap();

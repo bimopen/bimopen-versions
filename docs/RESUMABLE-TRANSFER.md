@@ -207,7 +207,9 @@ gitb exchange transfer unpack-scenes CACHE INBOX --expected-manifest TRANSFER_ID
 The existing, private `INBOX` must be outside `CACHE`. Unpacking rechecks
 each block as it reads it, holds one cached block at a time, and writes the
 original package to `INBOX/SCENE_INDEX` without a reconstructed carrier file.
-It publishes the index last and refuses to replace an existing package.
+It publishes the index last. A retry of the same transfer verifies the
+complete existing package and can acknowledge it without writing another
+copy. A different or corrupt package at that path is refused.
 An interrupted directory publication can leave its reserved name present
 without the index. Inspect that destination before attempting publication again.
 The transfer defaults to 64 MiB of carrier bytes and a 30-second budget per
