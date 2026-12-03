@@ -69,6 +69,31 @@ fn a_foreign_greeting_is_refused_before_any_request() {
 }
 
 #[test]
+fn only_a_private_loopback_preview_url_is_accepted() {
+    let target = target();
+    let token = "ab".repeat(32);
+    let local = format!("http://127.0.0.1:8080/#{token}");
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["web_preview_url"] = json!(local);
+    let client =
+        EditorClient::connect(frames(&[ready.clone()]), Vec::new(), target.clone()).unwrap();
+    assert_eq!(client.web_preview_url(), Some(local.as_str()));
+
+    for url in [
+        format!("http://192.0.2.1:8080/#{token}"),
+        format!("http://127.0.0.1:8080@192.0.2.1/#{token}"),
+        format!("http://127.0.0.1:8080/?token={token}"),
+        "http://127.0.0.1:8080/#invalid".into(),
+    ] {
+        ready["web_preview_url"] = json!(url);
+        assert!(matches!(
+            EditorClient::connect(frames(&[ready.clone()]), Vec::new(), target.clone()),
+            Err(Error::Protocol(_))
+        ));
+    }
+}
+
+#[test]
 fn invalid_batch_input_writes_nothing_and_does_not_consume_a_request_id() {
     let target = target();
     let ready = greeting(&target, 512);

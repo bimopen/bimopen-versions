@@ -14,6 +14,7 @@ mod replay;
 use crate::{
     exchange::{ExchangeBudget, TransferBudget, receive_cached_delta},
     scenes::{MAX_FILE_BYTES as SCENE_FILE_BYTES, SceneInbox, SceneStatus},
+    web::EditorPreview,
 };
 use clap::Args;
 use gitb_core::{
@@ -45,6 +46,7 @@ use serde_json::json;
 use std::{
     io::{self, IsTerminal, Read, Write},
     path::PathBuf,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -76,6 +78,9 @@ pub(crate) struct ServiceArgs {
     /// Enable scene attachment from this private producer directory.
     #[arg(long)]
     scene_inbox: Option<PathBuf>,
+    /// Serve a private read-only browser preview in this process.
+    #[arg(long)]
+    web_preview: bool,
     #[command(flatten, next_help_heading = "Repository maintenance limits")]
     native: ExchangeBudget,
     #[command(flatten, next_help_heading = "Remote intake limits")]
@@ -1034,7 +1039,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     if let Some(branch) = branch {
         require_working_branch(branch)?;
     }
-    let repo = Repository::open(&args.path)?;
+    let repo = Arc::new(Repository::open(&args.path)?);
     if repo.project() != args.project || repo.profile()? != RepositoryProfile::LocalDraft {
         return Err(invalid("expected project with the LocalDraft profile").into());
     }
@@ -1070,6 +1075,10 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         .transpose()?;
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
     let structured_replay = branch.is_some() && repo.supports_ref_events()?;
+    let preview = args
+        .web_preview
+        .then(|| EditorPreview::start(&args.path, Arc::clone(&repo)))
+        .transpose()?;
     let ready = json!({
             "version":VERSION, "event":"ready", "project":repo.project(), "replica":replica,
             "edit_branch":branch, "branch_create":args.allow_branch_create,
@@ -1079,6 +1088,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "received_branch_pages":true,
             "revision_declarations":true,
             "scene_file_bytes":scene_inbox.as_ref().map(|_| SCENE_FILE_BYTES),
+            "web_preview_url":preview.as_ref().map(EditorPreview::url),
             "guarded_overlay_comparison":true,
             "structured_integration":structured_integration,
             "structured_replay":structured_replay,

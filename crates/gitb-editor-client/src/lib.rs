@@ -6,7 +6,10 @@
 
 use gitb_core::{ContentId, NodeId, ProjectId, TransactionId, adapter::RecordBatch};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddrV4},
+};
 
 const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
@@ -92,6 +95,7 @@ pub struct EditorClient<R, W> {
     target: EditTarget,
     maximum_frame: usize,
     scene_file_bytes: Option<usize>,
+    web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
     closed: bool,
@@ -117,12 +121,20 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if maximum_frame == 0 {
             return Err(Error::Protocol("invalid editor frame limit"));
         }
+        if greeting
+            .web_preview_url
+            .as_deref()
+            .is_some_and(|url| !valid_preview_url(url))
+        {
+            return Err(Error::Protocol("invalid editor web preview URL"));
+        }
         Ok(Self {
             input,
             output,
             target,
             maximum_frame,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
+            web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
             closed: false,
@@ -190,6 +202,12 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         self.request(Request::RecoverEdit {
             batch: batch.into(),
         })
+    }
+
+    /// Private loopback URL advertised by a child launched with preview enabled.
+    /// The URL contains a session token and should not be logged or shared.
+    pub fn web_preview_url(&self) -> Option<&str> {
+        self.web_preview_url.as_deref()
     }
 
     /// Maximum GBSC file size if the child has a configured scene inbox.
@@ -318,6 +336,23 @@ struct Greeting {
     shared_admission: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
+    web_preview_url: Option<String>,
+}
+
+fn valid_preview_url(url: &str) -> bool {
+    let Some((address, token)) = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once("/#"))
+    else {
+        return false;
+    };
+    address
+        .parse::<SocketAddrV4>()
+        .is_ok_and(|address| *address.ip() == Ipv4Addr::LOCALHOST && address.port() != 0)
+        && token.len() == 64
+        && token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Deserialize)]

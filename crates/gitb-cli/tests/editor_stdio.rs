@@ -148,6 +148,7 @@ struct Editor {
     local_branch_integration: bool,
     structured_replay: bool,
     branch_delete: bool,
+    preview_url: Option<String>,
 }
 impl Editor {
     fn start(fixture: &Fixture, extra: &[&str]) -> Self {
@@ -175,6 +176,7 @@ impl Editor {
             local_branch_integration: ready["local_branch_integration"].as_bool().unwrap(),
             structured_replay: ready["structured_replay"].as_bool().unwrap(),
             branch_delete: ready["branch_delete"].as_bool().unwrap(),
+            preview_url: ready["web_preview_url"].as_str().map(str::to_owned),
         }
     }
 
@@ -249,6 +251,92 @@ fn projection_stream(declaration: &AdapterDeclaration, records: &[&[u8]]) -> Vec
         stream.extend_from_slice(record);
     }
     stream
+}
+
+#[test]
+fn editor_web_preview_reads_new_commits_and_closes_with_the_editor() {
+    use std::net::{SocketAddr, TcpStream};
+
+    let fixture = Fixture::new(true);
+    let editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    assert!(editor.preview_url.is_none());
+    editor.shutdown();
+
+    let mut editor = Editor::start(&fixture, &["--edit-branch", "main", "--web-preview"]);
+    let url = editor.preview_url.take().unwrap();
+    let (host, token) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once("/#")
+        .unwrap();
+    let address = host.parse::<SocketAddr>().unwrap();
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    let connect = || {
+        let stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        stream
+    };
+    let get = |target: &str, headers: &str| {
+        let mut stream = connect();
+        write!(
+            stream,
+            "GET {target} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    assert!(get("/api/project", "").starts_with("HTTP/1.1 403"));
+    let auth = format!("Authorization: Bearer {token}\r\n");
+    let get_json = |target: &str| {
+        let response = get(target, &auth);
+        assert!(response.starts_with("HTTP/1.1 200"));
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let project = get_json("/api/project");
+    assert_eq!(project["project"], json!(fixture.project));
+    assert_eq!(project["write_comments"], false);
+    assert_eq!(
+        get_json("/api/branches")["branches"][0]["head"],
+        json!(fixture.base)
+    );
+
+    let mut stream = connect();
+    write!(
+        stream,
+        "POST /api/review-comment HTTP/1.1\r\nHost: {host}\r\n{auth}Origin: http://{host}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+    ).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 405"));
+
+    let session = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let draft = batch(
+        json!(fixture.base),
+        &session["session"]["declaration"],
+        b"new",
+        99,
+    );
+    let prepared = editor.ok(json!({"op":"prepare_edit","batch":draft}));
+    let revision =
+        editor.ok(json!({"op":"commit_edit","token":prepared["token"]}))["receipt"]["revision"]
+            .clone();
+    assert_eq!(get_json("/api/branches")["branches"][0]["head"], revision);
+    let history = get_json("/api/history?branch=main");
+    assert_eq!(history["revisions"][0]["revision"], revision);
+    assert_eq!(history["revisions"][1]["revision"], json!(fixture.base));
+
+    let mut stalled = connect();
+    stalled.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+    editor.shutdown();
+    drop(stalled);
+    assert!(TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err());
+
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(json!(repo.head("main").unwrap()), revision);
 }
 
 #[test]

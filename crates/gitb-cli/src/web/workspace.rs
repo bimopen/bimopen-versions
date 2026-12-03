@@ -73,25 +73,29 @@ impl Workspace {
         }
         let path = args.path.ok_or("expected a repository path")?;
         let project = args.project.ok_or("expected project identity")?;
+        Self::single(WebService::open(
+            &path,
+            project,
+            args.presentation,
+            session,
+            &args.scene_files,
+            args.save_scenes,
+        )?)
+    }
+
+    pub(super) fn single(single: WebService) -> Result<Self> {
+        let session = single.session.clone();
         let card = RepositoryCard {
             href: "/".into(),
-            title: args
+            title: single
                 .presentation
                 .title
                 .clone()
                 .unwrap_or_else(|| "Local model project".into()),
-            model_name: args.presentation.model_name.clone(),
+            model_name: single.presentation.model_name.clone(),
             description: None,
             featured: true,
         };
-        let single = WebService::open(
-            &path,
-            project,
-            args.presentation,
-            session.clone(),
-            &args.scene_files,
-            args.save_scenes,
-        )?;
         let catalog = Catalog {
             profile: Profile {
                 name: "Local user".into(),

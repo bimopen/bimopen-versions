@@ -229,9 +229,7 @@ impl LocalScenes {
             ensure_archive(root)?
         } else {
             let archive = root.join("scenes");
-            if check_directory(&archive)?.is_none() {
-                return Ok(self);
-            }
+            check_directory(&archive)?;
             archive
         };
         if save {

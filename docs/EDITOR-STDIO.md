@@ -21,6 +21,7 @@ one existing branch, `--allow-branch-create` enables creating ordinary
 local branches, `--allow-branch-delete` enables guarded deletion of ordinary
 local branches, and `--receive-cache` independently enables delta intake.
 `--scene-inbox` enables the [host scene handoff](#archive-a-host-generated-scene).
+`--web-preview` opens a [read-only local viewer](#preview-the-project-while-editing).
 The `received`, `exchange`, `review`, `workflow`, and `rebase` branch
 namespaces are reserved. The command uses inherited streams and the local
 account's repository permissions. Keep both pipes private to the supervising
@@ -101,7 +102,7 @@ The first frame reports `version: 1`, `event: "ready"`, `project`, `replica`
 `received_branch_pages`, `delta_intake`, `cached_delta_pages`,
 `structured_integration`, `structured_replay`, `local_branch_integration`, `integration_preview`,
 `integration_workspace_pages`, `revision_declarations`,
-`guarded_overlay_comparison`, `scene_file_bytes`, `limits`, and
+`guarded_overlay_comparison`, `scene_file_bytes`, `web_preview_url`, `limits`, and
 `shared_admission: false`.
 Compare both project and replica to the expected identity when reconnecting
 after an interrupted edit. Clients can ignore additional greeting fields.
@@ -611,6 +612,23 @@ revision before reopening an edit baseline. For a lost response, retry
 the exact selection, transaction and message, including after a reconnect.
 Retained success returns the original receipt and preserves newer work
 and any newer edit baseline.
+
+## Preview the project while editing
+
+Pass `--web-preview` to open a loopback-only browser view that shares
+the editor's repository handle. The greeting supplies the private
+`web_preview_url`. It is null when preview is disabled. Read it through the
+private pipe and treat its fragment as a session credential. The Rust client
+checks that the URL has the expected IPv4 loopback address, port and token
+format before exposing it through `web_preview_url()`.
+
+The viewer can inspect branches, read history and reviews, and open or
+compare archived scenes. Browser requests are read-only in this mode.
+Refresh the branch list after a save to select the new head. The revision
+currently open in the viewer stays pinned. Scenes attached by the host
+become available as soon as the attachment is acknowledged. The preview
+does not launch a separate GitB repository owner. The URL expires when the
+supervised process exits, including after `shutdown` or clean pipe EOF.
 
 ## Archive a host-generated scene
 

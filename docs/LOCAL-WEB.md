@@ -79,7 +79,8 @@ writes the original GBSC bytes to a new file. Give that file to a participant
 who already has the exact model revision. They can attach it to their copy and
 open the model in the viewer. Only one GitB process owns the repository at a
 time, including an editor service started with `serve-stdio`. A host using
-that service can [deliver a scene through the editor session](EDITOR-STDIO.md#archive-a-host-generated-scene).
+that service can [deliver a scene through the editor session](EDITOR-STDIO.md#archive-a-host-generated-scene). It can also
+[open a read-only preview in the same process](EDITOR-STDIO.md#preview-the-project-while-editing).
 
 The command binds an ephemeral port on IPv4 loopback, prints a private session
 link to stderr, and keeps that repository open until the process exits. Open

@@ -27,6 +27,7 @@
   let nextReviewAfter = null;
   let selectedReviewHead = null;
   let projectId = null;
+  let canWriteComments = false;
   let activePanel = "contents";
   let branchRequest = 0;
   let latestMessage = "";
@@ -78,6 +79,7 @@
     if (request !== branchRequest) return;
     if (project) {
       projectId = project.project;
+      canWriteComments = project.write_comments === true;
       document.title = `${project.title} · GitB`;
       document.querySelector("#project-title").textContent = project.title;
       document.querySelector("#project-id").textContent = projectId;
@@ -591,7 +593,7 @@
         statusPill.textContent = page.status;
         statusPill.className = `status-pill status-${page.status}`;
         renderReviewProposal(page);
-        document.querySelector("#comment-form").hidden = page.status !== "open";
+        document.querySelector("#comment-form").hidden = !canWriteComments || page.status !== "open";
       }
       for (const item of page.events) {
         const card = el("article", "review-event");
@@ -632,7 +634,7 @@
     const form = document.querySelector("#comment-form");
     const submit = document.querySelector("#comment-submit");
     const text = document.querySelector("#comment-text").value;
-    if (!selectedReview || !selectedReviewHead || !text.trim()) return;
+    if (!canWriteComments || !selectedReview || !selectedReviewHead || !text.trim()) return;
     if (form.dataset.transaction && form.dataset.pendingText !== text) {
       status.textContent = "Retry the unchanged comment after an uncertain reply; reload the review before editing it.";
       status.classList.add("error");

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -141,10 +141,12 @@ struct HistoryIndex {
     graph: Arc<gitb_core::revision_graph::GraphResult<Vec<ContentId>>>,
 }
 
-#[derive(Default)]
+type Accepted = io::Result<(TcpStream, SocketAddr)>;
+
 struct WebStop {
     requested: AtomicBool,
     active: Mutex<Option<TcpStream>>,
+    wake: mpsc::SyncSender<Option<Accepted>>,
 }
 
 impl WebStop {
@@ -161,84 +163,158 @@ impl WebStop {
     fn request(&self) {
         self.requested.store(true, Ordering::Release);
         if let Some(stream) = self.active().as_ref() {
-            // Wake blocked socket I/O. Any synchronous repository operation
-            // already under way still completes on the serving thread.
+            // Wake blocked socket I/O while any repository work finishes.
             let _ = stream.shutdown(Shutdown::Both);
         }
+        // A full queue already wakes the serving thread.
+        let _ = self.wake.try_send(None);
+    }
+}
+
+struct WebServer {
+    session: WebSession,
+    stop: Arc<WebStop>,
+    incoming: mpsc::Receiver<Option<Accepted>>,
+}
+
+impl WebServer {
+    fn bind() -> Result<Self, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+        let host = listener.local_addr()?.to_string();
+        let mut token = [0_u8; 32];
+        getrandom::fill(&mut token)?;
+        let (accepted, incoming) = mpsc::sync_channel(1);
+        let stop = Arc::new(WebStop {
+            requested: AtomicBool::new(false),
+            active: Mutex::new(None),
+            wake: accepted.clone(),
+        });
+        // The accept thread holds only the listener. It may remain parked in
+        // accept until the process exits without delaying repository release.
+        thread::Builder::new()
+            .name("gitb-web-accept".into())
+            .spawn(move || {
+                loop {
+                    let connection = listener.accept();
+                    let failed = match &connection {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        result => result.is_err(),
+                    };
+                    if accepted.send(Some(connection)).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            session: WebSession { host, token },
+            stop,
+            incoming,
+        })
+    }
+
+    fn url(&self) -> String {
+        format!(
+            "http://{}/#{}",
+            self.session.host,
+            hex::encode(self.session.token)
+        )
+    }
+
+    fn serve(self, mut workspace: workspace::Workspace) -> io::Result<()> {
+        while !self.stop.requested() {
+            let Some(connection) = self.incoming.recv().map_err(io::Error::other)? else {
+                break;
+            };
+            if self.stop.requested() {
+                break;
+            }
+            let (stream, peer) = connection?;
+            if !accept_peer(peer) {
+                continue;
+            }
+            {
+                let mut active = self.stop.active();
+                if self.stop.requested() {
+                    break;
+                }
+                *active = Some(stream.try_clone()?);
+            }
+            let _ = handle_connection(&mut workspace, stream, &self.stop);
+            drop(self.stop.active().take());
+        }
+        Ok(())
     }
 }
 
 pub(crate) fn run(args: WebArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let stop = Arc::new(WebStop::default());
-    let stop_on_signal = Arc::clone(&stop);
-    let (incoming, connections) = mpsc::sync_channel(1);
-    let wake = incoming.clone();
-    ctrlc::set_handler(move || {
-        stop_on_signal.request();
-        // A full queue already wakes the serving thread.
-        let _ = wake.try_send(None);
-    })?;
-    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
-    let host = listener.local_addr()?.to_string();
-    let mut token = [0_u8; 32];
-    getrandom::fill(&mut token)?;
-    let token_text = hex::encode(token);
-    let session = WebSession { host, token };
-    let mut service = workspace::Workspace::open(args, session.clone())?;
-    if stop.requested() {
-        return Ok(());
+    let server = WebServer::bind()?;
+    let stop = Arc::clone(&server.stop);
+    ctrlc::set_handler(move || stop.request())?;
+    let workspace = workspace::Workspace::open(args, server.session.clone())?;
+    if !server.stop.requested() {
+        eprintln!(
+            "GitB local web view: {}\nPress Ctrl-C to stop.",
+            server.url()
+        );
     }
-
-    // Only the serving thread owns the workspace. A blocking accept can stay
-    // parked until process exit without delaying the repository close.
-    thread::Builder::new()
-        .name("gitb-web-accept".into())
-        .spawn(move || {
-            loop {
-                let connection = listener.accept();
-                let failed = match &connection {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    result => result.is_err(),
-                };
-                if incoming.send(Some(connection)).is_err() || failed {
-                    break;
-                }
-            }
-        })?;
-    eprintln!(
-        "GitB local web view: http://{}/#{}\nPress Ctrl-C to stop.",
-        session.host, token_text
-    );
-    while !stop.requested() {
-        let Some(connection) = connections.recv()? else {
-            break;
-        };
-        if stop.requested() {
-            break;
-        }
-        let (stream, peer) = connection?;
-        if !accept_peer(peer) {
-            continue;
-        }
-        {
-            let mut active = stop.active();
-            if stop.requested() {
-                break;
-            }
-            *active = Some(stream.try_clone()?);
-        }
-        let _ = handle_connection(&mut service, stream, &stop);
-        drop(stop.active().take());
-    }
+    server.serve(workspace)?;
     Ok(())
 }
 
+pub(crate) struct EditorPreview {
+    url: String,
+    stop: Arc<WebStop>,
+    server: Option<thread::JoinHandle<io::Result<()>>>,
+}
+
+impl EditorPreview {
+    pub(crate) fn start(
+        path: &Path,
+        repo: Arc<Repository>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let server = WebServer::bind()?;
+        let workspace = workspace::Workspace::single(WebService {
+            repo,
+            session: server.session.clone(),
+            presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default().use_archive(path, false)?,
+            scene_provider: None,
+            history_index: None,
+            allow_comments: false,
+        })?;
+        let url = server.url();
+        let stop = Arc::clone(&server.stop);
+        let server = thread::Builder::new()
+            .name("gitb-editor-preview".into())
+            .spawn(move || server.serve(workspace))?;
+        Ok(Self {
+            url,
+            stop,
+            server: Some(server),
+        })
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for EditorPreview {
+    fn drop(&mut self) {
+        self.stop.request();
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
 struct WebService {
-    repo: Repository,
+    repo: Arc<Repository>,
     session: WebSession,
     presentation: ProjectPresentation,
     scene_files: LocalScenes,
-    scene_provider: Option<Arc<dyn SceneProvider>>,
+    scene_provider: Option<Arc<dyn SceneProvider + Send + Sync>>,
+    allow_comments: bool,
     /// Keep one bounded graph order so paging does not repeat the full DAG walk.
     history_index: Option<HistoryIndex>,
 }
@@ -281,18 +357,24 @@ impl WebService {
         repo.check_storage_health()?;
         let scene_files = LocalScenes::load(&repo, scene_files)?.use_archive(path, save_scenes)?;
         Ok(Self {
-            repo,
+            repo: Arc::new(repo),
             session,
             presentation,
             scene_files,
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         })
     }
 
     fn respond(&mut self, request: &Request) -> Response {
-        if !matches!(request.method.as_str(), "GET" | "POST") {
-            return Response::text(405, "Method not allowed").header("Allow", "GET, POST");
+        if request.method != "GET" && (!self.allow_comments || request.method != "POST") {
+            let allowed = if self.allow_comments {
+                "GET, POST"
+            } else {
+                "GET"
+            };
+            return Response::text(405, "Method not allowed").header("Allow", allowed);
         }
         if let Err((status, message)) = validate_request(&self.session, request) {
             return Response::text(status, message);
@@ -362,6 +444,7 @@ impl WebService {
     fn project(&self) -> Result<Vec<u8>, String> {
         serde_json::to_vec(&serde_json::json!({
             "project": self.repo.project(),
+            "write_comments": self.allow_comments,
             "title": self.presentation.title.as_deref().unwrap_or("Local model project"),
             "model_name": self.presentation.model_name.as_deref().unwrap_or("Project model"),
         }))
@@ -1368,7 +1451,7 @@ mod tests {
             .use_archive(&repo_path, false)
             .unwrap();
         let mut service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session: WebSession {
                 host: "127.0.0.1:1234".into(),
                 token: [8; 32],
@@ -1377,6 +1460,7 @@ mod tests {
             scene_files,
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
         let mut request = read_request(&mut Cursor::new(format!(
             "GET /api/scene?revision={revision} HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
@@ -1616,12 +1700,13 @@ mod tests {
             token: [8; 32],
         };
         let mut service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session,
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
         let host = service.session.host.clone();
         let token = service.session.token;
@@ -1796,7 +1881,7 @@ mod tests {
         let witness = repository_path.join(".gitb-storage/witness.json");
         let before_witness = std::fs::read(&witness).unwrap();
         let mut service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session: WebSession {
                 host: "127.0.0.1:1234".into(),
                 token: [85; 32],
@@ -1805,6 +1890,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
         let target = format!("/api/compare?before={base}&after={changed}");
         let request = Request {
@@ -1909,7 +1995,7 @@ mod tests {
         .unwrap();
         let head_before = repo.head(&format!("review/{review}")).unwrap();
         let mut service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session: WebSession {
                 host: "127.0.0.1:1234".into(),
                 token: [66; 32],
@@ -1918,6 +2004,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
 
         let first = service
@@ -2039,7 +2126,7 @@ mod tests {
             .unwrap();
         }
         let service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session: WebSession {
                 host: "127.0.0.1:1234".into(),
                 token: [86; 32],
@@ -2048,6 +2135,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
 
         let first = service.reviews("/api/reviews?limit=1").unwrap();
@@ -2075,7 +2163,7 @@ mod tests {
         repo.create_branch("alpha", None).unwrap();
         repo.create_branch("beta/phase", None).unwrap();
         let service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session: WebSession {
                 host: "127.0.0.1:1234".into(),
                 token: [92; 32],
@@ -2084,6 +2172,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
 
         let first = service.branches("/api/branches?limit=1").unwrap();
@@ -2136,12 +2225,13 @@ mod tests {
             token: [9; 32],
         };
         let mut service = WebService {
-            repo,
+            repo: Arc::new(repo),
             session,
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
+            allow_comments: true,
         };
 
         let metadata = service
