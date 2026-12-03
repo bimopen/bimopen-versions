@@ -166,6 +166,12 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             .unwrap(),
         branch: "main".into(),
     };
+    let outbox = tempfile::tempdir_in(directory.path()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(outbox.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let launch = |with_inbox: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_gitb"));
         command
@@ -179,7 +185,11 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if with_inbox {
-            command.arg("--scene-inbox").arg(inbox.path());
+            command
+                .arg("--scene-inbox")
+                .arg(inbox.path())
+                .arg("--scene-outbox")
+                .arg(outbox.path());
         }
         let mut child = command.spawn().unwrap();
         let client = EditorClient::connect(
@@ -192,6 +202,11 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     };
     let (mut child, mut client) = launch(false);
     assert_eq!(client.scene_file_limit(), None);
+    assert!(!client.scene_publication());
+    assert!(matches!(
+        client.publish_scene_transfer(revision),
+        Err(ClientError::Input(_))
+    ));
     assert!(matches!(
         client.scene_status(revision),
         Err(ClientError::Input(_))
@@ -251,6 +266,16 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     assert!(!client.scene_status(other).unwrap().available);
     assert_eq!(client.head().unwrap(), Some(other));
     assert_eq!(fs::read(&staged).unwrap(), bytes);
+    assert!(client.scene_publication());
+    assert!(client.publish_scene_transfer(other).is_err());
+    let publication = client.publish_scene_transfer(revision).unwrap();
+    assert_eq!(publication.project, project);
+    assert_eq!(publication.revision, revision);
+    let publication_dir = outbox.path().join(revision.to_string());
+    assert!(publication_dir.join("scene-set.bin").is_file());
+    assert!(publication_dir.join("manifest.bin").is_file());
+    assert!(client.publish_scene_transfer(revision).is_err());
+    assert_eq!(client.head().unwrap(), Some(other));
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
 
@@ -309,6 +334,10 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     assert!(!prepared.exists());
     let transport = run(&prepare);
     assert_eq!(transport["scene_index"], index);
+    assert_eq!(
+        transport["transfer_id"],
+        publication.transfer_id.to_string()
+    );
     assert_eq!(transport["project"], project.to_string());
     assert!(!call(&prepare).status.success());
 

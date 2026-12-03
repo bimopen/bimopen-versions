@@ -8,7 +8,7 @@ use super::{
     private_archive_stage, publish_directory, read_index, sync_archive_directory,
 };
 use crate::scenes::SceneInventory;
-use gitb_core::{ContentId, Error, ProjectId, Result};
+use gitb_core::{ContentId, Error, ProjectId, Repository, Result};
 use gitb_exchange::transfer::{Limits, build_scene_set_manifest};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -32,6 +32,35 @@ pub(crate) struct PreparedTransfer {
     scene_index: ContentId,
     total_chunks: usize,
     total_bytes: u64,
+}
+
+pub(crate) fn publish_revision(
+    repository: &Repository,
+    repository_path: &Path,
+    outbox: &Path,
+    revision: ContentId,
+    limits: Limits,
+) -> Result<PreparedTransfer> {
+    let deadline = Instant::now()
+        .checked_add(limits.max_duration)
+        .ok_or(Error::Limit("scene publication duration"))?;
+    let stage = private_archive_stage(outbox, ".gitb-editor-scenes-")?;
+    let package = stage.path().join("package");
+    let packed = super::pack_retained(
+        repository,
+        repository_path,
+        &package,
+        vec![revision],
+        limits.max_bundle_bytes,
+        deadline,
+    )?;
+    prepare(
+        &package,
+        &outbox.join(revision.to_string()),
+        packed.scene_index,
+        limits,
+        deadline,
+    )
 }
 
 pub(crate) fn prepare(

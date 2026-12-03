@@ -16,7 +16,7 @@ use crate::{
     scenes::{
         EDITOR_SCENE_PACKAGE_BYTES, EDITOR_SCENE_PACKAGE_SECONDS,
         MAX_FILE_BYTES as SCENE_FILE_BYTES, MAX_PREVIEW_BYTES, SCENE_PACKAGE_REVISION_LIMIT,
-        SceneInbox, SceneLevel, SceneStatus, UnpackedScenes,
+        SceneInbox, SceneLevel, SceneOutbox, SceneStatus, UnpackedScenes,
     },
     web::EditorPreview,
 };
@@ -82,6 +82,9 @@ pub(crate) struct ServiceArgs {
     /// Enable scene attachment from this private producer directory.
     #[arg(long)]
     scene_inbox: Option<PathBuf>,
+    /// Enable explicit scene publication to a private prepared-transfer directory.
+    #[arg(long)]
+    scene_outbox: Option<PathBuf>,
     /// Serve a private read-only browser preview in this process.
     #[arg(long)]
     web_preview: bool,
@@ -166,6 +169,9 @@ enum Request {
         digest: ContentId,
         #[serde(default)]
         level: SceneLevel,
+    },
+    PublishSceneTransfer {
+        revision: ContentId,
     },
     ImportScenePackage {
         expected_index: ContentId,
@@ -334,6 +340,11 @@ enum Reply {
     },
     Scene(SceneStatus),
     ScenePackage(UnpackedScenes),
+    PublishedScene {
+        revision: ContentId,
+        #[serde(flatten)]
+        transfer: crate::scenes::transport::PreparedTransfer,
+    },
     Values {
         revision: ContentId,
         values: Vec<SelectedValue>,
@@ -407,6 +418,7 @@ struct Service<'repo> {
     allow_branch_delete: bool,
     intake: Option<Intake>,
     scene_inbox: Option<SceneInbox>,
+    scene_outbox: Option<SceneOutbox>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
     history: history::History,
@@ -648,6 +660,14 @@ impl<'repo> Service<'repo> {
                 self.scene_inbox()?
                     .attach(self.repo, revision, digest, level)?,
             )),
+            Request::PublishSceneTransfer { revision } => Ok(Reply::PublishedScene {
+                revision,
+                transfer: self
+                    .scene_outbox
+                    .as_ref()
+                    .ok_or(Error::Invalid("scene publication is unavailable".into()))?
+                    .publish(self.repo, revision)?,
+            }),
             Request::ImportScenePackage { expected_index } => Ok(Reply::ScenePackage(
                 self.scene_inbox()?
                     .import_package(self.repo, expected_index)?,
@@ -1094,6 +1114,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         .as_deref()
         .map(|inbox| SceneInbox::open(&args.path, inbox))
         .transpose()?;
+    let scene_outbox = args
+        .scene_outbox
+        .as_deref()
+        .map(|outbox| SceneOutbox::open(&args.path, outbox, args.transfer.limits(native)))
+        .transpose()?;
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
     let structured_replay = branch.is_some() && repo.supports_ref_events()?;
     let preview = args
@@ -1131,6 +1156,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["scene_package_limits"] = json!(scene_inbox.as_ref().map(|_| json!({
         "max_bytes": EDITOR_SCENE_PACKAGE_BYTES,
         "max_seconds": EDITOR_SCENE_PACKAGE_SECONDS,
@@ -1144,6 +1170,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             allow_branch_delete: args.allow_branch_delete,
             intake,
             scene_inbox,
+            scene_outbox,
             maintenance: native.maintenance,
             baseline_limits,
             history: history::History::default(),

@@ -308,6 +308,46 @@ impl SceneInbox {
     }
 }
 
+pub(crate) struct SceneOutbox {
+    repository: PathBuf,
+    directory: PathBuf,
+    limits: gitb_exchange::transfer::Limits,
+}
+
+impl SceneOutbox {
+    pub(crate) fn open(
+        repository: &Path,
+        directory: &Path,
+        limits: gitb_exchange::transfer::Limits,
+    ) -> Result<Self> {
+        let paths = SceneInbox::open(repository, directory)?;
+        Ok(Self {
+            repository: paths.repository,
+            directory: paths.directory,
+            limits,
+        })
+    }
+
+    pub(crate) fn publish(
+        &self,
+        repo: &Repository,
+        revision: ContentId,
+    ) -> Result<transport::PreparedTransfer> {
+        check_inbox(&self.directory)?;
+        transport::publish_revision(
+            repo,
+            &self.repository,
+            &self.directory,
+            revision,
+            self.limits,
+        )
+        .map_err(|error| match error {
+            Error::StorageUncertain(_) => Error::Io(io::Error::other(error)),
+            error => error,
+        })
+    }
+}
+
 fn check_inbox(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {

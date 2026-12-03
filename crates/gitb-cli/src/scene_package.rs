@@ -53,10 +53,22 @@ pub(crate) struct UnpackedScenes {
 pub(super) fn pack(
     path: &Path,
     output: &Path,
-    mut revisions: Vec<ContentId>,
+    revisions: Vec<ContentId>,
     limits: ScenePackageLimits,
 ) -> Result<PackedScenes> {
     let deadline = package_deadline(&limits)?;
+    let repo = Repository::open(path)?;
+    pack_retained(&repo, path, output, revisions, limits.max_bytes, deadline)
+}
+
+fn pack_retained(
+    repo: &Repository,
+    path: &Path,
+    output: &Path,
+    mut revisions: Vec<ContentId>,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<PackedScenes> {
     revisions.sort_unstable();
     check_revisions(&revisions)?;
     match fs::symlink_metadata(output) {
@@ -70,7 +82,6 @@ pub(super) fn pack(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let repo = Repository::open(path)?;
     let archive = path.join(SCENES);
     let has_archive = check_directory(&archive)?.is_some();
     let mut entries = SceneEntries::new();
@@ -106,10 +117,10 @@ pub(super) fn pack(
     let parent = output_parent(output);
     let stage = private_archive_stage(parent, ".gitb-scene-set-")?;
     let scenes = copy_entries(
-        &repo,
+        repo,
         &entries,
         &stage.path().join(SCENES),
-        limits.max_bytes,
+        max_bytes,
         deadline,
     )?;
     let set = SceneSet {
@@ -123,14 +134,13 @@ pub(super) fn pack(
     if index.len() > MAX_INDEX_BYTES {
         return Err(Error::Limit("scene set index bytes"));
     }
-    check_bytes(limits.max_bytes, index.len(), set.scenes.bytes)?;
+    check_bytes(max_bytes, index.len(), set.scenes.bytes)?;
     let scene_index = ContentId::hash(&index);
     {
         let mut file = File::create(stage.path().join(INDEX))?;
         file.write_all(&index)?;
         file.sync_all()?;
     }
-    drop(repo);
 
     check_scene_time(deadline)?;
     publish_directory(stage.path(), output, SCENES, INDEX)?;

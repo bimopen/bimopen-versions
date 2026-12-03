@@ -679,6 +679,29 @@ scene. The corresponding Rust methods are `preview_scene_file_limit`,
 detail. The two levels have independent archive entries and acknowledgments.
 Scene generation and its timing remain host responsibilities.
 
+### Publish an archived scene during an edit
+
+Start the editor service with `--scene-outbox OUTBOX`, using an existing
+private directory separate from the model repository. The greeting
+advertises `scene_publication: true`. Once the host has attached the scene
+for a retained revision, send this request:
+
+```json
+{"op":"publish_scene_transfer","revision":"REVISION"}
+```
+
+The response identifies the project, revision, index, transfer ID and
+transfer size. The service verifies the archived scenes and publishes
+`OUTBOX/REVISION/scene-set.bin` and `manifest.bin`. A
+[configured scene subsystem](RESUMABLE-TRANSFER.md#watch-a-remote-branch)
+can serve the outbox directly. The first publication fixes the available
+scene levels for that revision in this directory. The operation refuses
+an existing destination. After a lost reply, inspect the published
+manifest or request the revision through the configured subsystem.
+The transfer budgets apply to the carrier, with a default of 64 MiB
+and 30 seconds. Use `EditorClient::publish_scene_transfer` on the
+host's background worker.
+
 ### Receive a scene package during an edit
 
 A service launched with `--scene-inbox` advertises `scene_package_limits`

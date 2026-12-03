@@ -113,6 +113,17 @@ pub struct ScenePackageReceipt {
     pub already_present: usize,
 }
 
+/// Prepared scene transfer published under the exact revision in the outbox.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ScenePublicationReceipt {
+    pub project: ProjectId,
+    pub revision: ContentId,
+    pub scene_index: ContentId,
+    pub transfer_id: ContentId,
+    pub total_chunks: usize,
+    pub total_bytes: u64,
+}
+
 /// One ordered edit connection. Local input errors and nonterminal remote
 /// refusals leave it usable. An I/O error, a terminal refusal or an invalid
 /// response closes it to further requests. A missing commit reply leaves the
@@ -125,6 +136,7 @@ pub struct EditorClient<R, W> {
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
+    scene_publication: bool,
     web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
@@ -171,6 +183,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
+            scene_publication: greeting.scene_publication,
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
@@ -366,6 +379,31 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(receipt)
     }
 
+    pub fn scene_publication(&self) -> bool {
+        self.scene_publication
+    }
+
+    /// Publish the verified archived scene for a retained revision.
+    pub fn publish_scene_transfer(
+        &mut self,
+        revision: ContentId,
+    ) -> Result<ScenePublicationReceipt> {
+        self.ensure_open()?;
+        if !self.scene_publication {
+            return Err(Error::Input("editor scene publication is unavailable"));
+        }
+        let receipt: ScenePublicationReceipt =
+            self.request(Request::PublishSceneTransfer { revision })?;
+        if receipt.project != self.target.project
+            || receipt.revision != revision
+            || receipt.total_bytes == 0
+            || receipt.total_chunks == 0
+        {
+            return self.protocol_error("invalid scene publication receipt");
+        }
+        Ok(receipt)
+    }
+
     pub fn scene_package_limits(&self) -> Option<ScenePackageLimits> {
         self.scene_package_limits
     }
@@ -462,6 +500,8 @@ struct Greeting {
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
+    #[serde(default)]
+    scene_publication: bool,
     web_preview_url: Option<String>,
 }
 
@@ -546,6 +586,9 @@ enum Request<'a> {
         digest: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
+    },
+    PublishSceneTransfer {
+        revision: ContentId,
     },
     ImportScenePackage {
         expected_index: ContentId,
