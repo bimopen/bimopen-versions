@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exact-revision scene archives shared by the CLI and the local web viewer.
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use gitb_core::{
     ContentId, Error, Repository, Result,
     adapter::{
@@ -11,7 +11,7 @@ use gitb_core::{
         scene::{SceneLimits, wire::verify_scene},
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -23,7 +23,33 @@ use std::{
 
 const MAX_FILE_COUNT: usize = 16;
 pub(crate) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PREVIEW_OBJECTS: usize = 10_000;
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SceneLevel {
+    #[default]
+    Detail,
+    Preview,
+}
+
+impl SceneLevel {
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Detail => MAX_FILE_BYTES,
+            Self::Preview => MAX_PREVIEW_BYTES,
+        }
+    }
+
+    fn archive_entry(self, directory: &Path, revision: ContentId) -> PathBuf {
+        match self {
+            Self::Detail => directory.join(format!("{revision}.gbsc")),
+            Self::Preview => directory.join(format!("{revision}.preview.gbsc")),
+        }
+    }
+}
 
 #[derive(Subcommand)]
 pub(crate) enum SceneCommand {
@@ -32,14 +58,23 @@ pub(crate) enum SceneCommand {
         path: PathBuf,
         revision: ContentId,
         input: PathBuf,
+        #[arg(long, default_value_t = SceneLevel::Detail, value_enum)]
+        level: SceneLevel,
     },
     /// Check whether an exact retained revision has a verified archived scene.
-    Status { path: PathBuf, revision: ContentId },
+    Status {
+        path: PathBuf,
+        revision: ContentId,
+        #[arg(long, default_value_t = SceneLevel::Detail, value_enum)]
+        level: SceneLevel,
+    },
     /// Export the original scene bytes to a new file.
     Export {
         path: PathBuf,
         revision: ContentId,
         output: PathBuf,
+        #[arg(long, default_value_t = SceneLevel::Detail, value_enum)]
+        level: SceneLevel,
     },
 }
 
@@ -49,23 +84,36 @@ pub(crate) fn run(command: SceneCommand) -> Result<SceneStatus> {
             path,
             revision,
             input,
+            level,
         } => {
             let repo = Repository::open(&path)?;
-            let bytes = read_export(&input, MAX_FILE_BYTES)?;
-            attach(&repo, &path, revision, &bytes, ContentId::hash(&bytes))
+            let bytes = read_export(&input, level.max_bytes())?;
+            attach(
+                &repo,
+                &path,
+                revision,
+                level,
+                &bytes,
+                ContentId::hash(&bytes),
+            )
         }
-        SceneCommand::Status { path, revision } => {
+        SceneCommand::Status {
+            path,
+            revision,
+            level,
+        } => {
             let repo = Repository::open(&path)?;
-            status(&repo, &path, revision)
+            status(&repo, &path, revision, level)
         }
         SceneCommand::Export {
             path,
             revision,
             output,
+            level,
         } => {
             let repo = Repository::open(&path)?;
             repo.revision(revision)?;
-            let bytes = read_archived(&repo, &path.join("scenes"), revision)?
+            let bytes = read_archived(&repo, &path.join("scenes"), revision, level)?
                 .ok_or_else(|| Error::Invalid("no saved scene for the selected revision".into()))?;
             let parent = output
                 .parent()
@@ -97,9 +145,14 @@ fn summary(revision: ContentId, size: Option<usize>) -> SceneStatus {
     }
 }
 
-fn status(repo: &Repository, path: &Path, revision: ContentId) -> Result<SceneStatus> {
+fn status(
+    repo: &Repository,
+    path: &Path,
+    revision: ContentId,
+    level: SceneLevel,
+) -> Result<SceneStatus> {
     repo.revision(revision)?;
-    let bytes = read_archived(repo, &path.join("scenes"), revision)?;
+    let bytes = read_archived(repo, &path.join("scenes"), revision, level)?;
     Ok(summary(revision, bytes.as_ref().map(Vec::len)))
 }
 
@@ -107,14 +160,15 @@ fn attach(
     repo: &Repository,
     path: &Path,
     revision: ContentId,
+    level: SceneLevel,
     bytes: &[u8],
     digest: ContentId,
 ) -> Result<SceneStatus> {
-    if verified_revision(repo, bytes)? != revision {
+    if verified_revision(repo, bytes, level)? != revision {
         return Err(Error::Invalid("local scene names another revision".into()));
     }
     let archive = ensure_archive(path)?;
-    save_scene(&archive, revision, bytes, digest)?;
+    save_scene(&archive, revision, level, bytes, digest)?;
     Ok(summary(revision, Some(bytes.len())))
 }
 
@@ -141,8 +195,13 @@ impl SceneInbox {
         })
     }
 
-    pub(crate) fn status(&self, repo: &Repository, revision: ContentId) -> Result<SceneStatus> {
-        status(repo, &self.repository, revision)
+    pub(crate) fn status(
+        &self,
+        repo: &Repository,
+        revision: ContentId,
+        level: SceneLevel,
+    ) -> Result<SceneStatus> {
+        status(repo, &self.repository, revision, level)
     }
 
     pub(crate) fn attach(
@@ -150,15 +209,19 @@ impl SceneInbox {
         repo: &Repository,
         revision: ContentId,
         digest: ContentId,
+        level: SceneLevel,
     ) -> Result<SceneStatus> {
         check_inbox(&self.directory)?;
-        let bytes = read_export(&scene_path(&self.directory, digest), MAX_FILE_BYTES)?;
+        let bytes = read_export(
+            &self.directory.join(format!("{digest}.gbsc")),
+            level.max_bytes(),
+        )?;
         if ContentId::hash(&bytes) != digest {
             return Err(Error::Invalid(
                 "scene inbox file does not match its digest".into(),
             ));
         }
-        attach(repo, &self.repository, revision, &bytes, digest)
+        attach(repo, &self.repository, revision, level, &bytes, digest)
     }
 }
 
@@ -209,7 +272,7 @@ impl LocalScenes {
         let mut remaining = MAX_TOTAL_BYTES;
         for path in paths {
             let bytes = read_export(path, remaining.min(MAX_FILE_BYTES))?;
-            let revision = verified_revision(repository, &bytes)?;
+            let revision = verified_revision(repository, &bytes, SceneLevel::Detail)?;
             if scenes.contains_key(&revision) {
                 return Err(Error::Invalid(
                     "multiple local scenes name the same revision".into(),
@@ -234,7 +297,13 @@ impl LocalScenes {
         };
         if save {
             for (revision, bytes) in &self.temporary {
-                save_scene(&archive, *revision, bytes, ContentId::hash(bytes))?;
+                save_scene(
+                    &archive,
+                    *revision,
+                    SceneLevel::Detail,
+                    bytes,
+                    ContentId::hash(bytes),
+                )?;
             }
             self.temporary.clear();
         }
@@ -246,14 +315,17 @@ impl LocalScenes {
         &self,
         repository: &Repository,
         revision: ContentId,
+        level: SceneLevel,
     ) -> Result<Option<Arc<Vec<u8>>>> {
-        if let Some(bytes) = self.temporary.get(&revision).cloned() {
+        if level == SceneLevel::Detail
+            && let Some(bytes) = self.temporary.get(&revision).cloned()
+        {
             return Ok(Some(bytes));
         }
         let Some(archive) = &self.archive else {
             return Ok(None);
         };
-        Ok(read_archived(repository, archive, revision)?.map(Arc::new))
+        Ok(read_archived(repository, archive, revision, level)?.map(Arc::new))
     }
 }
 
@@ -275,14 +347,16 @@ fn read_archived(
     repository: &Repository,
     archive: &Path,
     revision: ContentId,
+    level: SceneLevel,
 ) -> Result<Option<Vec<u8>>> {
     if check_directory(archive)?.is_none() {
         return Ok(None);
     }
-    let Some(bytes) = read_scene_file(&scene_path(archive, revision))? else {
+    let Some(bytes) = read_scene_file(&level.archive_entry(archive, revision), level.max_bytes())?
+    else {
         return Ok(None);
     };
-    if verified_revision(repository, &bytes)? != revision {
+    if verified_revision(repository, &bytes, level)? != revision {
         return Err(Error::Invalid(
             "saved scene revision differs from its address".into(),
         ));
@@ -298,11 +372,18 @@ impl Clock for SceneClock {
     }
 }
 
-fn verified_revision(repository: &Repository, bytes: &[u8]) -> Result<ContentId> {
-    let limits = SceneLimits {
-        max_scene_bytes: MAX_FILE_BYTES,
+fn verified_revision(
+    repository: &Repository,
+    bytes: &[u8],
+    level: SceneLevel,
+) -> Result<ContentId> {
+    let mut limits = SceneLimits {
+        max_scene_bytes: level.max_bytes(),
         ..SceneLimits::default()
     };
+    if level == SceneLevel::Preview {
+        limits.max_objects = MAX_PREVIEW_OBJECTS;
+    }
     let clock = SceneClock(Instant::now());
     let mut context = OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
     let (descriptor, _) = verify_scene(bytes, limits, &mut context)?;
@@ -330,14 +411,10 @@ fn check_directory(path: &Path) -> Result<Option<()>> {
     }
 }
 
-fn scene_path(archive: &Path, revision: ContentId) -> PathBuf {
-    archive.join(format!("{revision}.gbsc"))
-}
-
-fn read_scene_file(path: &Path) -> Result<Option<Vec<u8>>> {
+fn read_scene_file(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>> {
     let wrapped = match crate::input::read_regular(
         path,
-        MAX_FILE_BYTES + 32,
+        max_bytes + 32,
         "saved scene",
         "saved scene bytes",
     ) {
@@ -356,8 +433,14 @@ fn read_scene_file(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn save_scene(archive: &Path, revision: ContentId, bytes: &[u8], digest: ContentId) -> Result<()> {
-    let path = scene_path(archive, revision);
+fn save_scene(
+    archive: &Path,
+    revision: ContentId,
+    level: SceneLevel,
+    bytes: &[u8],
+    digest: ContentId,
+) -> Result<()> {
+    let path = level.archive_entry(archive, revision);
     let mut temporary = tempfile::NamedTempFile::new_in(archive)?;
     temporary.write_all(digest.as_bytes())?;
     temporary.write_all(bytes)?;
@@ -365,7 +448,7 @@ fn save_scene(archive: &Path, revision: ContentId, bytes: &[u8], digest: Content
     match temporary.persist_noclobber(&path) {
         Ok(_) => {}
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-            if read_scene_file(&path)?.as_deref() != Some(bytes) {
+            if read_scene_file(&path, level.max_bytes())?.as_deref() != Some(bytes) {
                 return Err(Error::Invalid(
                     "this revision already has a different saved scene".into(),
                 ));

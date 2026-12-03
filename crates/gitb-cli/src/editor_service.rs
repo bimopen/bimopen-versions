@@ -13,7 +13,9 @@ mod integration;
 mod replay;
 use crate::{
     exchange::{ExchangeBudget, TransferBudget, receive_cached_delta},
-    scenes::{MAX_FILE_BYTES as SCENE_FILE_BYTES, SceneInbox, SceneStatus},
+    scenes::{
+        MAX_FILE_BYTES as SCENE_FILE_BYTES, MAX_PREVIEW_BYTES, SceneInbox, SceneLevel, SceneStatus,
+    },
     web::EditorPreview,
 };
 use clap::Args;
@@ -154,10 +156,14 @@ enum Request {
     },
     SceneStatus {
         revision: ContentId,
+        #[serde(default)]
+        level: SceneLevel,
     },
     AttachScene {
         revision: ContentId,
         digest: ContentId,
+        #[serde(default)]
+        level: SceneLevel,
     },
     ReadValues {
         revision: ContentId,
@@ -625,11 +631,16 @@ impl<'repo> Service<'repo> {
                     declaration,
                 })
             }
-            Request::SceneStatus { revision } => Ok(Reply::Scene(
-                self.scene_inbox()?.status(self.repo, revision)?,
+            Request::SceneStatus { revision, level } => Ok(Reply::Scene(
+                self.scene_inbox()?.status(self.repo, revision, level)?,
             )),
-            Request::AttachScene { revision, digest } => Ok(Reply::Scene(
-                self.scene_inbox()?.attach(self.repo, revision, digest)?,
+            Request::AttachScene {
+                revision,
+                digest,
+                level,
+            } => Ok(Reply::Scene(
+                self.scene_inbox()?
+                    .attach(self.repo, revision, digest, level)?,
             )),
             Request::ReadValues { revision, elements } => {
                 let values = self
@@ -1088,6 +1099,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             "received_branch_pages":true,
             "revision_declarations":true,
             "scene_file_bytes":scene_inbox.as_ref().map(|_| SCENE_FILE_BYTES),
+            "preview_scene_file_bytes":scene_inbox.as_ref().map(|_| MAX_PREVIEW_BYTES),
             "web_preview_url":preview.as_ref().map(EditorPreview::url),
             "guarded_overlay_comparison":true,
             "structured_integration":structured_integration,

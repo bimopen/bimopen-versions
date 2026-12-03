@@ -102,6 +102,14 @@ comparing a revision with its single parent. Saving a model revision does not
 automatically generate a scene. The UI does not verify the commenter's identity,
 accept remote connections, or synchronize replicas.
 
+A host can also archive a smaller GBSC with
+`gitb scene attach PROJECT REVISION PREVIEW.gbsc --level preview`. Add
+`--level preview` to `scene status` or `scene export` to select this copy.
+The preview has a 2 MiB and 10,000-object limit. When opening a single
+revision, the viewer shows a verified preview first if supplied and loads the
+detail scene in the background. Use the same revision, view scope, bounds,
+units and coordinate system for both files.
+
 Use **Compare in 3D** to overlay two branch heads, or use the comparison
 button on a revision with one parent. Additions are green, modifications
 yellow, removals red, and unchanged geometry translucent gray. When the

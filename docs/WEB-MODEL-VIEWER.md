@@ -105,6 +105,31 @@ coordinate system, identity coverage and geometry coverage remain visible.
 The browser uses a right-handed coordinate system with Y up. Adapters
 convert positions and winding to that convention before writing a scene.
 
+## Coarse preview and detail
+
+A format host may supply two GBSC scenes for the same retained revision.
+The detail scene stays at the existing archive address. The optional preview
+is stored separately and has its own cap of 2 MiB and 10,000 objects.
+Both scenes pass the same exact project, revision, adapter and wire
+validation. The host generates both meshes and preserves the stable element
+keys it represents. A preview with omissions describes them as partial
+coverage.
+
+`GET /api/scene?revision=<content-id>&level=auto` returns the verified preview
+when available and otherwise returns detail. The response identifies the
+chosen level in `X-GitB-Scene-Level`. A corrupt optional preview also falls
+back to detail. Explicit `level=preview` reports a corrupt or unavailable
+preview. Requests without a level continue to return detail.
+
+For a single revision, the viewer displays the verified preview and starts
+loading detail. A matching detail scene replaces it after independent full
+verification. The two descriptors must agree on adapter declaration,
+coordinate system, units, view scope and bounds. Camera orientation, zoom,
+pan and section are preserved. The selected element is preserved when a
+unique permanent key appears at both levels. If detail is unavailable or
+incompatible, the preview stays usable with an explanation. Visual comparison
+continues to use detail scenes for both revisions.
+
 ## User-facing result
 
 The project home lets the user choose a branch and open its model in a
@@ -223,7 +248,8 @@ exact revision guards as other repository reads.
 3. Bound geometry by spatial blocks and levels of detail. Load a coarse view
    first, then refine what is visible or selected. Keep element GUIDs stable
    across levels and make missing or pending coverage explicit. The current
-   validated full-scene transport does not yet support this progressive view.
+   preview and detail archive support the first coarse view. Spatial tile
+   requests and view-dependent refinement remain open.
 4. Measure representative villa and condominium projects using fixed,
    recorded revision pairs. Record geometry generation time, time to first
    usable view, time to selected detail, transfer size, peak browser and

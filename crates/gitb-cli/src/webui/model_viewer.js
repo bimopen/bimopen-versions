@@ -186,7 +186,7 @@
     const state = {
       ...meshBuffers(), gl, program, locations, previous: null,
       colorBuffer: null, colorCapacity: 0, colorBytes: 0,
-      objects: [], descriptor: null, selected: -1, comparison: false,
+      objects: [], descriptor: null, selected: -1, comparison: false, retainKeys: false,
       pickTarget: null,
       outline: null, outlineUnavailable: false,
       yaw: views.get("home")[0], pitch: views.get("home")[1], zoom: 1,
@@ -319,6 +319,7 @@
       const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
       state.objects.push({
         label, details, category, searchText, change, previousDetails, context,
+        key: state.retainKeys ? mesh.key : undefined,
         center: change && !context ? objectCenter(positions) : null, count: positions.length / 3,
         firstIndex, indexCount: indices.length,
       });
@@ -948,6 +949,33 @@
     return { descriptor, coverage, wireVersion: version };
   }
 
+  function checkRefinement(preview, detail) {
+    for (const field of ["adapter_declaration", "coordinate_system", "units", "geometry_scope"]) {
+      if (!preview[field] || preview[field] !== detail[field]) {
+        throw new Error("The detail scene describes a different view.");
+      }
+    }
+    for (const corner of ["min", "max"]) {
+      if (preview.bounds[corner].some((value, axis) => value !== detail.bounds[corner][axis])) {
+        throw new Error("The detail scene uses different view bounds.");
+      }
+    }
+  }
+
+  function matchingSelection(previous, next) {
+    if (previous.descriptor.identity_coverage !== "permanent" ||
+        next.descriptor.identity_coverage !== "permanent") return -1;
+    const key = previous.objects[previous.selected]?.key;
+    if (!key) return -1;
+    let selected = -1;
+    for (const [index, object] of next.objects.entries()) {
+      if (key.length !== object.key?.length || !key.every((value, offset) => object.key[offset] === value)) continue;
+      if (selected !== -1) return -1;
+      selected = index;
+    }
+    return selected;
+  }
+
   function mount({ token, apiPrefix = "" }) {
     const canvas = document.querySelector("#model-canvas");
     const viewport = document.querySelector(".model-viewport");
@@ -1018,8 +1046,9 @@
       description.hidden = true;
     }
 
-    async function readRevision(projectId, revisionId, reader, signal) {
-      const response = await fetch(`${apiPrefix}/api/scene?revision=${encodeURIComponent(revisionId)}`, {
+    async function readRevision(projectId, revisionId, reader, signal, auto = false) {
+      const mode = auto ? "level=auto&" : "";
+      const response = await fetch(`${apiPrefix}/api/scene?${mode}revision=${encodeURIComponent(revisionId)}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal,
       });
@@ -1028,7 +1057,53 @@
         const detail = await response.text();
         throw new Error(detail || `Scene request failed (${response.status}).`);
       }
-      return parseScene(response, projectId, revisionId, reader, signal);
+      const level = response.headers?.get("X-GitB-Scene-Level") ?? "detail";
+      if (level !== "detail" && !(auto && level === "preview")) {
+        throw new Error("The service returned an unexpected scene level.");
+      }
+      reader.onLevel?.(level);
+      return { ...await parseScene(response, projectId, revisionId, reader, signal), level };
+    }
+
+    function showScene(next, loaded, counts, partial) {
+      const previous = renderer;
+      if (previous) {
+        for (const field of ["yaw", "pitch", "zoom", "panX", "panY", "section"]) {
+          next[field] = previous[field];
+        }
+        next.selected = matchingSelection(previous, next);
+        for (const object of next.objects) object.key = undefined;
+        previous.dispose();
+      } else {
+        currentOrientation = "home";
+      }
+      renderer = next;
+      objects = next.objects;
+      viewport.classList.toggle("has-scene", objects.length > 0);
+      navigation.hidden = objects.length === 0;
+      const preview = loaded.level === "preview";
+      status.textContent = counts ? (partial ? "Partial comparison" : "3D comparison")
+        : preview ? "Coarse preview · Loading detail"
+          : loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
+      if (counts) {
+        showDiff(counts, partial);
+      } else {
+        const omissions = loaded.coverage?.omissions;
+        coverageMessage.hidden = !preview && loaded.descriptor.geometry_coverage === "complete" && !omissions?.length;
+        const coverage = omissions?.length ? omissions.join(" · ")
+          : loaded.descriptor.geometry_coverage === "partial"
+            ? `Coverage is limited to ${loaded.descriptor.geometry_scope}. This scene has no detailed omission list.`
+            : `Coverage: ${loaded.descriptor.geometry_scope}.`;
+        coverageMessage.textContent = coverage;
+      }
+      messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
+      messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
+      description.textContent = `${objects.length.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
+      description.hidden = false;
+      search.disabled = objects.length === 0;
+      if (previous?.selected >= 0) selectObject(renderer.selected);
+      if (!counts) renderMatches();
+      drawCamera();
     }
 
     async function load() {
@@ -1079,38 +1154,42 @@
           counts = diff.counts;
           partial = [source, loaded].some(({ descriptor }) => descriptor.geometry_coverage !== "complete");
         } else {
-          loaded = await readRevision(currentProject, current, { budget, onMesh: candidate.add }, signal);
+          loaded = await readRevision(currentProject, current, {
+            budget,
+            onLevel: (level) => { candidate.retainKeys = level === "preview"; },
+            onMesh: candidate.add,
+          }, signal, true);
           candidate.descriptor = loaded.descriptor;
+          if (loaded.level === "preview") {
+            signal.throwIfAborted();
+            candidate.finish();
+            showScene(candidate, loaded, null, false);
+            candidate = null;
+            const preview = renderer.descriptor;
+            candidate = createRenderer(canvas);
+            candidate.retainKeys = true;
+            loaded = await readRevision(currentProject, current, {
+              budget: { bytes: 0, objects: 0, vertices: 0, indices: 0, presentation: 0 },
+              onDescriptor: (detail) => checkRefinement(preview, detail),
+              onMesh: candidate.add,
+            }, signal);
+            candidate.descriptor = loaded.descriptor;
+          }
         }
         signal.throwIfAborted();
         candidate.finish();
-        renderer = candidate;
+        showScene(candidate, loaded, counts, partial);
         candidate = null;
-        objects = renderer.objects;
-        viewport.classList.toggle("has-scene", objects.length > 0);
-        navigation.hidden = objects.length === 0;
-        currentOrientation = "home";
-        status.textContent = base ? (partial ? "Partial comparison" : "3D comparison")
-          : loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
-        if (counts) {
-          showDiff(counts, partial);
-        } else {
-          const omissions = loaded.coverage?.omissions;
-          coverageMessage.hidden = loaded.descriptor.geometry_coverage === "complete" && !omissions?.length;
-          coverageMessage.textContent = omissions?.length ? omissions.join(" · ")
-            : loaded.descriptor.geometry_coverage === "partial"
-              ? `Coverage is limited to ${loaded.descriptor.geometry_scope}. This scene has no detailed omission list.`
-              : `Coverage: ${loaded.descriptor.geometry_scope}.`;
-        }
-        messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
-        messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
-        description.textContent = `${objects.length.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
-        description.hidden = false;
-        search.disabled = objects.length === 0;
-        if (!counts) renderMatches();
-        drawCamera();
       } catch (error) {
-        if (!signal.aborted) clear(base ? "3D comparison unavailable" : "3D scene unavailable", failedSide + error.message);
+        if (!signal.aborted) {
+          if (renderer) {
+            status.textContent = "Preview only";
+            coverageMessage.hidden = false;
+            coverageMessage.textContent += ` Detail unavailable: ${error.message}`;
+          } else {
+            clear(base ? "3D comparison unavailable" : "3D scene unavailable", failedSide + error.message);
+          }
+        }
       } finally {
         candidate?.dispose();
         request.abort();

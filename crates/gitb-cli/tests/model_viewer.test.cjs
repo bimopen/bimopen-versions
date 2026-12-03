@@ -411,6 +411,53 @@ function comparisonScene(revision, objects, settings = {}) {
   }) };
 }
 
+test("an exact-revision preview remains interactive and refines the selected permanent element", async () => {
+  const { viewer, requests, node, camera } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  assert.match(requests[0].url, /level=auto&revision=saved$/);
+  requests[0].resolve({
+    ...comparisonScene("saved", [[7, "Coarse wall", 0, "3 m"]], { geometry_coverage: "partial" }),
+    headers: new Headers({ "X-GitB-Scene-Level": "preview" }),
+  });
+  await tick();
+  assert.match(node("#model-scene-status").textContent, /^Coarse preview/);
+  assert.match(node("#model-coverage").textContent, /One layer is missing/);
+  assert.match(requests[1].url, /scene\?revision=saved$/);
+
+  const orientation = node("#model-orientation");
+  orientation.value = "left";
+  orientation.fire("change");
+  const yaw = camera.get("yaw");
+  node("#model-section").fire("click");
+  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  assert.equal(node("#model-selection").textContent, "Selected: Coarse wall");
+
+  requests[1].resolve(comparisonScene("saved", [[1, "Other wall", 0, "2 m"], [7, "Detailed wall", 2, "3 m"]]));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+  assert.equal(node("#model-selection").textContent, "Selected: Detailed wall");
+  assert.equal(camera.get("yaw"), yaw);
+  assert.equal(node("#model-section").attributes.get("aria-pressed"), "true");
+});
+
+test("incompatible detail leaves the preview and coverage in place", async () => {
+  const { viewer, requests, node, draws } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  requests[0].resolve({
+    ...comparisonScene("saved", [[7, "Coarse wall", 0, "3 m"]], { geometry_coverage: "partial" }),
+    headers: new Headers({ "X-GitB-Scene-Level": "preview" }),
+  });
+  await tick();
+  assert.equal(draws(), 1);
+  requests[1].resolve(comparisonScene("saved", [[7, "Another view", 2, "3 m"]], { geometry_scope: "Roof" }));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Preview only");
+  assert.match(node("#model-coverage").textContent, /One layer is missing\..*different view/);
+  assert.equal(draws(), 1);
+});
+
 test("the overlay classifies stable identities and a list row centers the changed geometry", async () => {
   const { viewer, requests, node, draws, camera, passes } = browser();
   viewer.selectComparison("project", "before", "after", "base", "target");

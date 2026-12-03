@@ -671,8 +671,13 @@ handoff leaves the current edit and prepared batch in place and runs
 synchronously. Call it from the host's background worker.
 
 The Rust editor client exposes these operations as `scene_file_limit`,
-`scene_status` and `attach_scene`. Scene generation and its timing remain
-host responsibilities.
+`scene_status` and `attach_scene`. An enabled inbox also advertises
+`preview_scene_file_bytes` as 2,097,152. After checking that field, send
+`"level":"preview"` with either operation to select the optional coarse
+scene. The corresponding Rust methods are `preview_scene_file_limit`,
+`preview_scene_status` and `attach_preview_scene`. Omitting `level` selects
+detail. The two levels have independent archive entries and acknowledgments.
+Scene generation and its timing remain host responsibilities.
 
 ## Save and recover
 

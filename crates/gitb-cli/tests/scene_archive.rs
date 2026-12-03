@@ -240,6 +240,8 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
 
     let (mut child, mut client) = launch(true);
     assert_eq!(client.scene_file_limit(), Some(32 << 20));
+    assert_eq!(client.preview_scene_file_limit(), Some(2 << 20));
+    assert!(!client.preview_scene_status(revision).unwrap().available);
     assert!(!client.scene_status(revision).unwrap().available);
     let digest = ContentId::hash(&bytes);
     let staged = inbox.path().join(format!("{digest}.gbsc"));
@@ -273,6 +275,13 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             ..
         })
     ));
+    assert!(
+        client
+            .attach_preview_scene(revision, digest)
+            .unwrap()
+            .available
+    );
+    assert!(!client.scene_status(revision).unwrap().available);
     let attached = client.attach_scene(revision, digest).unwrap();
     assert_eq!(attached.scene_bytes, Some(bytes.len()));
     assert_eq!(client.attach_scene(revision, digest).unwrap(), attached);
@@ -288,6 +297,20 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         available
     );
     assert_eq!(run(&["scene", "status", replica_path, &rev]), available);
+    let preview_export = directory.path().join("exported-preview.gbsc");
+    assert_eq!(
+        run(&[
+            "scene",
+            "export",
+            replica_path,
+            &rev,
+            preview_export.to_str().unwrap(),
+            "--level",
+            "preview"
+        ]),
+        available
+    );
+    assert_eq!(fs::read(preview_export).unwrap(), bytes);
 
     fs::write(
         replica.join("scenes").join(format!("{rev}.gbsc")),

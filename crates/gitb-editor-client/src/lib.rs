@@ -95,6 +95,7 @@ pub struct EditorClient<R, W> {
     target: EditTarget,
     maximum_frame: usize,
     scene_file_bytes: Option<usize>,
+    preview_scene_file_bytes: Option<usize>,
     web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
@@ -134,6 +135,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             target,
             maximum_frame,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
+            preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
@@ -215,25 +217,82 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         self.scene_file_bytes
     }
 
+    /// Maximum GBSC file size for an optional coarse scene.
+    pub fn preview_scene_file_limit(&self) -> Option<usize> {
+        self.preview_scene_file_bytes
+    }
+
     pub fn scene_status(&mut self, revision: ContentId) -> Result<SceneStatus> {
-        self.request_scene(revision, Request::SceneStatus { revision })
+        self.request_scene(
+            revision,
+            Request::SceneStatus {
+                revision,
+                level: None,
+            },
+            self.scene_file_bytes,
+        )
+    }
+
+    pub fn preview_scene_status(&mut self, revision: ContentId) -> Result<SceneStatus> {
+        self.request_scene(
+            revision,
+            Request::SceneStatus {
+                revision,
+                level: Some("preview"),
+            },
+            self.preview_scene_file_bytes,
+        )
     }
 
     /// The host publishes the complete GBSC as `<digest>.gbsc` in the
     /// configured inbox. Keep those bytes until the reply or an exact retry.
     pub fn attach_scene(&mut self, revision: ContentId, digest: ContentId) -> Result<SceneStatus> {
-        let reply = self.request_scene(revision, Request::AttachScene { revision, digest })?;
+        self.attach_scene_level(revision, digest, None, self.scene_file_bytes)
+    }
+
+    pub fn attach_preview_scene(
+        &mut self,
+        revision: ContentId,
+        digest: ContentId,
+    ) -> Result<SceneStatus> {
+        self.attach_scene_level(
+            revision,
+            digest,
+            Some("preview"),
+            self.preview_scene_file_bytes,
+        )
+    }
+
+    fn attach_scene_level(
+        &mut self,
+        revision: ContentId,
+        digest: ContentId,
+        level: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<SceneStatus> {
+        let reply = self.request_scene(
+            revision,
+            Request::AttachScene {
+                revision,
+                digest,
+                level,
+            },
+            limit,
+        )?;
         if !reply.available {
             return self.protocol_error("scene attachment did not report an archived scene");
         }
         Ok(reply)
     }
 
-    fn request_scene(&mut self, revision: ContentId, request: Request<'_>) -> Result<SceneStatus> {
+    fn request_scene(
+        &mut self,
+        revision: ContentId,
+        request: Request<'_>,
+        limit: Option<usize>,
+    ) -> Result<SceneStatus> {
         self.ensure_open()?;
-        let limit = self
-            .scene_file_bytes
-            .ok_or(Error::Input("editor scene inbox is unavailable"))?;
+        let limit = limit.ok_or(Error::Input("editor scene level is unavailable"))?;
         let reply: SceneStatus = self.request(request)?;
         if reply.revision != revision
             || reply.available != reply.scene_bytes.is_some()
@@ -336,6 +395,7 @@ struct Greeting {
     shared_admission: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
+    preview_scene_file_bytes: Option<usize>,
     web_preview_url: Option<String>,
 }
 
@@ -412,10 +472,14 @@ enum Request<'a> {
     },
     SceneStatus {
         revision: ContentId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<&'a str>,
     },
     AttachScene {
         revision: ContentId,
         digest: ContentId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<&'a str>,
     },
     OpenEdit {
         revision: ContentId,

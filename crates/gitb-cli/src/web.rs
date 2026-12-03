@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Loopback-only browser view of one selected repository with bounded local review comments.
 
-use crate::scenes::LocalScenes;
+use crate::scenes::{LocalScenes, SceneLevel};
 use clap::Args;
 use gitb_core::{
     ContentId, ProjectId, Repository, RevisionEnvelope, TransactionId,
@@ -399,16 +399,36 @@ impl WebService {
             return asset;
         }
         if request.target.starts_with("/api/scene?") {
-            let revision = match revision_query(&request.target) {
-                Ok(revision) => revision,
+            let (revision, level) = match revision_and_scene_level(&request.target, true) {
+                Ok(query) => query,
                 Err(message) => return Response::text(400, &message),
             };
-            match self.scene_files.get(&self.repo, revision) {
-                Ok(Some(bytes)) => return Response::scene_file(bytes),
-                Ok(None) => {}
-                Err(error) => {
-                    return Response::text(500, &format!("Cannot read the saved scene: {error}"));
+            let levels: &[SceneLevel] = match level {
+                SceneRequest::Auto => &[SceneLevel::Preview, SceneLevel::Detail],
+                SceneRequest::Preview => &[SceneLevel::Preview],
+                SceneRequest::Detail => &[SceneLevel::Detail],
+            };
+            for &candidate in levels {
+                match self.scene_files.get(&self.repo, revision, candidate) {
+                    Ok(Some(bytes)) => {
+                        let name = match candidate {
+                            SceneLevel::Detail => "detail",
+                            SceneLevel::Preview => "preview",
+                        };
+                        return Response::scene_file(bytes).header("X-GitB-Scene-Level", name);
+                    }
+                    Ok(None) => {}
+                    Err(_) if level == SceneRequest::Auto && candidate == SceneLevel::Preview => {}
+                    Err(error) => {
+                        return Response::text(
+                            500,
+                            &format!("Cannot read the saved scene: {error}"),
+                        );
+                    }
                 }
+            }
+            if level == SceneRequest::Preview {
+                return Response::text(503, "No preview scene is saved for this revision.");
             }
             let Some(provider) = self.scene_provider.clone() else {
                 return Response::text(
@@ -416,7 +436,8 @@ impl WebService {
                     "No format adapter can generate a scene for this revision.",
                 );
             };
-            return Response::scene(provider, self.repo.project(), revision);
+            return Response::scene(provider, self.repo.project(), revision)
+                .header("X-GitB-Scene-Level", "detail");
         }
         if !request.target.starts_with("/api/") {
             return Response::text(404, "Not found");
@@ -824,19 +845,45 @@ fn comparison_query(target: &str) -> Result<(ContentId, ContentId), String> {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneRequest {
+    Detail,
+    Preview,
+    Auto,
+}
+
 fn revision_query(target: &str) -> Result<ContentId, String> {
+    revision_and_scene_level(target, false).map(|(revision, _)| revision)
+}
+
+fn revision_and_scene_level(
+    target: &str,
+    scene: bool,
+) -> Result<(ContentId, SceneRequest), String> {
     let (_, query) = target.split_once('?').ok_or("revision is missing")?;
     let mut revision = None;
+    let mut level = None;
     for item in query.split('&') {
         let (name, value) = item.split_once('=').ok_or("invalid revision query")?;
         match name {
             "revision" if revision.is_none() => {
                 revision = Some(value.parse().map_err(|_| "invalid revision identifier")?)
             }
+            "level" if scene && level.is_none() => {
+                level = Some(match value {
+                    "detail" => SceneRequest::Detail,
+                    "preview" => SceneRequest::Preview,
+                    "auto" => SceneRequest::Auto,
+                    _ => return Err("unsupported scene level".into()),
+                });
+            }
             _ => return Err("unknown or duplicate revision query field".into()),
         }
     }
-    revision.ok_or_else(|| "revision is missing".into())
+    Ok((
+        revision.ok_or("revision is missing")?,
+        level.unwrap_or(SceneRequest::Detail),
+    ))
 }
 
 fn reviews_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
@@ -1440,11 +1487,18 @@ mod tests {
             .unwrap()
             .use_archive(&repo_path, true)
             .unwrap();
-        LocalScenes::load(&repo, &[path])
+        LocalScenes::load(&repo, std::slice::from_ref(&path))
             .unwrap()
             .use_archive(&repo_path, true)
             .unwrap();
         drop(repo);
+        crate::scenes::run(crate::scenes::SceneCommand::Attach {
+            path: repo_path.clone(),
+            revision,
+            input: path,
+            level: SceneLevel::Preview,
+        })
+        .unwrap();
         let repo = Repository::open(&repo_path).unwrap();
         let scene_files = LocalScenes::load(&repo, &[])
             .unwrap()
@@ -1473,6 +1527,29 @@ mod tests {
         write_response(&mut response, service.respond(&request)).unwrap();
         assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
         assert!(response.ends_with(&scene));
+        let level = |response: Response| {
+            assert_eq!(response.status, 200);
+            response
+                .extra_headers
+                .into_iter()
+                .find(|(name, _)| *name == "X-GitB-Scene-Level")
+                .unwrap()
+                .1
+        };
+        assert_eq!(level(service.respond(&request)), "detail");
+        request.target = format!("/api/scene?level=auto&revision={revision}");
+        assert_eq!(level(service.respond(&request)), "preview");
+        std::fs::write(
+            repo_path
+                .join("scenes")
+                .join(format!("{revision}.preview.gbsc")),
+            b"corrupt",
+        )
+        .unwrap();
+        assert_eq!(level(service.respond(&request)), "detail");
+        request.target = format!("/api/scene?revision={revision}&level=preview");
+        assert_eq!(service.respond(&request).status, 500);
+        request.target = format!("/api/scene?revision={revision}");
         std::fs::write(
             repo_path.join("scenes").join(format!("{revision}.gbsc")),
             b"corrupt",
