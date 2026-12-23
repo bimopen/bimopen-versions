@@ -4,25 +4,19 @@
 
 GitB began as a collaboration and version-control system for BIMopen. It is written in Rust as an independent library and command-line application, with the intention of supporting other CAD and BIM software through format adapters.
 
+**GitB is experimental and incomplete.** It currently supports local, record-level version control and explicit exchange between replicas.
+
 ## What you can do today
 
-- Save a version of an exported BIMopen file.
-- View its history and work on separate branches.
-- Compare added, changed and removed element records.
-- Combine local branches while retaining their history.
-- Resolve record conflicts by choosing an existing version or supplying an edited one.
+- Save versions of exported BIMopen models, browse history and work on separate branches.
+- Compare added, changed and removed records. Integrate supported changes and resolve record conflicts by choosing or editing a record.
+- Use the BIMopen **2027 format** to archive, compare and reconstruct supported model records and resources, including saved and recovered states. See the [native format and adapter documentation](docs/BIMOPEN-ADAPTER.md#native-2027-archive).
+- Back up and restore local history, exchange portable bundles offline and resume supported transfers over SSH.
+- Open a local browser view and compare revisions in 3D when the adapter supplies compatible scenes for both revisions.
 
-The [local workflow guide](docs/LOCAL-FIRST-DELIVERY.md) explains these steps. Complete history can also be transferred through a shared folder or removable drive, backed up and restored. A new machine can [clone a published checkpoint over SSH](docs/RESUMABLE-TRANSFER.md#create-a-complete-replica-over-ssh). Interrupted transfers can resume from verified chunks, including when [watching a configured branch over SSH](docs/RESUMABLE-TRANSFER.md#watch-a-remote-branch). [Undo a local revision](docs/LOCAL-FIRST-DELIVERY.md#undo-a-revision) with a new commit that preserves later work.
+## What is still missing
 
-When two copies are accessible locally, [incremental pull](docs/OFFLINE-EXCHANGE.md#incremental-local-pull) copies the missing data for one revision. To carry the changes to another computer, create a [portable bundle](docs/OFFLINE-EXCHANGE.md#portable-incremental-bundles) against a revision both participants already have. A recipient can send a small offer file to help GitB find that revision. A [reference-event capsule](docs/OFFLINE-EXCHANGE.md#transfer-a-retained-reference-event) carries the evidence of a published rebase without moving the recipient's branches. It can omit the dependencies of a shared revision.
-
-## Status
-
-GitB is experimental. The record-level collaboration workflow runs from the terminal on exported BIMopen version-2 files. The [2027 archive](docs/BIMOPEN-ADAPTER.md#native-2027-archive) can version, compare and reconstruct the newer table layout. It preserves supported records and resources and can [export the archive, saved state or recovered state](docs/BIMOPEN-ADAPTER.md#export-a-model-state) to a new file. It does not yet provide a button or colored comparison inside BIMopen.
-
-Comparison and conflict resolution operate on records. A conflict-free result still needs model validation: GitB does not yet prove that geometry, dependencies or design rules are correct. The [local review draft](docs/LOCAL-FIRST-DELIVERY.md#start-a-local-review) records proposals and comments against exact revisions. GitB can verify signed comments, transfer them between compatible replicas, optionally record signed importer attribution, and retain local approval evidence. Live shared editing, shared replica completeness and protected publication remain unfinished. Stable operation across platforms, real large projects and physical power loss still requires qualification.
-
-GitB preserves complete local repositories, retained history and offline work. Receiving another participant's history and integrating it into the active branch are separate actions. The implementation's supported behavior, measurements and remaining limits are recorded in [implementation status](docs/IMPLEMENTATION.md).
+The BIMopen plugin workflow, live shared editing, shared replica completeness and protected publication remain unfinished. Record-level integration requires separate validation of geometry, dependencies and design rules. Full model reference coverage, large real-world project qualification and runtime verification across supported platforms remain open. The [implementation status](docs/IMPLEMENTATION.md) records current limits and evidence.
 
 ## Build and try
 
