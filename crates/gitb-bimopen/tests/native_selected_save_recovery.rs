@@ -234,7 +234,7 @@ fn archive(mode: Mode) -> Archive {
 fn archive_initial(mode: Mode, initial: NativeSnapshot) -> Archive {
     let directory = tempfile::Builder::new()
         .prefix("recovery-flow-")
-        .tempdir_in(std::env::var_os("TMPDIR").expect("project-contained TMPDIR"))
+        .tempdir()
         .unwrap();
     let path = directory.path().join("repository");
     let repo = Repository::create(&path, PROJECT).unwrap();
