@@ -389,7 +389,7 @@ pub(crate) struct LocalScenes {
 impl LocalScenes {
     pub(crate) fn load(repository: &Repository, paths: &[PathBuf]) -> Result<Self> {
         if paths.len() > MAX_FILE_COUNT {
-            return Err(Error::Limit("local scene file count").into());
+            return Err(Error::Limit("local scene file count"));
         }
         let mut scenes = BTreeMap::new();
         let mut remaining = MAX_TOTAL_BYTES;
