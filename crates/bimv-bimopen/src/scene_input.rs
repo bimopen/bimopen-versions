@@ -109,24 +109,24 @@ impl HostSceneInput {
         if total > limits.max_scene_bytes.min(cx.remaining_input_bytes()) as u64 {
             return Err(Error::Limit("scene query capture bytes"));
         }
-        cx.charge_input(header.len())?;
-        // Buffer the first array to let the existing streaming decoder read both
-        // arrays concurrently from independently bounded readers.
-        let mut elements = Vec::new();
-        elements
-            .try_reserve_exact(element_bytes as usize)
-            .map_err(|_| Error::Limit("scene query capture element allocation"))?;
-        let mut elements_reader = capture.by_ref().take(element_bytes);
-        elements_reader
-            .read_to_end(&mut elements)
-            .map_err(|_| Error::Invalid("cannot read scene query capture elements"))?;
-        if elements_reader.limit() != 0 {
+        cx.charge_input(total as usize)?;
+        let mut elements = capture.by_ref().take(element_bytes);
+        let elements_by_id = Self::decode_elements(
+            serde_json::Deserializer::from_reader(BufReader::new(&mut elements)),
+            cx,
+        )?;
+        if elements.limit() != 0 {
             return Err(Error::Invalid(
                 "incomplete BIMopen scene query capture elements",
             ));
         }
         let mut parts = capture.by_ref().take(part_bytes);
-        let scene = Self::from_plugin_readers(elements.as_slice(), &mut parts, limits, cx)?;
+        let scene = Self::decode_parts(
+            elements_by_id,
+            serde_json::Deserializer::from_reader(BufReader::new(&mut parts)),
+            limits,
+            cx,
+        )?;
         if parts.limit() != 0 {
             return Err(Error::Invalid(
                 "incomplete BIMopen scene query capture parts",
@@ -181,11 +181,18 @@ impl HostSceneInput {
     }
 
     fn decode_queries<'de>(
-        mut elements: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
-        mut parts: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+        elements: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+        parts: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
         limits: SceneLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
+        Self::decode_parts(Self::decode_elements(elements, cx)?, parts, limits, cx)
+    }
+
+    fn decode_elements<'de>(
+        mut elements: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<BTreeMap<u64, HostElement>> {
         let mut elements_by_id = BTreeMap::new();
         let mut uids = BTreeSet::new();
         let malformed = "invalid BIMopen elements query";
@@ -205,8 +212,15 @@ impl HostSceneInput {
             Ok(())
         })?;
         elements.end().map_err(|_| Error::Invalid(malformed))?;
-        drop(uids);
+        Ok(elements_by_id)
+    }
 
+    fn decode_parts<'de>(
+        elements_by_id: BTreeMap<u64, HostElement>,
+        mut parts: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
         let mut bounds = None;
         let mut element_bounds = BTreeMap::new();
         let mut vertices = 0usize;
@@ -440,6 +454,9 @@ mod tests {
         assert_eq!(scene.parts().len(), 2);
         assert_eq!(scene.bounds().unwrap().max, [1.0, 1.0, 2.0]);
         assert!(decode(&capture[..capture.len() - 1], limits).is_err());
+        let mut missing_padding = capture.clone();
+        missing_padding[16..24].copy_from_slice(&(PARTS.len() as u64 + 1).to_be_bytes());
+        assert!(decode(&missing_padding, limits).is_err());
         assert!(
             decode(
                 &capture,

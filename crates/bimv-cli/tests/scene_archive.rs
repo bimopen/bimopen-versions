@@ -164,6 +164,7 @@ fn attaches_manual_capture_to_a_retained_bimopen_revision() {
     let scene = fs::read(exported).unwrap();
     let (descriptor, _) = verify_scene(&scene, SceneLimits::default(), &mut cx).unwrap();
     assert_eq!(descriptor.revision.to_string(), revision);
+    assert_eq!(descriptor.scene_id, ContentId::hash(&bytes));
     assert_eq!(descriptor.project, project);
     assert_eq!(descriptor.geometry_scope, "Coordination 3D");
     assert_eq!(descriptor.coordinate_system, "right-handed-y-up");

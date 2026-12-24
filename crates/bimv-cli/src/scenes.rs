@@ -19,10 +19,11 @@ use bimv_core::{
 use clap::{Args, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -316,6 +317,21 @@ fn attach(
     Ok(summary(revision, Some(bytes.len())))
 }
 
+struct CaptureInput<R> {
+    reader: R,
+    digest: Sha256,
+    bytes: usize,
+}
+
+impl<R: Read> Read for CaptureInput<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let count = self.reader.read(output)?;
+        self.digest.update(&output[..count]);
+        self.bytes += count;
+        Ok(count)
+    }
+}
+
 fn attach_bimopen_capture(
     path: &Path,
     revision: ContentId,
@@ -345,7 +361,7 @@ fn attach_bimopen_capture(
             "capture revision does not use a BIMopen adapter".into(),
         ));
     }
-    let capture = crate::input::read_regular(
+    let (reader, expected_bytes) = crate::input::open_regular(
         input,
         MAX_FILE_BYTES,
         "BIMopen scene capture",
@@ -355,13 +371,22 @@ fn attach_bimopen_capture(
         max_scene_bytes: MAX_FILE_BYTES,
         ..SceneLimits::default()
     };
-    let scene = HostSceneInput::from_plugin_capture(capture.as_slice(), limits, &mut context)
+    let mut capture = CaptureInput {
+        reader,
+        digest: Sha256::new(),
+        bytes: 0,
+    };
+    let scene = HostSceneInput::from_plugin_capture(&mut capture, limits, &mut context)
         .map_err(|error| Error::Invalid(error.to_string()))?;
+    if capture.bytes != expected_bytes {
+        return Err(Error::Invalid(
+            "BIMopen scene capture length changed while reading".into(),
+        ));
+    }
     let bounds = scene
         .bounds()
         .ok_or_else(|| Error::Invalid("BIMopen capture contains no mesh geometry".into()))?;
-    let scene_id = ContentId::hash(&capture);
-    drop(capture);
+    let scene_id = ContentId::from_bytes(capture.digest.finalize().into());
     let descriptor = SceneDescriptor {
         protocol_version: SCENE_PROTOCOL_VERSION,
         project: repo.project(),

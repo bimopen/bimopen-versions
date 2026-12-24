@@ -479,7 +479,9 @@ The capture is bounded to 32 MiB after the host returns the query data.
 Its binary envelope is the eight-byte marker `BIMVQ\0\x01\0`, two
 unsigned big-endian 64-bit lengths, then the original element and part
 JSON arrays. The lengths and input limits are verified by
-`HostSceneInput::from_plugin_capture`. It returns representation-only
+`HostSceneInput::from_plugin_capture`. The reader decodes each array in
+sequence, keeping the checked metadata and geometry without buffering the
+raw capture. The CLI hashes the bytes during that same read. It returns representation-only
 query identities unless the host supplies a permanent mapping. The
 capture alone does not bind to a committed revision or certify complete
 geometry. Select the matching retained BIMopen revision and declare the
