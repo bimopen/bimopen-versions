@@ -2953,3 +2953,16 @@ draw calls, readback and input latency.
 A separate WebGL 2 check in the same Chrome process used SwiftShader
 to confirm nearest-surface selection, selection of two mesh parts as
 the same element, selection of the background and section clipping.
+
+## Comparison draw ranges
+
+A synthetic Chrome WebGL 2 check with SwiftShader rendered 199
+unchanged triangles, one changed triangle and its previous geometry.
+The rendered pixels and selected element matched the original implementation.
+Submitted indices dropped from 1,809 to 1,206 per comparison redraw,
+including the previous-geometry passes, and from 1,200 to 600 per pick.
+These are submission counts, independent of GPU or end-to-end frame time.
+
+The viewer merges adjacent index ranges within each surface layer and
+falls back to shader filtering if more than 128 ranges would be needed.
+The check covered fallback admission with 129 alternating ranges.

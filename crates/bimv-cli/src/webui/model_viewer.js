@@ -5,6 +5,7 @@
 
   const MAX_SCENE_BYTES = 512 * 1024 * 1024;
   const MAX_OBJECTS = 100_000;
+  const MAX_COMPARISON_RANGES = 128;
   const MAX_VERTICES = 10_000_000;
   const MAX_INDICES = 30_000_000;
   const MAX_LABEL_BYTES = 1024;
@@ -377,6 +378,7 @@
         flushBatch(buffers);
         buffers.batch = null;
       }
+      if (state.comparison) state.comparisonRanges = comparisonRanges(state.objects);
       const error = gl.getError();
       if (error === gl.OUT_OF_MEMORY) throw new Error("The browser ran out of graphics memory for this scene.");
       if (error !== gl.NO_ERROR) throw new Error(`The browser refused a model graphics upload (WebGL error ${error}).`);
@@ -514,11 +516,13 @@
       bindGeometry(state, ids, canvas.width / canvas.height);
       if (state.comparison) {
         filterSurfaces(state, 1);
-        drawRange(state, pass.picking, 0, state.indexCount);
+        drawComparisonLayer(state, pass.picking, "context");
         gl.clear(gl.DEPTH_BUFFER_BIT);
         filterSurfaces(state, 2);
+        drawComparisonLayer(state, pass.picking, "changes");
+      } else {
+        drawRange(state, pass.picking, 0, state.indexCount);
       }
-      drawRange(state, pass.picking, 0, state.indexCount);
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
       if (gl.getError() !== gl.NO_ERROR) throw new Error("The browser could not read the selected element.");
     } finally {
@@ -564,35 +568,60 @@
     state.gl.uniform1i(state.locations.surfaceFilter, mode);
   }
 
+  function comparisonRanges(objects) {
+    const ranges = { context: [], changes: [] };
+    for (const { context, firstIndex, indexCount } of objects) {
+      if (indexCount === 0) continue;
+      const layer = ranges[context ? "context" : "changes"];
+      const last = layer.at(-1);
+      if (last && last.start + last.count === firstIndex) {
+        last.count += indexCount;
+      } else {
+        if (ranges.context.length + ranges.changes.length === MAX_COMPARISON_RANGES) return null;
+        layer.push({ start: firstIndex, count: indexCount });
+      }
+    }
+    return ranges;
+  }
+
+  function drawComparisonLayer(state, mode, layer) {
+    const ranges = state.comparisonRanges?.[layer];
+    if (!ranges) {
+      drawRange(state, mode, 0, state.indexCount);
+      return;
+    }
+    for (const { start, count } of ranges) drawRange(state, mode, start, count);
+  }
+
   function drawComparison(state, width, height) {
     const { gl, previous } = state;
     filterSurfaces(state, 1);
-    drawTranslucent(state, pass.comparison, state.indexCount);
+    drawTranslucent(state, () => drawComparisonLayer(state, pass.comparison, "context"));
     if (previous) {
       // Put the translucent fill behind solid changes and keep the dashed outline visible.
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.bindVertexArray(previous.vao);
       filterSurfaces(state, 0);
-      drawTranslucent(state, pass.previous, previous.indexCount);
+      drawTranslucent(state, () => drawRange(state, pass.previous, 0, previous.indexCount));
       bindGeometry(state, state.colorBuffer, width / height);
     }
     gl.clear(gl.DEPTH_BUFFER_BIT);
     filterSurfaces(state, 2);
-    drawRange(state, pass.comparison, 0, state.indexCount);
+    drawComparisonLayer(state, pass.comparison, "changes");
     if (previous) drawOutline(state, width, height);
   }
 
-  function drawTranslucent(state, mode, count) {
+  function drawTranslucent(state, drawLayer) {
     const { gl } = state;
     // Blend only the nearest surface of this layer at each pixel.
     gl.colorMask(false, false, false, false);
-    drawRange(state, mode, 0, count);
+    drawLayer();
     gl.colorMask(true, true, true, true);
     gl.depthFunc(gl.EQUAL);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    drawRange(state, mode, 0, count);
+    drawLayer();
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.depthFunc(gl.LESS);
