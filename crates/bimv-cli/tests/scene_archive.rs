@@ -567,11 +567,67 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     ]);
     assert_eq!(tile_set["version"], 2);
     assert_eq!(tile_set["spatial"]["tiles"], 1);
+    let tile_index = tile_set["scene_index"].as_str().unwrap();
+    let tile_prepared = directory.path().join("prepared-spatial-scenes");
+    let tile_transfer = run(&[
+        "exchange",
+        "transfer",
+        "prepare-scenes",
+        tile_package_text,
+        tile_prepared.to_str().unwrap(),
+        "--expected-index",
+        tile_index,
+    ]);
+    let tile_id = tile_transfer["transfer_id"].as_str().unwrap();
+    let tile_carrier = tile_prepared.join("scene-set.bin");
+    assert_eq!(&fs::read(&tile_carrier).unwrap()[..8], b"GBSCSET2");
+    let tile_cache = tempfile::tempdir_in(directory.path()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tile_cache.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut tile_server = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(["exchange", "transfer", "serve"])
+        .arg(&tile_carrier)
+        .arg(tile_prepared.join("manifest.bin"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        Download::connect(
+            tile_server.stdout.take().unwrap(),
+            tile_server.stdin.take().unwrap(),
+            tile_id.parse().unwrap(),
+            Limits::default(),
+        )
+        .unwrap()
+        .receive(tile_cache.path(), usize::MAX)
+        .unwrap()
+        .transport_complete
+    );
+    assert!(tile_server.wait().unwrap().success());
+    let unpack_tiles = [
+        "exchange",
+        "transfer",
+        "unpack-scenes",
+        tile_cache.path().to_str().unwrap(),
+        inbox.path().to_str().unwrap(),
+        "--expected-manifest",
+        tile_id,
+        "--expected-index",
+        tile_index,
+    ];
+    let rebuilt = run(&unpack_tiles);
+    assert_eq!(rebuilt["spatial"], tile_set["spatial"]);
+    assert_eq!(run(&unpack_tiles), rebuilt);
+    let imported_tile_set = inbox.path().join(tile_index);
     let unpack = [
         "scene",
         "unpack",
         transfer_path,
-        tile_package_text,
+        imported_tile_set.to_str().unwrap(),
         "--expected-index",
         tile_set["scene_index"].as_str().unwrap(),
     ];

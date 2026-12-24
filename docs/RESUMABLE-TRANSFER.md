@@ -82,6 +82,15 @@ ordered by revision ID and level. The receiver checks the whole
 index, the order, per-entry sizes and checksums, and the aggregate
 scene-set digest. It derives filenames from the IDs and levels.
 
+A spatial package uses `GBSCSET2` and the version-2 scene-set index.
+The preview and detail entries keep their version-1 layout. After those
+entries, each spatial set contains a 32-byte revision, a big-endian
+unsigned 32-bit tile-index length, the original tile index and the raw
+tile streams in ascending digest order. Each tile index binds its stream
+lengths and digests. The receiver verifies the complete spatial inventory
+and exact end of input. The manifest continues to pin the original index
+and every transport block.
+
 ## Sender and receiver owners
 
 Use one `Sender::open(bundle, manifest, limits)` for a batch of chunk reads. It owns one opened regular source file, validates the complete manifest once and caches its identity. `read_chunk(index)` then selects the descriptor directly, checks exact source length, reads and hashes the complete bounded range, and refuses changed bytes. Replacing the pathname does not replace the already opened file. Modification, growth or truncation of that opened file can cause refusal. Unread ranges are not freshly checked by each read.
@@ -217,7 +226,7 @@ command. The editor has its own separate intake limits.
 
 After receiving the matching model revisions, install the package with
 `bimv scene unpack TARGET INBOX/SCENE_INDEX --expected-index SCENE_INDEX`, or
-use the [live editor package intake](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit).
+for version-1 packages use the [live editor package intake](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit).
 Installation checks the target project, revisions and adapter bindings.
 Scene transfer and model history are selected separately. A configured
 endpoint serves only its prepared artifact, and a transfer identity is a

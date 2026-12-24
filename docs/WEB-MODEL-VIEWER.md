@@ -366,9 +366,10 @@ block's digest. Directory packages made with `scene pack` include spatial
 sets for the selected revisions and use index version 2 when needed.
 `scene unpack` verifies and installs those sets for retained revisions,
 with exact retries reusing identical installed sets. The resumable
-scene carrier and editor service still use version-1 packages with
-preview and detail scenes. Add `--without-spatial` to `scene pack`
-to produce a version-1 package explicitly.
+scene carrier carries both package versions. The editor service still
+uses version-1 packages with preview and detail scenes. Add
+`--without-spatial` to `scene pack` to produce a version-1 package
+explicitly.
 
 A two-region Casa run verified that Chrome can open either region
 without an archived full-detail scene. Each selection made one geometry

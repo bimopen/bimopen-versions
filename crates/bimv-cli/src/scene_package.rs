@@ -239,18 +239,7 @@ fn prepare_selection(
             "this transport requires a version-1 scene package".into(),
         ));
     }
-    let entries = archive_entries(&input.join(SCENES), deadline, true, set.spatial.is_some())?;
-    let spatial_sources = if set.spatial.is_some() {
-        tiles::spatial_sources(input, deadline)?
-    } else {
-        BTreeMap::new()
-    };
-    let found: BTreeSet<_> = entries
-        .keys()
-        .map(|(revision, _)| *revision)
-        .chain(spatial_sources.keys().copied())
-        .collect();
-    check_entry_revisions(&set, entries.len(), found.into_iter())?;
+    let (entries, spatial_sources) = package_entries(input, &set, deadline)?;
 
     let stage = private_archive_stage(path, ".bimv-scene-set-")?;
     let staged_scenes = stage.path().join(SCENES);
@@ -422,7 +411,11 @@ fn decode_index(index: &[u8], max_bytes: u64, expected: Option<ContentId>) -> Re
     if set.scenes.count > set.revisions.len() * 2
         || spatial_sets > set.revisions.len()
         || set.scenes.count + spatial_sets < set.revisions.len()
-        || (set.spatial.is_some() && spatial_sets == 0)
+        || set.spatial.as_ref().is_some_and(|report| {
+            report.sets == 0
+                || !(report.sets..=tiles::MAX_ARCHIVE_TILES).contains(&report.tiles)
+                || report.bytes == 0
+        })
     {
         return Err(Error::Invalid("invalid scene package count".into()));
     }
@@ -439,19 +432,24 @@ impl SceneSet {
     }
 }
 
-fn package_entries(input: &Path, set: &SceneSet, deadline: Instant) -> Result<SceneEntries> {
-    if set.spatial.is_some() {
-        return Err(Error::Invalid(
-            "this transport requires a version-1 scene package".into(),
-        ));
-    }
-    let entries = archive_entries(&input.join(SCENES), deadline, true, false)?;
-    check_entry_revisions(
-        set,
-        entries.len(),
-        entries.keys().map(|(revision, _)| *revision),
-    )?;
-    Ok(entries)
+fn package_entries(
+    input: &Path,
+    set: &SceneSet,
+    deadline: Instant,
+) -> Result<(SceneEntries, BTreeMap<ContentId, PathBuf>)> {
+    let entries = archive_entries(&input.join(SCENES), deadline, true, set.spatial.is_some())?;
+    let spatial = if set.spatial.is_some() {
+        tiles::spatial_sources(input, deadline)?
+    } else {
+        BTreeMap::new()
+    };
+    let found: BTreeSet<_> = entries
+        .keys()
+        .map(|(revision, _)| *revision)
+        .chain(spatial.keys().copied())
+        .collect();
+    check_entry_revisions(set, entries.len(), found.into_iter())?;
+    Ok((entries, spatial))
 }
 
 fn check_entry_revisions(

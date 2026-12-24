@@ -23,8 +23,9 @@ use std::{
 };
 
 pub(super) const SPATIAL: &str = "spatial";
-const MAX_INDEX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_INDEX_BYTES: usize = 512 * 1024;
 const MAX_TILES: usize = 1024;
+pub(super) const MAX_ARCHIVE_TILES: usize = 16_384;
 const MAX_SET_BYTES: usize = 512 * 1024 * 1024;
 const SET_DURATION: Duration = Duration::from_secs(120);
 
@@ -34,15 +35,15 @@ pub(super) struct TileSet {
     version: u8,
     project: ProjectId,
     revision: ContentId,
-    tiles: BTreeMap<ContentId, Tile>,
+    pub(super) tiles: BTreeMap<ContentId, Tile>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Tile {
+pub(super) struct Tile {
     bounds: Bounds3,
     mesh_count: usize,
-    bytes: usize,
+    pub(super) bytes: usize,
 }
 
 fn same_pipeline(left: &SceneDescriptor, right: &SceneDescriptor) -> bool {
@@ -179,10 +180,18 @@ fn read_index(
 ) -> Result<(TileSet, Vec<u8>)> {
     repo.revision(revision)?;
     let index = read_export(&directory.join("tiles.json"), MAX_INDEX_BYTES)?;
-    let set: TileSet = serde_json::from_slice(&index)
+    Ok((decode_tile_index(&index, repo.project(), revision)?, index))
+}
+
+pub(super) fn decode_tile_index(
+    index: &[u8],
+    project: ProjectId,
+    revision: ContentId,
+) -> Result<TileSet> {
+    let set: TileSet = serde_json::from_slice(index)
         .map_err(|error| Error::Invalid(format!("invalid scene tile index: {error}")))?;
     if set.version != 1
-        || set.project != repo.project()
+        || set.project != project
         || set.revision != revision
         || set.tiles.is_empty()
         || set.tiles.len() > MAX_TILES
@@ -206,7 +215,7 @@ fn read_index(
             return Err(Error::Limit("scene tile set bytes"));
         }
     }
-    Ok((set, index))
+    Ok(set)
 }
 
 fn read_tile(
@@ -259,8 +268,8 @@ pub(super) fn read(
 pub(crate) struct SpatialArchiveReport {
     pub(crate) bytes: u64,
     pub(super) sets: usize,
-    tiles: usize,
-    digest: ContentId,
+    pub(super) tiles: usize,
+    pub(super) digest: ContentId,
 }
 
 pub(crate) fn copy_spatial(
@@ -322,7 +331,7 @@ pub(super) fn copy_spatial_entries(
     create_archive_directory(destination)?;
     let mut bytes = 0u64;
     let mut tiles = 0usize;
-    let mut fingerprint = b"bimv-spatial-scene-backup-v1".to_vec();
+    let mut fingerprint = spatial_fingerprint();
     for (revision, source) in sources {
         check_scene_time(deadline)?;
         check_directory(source)?
@@ -330,7 +339,7 @@ pub(super) fn copy_spatial_entries(
         let (set, index) = read_index(repo, source, *revision)?;
         bytes += index.len() as u64;
         tiles += set.tiles.len();
-        if tiles > 16384 {
+        if tiles > MAX_ARCHIVE_TILES {
             return Err(Error::Limit("spatial archive tile count"));
         }
         let output = destination.join(revision.to_string());
@@ -352,8 +361,7 @@ pub(super) fn copy_spatial_entries(
             publish_file(&output, &output.join(format!("{digest}.gbsc")), &payload)?;
         }
         publish_file(&output, &output.join("tiles.json"), &index)?;
-        fingerprint.extend_from_slice(revision.as_bytes());
-        fingerprint.extend_from_slice(ContentId::hash(&index).as_bytes());
+        add_spatial_commitment(&mut fingerprint, *revision, &index);
     }
     sync_archive_directory(destination)?;
     check_scene_time(deadline)?;
@@ -390,4 +398,13 @@ pub(super) fn check_existing(
         )?;
     }
     Ok(())
+}
+
+pub(super) fn spatial_fingerprint() -> Vec<u8> {
+    b"bimv-spatial-scene-backup-v1".to_vec()
+}
+
+pub(super) fn add_spatial_commitment(fingerprint: &mut Vec<u8>, revision: ContentId, index: &[u8]) {
+    fingerprint.extend_from_slice(revision.as_bytes());
+    fingerprint.extend_from_slice(ContentId::hash(index).as_bytes());
 }

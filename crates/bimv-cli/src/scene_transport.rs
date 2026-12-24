@@ -3,9 +3,10 @@
 //! Stream an indexed scene directory as a fixed-block exchange artifact.
 
 use super::{
-    INDEX, MAX_INDEX_BYTES, SCENES, SceneLevel, SceneSet, check_directory, check_entry_revisions,
-    check_scene_time, create_archive_directory, decode_index, package_entries,
-    private_archive_stage, publish_directory, read_index, sync_archive_directory,
+    INDEX, MAX_INDEX_BYTES, SCENES, SPATIAL, SceneLevel, SceneSet, SpatialArchiveReport,
+    check_directory, check_entry_revisions, check_scene_time, create_archive_directory,
+    decode_index, package_entries, private_archive_stage, publish_directory, read_index,
+    sync_archive_directory, tiles,
 };
 use crate::scenes::SceneInventory;
 use bimv_core::{ContentId, Error, ProjectId, Repository, Result};
@@ -13,12 +14,15 @@ use bimv_exchange::transfer::{Limits, build_scene_set_manifest};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
+const SPATIAL_MAGIC: &[u8; 8] = b"GBSCSET2";
+const SPATIAL_ENTRY_BYTES: u64 = 36;
 const MAGIC: &[u8; 8] = b"GBSCSET1";
 const CARRIER: &str = "scene-set.bin";
 const MANIFEST: &str = "manifest.bin";
@@ -72,7 +76,7 @@ pub(crate) fn prepare(
 ) -> Result<PreparedTransfer> {
     let (index, set) = read_index(input, limits.max_bundle_bytes, Some(expected_index))?;
     let total_bytes = carrier_bytes(&set, index.len(), limits.max_bundle_bytes)?;
-    let entries = package_entries(input, &set, deadline)?;
+    let (entries, spatial) = package_entries(input, &set, deadline)?;
     let parent = super::output_parent(output);
     if check_directory(parent)?.is_none() {
         return Err(Error::Invalid("scene output parent is missing".into()));
@@ -81,7 +85,11 @@ pub(crate) fn prepare(
     let carrier = stage.path().join(CARRIER);
     let mut file = BufWriter::new(File::create(&carrier)?);
     let mut inventory = SceneInventory::new();
-    file.write_all(MAGIC)?;
+    file.write_all(if set.spatial.is_some() {
+        SPATIAL_MAGIC
+    } else {
+        MAGIC
+    })?;
     file.write_all(&(index.len() as u32).to_be_bytes())?;
     file.write_all(&index)?;
     for ((revision, level), source) in entries {
@@ -104,6 +112,7 @@ pub(crate) fn prepare(
         inventory.add(revision, level, length - 32, digest);
     }
     check_inventory(inventory, &set)?;
+    write_spatial(&mut file, &spatial, &set, deadline)?;
     file.flush()?;
     file.get_ref().sync_all()?;
     drop(file);
@@ -135,6 +144,8 @@ pub(crate) struct UnpackedTransfer {
     scene_index: ContentId,
     revisions: Vec<ContentId>,
     scenes: crate::scenes::SceneArchiveReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spatial: Option<SpatialArchiveReport>,
 }
 
 #[derive(Clone, Copy)]
@@ -173,7 +184,8 @@ pub(crate) fn unpack(
     }
 
     let mut file = BufReader::new(file);
-    if read_array::<8>(&mut file)? != *MAGIC {
+    let magic = read_array::<8>(&mut file)?;
+    if magic != *MAGIC && magic != *SPATIAL_MAGIC {
         return Err(Error::Invalid("unsupported scene carrier version".into()));
     }
     let index_len = u32::from_be_bytes(read_array(&mut file)?) as usize;
@@ -183,9 +195,9 @@ pub(crate) fn unpack(
     let mut index = vec![0; index_len];
     file.read_exact(&mut index)?;
     let set = decode_index(&index, max_bytes, Some(target.index))?;
-    if set.spatial.is_some() {
+    if set.spatial.is_some() != (magic == *SPATIAL_MAGIC) {
         return Err(Error::Invalid(
-            "scene carrier requires a version-1 scene package".into(),
+            "scene carrier version differs from its index".into(),
         ));
     }
     target.check(&set)?;
@@ -226,8 +238,10 @@ pub(crate) fn unpack(
         revisions.push(revision);
         previous = Some(row);
     }
+    revisions.extend(read_spatial(&mut file, &files, &set, deadline)?);
+    revisions.sort_unstable();
     check_eof(&mut file)?;
-    check_entry_revisions(&set, revisions.len(), revisions.into_iter())?;
+    check_entry_revisions(&set, inventory.count, revisions.into_iter())?;
     check_inventory(inventory, &set)?;
     sync_archive_directory(&files)?;
     write_synced(&stage.path().join(INDEX), &index)?;
@@ -255,7 +269,7 @@ fn verify_published(
             "published scene set differs from the manifest".into(),
         ));
     }
-    let entries = package_entries(destination, &set, deadline)?;
+    let (entries, spatial) = package_entries(destination, &set, deadline)?;
     let mut inventory = SceneInventory::new();
     for ((revision, level), source) in entries {
         let (mut source, size) = crate::input::open_regular(
@@ -271,6 +285,7 @@ fn verify_published(
         inventory.add(revision, level, size - 32, digest);
     }
     check_inventory(inventory, &set)?;
+    write_spatial(&mut io::sink(), &spatial, &set, deadline)?;
     check_scene_time(deadline)?;
     sync_archive_directory(destination)?;
     sync_archive_directory(super::output_parent(destination))?;
@@ -283,6 +298,7 @@ fn unpacked(set: SceneSet, scene_index: ContentId) -> UnpackedTransfer {
         scene_index,
         revisions: set.revisions,
         scenes: set.scenes,
+        spatial: set.spatial,
     }
 }
 
@@ -301,11 +317,162 @@ fn check_entry_length(
 }
 
 fn carrier_bytes(set: &SceneSet, index: usize, maximum: u64) -> Result<u64> {
-    set.scenes
-        .bytes
-        .checked_add(PREFIX_BYTES + index as u64 + set.scenes.count as u64 * ENTRY_BYTES)
+    let spatial_header = set
+        .spatial
+        .as_ref()
+        .map_or(0, |report| report.sets as u64 * SPATIAL_ENTRY_BYTES);
+    set.total_bytes()?
+        .checked_add(
+            PREFIX_BYTES + index as u64 + set.scenes.count as u64 * ENTRY_BYTES + spatial_header,
+        )
         .filter(|bytes| *bytes <= maximum)
         .ok_or(Error::Limit("scene carrier bytes"))
+}
+
+struct SpatialCheck {
+    bytes: u64,
+    tiles: usize,
+    fingerprint: Vec<u8>,
+}
+
+impl SpatialCheck {
+    fn new() -> Self {
+        Self {
+            bytes: 0,
+            tiles: 0,
+            fingerprint: tiles::spatial_fingerprint(),
+        }
+    }
+
+    fn add_bytes(&mut self, length: usize, report: &SpatialArchiveReport) -> Result<()> {
+        self.bytes = self
+            .bytes
+            .checked_add(length as u64)
+            .filter(|value| *value <= report.bytes)
+            .ok_or(Error::Limit("scene carrier spatial bytes"))?;
+        Ok(())
+    }
+
+    fn finish(self, report: &SpatialArchiveReport) -> Result<()> {
+        if self.bytes != report.bytes
+            || self.tiles != report.tiles
+            || ContentId::hash(&self.fingerprint) != report.digest
+        {
+            return Err(Error::Integrity(
+                "scene carrier spatial inventory differs from the index".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn write_spatial(
+    output: &mut impl Write,
+    sources: &BTreeMap<ContentId, PathBuf>,
+    set: &SceneSet,
+    deadline: Instant,
+) -> Result<()> {
+    let Some(report) = &set.spatial else {
+        return Ok(());
+    };
+    if sources.len() != report.sets {
+        return Err(Error::Invalid(
+            "scene carrier spatial set count differs from the index".into(),
+        ));
+    }
+    let mut check = SpatialCheck::new();
+    for (&revision, directory) in sources {
+        check_scene_time(deadline)?;
+        check_directory(directory)?
+            .ok_or_else(|| Error::Invalid("spatial scene directory disappeared".into()))?;
+        let index =
+            super::super::read_export(&directory.join("tiles.json"), tiles::MAX_INDEX_BYTES)?;
+        let tile_set = tiles::decode_tile_index(&index, set.project, revision)?;
+        check.add_bytes(index.len(), report)?;
+        tiles::add_spatial_commitment(&mut check.fingerprint, revision, &index);
+        output.write_all(revision.as_bytes())?;
+        output.write_all(&(index.len() as u32).to_be_bytes())?;
+        output.write_all(&index)?;
+        for (digest, tile) in tile_set.tiles {
+            check_scene_time(deadline)?;
+            check.add_bytes(tile.bytes, report)?;
+            let bytes =
+                super::super::read_export(&directory.join(format!("{digest}.gbsc")), tile.bytes)?;
+            check_tile(&bytes, tile.bytes, digest)?;
+            output.write_all(&bytes)?;
+            check.tiles += 1;
+            if check.tiles > report.tiles {
+                return Err(Error::Limit("scene carrier spatial tile count"));
+            }
+        }
+    }
+    check.finish(report)
+}
+
+fn read_spatial(
+    input: &mut impl Read,
+    files: &Path,
+    set: &SceneSet,
+    deadline: Instant,
+) -> Result<Vec<ContentId>> {
+    let Some(report) = &set.spatial else {
+        return Ok(Vec::new());
+    };
+    let root = files.join(SPATIAL);
+    create_archive_directory(&root)?;
+    let mut revisions = Vec::new();
+    let mut check = SpatialCheck::new();
+    for _ in 0..report.sets {
+        check_scene_time(deadline)?;
+        let revision = ContentId::from_bytes(read_array(input)?);
+        if revisions
+            .last()
+            .is_some_and(|previous| *previous >= revision)
+            || set.revisions.binary_search(&revision).is_err()
+        {
+            return Err(Error::Invalid(
+                "invalid spatial carrier revision order".into(),
+            ));
+        }
+        let length = u32::from_be_bytes(read_array(input)?) as usize;
+        if length == 0 || length > tiles::MAX_INDEX_BYTES {
+            return Err(Error::Limit("scene carrier tile index bytes"));
+        }
+        check.add_bytes(length, report)?;
+        let mut index = vec![0; length];
+        input.read_exact(&mut index)?;
+        let tile_set = tiles::decode_tile_index(&index, set.project, revision)?;
+        tiles::add_spatial_commitment(&mut check.fingerprint, revision, &index);
+        let path = root.join(revision.to_string());
+        create_archive_directory(&path)?;
+        for (digest, tile) in tile_set.tiles {
+            check_scene_time(deadline)?;
+            check.add_bytes(tile.bytes, report)?;
+            let mut bytes = vec![0; tile.bytes];
+            input.read_exact(&mut bytes)?;
+            check_tile(&bytes, tile.bytes, digest)?;
+            write_synced(&path.join(format!("{digest}.gbsc")), &bytes)?;
+            check.tiles += 1;
+            if check.tiles > report.tiles {
+                return Err(Error::Limit("scene carrier spatial tile count"));
+            }
+        }
+        write_synced(&path.join("tiles.json"), &index)?;
+        sync_archive_directory(&path)?;
+        revisions.push(revision);
+    }
+    check.finish(report)?;
+    sync_archive_directory(&root)?;
+    Ok(revisions)
+}
+
+fn check_tile(bytes: &[u8], expected: usize, digest: ContentId) -> Result<()> {
+    if bytes.len() != expected || ContentId::hash(bytes) != digest {
+        return Err(Error::Integrity(
+            "scene carrier tile checksum differs".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn copy_wrapped(
