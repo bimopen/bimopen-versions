@@ -472,7 +472,7 @@ test("adapter details populate categories and properties; section planes affect 
 });
 
 
-function comparisonScene(revision, objects, settings = {}) {
+function comparisonScene(revision, objects, settings = {}, wireVersion = 2) {
   const descriptor = {
     project: "project", revision, protocol_version: 1, object_count: objects.length,
     bounds: { min: [0, 0, 0], max: [10, 5, 5] },
@@ -481,12 +481,12 @@ function comparisonScene(revision, objects, settings = {}) {
     ...settings,
   };
   const json = (kind, data) => frame(kind, Buffer.from(JSON.stringify(data)));
-  const frames = [Buffer.from([71, 66, 83, 67, 0, 2]), json(1, descriptor), json(4, {
+  const frames = [Buffer.from([71, 66, 83, 67, 0, wireVersion]), json(1, descriptor), json(4, {
     omissions: descriptor.geometry_coverage === "partial" ? ["One layer is missing."] : [],
   })];
   let bytes = 0;
-  for (const [key, name, x, height] of objects) {
-    frames.push(json(5, { category: "Walls", name, type_name: "Brick", material: null,
+  for (const [key, name, x, height, element_key] of objects) {
+    frames.push(json(5, { category: "Walls", name, type_name: "Brick", material: null, element_key,
       properties: [{ name: "Height", value: height }] }));
     const label = Buffer.from(name);
     const mesh = Buffer.alloc(20 + 1 + label.length + 36 + 12);
@@ -658,4 +658,27 @@ test("moved geometry draws the previous mesh with a dashed outline and respects 
   assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
   node("#model-section").fire("click");
   assert.ok(passes.some(([mode, clip]) => mode === 8 && clip === 1));
+});
+
+test("grouped comparisons ignore mesh reorder and retain all previous parts of a moved element", async () => {
+  const { viewer, requests, node, passes } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [
+    [1, "Wall", 0, "3 m", "aa"], [2, "Wall", 1, "3 m", "aa"],
+    [3, "Column", 4, "3 m", "bb"], [4, "Column", 5, "3 m", "bb"],
+  ], {}, 3));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [
+    [1, "Wall", 1, "3 m", "aa"], [2, "Wall", 0, "3 m", "aa"],
+    [3, "Column", 6, "3 m", "bb"],
+  ], {}, 3));
+  await tick();
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 1", "Previous geometry"]);
+  const rows = node("#model-diff-results").children;
+  assert.equal(rows.length, 1);
+  rows[0].fire("click");
+  assert.equal(node("#model-selection").textContent, "Selected: Column");
+  assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
 });

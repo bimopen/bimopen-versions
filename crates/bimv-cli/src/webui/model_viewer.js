@@ -338,6 +338,22 @@
       }
     };
 
+    state.addGroup = (parts, change, previousDetails, previousParts = []) => {
+      state.add(parts[0], change, previousDetails);
+      const object = state.objects.at(-1);
+      const palette = window.BimvSceneDiff.styles[change].rgba;
+      for (let i = 1; i < parts.length; i += 1) {
+        const mesh = parts[i];
+        queueMesh(state, mesh, palette);
+        object.count += mesh.positions.length / 3;
+        object.indexCount += mesh.indices.length;
+      }
+      for (const mesh of previousParts) {
+        state.previous ??= meshBuffers();
+        queueMesh(state.previous, mesh);
+      }
+    };
+
     state.finish = () => {
       for (const buffers of [state, state.previous]) {
         if (!buffers) continue;
@@ -1169,11 +1185,18 @@
           counts = { added: 0, modified: 0, removed: 0, unchanged: candidate.objects.length, unknown: 0 };
           partial = loaded.descriptor.geometry_coverage !== "complete";
         } else if (base) {
-          const diff = window.BimvSceneDiff.createDiff((mesh, change, previousDetails, previousMesh) => {
-            candidate.add(mesh, change, previousDetails, previousMesh);
-          });
+          let diff;
           failedSide = "Base revision: ";
-          const source = await readRevision(currentProject, base, { budget, onMesh: diff.base }, signal);
+          const source = await readRevision(currentProject, base, {
+            budget,
+            onDescriptor(_, version) {
+              const { createDiff, createGroupedDiff } = window.BimvSceneDiff;
+              diff = version === 3
+                ? createGroupedDiff((...args) => candidate.addGroup(...args))
+                : createDiff((...args) => candidate.add(...args));
+            },
+            onMesh: (mesh) => diff.base(mesh),
+          }, signal);
           failedSide = "Target revision: ";
           loaded = await readRevision(currentProject, current, {
             budget,
@@ -1181,9 +1204,6 @@
               failedSide = "";
               if (source.wireVersion !== wireVersion) {
                 throw new Error("The scenes use different wire versions. Export both revisions with the same settings.");
-              }
-              if (wireVersion === 3) {
-                throw new Error("Open grouped-element scenes separately. Grouped visual comparison is not available yet.");
               }
               prepare(diff.pair(source.descriptor, target));
               failedSide = "Target revision: ";

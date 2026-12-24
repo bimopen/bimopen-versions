@@ -55,6 +55,47 @@
       sameArray(base.color, target.color);
   }
 
+  function compareArray(a, b) {
+    if (a.length !== b.length) return a.length - b.length;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+  }
+
+  function compareGeometry(a, b) {
+    return compareArray(a.positions, b.positions) || compareArray(a.indices, b.indices);
+  }
+
+  function presentationKey(mesh) {
+    const details = mesh.details;
+    const material = details.material;
+    return JSON.stringify([mesh.label, Array.from(mesh.color), details.name,
+      details.category, details.type_name ?? null, material?.name ?? null,
+      material?.roughness ?? null, material?.metallic ?? null,
+      details.properties.map(({ name, value }) => [name, value])]);
+  }
+
+  function compareElement(before, after) {
+    if (before.length !== after.length) return { geometryChanged: true, presentationChanged: true };
+
+    function ordered(parts) {
+      return parts.map((mesh) => ({ mesh, description: presentationKey(mesh) }))
+        .sort((a, b) => compareGeometry(a.mesh, b.mesh) ||
+          (a.description < b.description ? -1 : Number(a.description > b.description)));
+    }
+    const base = ordered(before);
+    const target = ordered(after);
+    let presentationChanged = false;
+    for (let i = 0; i < base.length; i += 1) {
+      if (compareGeometry(base[i].mesh, target[i].mesh)) {
+        return { geometryChanged: true, presentationChanged: true };
+      }
+      presentationChanged ||= base[i].description !== target[i].description;
+    }
+    return { geometryChanged: false, presentationChanged };
+  }
+
   function createDiff(emit) {
     const baseObjects = new Map();
     const seen = new Set();
@@ -73,13 +114,7 @@
       },
       pair(base, target) {
         complete = checkPair(base, target);
-        return {
-          ...target,
-          bounds: {
-            min: base.bounds.min.map((value, i) => Math.min(value, target.bounds.min[i])),
-            max: base.bounds.max.map((value, i) => Math.max(value, target.bounds.max[i])),
-          },
-        };
+        return joinedBounds(base, target);
       },
       target(mesh) {
         const key = keyString(mesh.key);
@@ -104,5 +139,68 @@
     };
   }
 
-  window.BimvSceneDiff = { createDiff, styles };
+  function createGroupedDiff(emit) {
+    const base = new Map();
+    const target = new Map();
+    const counts = { added: 0, modified: 0, removed: 0, unchanged: 0, unknown: 0 };
+    let complete = false;
+
+    function collect(groups) {
+      const keys = new Set();
+      return (mesh) => {
+        const meshKey = keyString(mesh.key);
+        if (keys.has(meshKey)) throw new Error("The scene contains a repeated mesh identity.");
+        keys.add(meshKey);
+        const element = mesh.details.element_key;
+        if (!groups.has(element)) groups.set(element, []);
+        groups.get(element).push(mesh);
+      };
+    }
+
+    function output(parts, kind, before, ghost) {
+      counts[kind] += 1;
+      emit(parts, kind, before?.[0].details, ghost);
+    }
+
+    return {
+      counts,
+      base: collect(base),
+      target: collect(target),
+      pair(before, after) {
+        complete = checkPair(before, after);
+        return joinedBounds(before, after);
+      },
+      finish() {
+        for (const [element, parts] of target) {
+          const before = base.get(element);
+          base.delete(element);
+          if (!before) {
+            output(parts, complete ? "added" : "unknown");
+            continue;
+          }
+          const { geometryChanged, presentationChanged } = compareElement(before, parts);
+          if (geometryChanged || presentationChanged) {
+            output(parts, "modified", before, geometryChanged ? before : undefined);
+          } else {
+            output(parts, "unchanged");
+          }
+        }
+        for (const parts of base.values()) output(parts, complete ? "removed" : "unknown");
+        target.clear();
+        base.clear();
+      },
+    };
+  }
+
+  function joinedBounds(base, target) {
+    return {
+      ...target,
+      bounds: {
+        min: base.bounds.min.map((value, i) => Math.min(value, target.bounds.min[i])),
+        max: base.bounds.max.map((value, i) => Math.max(value, target.bounds.max[i])),
+      },
+    };
+  }
+
+  window.BimvSceneDiff = { createDiff, createGroupedDiff, styles };
 })();
