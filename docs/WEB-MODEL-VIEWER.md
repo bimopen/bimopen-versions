@@ -297,9 +297,17 @@ neutral wire reader then verified the descriptor, mesh counts and stream.
 | `casa.bpr` | 339 | 12,956 | 738,833 |
 | `villa-aurora.bpr` | 573 | 19,552 | 1,137,925 |
 
-This qualifies the host-to-wire handoff for these exports. Browser
-rendering, runtime plugin export, cross-revision identity for multipart
-elements and large-model latency remain separate checks.
+Chrome WebGL2 displayed both archived revision scenes from a two-repository
+local workspace. The check recomputed the Y-up bounds independently from the
+host JSON. The ViewCube switched to the top view, the pan control toggled,
+and a section box face moved using the keyboard. Selecting an element
+displayed its material and UID, and both scenes displayed the declared
+coverage omission. The re-encoded scenes occupied 738,837 and 1,137,929
+bytes respectively.
+
+These checks cover the viewer and the host-to-wire handoff for these exports.
+Runtime plugin export, cross-revision identity for multipart elements
+and large-model latency remain separate checks.
 
 ## Next delivery steps
 
