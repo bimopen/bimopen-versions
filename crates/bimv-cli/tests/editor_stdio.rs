@@ -2073,6 +2073,116 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
 }
 
 #[test]
+fn rust_client_rebases_and_publishes_only_the_working_branch() {
+    use bimv_editor_client::{EditTarget, EditorClient, ReplayChoice, ReplayOutcome, ReplayPhase};
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    repo.upgrade_ref_events(Default::default()).unwrap();
+    let source_tip = conflicting_edit(&repo, "main", fixture.base, 8);
+    repo.create_branch("onto", Some(fixture.base)).unwrap();
+    let onto = conflicting_edit(&repo, "onto", fixture.base, 9);
+    let target = EditTarget {
+        project: fixture.project,
+        replica: repo.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repo);
+
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    let transaction = |value| TransactionId::from_bytes([value; 16]);
+    let started = client
+        .start_replay(
+            WorkflowOperationId::from_bytes([81; 16]),
+            fixture.base,
+            source_tip,
+            onto,
+            Some("onto"),
+            transaction(82),
+        )
+        .unwrap();
+    assert_eq!(started.source_revisions, 1);
+    client.open_edit(source_tip).unwrap();
+    let mut workspace = started.workspace;
+    let preview = client.replay_preview(workspace, 0, 100).unwrap();
+    assert_eq!(preview.counts.unresolved, 2);
+    for (index, row) in preview
+        .rows
+        .iter()
+        .filter(|row| row.conflict.is_some())
+        .enumerate()
+    {
+        workspace = client
+            .resolve_replay(
+                workspace,
+                row,
+                ReplayChoice::Theirs,
+                transaction(87 + index as u8),
+            )
+            .unwrap()
+            .workspace;
+    }
+    let advanced = client
+        .advance_replay(
+            workspace,
+            transaction(83),
+            transaction(84),
+            "Replay source changes",
+            true,
+        )
+        .unwrap();
+    assert_eq!(advanced.outcome, ReplayOutcome::Applied);
+    assert_eq!(
+        client
+            .replay_status(advanced.checkpoint.workspace)
+            .unwrap()
+            .phase,
+        ReplayPhase::Ready
+    );
+    assert_eq!(client.head().unwrap(), Some(source_tip));
+    let workspace = advanced.checkpoint.workspace;
+    assert!(matches!(
+        client.publish_replay(workspace, transaction(85), transaction(86), false),
+        Err(bimv_editor_client::Error::Input(_))
+    ));
+    let published = client
+        .publish_replay(workspace, transaction(85), transaction(86), true)
+        .unwrap();
+    assert!(published.edit_session_closed);
+    assert_eq!(published.publication.state.phase, ReplayPhase::Published);
+    assert_eq!(
+        client.head().unwrap(),
+        Some(published.publication.state.mapped_tip)
+    );
+    let retry = client
+        .publish_replay(workspace, transaction(85), transaction(86), true)
+        .unwrap();
+    assert!(!retry.edit_session_closed);
+    assert_eq!(retry.publication.event, published.publication.event);
+    assert!(retry.publication.checkpoint.workspace_receipt.replayed);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("onto").unwrap(), Some(onto));
+    assert_eq!(
+        repo.head(&started.archive_branch).unwrap(),
+        Some(source_tip)
+    );
+}
+
+#[test]
 fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     let fixture = Fixture::new(true);
     let repo = Repository::open(&fixture.path).unwrap();

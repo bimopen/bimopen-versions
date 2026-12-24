@@ -645,6 +645,14 @@ revision. An exact publication retry preserves a newer open baseline.
 The replay workspace has a
 separate namespace and is not listed by `integration_workspaces`.
 
+Rust hosts can prepare the range with `EditorClient::start_replay`, inspect
+the exact checkpoint with `replay_status` and `replay_preview`, and record
+choices with `resolve_replay`. Use `advance_replay` for each step and call
+`publish_replay` on the ready checkpoint only after confirmation. The
+publication result supplies the mapped working tip and whether the edit
+baseline closed. `cancel_replay` closes the workspace without moving the
+working branch.
+
 ## Revert a local revision
 
 Send `revert_preview` with a `selection` object containing `revision`

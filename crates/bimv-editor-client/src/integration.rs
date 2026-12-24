@@ -7,7 +7,7 @@ use bimv_core::{ContentId, ElementId, TransactionId, WorkflowOperationId};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
-const MAX_PREVIEW_ROWS: u16 = 100;
+pub(super) const MAX_PREVIEW_ROWS: u16 = 100;
 const MAX_WORKSPACE_PAGE_ROWS: u16 = 16;
 const WORKSPACE_PREFIX: &str = "workflow/editor/";
 
@@ -156,18 +156,80 @@ struct Finalized {
 }
 
 #[derive(Deserialize)]
-struct Workflow {
+pub(super) struct Workflow {
     #[serde(flatten)]
     workspace: IntegrationWorkspace,
     kind: String,
     model_branch: String,
+    workspace_branch: String,
+}
+
+impl Workflow {
+    pub(super) fn matches(
+        &self,
+        workspace: IntegrationWorkspace,
+        model_branch: &str,
+        kind: &str,
+    ) -> bool {
+        if self.workspace != workspace || self.kind != kind {
+            return false;
+        }
+        if kind == "linear-replay" {
+            return self
+                .workspace_branch
+                .strip_prefix("workflow/editor-replay/")
+                .and_then(|id| id.parse::<WorkflowOperationId>().ok())
+                .is_some_and(|id| self.model_branch == format!("workflow/candidate/{id}"));
+        }
+        self.model_branch == model_branch
+    }
 }
 
 #[derive(Deserialize)]
-struct Preview {
+pub(super) struct Preview {
     #[serde(flatten)]
     page: IntegrationPreview,
     workflow: Workflow,
+}
+
+impl Preview {
+    pub(super) fn checked(
+        self,
+        workspace: IntegrationWorkspace,
+        model_branch: &str,
+        kind: &str,
+        offset: usize,
+        limit: u16,
+    ) -> Option<IntegrationPreview> {
+        let Self { page, workflow } = self;
+        let expected_rows = page
+            .total_rows
+            .saturating_sub(offset)
+            .min(usize::from(limit));
+        let next_offset = offset
+            .checked_add(expected_rows)
+            .filter(|&end| limit != 0 && end < page.total_rows);
+        let counts = &page.counts;
+        let total = [
+            counts.added,
+            counts.modified,
+            counts.removed,
+            counts.unchanged,
+            counts.unresolved,
+        ]
+        .into_iter()
+        .try_fold(0_usize, usize::checked_add);
+        if !workflow.matches(workspace, model_branch, kind)
+            || offset > page.total_rows
+            || page.offset != offset
+            || page.rows.len() != expected_rows
+            || page.next_offset != next_offset
+            || total != Some(page.total_rows)
+        {
+            return None;
+        }
+        Some(page)
+    }
 }
 
 #[derive(Deserialize)]
@@ -320,36 +382,16 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 limit,
             },
         })?;
-        let Preview { page, workflow } = reply.integration;
-        let expected_rows = page
-            .total_rows
-            .saturating_sub(offset)
-            .min(usize::from(limit));
-        let next_offset = offset
-            .checked_add(expected_rows)
-            .filter(|&end| limit != 0 && end < page.total_rows);
-        let counts = &page.counts;
-        let total = [
-            counts.added,
-            counts.modified,
-            counts.removed,
-            counts.unchanged,
-            counts.unresolved,
-        ]
-        .into_iter()
-        .try_fold(0_usize, usize::checked_add);
-        if reply.edit_session_closed
-            || workflow.kind != "integration"
-            || workflow.workspace != workspace
-            || workflow.model_branch != self.target.branch
-            || offset > page.total_rows
-            || page.offset != offset
-            || page.rows.len() != expected_rows
-            || page.next_offset != next_offset
-            || total != Some(page.total_rows)
-        {
-            return self.protocol_error("invalid integration preview page");
+        if reply.edit_session_closed {
+            return self.protocol_error("integration preview closed the edit baseline");
         }
+        let Some(page) =
+            reply
+                .integration
+                .checked(workspace, &self.target.branch, "integration", offset, limit)
+        else {
+            return self.protocol_error("invalid integration preview page");
+        };
         Ok(page)
     }
 

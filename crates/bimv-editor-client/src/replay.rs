@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Guarded linear rebase over a retained editor workspace.
+
+use super::{
+    DraftReceipt, EditorClient, Error, IntegrationCheckpoint, IntegrationPreviewRow, Request,
+    Result,
+    integration::{MAX_PREVIEW_ROWS, Preview, Workflow},
+};
+use bimv_core::{ContentId, TransactionId, WorkflowOperationId};
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+
+pub use super::{
+    IntegrationChoice as ReplayChoice, IntegrationPreview as ReplayPreview,
+    IntegrationWorkspace as ReplayWorkspace,
+};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct StartedReplay {
+    #[serde(flatten)]
+    pub workspace: ReplayWorkspace,
+    pub workspace_branch: String,
+    pub candidate_branch: String,
+    pub archive_branch: String,
+    pub source_revisions: usize,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayPhase {
+    Active,
+    Ready,
+    Published,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ReplayState {
+    pub phase: ReplayPhase,
+    pub next_index: usize,
+    pub mapped_tip: ContentId,
+    pub mapping_digest: ContentId,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayOutcome {
+    Applied,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct AdvancedReplay {
+    #[serde(flatten)]
+    pub checkpoint: IntegrationCheckpoint,
+    pub outcome: ReplayOutcome,
+    pub state: ReplayState,
+    pub model_receipt: Option<DraftReceipt>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PublishedReplay {
+    #[serde(flatten)]
+    pub checkpoint: IntegrationCheckpoint,
+    pub event: ContentId,
+    pub state: ReplayState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayPublication {
+    pub publication: PublishedReplay,
+    pub edit_session_closed: bool,
+}
+
+#[derive(Deserialize)]
+struct Reply<T> {
+    replay: T,
+    edit_session_closed: bool,
+}
+
+#[derive(Deserialize)]
+struct LocalOutcome<T> {
+    #[serde(flatten)]
+    result: T,
+    semantically_validated: bool,
+    verified_user_identity: bool,
+    shared_admission: bool,
+}
+
+impl<T> LocalOutcome<T> {
+    fn unvalidated_local(&self) -> bool {
+        !self.semantically_validated && !self.verified_user_identity && !self.shared_admission
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(super) enum Command<'a> {
+    Start {
+        operation: WorkflowOperationId,
+        boundary: ContentId,
+        source_tip: ContentId,
+        onto: ContentId,
+        onto_branch: Option<&'a str>,
+        transaction: TransactionId,
+    },
+    Status {
+        workspace: ReplayWorkspace,
+    },
+    Preview {
+        workspace: ReplayWorkspace,
+        offset: usize,
+        limit: u16,
+    },
+    Resolve {
+        workspace: ReplayWorkspace,
+        namespace_hex: &'a str,
+        key_hex: &'a str,
+        take: ReplayChoice<'a>,
+        transaction: TransactionId,
+    },
+    Finish {
+        workspace: ReplayWorkspace,
+        model_transaction: TransactionId,
+        workspace_transaction: TransactionId,
+        message: &'a str,
+        allow_unvalidated: bool,
+    },
+    Publish {
+        workspace: ReplayWorkspace,
+        event_transaction: TransactionId,
+        workspace_transaction: TransactionId,
+        allow_unvalidated: bool,
+    },
+    Cancel {
+        workspace: ReplayWorkspace,
+        transaction: TransactionId,
+    },
+}
+
+impl<R: Read, W: Write> EditorClient<R, W> {
+    /// Select a linear source range. With a branch name, its onto tip is guarded.
+    pub fn start_replay(
+        &mut self,
+        operation: WorkflowOperationId,
+        boundary: ContentId,
+        source_tip: ContentId,
+        onto: ContentId,
+        onto_branch: Option<&str>,
+        transaction: TransactionId,
+    ) -> Result<StartedReplay> {
+        let reply: Reply<StartedReplay> = self.replay_request(Command::Start {
+            operation,
+            boundary,
+            source_tip,
+            onto,
+            onto_branch,
+            transaction,
+        })?;
+        let started = reply.replay;
+        if reply.edit_session_closed
+            || started.workspace.genesis != started.workspace.checkpoint
+            || started.workspace_branch != format!("workflow/editor-replay/{operation}")
+            || started.candidate_branch != format!("workflow/candidate/{operation}")
+            || started.archive_branch != format!("workflow/archive/{operation}")
+            || started.source_revisions == 0
+        {
+            return self.protocol_error("invalid replay start receipt");
+        }
+        Ok(started)
+    }
+
+    pub fn replay_status(&mut self, workspace: ReplayWorkspace) -> Result<ReplayState> {
+        #[derive(Deserialize)]
+        struct Status {
+            #[serde(flatten)]
+            workflow: Workflow,
+            state: ReplayState,
+        }
+        let reply: Reply<Status> = self.replay_request(Command::Status { workspace })?;
+        let status = reply.replay;
+        if reply.edit_session_closed
+            || !status
+                .workflow
+                .matches(workspace, &self.target.branch, "linear-replay")
+        {
+            return self.protocol_error("invalid replay workspace status");
+        }
+        Ok(status.state)
+    }
+
+    pub fn replay_preview(
+        &mut self,
+        workspace: ReplayWorkspace,
+        offset: usize,
+        limit: u16,
+    ) -> Result<ReplayPreview> {
+        if limit > MAX_PREVIEW_ROWS {
+            return Err(Error::Input("invalid replay preview page size"));
+        }
+        let reply: Reply<Preview> = self.replay_request(Command::Preview {
+            workspace,
+            offset,
+            limit,
+        })?;
+        if reply.edit_session_closed {
+            return self.protocol_error("replay preview closed the edit baseline");
+        }
+        let Some(page) = reply.replay.checked(
+            workspace,
+            &self.target.branch,
+            "linear-replay",
+            offset,
+            limit,
+        ) else {
+            return self.protocol_error("invalid replay preview page");
+        };
+        Ok(page)
+    }
+
+    pub fn resolve_replay(
+        &mut self,
+        workspace: ReplayWorkspace,
+        row: &IntegrationPreviewRow,
+        take: ReplayChoice<'_>,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
+        if row.conflict.is_none() {
+            return Err(Error::Input("replay row does not describe a conflict"));
+        }
+        if matches!(take, ReplayChoice::Edited { value } if value.len() > 1 << 20) {
+            return Err(Error::Input("edited replay value exceeds one MiB"));
+        }
+        self.replay_checkpoint(
+            workspace,
+            Command::Resolve {
+                workspace,
+                namespace_hex: &row.namespace_hex,
+                key_hex: &row.key_hex,
+                take,
+                transaction,
+            },
+        )
+    }
+
+    pub fn cancel_replay(
+        &mut self,
+        workspace: ReplayWorkspace,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
+        self.replay_checkpoint(
+            workspace,
+            Command::Cancel {
+                workspace,
+                transaction,
+            },
+        )
+    }
+
+    /// Apply or skip one checked step on the candidate branch.
+    pub fn advance_replay(
+        &mut self,
+        workspace: ReplayWorkspace,
+        model_transaction: TransactionId,
+        workspace_transaction: TransactionId,
+        message: &str,
+        allow_unvalidated: bool,
+    ) -> Result<AdvancedReplay> {
+        self.check_replay_confirmation(allow_unvalidated)?;
+        let reply: Reply<LocalOutcome<AdvancedReplay>> = self.replay_request(Command::Finish {
+            workspace,
+            model_transaction,
+            workspace_transaction,
+            message,
+            allow_unvalidated,
+        })?;
+        let unvalidated = reply.replay.unvalidated_local();
+        let advanced = reply.replay.result;
+        if !unvalidated
+            || reply.edit_session_closed
+            || !check_checkpoint(&advanced.checkpoint, workspace)
+            || !matches!(
+                advanced.state.phase,
+                ReplayPhase::Active | ReplayPhase::Ready
+            )
+            || advanced.model_receipt.is_some() != (advanced.outcome == ReplayOutcome::Applied)
+            || advanced
+                .model_receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.revision != advanced.state.mapped_tip)
+        {
+            return self.protocol_error("invalid replay step receipt");
+        }
+        Ok(advanced)
+    }
+
+    /// Publish the selected ready checkpoint and return the new working baseline.
+    pub fn publish_replay(
+        &mut self,
+        workspace: ReplayWorkspace,
+        event_transaction: TransactionId,
+        workspace_transaction: TransactionId,
+        allow_unvalidated: bool,
+    ) -> Result<ReplayPublication> {
+        self.check_replay_confirmation(allow_unvalidated)?;
+        let reply: Reply<LocalOutcome<PublishedReplay>> =
+            self.replay_request(Command::Publish {
+                workspace,
+                event_transaction,
+                workspace_transaction,
+                allow_unvalidated,
+            })?;
+        let unvalidated = reply.replay.unvalidated_local();
+        let publication = reply.replay.result;
+        if !unvalidated
+            || !check_checkpoint(&publication.checkpoint, workspace)
+            || publication.state.phase != ReplayPhase::Published
+            || (reply.edit_session_closed && publication.checkpoint.workspace_receipt.replayed)
+        {
+            return self.protocol_error("invalid replay publication receipt");
+        }
+        Ok(ReplayPublication {
+            publication,
+            edit_session_closed: reply.edit_session_closed,
+        })
+    }
+
+    fn replay_checkpoint(
+        &mut self,
+        workspace: ReplayWorkspace,
+        command: Command<'_>,
+    ) -> Result<IntegrationCheckpoint> {
+        let reply: Reply<IntegrationCheckpoint> = self.replay_request(command)?;
+        if reply.edit_session_closed || !check_checkpoint(&reply.replay, workspace) {
+            return self.protocol_error("invalid replay checkpoint receipt");
+        }
+        Ok(reply.replay)
+    }
+
+    fn check_replay_confirmation(&self, allow_unvalidated: bool) -> Result<()> {
+        if !allow_unvalidated {
+            return Err(Error::Input(
+                "replay requires explicit acceptance without semantic validation",
+            ));
+        }
+        if self.pending.is_some() {
+            return Err(Error::Input(
+                "discard the prepared edit before applying replay",
+            ));
+        }
+        Ok(())
+    }
+
+    fn replay_request<T: serde::de::DeserializeOwned>(
+        &mut self,
+        command: Command<'_>,
+    ) -> Result<Reply<T>> {
+        if !self.structured_replay {
+            return Err(Error::Input("editor structured replay is unavailable"));
+        }
+        self.request(Request::Replay { command })
+    }
+}
+
+fn check_checkpoint(checkpoint: &IntegrationCheckpoint, previous: ReplayWorkspace) -> bool {
+    checkpoint.workspace.genesis == previous.genesis
+        && checkpoint.workspace.checkpoint == checkpoint.workspace_receipt.revision
+}
