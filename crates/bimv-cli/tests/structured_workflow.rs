@@ -3,7 +3,8 @@
 //! Run the same canonical local workflow across independent CLI invocations.
 
 use bimv_core::{
-    ContentId, MaintenanceLimits, ProjectId, Repository, TransactionId, WorkflowOperationId,
+    ContentId, MaintenanceLimits, MergeCommitRequest, MergeParentLimits, ProjectId, Repository,
+    TransactionId, WorkflowOperationId,
     adapter::{
         AdapterDeclaration, AdapterDescriptor, Clock, IdentityKind, NeverCancelled,
         OperationContext, OperationLimits, ReconstructionKind, RecordAddress, RecordAddressRef,
@@ -1389,6 +1390,79 @@ fn rejects_oversized_input_and_allows_exact_cancellation() {
         receipt["checkpoint"].as_str().unwrap(),
     ));
     assert_eq!(status["state"]["phase"], "cancelled");
+    let repo = Repository::open(&fixture.path).unwrap();
+    assert_eq!(repo.head("main").unwrap(), Some(ours));
+    assert_eq!(repo.head("topic").unwrap(), Some(theirs));
+}
+
+#[test]
+fn explicit_integration_base_resolves_crossed_history_without_guessing() {
+    let fixture = Fixture::new(false);
+    let left = fixture.edit("main", 2, &[(b"left", b"left")]);
+    let right = fixture.edit("topic", 3, &[(b"right", b"right")]);
+    let repo = Repository::open(&fixture.path).unwrap();
+    let merge = |branch: &str, first, second, mark| {
+        let proof = repo
+            .prepare_merge_parents(first, &[second], MergeParentLimits::default())
+            .unwrap();
+        repo.commit_merge(
+            &MergeCommitRequest {
+                branch: branch.into(),
+                transaction: tx(mark),
+                expected_head: first,
+                additional_parents: vec![second],
+                changes: Vec::new(),
+                message: "Retain the other branch history".into(),
+            },
+            &proof,
+        )
+        .unwrap()
+        .revision
+    };
+    let ours = merge("main", left, right, 4);
+    let theirs = merge("topic", right, left, 5);
+    drop(repo);
+
+    let operation = WorkflowOperationId::from_bytes([61; 16]).to_string();
+    let transaction = tx(6).to_string();
+    let ours_id = ours.to_string();
+    let theirs_id = theirs.to_string();
+    let common = left.to_string();
+    let command = [
+        "workflow",
+        "start-integration",
+        p(&fixture.path),
+        "--target",
+        "main",
+        "--target-tip",
+        &ours_id,
+        "--source",
+        "topic",
+        "--source-tip",
+        &theirs_id,
+        "--operation",
+        &operation,
+        "--transaction",
+        &transaction,
+    ];
+    refusal(&command, "requires one common merge base");
+    let ambiguous = run(&command);
+    let diagnostic = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(diagnostic.contains(&left.to_string()));
+    assert!(diagnostic.contains(&right.to_string()));
+    refusal(
+        &[command.as_slice(), &["--base", &ours_id]].concat(),
+        "outside the shared ancestry",
+    );
+    let explicit = [command.as_slice(), &["--base", &common]].concat();
+    let started = success(&explicit);
+    assert_eq!(started["base"], common);
+    assert_eq!(started["workspace_receipt"]["replayed"], false);
+    assert_eq!(success(&explicit)["workspace_receipt"]["replayed"], true);
+    refusal(
+        &[command.as_slice(), &["--base", &right.to_string()]].concat(),
+        "transaction",
+    );
     let repo = Repository::open(&fixture.path).unwrap();
     assert_eq!(repo.head("main").unwrap(), Some(ours));
     assert_eq!(repo.head("topic").unwrap(), Some(theirs));

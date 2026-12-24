@@ -149,6 +149,7 @@ impl Integration<'_> {
             workspace: &workspace,
             ours,
             theirs,
+            base: None,
             operation,
             transaction,
         }

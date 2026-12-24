@@ -42,9 +42,12 @@ bimv workflow start-integration project --target main --target-tip "$OURS" \
 ```
 
 BIMopen Versions uses the two exact revisions to find one common merge base in
-their all-parent history. Identical tips, unrelated histories or
-multiple equally valid merge bases require a different selection.
-The command checks both branch tips before creating the workspace at
+their all-parent history. If multiple bases are available, the error shows
+up to eight candidates. Pass `--base REVISION` to select an exact common
+ancestor. The selected base
+must be reachable from both tips and have the same adapter declaration.
+Identical tips and unrelated histories are refused. The command checks both
+branch tips before creating the workspace at
 `workflow/integration/OPERATION_ID`. It returns the selected base,
 workspace branch, genesis, checkpoint and receipt. Model branches
 keep their existing tips until an explicit finish updates the target.

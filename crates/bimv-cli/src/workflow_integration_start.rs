@@ -27,6 +27,9 @@ pub(crate) struct IntegrationArgs {
     /// Exact expected revision of the source branch.
     #[arg(long)]
     source_tip: ContentId,
+    /// Exact common ancestor to use when selecting the merge base explicitly.
+    #[arg(long)]
+    base: Option<ContentId>,
     /// Unique operation ID used to name the workspace.
     #[arg(long)]
     operation: WorkflowOperationId,
@@ -51,6 +54,7 @@ impl IntegrationArgs {
             workspace: &workspace,
             ours: self.target_tip,
             theirs: self.source_tip,
+            base: self.base,
             operation: self.operation,
             transaction: self.transaction,
         }
@@ -64,6 +68,7 @@ pub(crate) struct IntegrationStart<'a> {
     pub workspace: &'a str,
     pub ours: ContentId,
     pub theirs: ContentId,
+    pub base: Option<ContentId>,
     pub operation: WorkflowOperationId,
     pub transaction: TransactionId,
 }
@@ -78,9 +83,27 @@ impl IntegrationStart<'_> {
         if self.ours == self.theirs {
             return Err(invalid("integration requires distinct revisions"));
         }
-        let bases = repo.merge_bases(self.ours, self.theirs, graph_limits(limits))?;
-        let [base] = bases.value.as_slice() else {
-            return Err(invalid("integration requires one common merge base"));
+        let base = match self.base {
+            Some(base) => base,
+            None => {
+                let bases = repo.merge_bases(self.ours, self.theirs, graph_limits(limits))?;
+                match bases.value.as_slice() {
+                    [base] => *base,
+                    [] => return Err(invalid("integration has no common merge base")),
+                    candidates => {
+                        let sample = candidates
+                            .iter()
+                            .take(8)
+                            .map(ContentId::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Err(invalid(&format!(
+                            "integration requires one common merge base; {} candidates, showing up to eight: {sample}",
+                            candidates.len()
+                        )));
+                    }
+                }
+            }
         };
         let receipt = start_selected(
             repo,
@@ -91,7 +114,7 @@ impl IntegrationStart<'_> {
                 workspace: self.workspace,
             },
             Inputs::Integration(Endpoints {
-                base: *base,
+                base,
                 ours: self.ours,
                 theirs: self.theirs,
             }),
