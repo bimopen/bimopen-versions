@@ -11,7 +11,7 @@ use cache::{CacheOwner, directory, open_file, regular, sync_directory};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, BufReader, Cursor, Read, Write},
+    io::{self, BufReader, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -457,12 +457,13 @@ impl Receiver {
                 file.sync_all()?;
                 sync_directory(&self.transfer)?;
             }
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.verify_assembled(&path)?;
+                open_file(&path, true)?.sync_all()?;
+                sync_directory(&self.transfer)?;
+            }
             Err(error) => return Err(error.error.into()),
         }
-        self.verify_assembled(&path)?;
-        open_file(&path, true)?.sync_all()?;
-        sync_directory(&self.transfer)?;
         self.owner.deadline.check()?;
         Ok(path)
     }
@@ -667,8 +668,9 @@ impl Receiver {
                 ..exchange
             })
         };
-        let (actual, _) = super::build_delta_manifest(
-            &path,
+        let mut file = open_file(&path, false)?;
+        let (actual, _) = super::manifest::delta_manifest_from_file(
+            &mut file,
             self.owner.remaining_limits()?,
             native_remaining(started.elapsed())?,
         )?;
@@ -677,7 +679,7 @@ impl Receiver {
                 "verified delta inventory differs from manifest".into(),
             ));
         }
-        let file = open_file(&path, false)?;
+        file.rewind()?;
         let transfer = self.owner.remaining_limits()?;
         let native = native_remaining(started.elapsed())?;
         let wire = super::manifest::delta_wire_limits(native, transfer)?;

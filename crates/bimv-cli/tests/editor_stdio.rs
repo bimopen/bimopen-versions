@@ -2977,6 +2977,21 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     assert_eq!(delta["head"], json!(remote));
     assert_eq!(delta["received_ref"], alias);
     assert_eq!(delta["ref_created"], true);
+    let assembled = PathBuf::from(cache)
+        .join("transfers")
+        .join(id)
+        .join("assembled.bundle");
+    let intact = fs::read(&assembled).unwrap();
+    let mut damaged = intact.clone();
+    damaged[0] ^= 1;
+    fs::write(&assembled, damaged).unwrap();
+    editor.refuse(import.clone(), "invalid");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    fs::write(&assembled, intact).unwrap();
+    assert_eq!(editor.ok(import.clone())["delta"]["ref_created"], false);
     let imported = editor.ok(import_scene.clone());
     assert_eq!(imported["installed"], 1);
     assert_eq!(imported["already_present"], 0);

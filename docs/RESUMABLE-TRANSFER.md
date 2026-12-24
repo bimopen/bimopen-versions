@@ -111,6 +111,12 @@ A `Receiver` exclusively owns its cache through a nonblocking operating-system f
 | `verify(staging, exchange_limits)` | Reconstruct and perform complete native staging plus exact manifest-inventory comparison. |
 | `publish(target, staging, request, exchange_limits)` | Verify, then invoke guarded native exchange import; returns both verification and import reports. |
 
+A fresh assembly is read back and checked against the manifest before
+no-clobber publication. A pre-existing assembly, including one found after a
+publication collision, is verified before reuse. Local delta publication
+reads the checked inventory and then rewinds the same open file for native
+import.
+
 Read-only inspection still takes the exclusive existing lock and performs bounded filesystem and hash work. It can refuse an interrupted publication window instead of repairing it. No status result is a certificate that the files cannot change later.
 
 ## Restart and interrupted files
