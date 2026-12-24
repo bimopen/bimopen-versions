@@ -3,6 +3,8 @@
 //! One supervised editor connection with one native repository owner.
 #[path = "editor_branches.rs"]
 mod branches;
+#[path = "editor_cache.rs"]
+mod cache_jobs;
 #[path = "editor_compare.rs"]
 mod comparison;
 #[path = "editor_history.rs"]
@@ -236,6 +238,13 @@ enum Request {
         after: Option<ContentId>,
         limit: u16,
     },
+    CachedDeltasStart {
+        after: Option<ContentId>,
+        limit: u16,
+    },
+    CachedDeltasStatus {
+        job: u64,
+    },
     Integration {
         command: integration::Request,
     },
@@ -387,6 +396,10 @@ enum Reply {
     CachedDeltas {
         cache: CacheListReport,
     },
+    CachedDeltasJob {
+        #[serde(flatten)]
+        job: cache_jobs::Info,
+    },
     Integration {
         integration: serde_json::Value,
         edit_session_closed: bool,
@@ -431,7 +444,8 @@ struct Service<'repo> {
     edit_branch: Option<&'repo str>,
     allow_branch_create: bool,
     allow_branch_delete: bool,
-    intake: Option<Intake>,
+    intake: Option<&'repo Intake>,
+    cache_jobs: Option<cache_jobs::Jobs>,
     scene_inbox: Option<SceneInbox>,
     scene_attachment_limits: crate::scenes::SceneAttachmentLimits,
     scene_outbox: Option<SceneOutbox>,
@@ -794,7 +808,6 @@ impl<'repo> Service<'repo> {
             Request::ImportDelta { transfer, checksum } => {
                 let intake = self
                     .intake
-                    .as_ref()
                     .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
                 let delta = intake.import(self.repo, transfer, checksum)?;
                 Ok(Reply::Imported {
@@ -804,10 +817,27 @@ impl<'repo> Service<'repo> {
             Request::CachedDeltas { after, limit } => {
                 let intake = self
                     .intake
-                    .as_ref()
                     .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
                 Ok(Reply::CachedDeltas {
                     cache: intake.list(self.repo.project(), after, limit)?,
+                })
+            }
+            Request::CachedDeltasStart { after, limit } => {
+                let jobs = self
+                    .cache_jobs
+                    .as_mut()
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                Ok(Reply::CachedDeltasJob {
+                    job: jobs.start(id, after, limit)?,
+                })
+            }
+            Request::CachedDeltasStatus { job } => {
+                let jobs = self
+                    .cache_jobs
+                    .as_mut()
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                Ok(Reply::CachedDeltasJob {
+                    job: jobs.status(job)?,
                 })
             }
             Request::IntegrationWorkspaces { after, limit } => {
@@ -1191,6 +1221,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["background_cached_delta_pages"] = json!(delta_intake);
     ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());
     ready["spatial_scene_attachment"] = json!(scene_inbox.is_some());
@@ -1206,7 +1237,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             edit_branch: branch,
             allow_branch_create: args.allow_branch_create,
             allow_branch_delete: args.allow_branch_delete,
-            intake,
+            intake: intake.as_ref(),
+            cache_jobs: intake
+                .as_ref()
+                .map(|intake| cache_jobs::Jobs::open(scope, intake, repo.project()))
+                .transpose()?,
             scene_inbox,
             scene_attachment_limits,
             scene_outbox,

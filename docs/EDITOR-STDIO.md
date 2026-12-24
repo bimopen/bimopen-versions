@@ -452,6 +452,17 @@ including the hashes of retained chunks, under a nonblocking cache lock.
 An active transfer can return `storage_busy`. The discovery work budget
 can reject a cache even when the page would contain few results.
 
+With the `background_cached_delta_pages` capability, send
+`{"op":"cached_deltas_start","after":null,"limit":32}` and keep the returned
+`job`. Poll `{"op":"cached_deltas_status","job":JOB}` while using the editor.
+The state is `running`, `ready` with the same `cache` report, or `failed`
+with `code` and `error`. One job per connection can run at a time. A new
+job replaces the previous completed result. The background job uses the
+same verified snapshot and holds the same nonblocking cache lock as the
+synchronous request. Other cache operations can receive `storage_busy`
+while it runs. The repository stays available for independent requests.
+Shutdown waits for the bounded cache observation to finish.
+
 The import runs synchronously under the editor's native owner and uses
 its configured transfer and maintenance limits. These are listed under
 **Remote intake limits** and **Repository maintenance limits** in the

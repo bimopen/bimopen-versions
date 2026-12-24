@@ -41,7 +41,7 @@ pub struct CacheTransfer {
     pub assembly_present: bool,
     pub assembly_verified: bool,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CacheListReport {
     pub transfers: Vec<CacheTransfer>,
     pub next: Option<ContentId>,

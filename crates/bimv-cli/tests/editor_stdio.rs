@@ -2364,6 +2364,26 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     transfer(&[receive.as_slice(), &["--max-chunks-per-run", "1"]].concat());
     let cached = json!({"op":"cached_deltas","after":null,"limit":1});
     let partial = editor.ok(cached.clone());
+    let background = editor.ok(json!({"op":"cached_deltas_start","after":null,"limit":1}));
+    assert_eq!(background["state"], "running");
+    let status = json!({"op":"cached_deltas_status","job":background["job"]});
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    let started = std::time::Instant::now();
+    loop {
+        let reply = editor.ok(status.clone());
+        if reply["state"] == "ready" {
+            assert_eq!(reply["cache"], partial["cache"]);
+            assert_eq!(editor.ok(status.clone()), reply);
+            break;
+        }
+        assert_eq!(reply["state"], "running", "{reply}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
     assert_eq!(
         partial["cache"]["transfers"][0]["delta_head"],
         json!(remote)
