@@ -420,7 +420,7 @@ impl WebService {
             let levels: &[SceneLevel] = match level {
                 SceneRequest::Auto => &[SceneLevel::Preview, SceneLevel::Detail],
                 SceneRequest::Preview => &[SceneLevel::Preview],
-                SceneRequest::Detail => &[SceneLevel::Detail],
+                SceneRequest::Detail | SceneRequest::Comparison => &[SceneLevel::Detail],
             };
             for &candidate in levels {
                 match self.scene_files.get(&self.repo, revision, candidate) {
@@ -444,7 +444,9 @@ impl WebService {
             if level == SceneRequest::Preview {
                 return Response::text(503, "No preview scene is saved for this revision.");
             }
-            if level == SceneRequest::Auto && self.scene_provider.is_none() {
+            if (level == SceneRequest::Comparison || level == SceneRequest::Auto)
+                && self.scene_provider.is_none()
+            {
                 match self.scene_files.spatial(&self.repo, revision, None) {
                     Ok(Some(bytes)) => {
                         return Response::json(200, bytes).header("X-Bimv-Scene-Level", "spatial");
@@ -875,6 +877,7 @@ fn comparison_query(target: &str) -> Result<(ContentId, ContentId), String> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SceneRequest {
+    Comparison,
     Detail,
     Preview,
     Auto,
@@ -918,6 +921,7 @@ fn revision_and_scene_level(
             }
             "level" if scene && level.is_none() => {
                 level = Some(match value {
+                    "comparison" => SceneRequest::Comparison,
                     "detail" => SceneRequest::Detail,
                     "preview" => SceneRequest::Preview,
                     "auto" => SceneRequest::Auto,
@@ -1658,6 +1662,9 @@ mod tests {
         assert_eq!(level(service.respond(&request)), "detail");
         request.target = format!("/api/scene?level=auto&revision={revision}");
         assert_eq!(level(service.respond(&request)), "preview");
+        request.target = format!("/api/scene?level=comparison&revision={revision}");
+        assert_eq!(level(service.respond(&request)), "detail");
+        request.target = format!("/api/scene?level=auto&revision={revision}");
         std::fs::write(
             repo_path
                 .join("scenes")
@@ -1695,6 +1702,8 @@ mod tests {
         )
         .unwrap();
         request.target = format!("/api/scene?level=auto&revision={revision}");
+        assert_eq!(level(service.respond(&request)), "spatial");
+        request.target = format!("/api/scene?level=comparison&revision={revision}");
         assert_eq!(level(service.respond(&request)), "spatial");
         request.target = format!("/api/scene?revision={revision}");
         assert_eq!(service.respond(&request).status, 503);

@@ -1221,18 +1221,9 @@
     }
 
     async function readComparisonRevision(projectId, revisionId, reader, signal, focus = null) {
-      const detail = await readRevision(projectId, revisionId, reader, signal, false, null, true);
-      if (detail) return detail;
-      const response = await fetch(sceneTileUrl(revisionId), {
-        headers: { Authorization: `Bearer ${token}` },
-        credentials: "omit", cache: "no-store", signal,
-      });
-      signal.throwIfAborted();
-      if (response.status === 404) throw new Error("No saved scene or regions for this revision.");
-      if (!response.ok) throw new Error("Saved regions could not be read.");
-      const index = await response.json();
-      signal.throwIfAborted();
-      const entries = readRegionIndex(index, projectId, revisionId);
+      const scene = await readRevision(projectId, revisionId, reader, signal, "comparison");
+      if (scene.level !== "spatial") return scene;
+      const entries = readRegionIndex(scene.index, projectId, revisionId);
       const frame = focus ?? entries.map(([, entry]) => entry.bounds).reduce(unionBounds);
       const selected = closestRegion(entries, frame);
       const overlap = focus ? entries.filter(([, entry]) => intersectBounds(focus, entry.bounds)) : [];
@@ -1248,27 +1239,26 @@
         distance(entry[1]) < distance(best[1]) ? entry : best);
     }
 
-    async function readRevision(projectId, revisionId, reader, signal, auto = false, tile = null, allowMissing = false) {
-      const mode = auto ? "level=auto&" : "";
+    async function readRevision(projectId, revisionId, reader, signal, mode = null, tile = null) {
+      const query = mode ? `level=${mode}&` : "";
       const url = tile ? sceneTileUrl(revisionId, tile)
-        : `${apiPrefix}/api/scene?${mode}revision=${encodeURIComponent(revisionId)}`;
+        : `${apiPrefix}/api/scene?${query}revision=${encodeURIComponent(revisionId)}`;
       const response = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal,
       });
       signal.throwIfAborted();
-      if (allowMissing && response.status === 503) return null;
       if (!response.ok) {
         const detail = await response.text();
         throw new Error(detail || `Scene request failed (${response.status}).`);
       }
       const level = tile ? "tile" : response.headers?.get("X-Bimv-Scene-Level") ?? "detail";
-      if (auto && level === "spatial") {
+      if (mode && level === "spatial") {
         const index = await response.json();
         signal.throwIfAborted();
         return { level, index };
       }
-      if (!tile && level !== "detail" && !(auto && level === "preview")) {
+      if (!tile && level !== "detail" && !(mode === "auto" && level === "preview")) {
         throw new Error("The service returned an unexpected scene level.");
       }
       const scene = await parseScene(response, projectId, revisionId, {
@@ -1324,7 +1314,7 @@
           onMesh(mesh);
           meshes.push(mesh);
         },
-      }, signal, false, digest);
+      }, signal, null, digest);
       signal.throwIfAborted();
       const work = Object.fromEntries(Object.keys(before).map((field) => [field, budget[field] - before[field]]));
       if (work.bytes <= REGION_CACHE_WIRE_BYTES) {
@@ -1505,7 +1495,7 @@
             budget,
             onDescriptor: (descriptor, _, level) => prepare(descriptor, level === "preview"),
             onMesh: (mesh) => candidate.add(mesh),
-          }, signal, true);
+          }, signal, "auto");
           if (loaded.level === "spatial") {
             installRegionIndex(loaded.index, false);
             const frame = spatialFrame();

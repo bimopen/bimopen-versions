@@ -152,10 +152,12 @@ coverage.
 when available and otherwise returns detail. The response identifies the
 chosen level in `X-Bimv-Scene-Level`. A corrupt optional preview also falls
 back to detail. Explicit `level=preview` reports a corrupt or unavailable
-preview. If neither full-scene level is available and no live producer is
-configured, automatic selection returns the saved spatial index with level
-`spatial`. The viewer opens the region nearest the model center and enables
-camera following. Requests without a level continue to return detail.
+preview. `level=comparison` requests detail and skips preview. In either
+automatic or comparison mode, if no applicable scene is saved and no live
+producer is configured, the response can return the saved spatial index
+with level `spatial`. When opening a single revision this way, the viewer
+selects the region nearest the model center and enables camera following.
+Requests without a level continue to return detail.
 
 For a single revision, the viewer displays the verified preview and starts
 loading detail. A matching detail scene replaces it after independent full
