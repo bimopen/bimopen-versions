@@ -90,7 +90,10 @@ before the GUID projection can support such merges. Existing v2
 projection and history commands retain their historical encoding.
 
 Archive diff reports complete added, removed and modified row counts
-by table. Its sample limit defaults to 100, and `--limit 0` returns
+by table. After opening the checked endpoints, it walks the changed tree
+paths and resolves the resulting BLOB commitments directly. Each changed
+payload is hashed before decoding, without a second revision-tree lookup
+for that payload. Its sample limit defaults to 100, and `--limit 0` returns
 only counts. `--table` filters the samples and the selected count
 while preserving totals for all tables. Table creation and removal
 appear separately, including changes to empty tables. Sampled keys are

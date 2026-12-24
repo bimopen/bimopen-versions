@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Cumulative, preflighted comparison of already checked generic snapshots.
 use super::*;
-use crate::{adapter::RecordDeltaRef, record_read::RecordChangeEvent, tree};
+use crate::{
+    adapter::RecordDeltaRef, draft_replay::read_bounded_blob, record_read::RecordChangeEvent,
+    repository::OBJECTS, tree,
+};
 
 impl NativeRecordSnapshot<'_> {
     /// Compare exact immutable record states without rereading equal interiors.
@@ -35,6 +38,19 @@ impl NativeRecordSnapshot<'_> {
             ));
         }
         let scope = cx.scope();
+        let blob_snapshot = self.repository.db.begin_read()?;
+        let blobs = blob_snapshot.open_table(OBJECTS)?;
+        let read_blob = |snapshot: &NativeRecordSnapshot<'_>,
+                         id: Option<ContentId>,
+                         cx: &mut OperationContext<'_>| {
+            let Some(id) = id else {
+                return Ok(None);
+            };
+            cx.charge_work(1)?;
+            read_value_payload(record_envelope_cap(snapshot.limits)?, cx, |cap| {
+                read_bounded_blob(&blobs, id, cap).map(Some)
+            })
+        };
         let report = self.repository.visit_changes_preflight(
             self.revision,
             after.revision,
@@ -54,12 +70,12 @@ impl NativeRecordSnapshot<'_> {
                     }
                     let mut owned = 0;
                     let result = (|| {
-                        let old = self.value(element, cx)?;
+                        let old = read_blob(self, before, cx)?;
                         owned = old.as_ref().map_or(0, Vec::len);
-                        let new = after.value(element, cx)?;
+                        let new = read_blob(after, next, cx)?;
                         owned = add(owned, new.as_ref().map_or(0, Vec::len))?;
-                        let old = decode(self, element, old.as_deref(), before, cx)?;
-                        let new = decode(after, element, new.as_deref(), next, cx)?;
+                        let old = decode(self, element, old.as_deref(), cx)?;
+                        let new = decode(after, element, new.as_deref(), cx)?;
                         if let (Some(old), Some(new)) = (old, new)
                             && old.address != new.address
                         {
@@ -103,19 +119,12 @@ fn decode<'a>(
     snapshot: &NativeRecordSnapshot<'_>,
     id: ElementId,
     bytes: Option<&'a [u8]>,
-    expected: Option<ContentId>,
     cx: &mut OperationContext<'_>,
 ) -> Result<Option<RecordRef<'a>>> {
     if let Some(bytes) = bytes {
-        cx.charge_work(add(bytes.len(), 4)?)?;
-        if Some(crate::draft::blob_id(bytes)) != expected {
-            return Err(invalid("generic comparison payload commitment changed"));
-        }
         let record = codec::decode_record(id, bytes, cx)?;
         check_captured_lengths(snapshot.limits, record.address, record.value.len())?;
         Ok(Some(record))
-    } else if expected.is_some() {
-        Err(invalid("generic comparison payload missing"))
     } else {
         Ok(None)
     }

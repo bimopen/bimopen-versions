@@ -67,6 +67,14 @@ fn read_point(
     read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<u8>>> {
     charge_point_work(cx)?;
+    read_value_payload(maximum_bytes, cx, read)
+}
+
+fn read_value_payload(
+    maximum_bytes: usize,
+    cx: &mut OperationContext<'_>,
+    read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
     // Check bounds before hashing or copying the stored value.
     let cap = maximum_bytes
         .min(envelope_cap(cx)?)

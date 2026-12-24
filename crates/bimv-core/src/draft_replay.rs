@@ -47,21 +47,27 @@ impl RevisionValues {
         tree::get(&mut self.store, self.root, element)
     }
 }
+pub(crate) fn read_bounded_blob(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    id: ContentId,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let guard = table
+        .get(id.as_bytes().as_slice())?
+        .ok_or(Error::Missing(id))?;
+    let bytes = guard.value();
+    if bytes.len() > limit.saturating_add(4) {
+        return Err(Error::Limit("bounded value bytes"));
+    }
+    Reader::new(bytes, codec::BLOB)?;
+    if ContentId::hash(bytes) != id {
+        return Err(Error::Integrity(format!("content hash mismatch: {id}")));
+    }
+    Ok(bytes[4..].to_vec())
+}
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> NativeObjects<T> {
     fn value(&self, id: ContentId, limit: usize) -> Result<Vec<u8>> {
-        let guard = self
-            .table
-            .get(id.as_bytes().as_slice())?
-            .ok_or(Error::Missing(id))?;
-        let bytes = guard.value();
-        if bytes.len() > limit.saturating_add(4) {
-            return Err(Error::Limit("bounded value bytes"));
-        }
-        Reader::new(bytes, codec::BLOB)?;
-        if ContentId::hash(bytes) != id {
-            return Err(Error::Integrity(format!("content hash mismatch: {id}")));
-        }
-        Ok(bytes[4..].to_vec())
+        read_bounded_blob(&self.table, id, limit)
     }
 }
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T> {
