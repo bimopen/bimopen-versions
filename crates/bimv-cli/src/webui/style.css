@@ -113,6 +113,13 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .document-markdown > :first-child { margin-top: 0; }
 .document-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #document-mode { margin: 0 0 10px; }
+.text-diff { margin: 12px 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.text-diff-row { display: grid; grid-template-columns: 3.2em 3.2em 1.5em minmax(0, 1fr); align-items: baseline; padding: 2px 6px; font-size: 13px; }
+.text-diff-row.added { background: color-mix(in srgb, #26a269 16%, var(--surface)); }
+.text-diff-row.removed { background: color-mix(in srgb, #e34d59 16%, var(--surface)); }
+.text-diff-row code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-line-number, .text-line-marker, .text-diff-eof { color: var(--muted); font-variant-numeric: tabular-nums; }
+.text-diff-eof { grid-column: 4; font-size: 11px; }
 .model-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .model-toolbar h2 { margin: 0; font-size: 18px; }
 .model-diff-legend { display: flex; flex-wrap: wrap; gap: 7px 14px; padding: 0; margin: 0 0 12px; list-style: none; font-size: 13px; }

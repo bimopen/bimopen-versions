@@ -46,6 +46,7 @@ const SCENE_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
 const SCENE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const BAD_REQUEST: u16 = 400;
 mod markdown;
+mod text_diff;
 mod workspace;
 
 #[derive(Args)]
@@ -398,6 +399,25 @@ impl WebService {
         }
         if let Some(asset) = shared_asset(&request.target) {
             return asset;
+        }
+        if request.target.starts_with("/api/file-diff?") {
+            let (before, after) = match comparison_query(&request.target) {
+                Ok(pair) => pair,
+                Err(message) => return Response::text(400, &message),
+            };
+            let result = crate::opaque::preview_text(&self.repo, before).and_then(|base| {
+                let target = crate::opaque::preview_text(&self.repo, after)?;
+                text_diff::document(&base, &target)
+            });
+            return match result {
+                Ok(body) => Response::json(200, body),
+                Err(Error::Limit(_)) => {
+                    Response::text(413, "These files exceed the text comparison limits.")
+                }
+                Err(Error::Missing(_)) => Response::text(404, "Saved file revision was not found."),
+                Err(Error::Invalid(message)) => Response::text(400, &message),
+                Err(_) => Response::text(500, "Saved file comparison could not be verified."),
+            };
         }
         if request.target.starts_with("/api/file-text?")
             || request.target.starts_with("/api/file-markdown?")
@@ -2024,6 +2044,16 @@ mod tests {
         );
         req.target = format!("/api/file-text?revision={second}");
         assert_eq!(service.respond(&req).body, b"# Casa\nSecond revision\n");
+        req.target = format!("/api/file-diff?before={initial}&after={second}");
+        let diff = service.respond(&req);
+        assert_eq!(diff.status, 200);
+        let diff: serde_json::Value = serde_json::from_slice(&diff.body).unwrap();
+        assert_eq!(diff["added"], 1);
+        assert_eq!(diff["removed"], 1);
+        assert_eq!(diff["lines"][1]["text"], "<script>text only</script>\n");
+        assert_eq!(diff["lines"][2]["text"], "Second revision\n");
+        req.target = format!("/api/file-diff?before={initial}&after={second}&path=README.md");
+        assert_eq!(service.respond(&req).status, 400);
         req.target = format!("/api/file-text?revision={oversized}");
         assert_eq!(service.respond(&req).status, 413);
         req.target = format!("/api/file-text?revision={second}&path=README.md");

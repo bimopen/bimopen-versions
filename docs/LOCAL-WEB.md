@@ -56,8 +56,11 @@ the exact saved file. The local service reconstructs and verifies up to
 1 MiB of UTF-8 text. Markdown names open a formatted CommonMark preview with
 a source toggle. HTML is shown literally, and link and image labels do not
 load their URLs. The formatted preview also limits formatting complexity.
-This view does not add
-a shared project file tree.
+Use **Compare text** for two branch tips or compare a historical revision
+with its single parent. The comparison preserves line endings and marks
+a missing final newline. It is bounded to 4,096 lines per file, with a
+separate budget for unmatched lines. This view does not add a shared
+project file tree.
 
 Attach scenes exported by the model host with
 `--scene-file original.gbsc --scene-file updated.gbsc`. Each scene is bound

@@ -90,7 +90,12 @@
       markdownFile = /\.(?:md|markdown)$/i.test(project.model_name);
       documentFile = markdownFile || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
       document.querySelector("#project-file-kind").textContent = documentFile ? "Document" : "Model";
-      compareButton.hidden = documentFile;
+      if (documentFile) {
+        compareButton.textContent = "Compare text";
+        compareRecordsButton.hidden = true;
+        document.querySelector("#compare-title").textContent = "Compare document revisions";
+        document.querySelector("#compare-help").textContent = "Compare two saved text files line by line.";
+      }
       document.querySelector("#model-file-title").textContent = project.model_name;
     }
     if (!append) {
@@ -229,6 +234,47 @@
     modelViewer.selectRevision(projectId, revision, branchLabel);
     switchPanel("model");
     document.querySelector("#model-file-title").focus();
+  }
+
+  async function compareText(before, after, beforeLabel, afterLabel) {
+    const current = ++comparisonRequest;
+    switchPanel("changes");
+    compareResults.hidden = false;
+    compareResults.replaceChildren(el("p", "muted", "Comparing saved text…"));
+    try {
+      const diff = await api(`/api/file-diff?${new URLSearchParams({ before, after })}`);
+      if (current !== comparisonRequest) return;
+      const title = el("h3", "", `${beforeLabel} → ${afterLabel}`);
+      const totals = el("p", "muted",
+        !diff.added && !diff.removed ? "The saved texts are identical."
+          : `${diff.added} added · ${diff.removed} removed`);
+      const list = el("div", "text-diff");
+      const more = el("button", "inline-action", "Show more lines");
+      more.type = "button";
+      let offset = 0;
+      function appendLines() {
+        const end = Math.min(offset + 150, diff.lines.length);
+        for (; offset < end; offset++) {
+          const line = diff.lines[offset];
+          const kind = line.kind === "added" ? "added" : line.kind === "removed" ? "removed" : "same";
+          const row = el("div", `text-diff-row ${kind}`);
+          row.append(el("span", "text-line-number", String(line.before ?? "")));
+          row.append(el("span", "text-line-number", String(line.after ?? "")));
+          row.append(el("span", "text-line-marker", kind === "added" ? "+" : kind === "removed" ? "−" : ""));
+          row.append(el("code", "", line.text.endsWith("\n") ? line.text.slice(0, -1) : line.text));
+          if (!line.text.endsWith("\n")) row.append(el("span", "text-diff-eof", "No final newline"));
+          list.append(row);
+        }
+        more.hidden = offset === diff.lines.length;
+      }
+      more.addEventListener("click", appendLines);
+      compareResults.replaceChildren(title, totals, list, more);
+      appendLines();
+    } catch (error) {
+      if (current === comparisonRequest) {
+        compareResults.replaceChildren(el("p", "error", error.message));
+      }
+    }
   }
 
   function openVisualComparison(before, after, beforeLabel, afterLabel) {
@@ -514,11 +560,12 @@
         open.type = "button";
         open.addEventListener("click", () => openModel(revision.revision, revision.message));
         actions.append(open);
-        if (!documentFile && revision.parents.length === 1) {
-          const compare = el("button", "inline-action", "Compare with previous revision in 3D");
+        if (revision.parents.length === 1) {
+          const compare = el("button", "inline-action", documentFile ? "Compare text with previous revision" : "Compare with previous revision in 3D");
           compare.type = "button";
           compare.addEventListener("click", () => {
-            openVisualComparison(revision.parents[0], revision.revision,
+            const compareRevision = documentFile ? compareText : openVisualComparison;
+            compareRevision(revision.parents[0], revision.revision,
               "Previous revision", "Selected revision");
           });
           actions.append(compare);
@@ -775,7 +822,7 @@
   branchFilter.addEventListener("input", applyBranchFilter);
   compareBefore.addEventListener("change", updateComparisonButton);
   compareAfter.addEventListener("change", updateComparisonButton);
-  compareButton.addEventListener("click", () => selectedComparison(openVisualComparison));
+  compareButton.addEventListener("click", () => selectedComparison(documentFile ? compareText : openVisualComparison));
   compareRecordsButton.addEventListener("click", () => selectedComparison(compareRevisions));
   document.querySelector("#model-diff-records").addEventListener("click", () => {
     if (!visualComparison) return;
