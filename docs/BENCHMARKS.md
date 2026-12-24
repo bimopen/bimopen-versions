@@ -2307,6 +2307,18 @@ durable writes and a cold history audit, and does not isolate cursor
 latency. Host load was uncontrolled; the earlier RSS measurement includes
 the Cargo invocation and is not directly comparable.
 
+A follow-up used the same compiler, release profile, test, storage volume
+and direct-binary timing on the immediately preceding commit,
+`7af48641840e703f35389b182fc8e25d0e9b73ae`. It passed in **101.30 s**
+with **70,276 KiB** peak RSS. The binary SHA-256 was
+`c17d2d0eb67a3b162effc9c8e8c660847909ef35b18cb6896f33134dc26e50f5`.
+The two adjacent revisions differ in the catalog cursor lookup and
+documentation. The run without the cursor change also took over 100 s,
+so the change cannot explain the entire gap from the December 1 result.
+These are sequential single runs without fixed host load. The 5.72 s
+difference in harness times does not establish a regression magnitude
+or identify a slow phase.
+
 Reproduce with a new destination directory:
 
 ```sh
