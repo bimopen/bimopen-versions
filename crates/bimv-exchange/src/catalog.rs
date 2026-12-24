@@ -98,7 +98,6 @@ struct AppendAuditDelta {
 }
 
 struct AppendCacheUpdate {
-    expected_head: Option<ContentId>,
     before_epoch: Option<bimv_core::RepositoryCacheEpoch>,
     delta: AppendAuditDelta,
 }
@@ -668,11 +667,15 @@ fn advance_catalog_cache(
     repo: &Repository,
     catalog_handle: &mut Arc<Catalog>,
     additions: &[Advertisement],
+    request: &CommitRequest,
     receipt: &Receipt,
     update: AppendCacheUpdate,
     limits: ExchangeLimits,
 ) {
-    if receipt.replayed || update.expected_head != Some(catalog_handle.head) || additions.is_empty()
+    if receipt.replayed
+        || request.expected_head != Some(catalog_handle.head)
+        || additions.is_empty()
+        || additions.len() != request.changes.len()
     {
         return;
     }
@@ -698,16 +701,19 @@ fn advance_catalog_cache(
     };
     let mut added_bytes = 0usize;
     let mut added_staging = HISTORY_INDEX_ENTRY_BYTES;
-    for ad in additions {
+    // The private request was built from these additions in the same order.
+    // Reuse the exact committed record bytes for the cached row commitments.
+    for (ad, change) in additions.iter().zip(&request.changes) {
         let id = ad.id();
-        if catalog.ads.contains_key(&id) || ad.validate().is_err() {
-            return;
-        }
         let element = ad_key(id);
-        if catalog.rows.contains_key(&element) {
+        if change.element != element
+            || change.expected.is_some()
+            || catalog.ads.contains_key(&id)
+            || catalog.rows.contains_key(&element)
+        {
             return;
         }
-        let Ok(value) = encode(&Record::Advertisement { value: ad.clone() }) else {
+        let Some(value) = change.value.as_deref() else {
             return;
         };
         let Some(overhead) = u64::try_from(ad.name.len())
@@ -731,7 +737,7 @@ fn advance_catalog_cache(
         added_bytes = next_bytes;
         added_staging = next_staging;
         catalog.max_record_bytes = catalog.max_record_bytes.max(value.len());
-        catalog.rows.insert(element, Repository::blob_id(&value));
+        catalog.rows.insert(element, Repository::blob_id(value));
         catalog.row_ads.insert(element, id);
         catalog.ads.insert(id, ad.clone());
     }
@@ -1225,9 +1231,9 @@ pub fn publish(
                     repo,
                     &mut current,
                     &additions,
+                    &request,
                     &receipt,
                     AppendCacheUpdate {
-                        expected_head: request.expected_head,
                         before_epoch,
                         delta: append_delta,
                     },
@@ -1369,7 +1375,6 @@ pub fn import(
             let before_epoch = repo.cache_epoch();
             let delta = preflight_append(repo, &current, request, limits, start)?;
             append_update = Some(AppendCacheUpdate {
-                expected_head: request.expected_head,
                 before_epoch,
                 delta,
             });
@@ -1398,7 +1403,8 @@ pub fn import(
         request.as_ref(),
         intake_limits,
     )?;
-    if let (Some(receipt), Some(update)) = (&intake.catalog, append_update)
+    if let (Some(receipt), Some(update), Some(request)) =
+        (&intake.catalog, append_update, request.as_ref())
         && !receipt.replayed
     {
         let additions = all
@@ -1406,7 +1412,15 @@ pub fn import(
             .filter(|ad| current.ads.get(&ad.id()) != Some(*ad))
             .cloned()
             .collect::<Vec<_>>();
-        advance_catalog_cache(repo, &mut current, &additions, receipt, update, limits);
+        advance_catalog_cache(
+            repo,
+            &mut current,
+            &additions,
+            request,
+            receipt,
+            update,
+            limits,
+        );
     }
     let catalog = match &intake.catalog {
         Some(receipt) if !receipt.replayed => CatalogStatus {
