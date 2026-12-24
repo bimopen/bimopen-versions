@@ -46,25 +46,44 @@ impl RevisionValues {
     }
 
     pub(crate) fn blob(&mut self, element: ElementId) -> Result<Option<ContentId>> {
-        if self.nodes.is_empty() {
-            return tree::get(&mut self.store, self.root, element);
-        }
-        tree::get_with(self.root, element, |id| {
-            let prefix = u32::from_be_bytes(id.as_bytes()[..4].try_into().expect("fixed prefix"));
-            let index = prefix as usize % self.nodes.len();
-            let slot = &mut self.nodes[index];
-            if let Some((cached_id, node)) = slot
-                && *cached_id == id
-            {
-                self.store.charge_read()?;
-                return Ok(node.clone());
-            }
-            let node = tree::Node::decode(&self.store.get(id)?)?;
-            *slot = Some((id, node.clone()));
-            Ok(node)
-        })
+        self.store.blob(self.root, element, &mut self.nodes)
     }
 }
+
+/// Two revision roots from a single pinned read. Each side charges its
+/// own logical node visits; both can reuse the same verified decoding.
+pub(crate) struct RevisionValuePair {
+    before: RevisionValues,
+    after: RevisionValues,
+}
+
+impl RevisionValuePair {
+    pub(crate) fn blob(&mut self, after: bool, element: ElementId) -> Result<Option<ContentId>> {
+        if after {
+            self.after
+                .store
+                .blob(self.after.root, element, &mut self.before.nodes)
+        } else {
+            self.before.blob(element)
+        }
+    }
+
+    pub(crate) fn value(
+        &mut self,
+        after: bool,
+        element: ElementId,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let blob = self.blob(after, element)?;
+        let store = if after {
+            &self.after.store
+        } else {
+            &self.before.store
+        };
+        blob.map(|id| store.value(id, limit)).transpose()
+    }
+}
+
 pub(crate) fn read_bounded_blob(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     id: ContentId,
@@ -86,6 +105,31 @@ pub(crate) fn read_bounded_blob(
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> NativeObjects<T> {
     fn value(&self, id: ContentId, limit: usize) -> Result<Vec<u8>> {
         read_bounded_blob(&self.table, id, limit)
+    }
+
+    fn blob(
+        &mut self,
+        root: Option<ContentId>,
+        element: ElementId,
+        nodes: &mut [Option<(ContentId, tree::Node)>],
+    ) -> Result<Option<ContentId>> {
+        if nodes.is_empty() {
+            return tree::get(self, root, element);
+        }
+        tree::get_with(root, element, |id| {
+            let prefix = u32::from_be_bytes(id.as_bytes()[..4].try_into().expect("fixed prefix"));
+            let index = prefix as usize % nodes.len();
+            let slot = &mut nodes[index];
+            if let Some((cached_id, node)) = slot
+                && *cached_id == id
+            {
+                self.charge_read()?;
+                return Ok(node.clone());
+            }
+            let node = tree::Node::decode(&self.get(id)?)?;
+            *slot = Some((id, node.clone()));
+            Ok(node)
+        })
     }
 
     fn charge_read(&mut self) -> Result<()> {
@@ -396,6 +440,28 @@ impl Repository {
         revision_id: ContentId,
         points: usize,
     ) -> Result<RevisionValues> {
+        self.open_revision_values(tx, revision_id, points, true)
+    }
+
+    pub(crate) fn revision_value_pair_at(
+        &self,
+        tx: &redb::ReadTransaction,
+        [before, after]: [ContentId; 2],
+        points: usize,
+    ) -> Result<RevisionValuePair> {
+        Ok(RevisionValuePair {
+            before: self.open_revision_values(tx, before, points, true)?,
+            after: self.open_revision_values(tx, after, points, false)?,
+        })
+    }
+
+    fn open_revision_values(
+        &self,
+        tx: &redb::ReadTransaction,
+        revision_id: ContentId,
+        points: usize,
+        cache_nodes: bool,
+    ) -> Result<RevisionValues> {
         let profile = crate::schema::read_profile(tx)?;
         same_project(&tx.open_table(META)?, self)?;
         let remaining = points
@@ -409,7 +475,7 @@ impl Repository {
         };
         let revision = revision_envelope(&mut store, revision_id, self, profile.has_dag())?;
         let mut nodes = Vec::new();
-        if points > 1 {
+        if cache_nodes && points > 1 {
             let slots = points.min(32) * 4;
             nodes
                 .try_reserve_exact(slots)

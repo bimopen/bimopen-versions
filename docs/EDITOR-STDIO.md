@@ -282,7 +282,9 @@ the requested IDs at the exact revision and verifies each returned blob ID
 against its bytes before handing the page to the host. Within a pinned
 multi-record read, up to 128 decoded tree nodes can be reused. Cache hits
 still count toward the node-read limit, and the cache is discarded with
-the read. Value bytes and BLOB commitments are still checked separately.
+the read. The selected-record comparison shares that cache across its
+two revision roots while charging the paths independently. Value bytes
+and BLOB commitments are still checked separately.
 
 The reply echoes `revision` and returns `values` in request order. Each row
 has `element`, `blob`, and `value`. An absent ID has a null BLOB and value.

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     Change, CommitRequest, ContentId, ElementId, Error, Limits, LocalDraftCapabilities, Receipt,
-    RecordReadLimits, Repository, Result, TransactionId, draft_replay::RevisionValues,
+    RecordReadLimits, Repository, Result, TransactionId, draft_replay::RevisionValuePair,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, mem::size_of};
@@ -171,7 +171,7 @@ pub fn compare_record_selection(
         ));
     }
     let tx = repository.db.begin_read()?;
-    let [mut left, mut right] = comparison_endpoints(
+    let mut values = comparison_endpoints(
         repository,
         &tx,
         [before, after],
@@ -182,9 +182,9 @@ pub fn compare_record_selection(
     let mut rows = Vec::with_capacity(elements.len());
     for &element in elements {
         charge_point_work(cx)?;
-        let before = left.blob(element)?;
+        let before = values.blob(false, element)?;
         charge_point_work(cx)?;
-        let after = right.blob(element)?;
+        let after = values.blob(true, element)?;
         if before != after {
             rows.push(SelectedRecordChange {
                 element,
@@ -200,16 +200,15 @@ pub fn compare_record_selection(
 fn comparison_endpoints(
     repository: &Repository,
     tx: &redb::ReadTransaction,
-    [before, after]: [ContentId; 2],
+    revisions: [ContentId; 2],
     expected: ContentId,
     points: usize,
     cx: &mut OperationContext<'_>,
-) -> Result<[RevisionValues; 2]> {
-    let mut left = repository.revision_values_at(tx, before, points)?;
-    let mut right = repository.revision_values_at(tx, after, points)?;
-    for values in [&mut left, &mut right] {
+) -> Result<RevisionValuePair> {
+    let mut values = repository.revision_value_pair_at(tx, revisions, points)?;
+    for after in [false, true] {
         let (actual, declaration) = read_declaration(repository.project(), cx, |cap| {
-            values.value(codec::manifest_id(), cap)
+            values.value(after, codec::manifest_id(), cap)
         })?
         .ok_or_else(|| invalid("comparison endpoint has no adapter declaration"))?;
         if actual != expected {
@@ -223,7 +222,7 @@ fn comparison_endpoints(
             ));
         }
     }
-    Ok([left, right])
+    Ok(values)
 }
 
 fn decode_revision_declaration(
