@@ -29,6 +29,7 @@
   let selectedReviewHead = null;
   const pendingComments = new Map();
   const pendingClosures = new Map();
+  const pendingReplacements = new Map();
   let projectId = null;
   let canWriteComments = false;
   let canOpenReviews = false;
@@ -1036,6 +1037,13 @@
     if (page.proposal.candidate) {
       addComparison("Compare recorded candidate", page.proposal.destination, page.proposal.candidate, "Proposed destination", "Recorded candidate");
     }
+    for (const [linked, label] of [[page.replaces, "Open previous review"], [page.replacement, "Open replacement review"]]) {
+      if (!linked) continue;
+      const button = el("button", "inline-action", label);
+      button.type = "button";
+      button.addEventListener("click", () => openReview({ review: linked.review, title: label, status: "" }));
+      actions.append(button);
+    }
     proposal.append(actions);
     const fields = [
       ["Proposed source revision", page.proposal.source],
@@ -1051,6 +1059,81 @@
     }
     proposal.append(el("span", "muted", "Current branch heads match proposal"));
     proposal.append(el("strong", "", page.heads_match_proposal ? "Yes" : "No"));
+    renderReviewReplacement(page, proposal);
+  }
+
+  function renderReviewReplacement(page, container) {
+    const review = selectedReview;
+    const pending = pendingReplacements.get(review);
+    const changed = page.observed_source && page.observed_destination && !page.heads_match_proposal;
+    if (!canOpenReviews || (!pending && (page.status !== "open" || !changed))) return;
+    const control = el("details", "review-replacement");
+    control.append(el("summary", "inline-action", pending ? "Retry replacement" : "Replace proposal"));
+    const form = el("form", "comment-form");
+    const reasonLabel = el("label", "", "Reason for replacing this proposal");
+    reasonLabel.htmlFor = "review-replace-reason";
+    const reason = el("textarea");
+    reason.id = reasonLabel.htmlFor;
+    reason.rows = 3;
+    reason.maxLength = 1024;
+    reason.required = true;
+    reason.value = pending?.reason ?? "";
+    reason.readOnly = Boolean(pending);
+    const baseLabel = el("label", "", "Merge base revision (optional)");
+    baseLabel.htmlFor = "review-replace-base";
+    const base = el("input");
+    base.id = baseLabel.htmlFor;
+    base.pattern = "[0-9a-f]{64}";
+    base.value = pending?.proposal.base ?? "";
+    base.readOnly = Boolean(pending);
+    const submit = el("button", "older", "Confirm replacement");
+    submit.type = "submit";
+    form.append(el("p", "muted", pending
+      ? "Retry the same revisions and reason. The previous request may already have succeeded."
+      : "Open a proposal at the displayed branch heads and keep this discussion in the superseded review."),
+    reasonLabel, reason, baseLabel, base, submit);
+    control.append(form);
+    container.append(control);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (submit.disabled || !reason.value.trim()) return;
+      submit.disabled = true;
+      try {
+        let request = pendingReplacements.get(review);
+        if (!request) {
+          request = {
+            review, expected_head: page.head, replacement: newTransactionId(), reason: reason.value.trim(),
+            proposal: {
+              transaction: newTransactionId(),
+              title: page.proposal.title,
+              source_branch: page.proposal.source_branch,
+              source: page.observed_source,
+              destination_branch: page.proposal.destination_branch,
+              destination: page.observed_destination,
+              base: base.value || null,
+            },
+          };
+          pendingReplacements.set(review, request);
+          reason.readOnly = true;
+          base.readOnly = true;
+        }
+        const result = await api("/api/review-replace", { method: "POST", body: JSON.stringify(request) });
+        pendingReplacements.delete(review);
+        if (selectedReview === review) await openReview({ review: result.replacement_review, title: page.proposal.title, status: "open" });
+      } catch (error) {
+        if (error.status && error.status < 500) {
+          pendingReplacements.delete(review);
+          reason.readOnly = false;
+          base.readOnly = false;
+        }
+        if (selectedReview === review) {
+          if (error.status === 409) await loadReviewEvents(null, true);
+          showError(error);
+        }
+      } finally {
+        submit.disabled = false;
+      }
+    });
   }
 
   function setCommentAnchors(proposal) {

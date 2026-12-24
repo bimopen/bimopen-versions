@@ -256,6 +256,8 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .proposal-branches { grid-column: 1 / -1; margin: 0 0 8px; font-weight: 650; }
 .proposal-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .proposal-card .full-id { color: var(--text); }
+.review-replacement { grid-column: 1 / -1; margin-top: 6px; }
+.review-replacement .comment-form { margin: 8px 0 0; }
 .review-events { border-left: 2px solid var(--border); margin-left: 8px; }
 .review-event { position: relative; padding: 12px 16px; margin: 0 0 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .review-event::before { position: absolute; top: 20px; left: -21px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); content: ""; }

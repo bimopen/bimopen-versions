@@ -14,7 +14,7 @@ use bimv_core::{
             wire::{SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_PRESENTATION_VERSION, write_scene},
         },
     },
-    review::{Anchor, Proposal},
+    review::{Anchor, Proposal, ReplacementRequest},
     revision_graph::GraphLimits,
 };
 use clap::Args;
@@ -138,6 +138,16 @@ struct CloseReviewRequest {
     expected_head: ContentId,
     transaction: TransactionId,
     reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaceReviewRequest {
+    review: TransactionId,
+    expected_head: ContentId,
+    replacement: TransactionId,
+    reason: String,
+    proposal: OpenReviewRequest,
 }
 
 fn review_write_response(result: bimv_core::Result<Vec<u8>>) -> Response {
@@ -433,6 +443,9 @@ impl WebService {
                 "/api/review-close" => {
                     review_write_response(self.close_local_review(&request.body))
                 }
+                "/api/review-replace" => {
+                    review_write_response(self.replace_local_review(&request.body))
+                }
                 _ => Response::text(404, "Not found"),
             };
         }
@@ -718,6 +731,18 @@ impl WebService {
             max_duration: Duration::from_secs(3),
             ..GraphLimits::default()
         };
+        let transaction = request.transaction;
+        let proposal = self.review_proposal(request, limits)?;
+        let receipt = self.repo.open_local_review(transaction, proposal, limits)?;
+        serde_json::to_vec(&serde_json::json!({"review": transaction, "receipt": receipt}))
+            .map_err(|error| Error::Storage(error.to_string()))
+    }
+
+    fn review_proposal(
+        &self,
+        request: OpenReviewRequest,
+        limits: GraphLimits,
+    ) -> bimv_core::Result<Proposal> {
         let base = match request.base {
             Some(base) => base,
             None => {
@@ -738,21 +763,38 @@ impl WebService {
                 }
             }
         };
-        let receipt = self.repo.open_local_review(
-            request.transaction,
-            Proposal {
-                source_branch: request.source_branch,
-                source: request.source,
-                destination_branch: request.destination_branch,
-                destination: request.destination,
-                base,
-                candidate: None,
-                title: request.title,
+        Ok(Proposal {
+            source_branch: request.source_branch,
+            source: request.source,
+            destination_branch: request.destination_branch,
+            destination: request.destination,
+            base,
+            candidate: None,
+            title: request.title,
+        })
+    }
+
+    fn replace_local_review(&self, body: &[u8]) -> bimv_core::Result<Vec<u8>> {
+        let request: ReplaceReviewRequest = serde_json::from_slice(body)
+            .map_err(|_| Error::Invalid("invalid review replacement request".into()))?;
+        let limits = GraphLimits {
+            max_duration: Duration::from_secs(3),
+            ..GraphLimits::default()
+        };
+        let transaction = request.proposal.transaction;
+        let proposal = self.review_proposal(request.proposal, limits)?;
+        let receipt = self.repo.replace_local_review(
+            &ReplacementRequest {
+                review: request.review,
+                expected_head: request.expected_head,
+                transaction,
+                replacement: request.replacement,
+                proposal,
+                reason: request.reason,
             },
             limits,
         )?;
-        serde_json::to_vec(&serde_json::json!({"review": request.transaction, "receipt": receipt}))
-            .map_err(|error| Error::Storage(error.to_string()))
+        serde_json::to_vec(&receipt).map_err(|error| Error::Storage(error.to_string()))
     }
 
     fn close_local_review(&self, body: &[u8]) -> bimv_core::Result<Vec<u8>> {
@@ -2562,7 +2604,7 @@ mod tests {
     }
 
     #[test]
-    fn review_history_endpoint_reads_bounded_comment_events_without_mutating_refs() {
+    fn local_review_web_preserves_discussion_when_replacing_a_proposal() {
         use bimv_core::{Change, CommitRequest, ElementId, review::Anchor, review::Proposal};
 
         let directory = tempfile::tempdir().unwrap();
@@ -2696,6 +2738,81 @@ mod tests {
             service.repo.head(&format!("review/{review}")).unwrap(),
             committed_head
         );
+
+        let source = service
+            .repo
+            .commit(&CommitRequest {
+                branch: "topic".into(),
+                transaction: TransactionId::from_bytes([68; 16]),
+                expected_head: Some(base),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([69; 16]),
+                    expected: None,
+                    value: Some(b"addition".to_vec()),
+                }],
+                message: "Advance proposed model".into(),
+            })
+            .unwrap()
+            .revision;
+        let replacement = TransactionId::from_bytes([70; 16]);
+        let mut payload = serde_json::json!({
+            "review": review,
+            "expected_head": head_before,
+            "replacement": replacement,
+            "reason": "The source branch advanced.",
+            "proposal": {
+                "transaction": TransactionId::from_bytes([71; 16]),
+                "source_branch": "topic",
+                "source": source,
+                "destination_branch": "main",
+                "destination": base,
+                "title": "Review a model change"
+            }
+        });
+        let mut replace = cross_origin;
+        replace.target = "/api/review-replace".into();
+        replace.origin = Some(format!("http://{}", service.session.host));
+        replace.body = serde_json::to_vec(&payload).unwrap();
+        replace.content_length = Some(replace.body.len());
+        assert_eq!(service.respond(&replace).status, 409);
+        assert!(
+            service
+                .repo
+                .local_review_history(replacement, None, 10)
+                .is_err()
+        );
+        payload["expected_head"] = serde_json::to_value(committed_head).unwrap();
+        replace.body = serde_json::to_vec(&payload).unwrap();
+        replace.content_length = Some(replace.body.len());
+        assert_eq!(service.respond(&replace).status, 200);
+        assert_eq!(service.respond(&replace).status, 200);
+        let history = |id| {
+            serde_json::from_slice::<serde_json::Value>(
+                &service
+                    .review_history(&format!("/api/review-history?review={id}&limit=10"))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let original = history(review);
+        assert_eq!(original["status"], "superseded");
+        assert_eq!(original["events"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            original["events"][0]["event"]["data"]["replacement"]["review"],
+            replacement.to_string()
+        );
+        assert_eq!(original["events"][1]["event"]["kind"], "comment");
+        let updated = history(replacement);
+        assert_eq!(updated["status"], "open");
+        assert_eq!(updated["events"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            updated["events"][0]["event"]["data"]["previous"]["review"],
+            review.to_string()
+        );
+        assert_eq!(updated["proposal"]["base"], base.to_string());
+        assert_eq!(updated["proposal"]["source"], source.to_string());
+        assert_eq!(service.repo.head("topic").unwrap(), Some(source));
+        assert_eq!(service.repo.head("main").unwrap(), Some(base));
     }
 
     #[test]
