@@ -319,6 +319,8 @@ pub struct CachedDeltaPage {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedDeltaStatus {
     Running,
+    Cancelling,
+    Cancelled,
     Ready { cache: CachedDeltaPage },
     Failed { code: String, error: String },
 }
@@ -443,6 +445,7 @@ pub struct EditorClient<R, W> {
     comparison_limits: Option<ComparisonLimits>,
     comparison: Option<ActiveComparison>,
     background_cached_delta_pages: bool,
+    cancel_cached_delta_pages: bool,
     delta_offers: bool,
     delta_intake: bool,
     structured_integration: bool,
@@ -580,6 +583,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             comparison_limits,
             comparison: None,
             background_cached_delta_pages: greeting.background_cached_delta_pages,
+            cancel_cached_delta_pages: greeting.background_cached_delta_pages
+                && greeting.cancel_cached_delta_pages,
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             structured_integration: greeting.structured_integration,
@@ -1075,7 +1080,31 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 "editor background cache discovery is unavailable",
             ));
         }
-        let reply: CachedDeltaReply = self.request(Request::CachedDeltasStatus { job: job.id })?;
+        let reply = self.request(Request::CachedDeltasStatus { job: job.id })?;
+        self.validate_cached_delta(job, reply)
+    }
+
+    /// Whether this connection supports cancelling background cache discovery.
+    pub fn cached_delta_cancellation_available(&self) -> bool {
+        self.cancel_cached_delta_pages
+    }
+
+    /// Request cancellation of a scan. Poll until the worker has released its slot.
+    pub fn cancel_cached_delta_page(&mut self, job: CachedDeltaJob) -> Result<CachedDeltaStatus> {
+        if !self.cached_delta_cancellation_available() {
+            return Err(Error::Input(
+                "editor cache discovery cancellation is unavailable",
+            ));
+        }
+        let reply = self.request(Request::CachedDeltasCancel { job: job.id })?;
+        self.validate_cached_delta(job, reply)
+    }
+
+    fn validate_cached_delta(
+        &mut self,
+        job: CachedDeltaJob,
+        reply: CachedDeltaReply,
+    ) -> Result<CachedDeltaStatus> {
         if reply.job != job.id {
             return self.protocol_error("unexpected cached delta job");
         }
@@ -1591,6 +1620,8 @@ struct Greeting {
     #[serde(default)]
     background_cached_delta_pages: bool,
     #[serde(default)]
+    cancel_cached_delta_pages: bool,
+    #[serde(default)]
     delta_offers: bool,
     #[serde(default)]
     delta_intake: bool,
@@ -1832,6 +1863,9 @@ enum Request<'a> {
         limit: u16,
     },
     CachedDeltasStatus {
+        job: u64,
+    },
+    CachedDeltasCancel {
         job: u64,
     },
     OpenEdit {

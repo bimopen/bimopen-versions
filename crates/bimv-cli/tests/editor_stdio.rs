@@ -3048,6 +3048,23 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     let typed_offer = client.offer_delta_bases(&["main", &alias], 16).unwrap();
     assert_eq!(json!(typed_offer), offer["offer"]);
 
+    assert!(client.cached_delta_cancellation_available());
+    let cancelled_job = client.start_cached_delta_page(None, 1).unwrap();
+    let mut status = client.cancel_cached_delta_page(cancelled_job).unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        use bimv_editor_client::CachedDeltaStatus;
+        match status {
+            CachedDeltaStatus::Cancelled | CachedDeltaStatus::Ready { .. } => break,
+            CachedDeltaStatus::Cancelling => {
+                assert!(started.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                status = client.cached_delta_status(cancelled_job).unwrap();
+            }
+            status => panic!("unexpected cache cancellation outcome: {status:?}"),
+        }
+    }
+
     let job = client.start_cached_delta_page(None, 1).unwrap();
     let started = std::time::Instant::now();
     let completed = loop {

@@ -663,3 +663,50 @@ fn cached_delta_job_checks_capability_and_project() {
         }
     }
 }
+
+#[test]
+fn cached_delta_cancellation_negotiates_and_tracks_the_current_job() {
+    let target = target();
+    let mut hello = greeting(&target, MAX_FRAME_BYTES);
+    hello["background_cached_delta_pages"] = json!(true);
+    let response = |id, job, state| {
+        json!({"version":1,"id":id,"ok":true,"result":{
+            "job":job,"state":state
+        }})
+    };
+    let started = response(1, 1, "running");
+    let mut old = EditorClient::connect(
+        frames(&[hello.clone(), started.clone()]),
+        Vec::new(),
+        target.clone(),
+    )
+    .unwrap();
+    let job = old.start_cached_delta_page(None, 1).unwrap();
+    assert!(matches!(
+        old.cancel_cached_delta_page(job),
+        Err(Error::Input(_))
+    ));
+
+    hello["cancel_cached_delta_pages"] = json!(true);
+    let mut client = EditorClient::connect(
+        frames(&[
+            hello,
+            started,
+            response(2, 1, "cancelling"),
+            response(3, 1, "cancelled"),
+        ]),
+        Vec::new(),
+        target,
+    )
+    .unwrap();
+    assert!(client.cached_delta_cancellation_available());
+    let job = client.start_cached_delta_page(None, 1).unwrap();
+    assert_eq!(
+        client.cancel_cached_delta_page(job).unwrap(),
+        CachedDeltaStatus::Cancelling
+    );
+    assert_eq!(
+        client.cached_delta_status(job).unwrap(),
+        CachedDeltaStatus::Cancelled
+    );
+}

@@ -28,7 +28,7 @@ use bimv_core::{
     RepositoryProfile, Result, RevertLimits, RevertPlan, RevertRequest, RevertSelection,
     SelectedValue, TransactionId,
     adapter::{
-        AdapterDeclaration, Clock, NeverCancelled, OperationContext, OperationLimits,
+        AdapterDeclaration, Cancellation, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
         native::{
             MAX_RECORD_SELECTION, NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession,
@@ -44,7 +44,7 @@ use bimv_core::{
 };
 use bimv_exchange::{
     ExchangeLimits,
-    transfer::{CacheListReport, DiscoveryLimits, Limits, list_cached_model_deltas},
+    transfer::{CacheListReport, DiscoveryLimits, Limits, list_cached_model_deltas_cancellable},
 };
 use clap::Args;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -243,6 +243,9 @@ enum Request {
         limit: u16,
     },
     CachedDeltasStatus {
+        job: u64,
+    },
+    CachedDeltasCancel {
         job: u64,
     },
     Integration {
@@ -483,6 +486,7 @@ impl Intake {
         project: ProjectId,
         after: Option<ContentId>,
         limit: u16,
+        cancellation: &dyn Cancellation,
     ) -> Result<CacheListReport> {
         let mut discovery = DiscoveryLimits::default();
         if !(1..=discovery.max_output_transfers).contains(&usize::from(limit)) {
@@ -490,12 +494,18 @@ impl Intake {
         }
         discovery.max_output_transfers = usize::from(limit);
         self.check_cache_location()?;
-        list_cached_model_deltas(&self.cache, project, self.transfer, discovery, after).map_err(
-            |error| match error {
-                Error::Integrity(detail) => invalid(&format!("transfer cache integrity: {detail}")),
-                error => error,
-            },
+        list_cached_model_deltas_cancellable(
+            &self.cache,
+            project,
+            self.transfer,
+            discovery,
+            after,
+            cancellation,
         )
+        .map_err(|error| match error {
+            Error::Integrity(detail) => invalid(&format!("transfer cache integrity: {detail}")),
+            error => error,
+        })
     }
 
     fn import(
@@ -823,7 +833,7 @@ impl<'repo> Service<'repo> {
                     .intake
                     .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
                 Ok(Reply::CachedDeltas {
-                    cache: intake.list(self.repo.project(), after, limit)?,
+                    cache: intake.list(self.repo.project(), after, limit, &NeverCancelled)?,
                 })
             }
             Request::CachedDeltasStart { after, limit } => {
@@ -842,6 +852,15 @@ impl<'repo> Service<'repo> {
                     .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
                 Ok(Reply::CachedDeltasJob {
                     job: jobs.status(job)?,
+                })
+            }
+            Request::CachedDeltasCancel { job } => {
+                let jobs = self
+                    .cache_jobs
+                    .as_mut()
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                Ok(Reply::CachedDeltasJob {
+                    job: jobs.cancel(job)?,
                 })
             }
             Request::IntegrationWorkspaces { after, limit } => {
@@ -1249,6 +1268,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["local_revert"] = json!(branch.is_some());
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);
+    ready["cancel_cached_delta_pages"] = json!(delta_intake);
     ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());
     ready["spatial_scene_attachment"] = json!(scene_inbox.is_some());

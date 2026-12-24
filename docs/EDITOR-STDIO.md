@@ -469,8 +469,15 @@ job replaces the previous completed result. The background job uses the
 same verified snapshot and holds the same nonblocking cache lock as the
 synchronous request. Other cache operations can receive `storage_busy`
 while it runs. The repository stays available for independent requests.
-Shutdown waits for the bounded cache observation to finish. Rust hosts can use
-`EditorClient::start_cached_delta_page` and `EditorClient::cached_delta_status`.
+With `cancel_cached_delta_pages` advertised, send
+`{"op":"cached_deltas_cancel","job":JOB}` to stop an active observation.
+Poll through `cancelling` until the worker returns `cancelled` and releases
+its slot. If the result was already complete, the owner returns the existing
+terminal state. Cancellation is cooperative during directory scans and
+hashing. It yields no partial page and removes no cached artifacts. Closing
+the editor also requests cancellation and waits for the worker to stop.
+Rust hosts can call `EditorClient::start_cached_delta_page`,
+`cached_delta_status` and, when available, `cancel_cached_delta_page`.
 The client validates the job ID, project, chunk counts and page boundaries.
 Use `EditorClient::import_cached_delta` with a complete row to acquire the
 revision and validate its receipt. A lost reply can be reconciled by

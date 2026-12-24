@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Read-only cache observations; no project-history or maintenance authority.
 use super::*;
+use bimv_core::adapter::{Cancellation, NeverCancelled};
 use std::{collections::BTreeMap, io};
 #[derive(Clone, Copy, Debug)]
 pub struct DiscoveryLimits {
@@ -116,7 +117,7 @@ fn controls(
     l: DiscoveryLimits,
     d: Deadline,
 ) -> Result<(Option<Checkpoint>, Option<Checkpoint>)> {
-    for name in names(root, 5, d)? {
+    for name in names(root, 5, || d.check())? {
         if !matches!(
             name.as_str(),
             "chunks" | "transfers" | ".bimv-transfer.lock" | MARKER | PARTIAL
@@ -195,7 +196,7 @@ pub fn list_cache(
     l: DiscoveryLimits,
     after: Option<ContentId>,
 ) -> Result<CacheListReport> {
-    list_cache_scope(root, t, l, after, None)
+    list_cache_scope(root, t, l, after, None, &NeverCancelled)
 }
 
 /// Validate the bounded cache and page only model deltas for this project.
@@ -206,7 +207,20 @@ pub fn list_cached_model_deltas(
     l: DiscoveryLimits,
     after: Option<ContentId>,
 ) -> Result<CacheListReport> {
-    list_cache_scope(root, t, l, after, Some(project))
+    list_cached_model_deltas_cancellable(root, project, t, l, after, &NeverCancelled)
+}
+
+/// Cooperatively stop cache verification between directory entries and hash blocks.
+/// Cancellation drops the cache lock and returns an interrupted I/O error.
+pub fn list_cached_model_deltas_cancellable(
+    root: &Path,
+    project: ProjectId,
+    t: Limits,
+    l: DiscoveryLimits,
+    after: Option<ContentId>,
+    cancellation: &dyn Cancellation,
+) -> Result<CacheListReport> {
+    list_cache_scope(root, t, l, after, Some(project), cancellation)
 }
 
 fn list_cache_scope(
@@ -215,14 +229,23 @@ fn list_cache_scope(
     l: DiscoveryLimits,
     after: Option<ContentId>,
     delta_project: Option<ProjectId>,
+    cancellation: &dyn Cancellation,
 ) -> Result<CacheListReport> {
     if l.max_output_transfers == 0 {
         return Err(Error::Limit("discovery output count"));
     }
     let d = Deadline::new(t.max_duration);
+    let check = || {
+        if cancellation.is_cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        d.check()
+    };
+    check()?;
     let owner = CacheOwner::maintenance_open(root, t, d)?;
     let root = &owner.root;
     let (published, unpublished) = controls(root, t, l, d)?;
+    check()?;
     let pending = unpublished
         .as_ref()
         .or_else(|| published.as_ref().filter(|c| c.done == 0));
@@ -234,7 +257,7 @@ fn list_cache_scope(
     let mut actual = BTreeMap::new();
     let mut chunks = BTreeMap::new();
     let mut cache_bytes = 0u64;
-    for name in names(&root.join("chunks"), t.max_cache_entries, d)? {
+    for name in names(&root.join("chunks"), t.max_cache_entries, check)? {
         let id: ContentId = name.parse()?;
         if id.to_string() != name {
             return Err(invalid("noncanonical discovery chunk name"));
@@ -249,25 +272,25 @@ fn list_cache_scope(
             return Err(Error::Limit("discovery cache bytes"));
         }
         scan.file(len, l)?;
-        let hash = file_hash(&path, len, d)?;
+        let hash = file_hash(&path, len, check)?;
         if hash != id {
             return Err(invalid("discovery cached chunk hash"));
         }
         chunks.insert(id, len);
         actual.insert(format!("chunks/{name}"), (len, hash));
     }
-    let dirs = names(&root.join("transfers"), t.max_transfers, d)?;
+    let dirs = names(&root.join("transfers"), t.max_transfers, check)?;
     let mut rows = Vec::new();
     let mut omitted = None;
     for name in &dirs {
-        d.check()?;
+        check()?;
         let id: ContentId = name.parse()?;
         if id.to_string() != *name {
             return Err(invalid("noncanonical discovery transfer name"));
         }
         let dir = root.join("transfers").join(name);
         cache::directory(&dir)?;
-        let entries = names(&dir, 2, d)?;
+        let entries = names(&dir, 2, check)?;
         if entries
             .iter()
             .any(|n| !matches!(n.as_str(), "manifest.bin" | "assembled.bundle"))
@@ -294,7 +317,7 @@ fn list_cache_scope(
                         return Err(Error::Limit("discovery pending assembly bytes"));
                     }
                     scan.file(guard.length, l)?;
-                    let hash = file_hash(&path, guard.length, d)?;
+                    let hash = file_hash(&path, guard.length, check)?;
                     actual.insert(guard.name.clone(), (guard.length, hash));
                 }
                 continue;
@@ -330,7 +353,7 @@ fn list_cache_scope(
         actual.insert(format!("transfers/{name}/manifest.bin"), (len, id));
         let mut retained = 0usize;
         for chunk in &manifest.chunks {
-            d.check()?;
+            check()?;
             if let Some(len) = chunks.get(&chunk.hash) {
                 if *len != chunk.length {
                     return Err(invalid("discovery referenced chunk length"));
@@ -344,8 +367,8 @@ fn list_cache_scope(
             let len =
                 cache::regular(&path)?.ok_or_else(|| invalid("missing discovery assembly"))?;
             scan.file(len.checked_mul(2).ok_or_else(limit)?, l)?;
-            assembled(&path, &manifest, d)?;
-            let hash = file_hash(&path, len, d)?;
+            assembled(&path, &manifest, check)?;
+            let hash = file_hash(&path, len, check)?;
             actual.insert(format!("transfers/{name}/assembled.bundle"), (len, hash));
         }
         rows.push(CacheTransfer {
@@ -365,13 +388,13 @@ fn list_cache_scope(
     }
     if let Some(c) = pending {
         for name in &dirs {
-            d.check()?;
+            check()?;
             if c.plan.transfers.binary_search(name).is_err() {
                 return Err(invalid("new transfer during pending discovery"));
             }
         }
         for name in &c.plan.transfers {
-            d.check()?;
+            check()?;
             if dirs.binary_search(name).is_err() {
                 if c.plan.retire.as_ref() == Some(name) {
                     omitted = Some(name.parse()?);
@@ -381,7 +404,7 @@ fn list_cache_scope(
             }
         }
         for g in &c.plan.files {
-            d.check()?;
+            check()?;
             match actual.remove(&g.name) {
                 Some((len, hash)) if len == g.length && hash == g.hash => {}
                 None if g.remove => {}
@@ -396,7 +419,7 @@ fn list_cache_scope(
     let mut selected = Vec::new();
     let mut more = false;
     for row in rows {
-        d.check()?;
+        check()?;
         if after.is_some_and(|id| row.id <= id)
             || delta_project
                 .is_some_and(|project| row.project != project || row.delta_head.is_none())
@@ -425,6 +448,7 @@ fn list_cache_scope(
         pending_maintenance: pending.is_some(),
     };
     output(&report, l, d)?;
+    check()?;
     Ok(report)
 }
 
@@ -575,6 +599,49 @@ mod tests {
             assert_eq!(transfer.delta_head, Some(head));
         }
     }
+    #[test]
+    fn cancelled_cache_listing_releases_ownership_and_preserves_the_cache() {
+        struct StopDuringHash(std::cell::Cell<u8>);
+        impl Cancellation for StopDuringHash {
+            fn is_cancelled(&self) -> bool {
+                let left = self.0.get().saturating_sub(1);
+                self.0.set(left);
+                left == 0
+            }
+        }
+        let directory = private_directory();
+        let root = directory.path().join("cache");
+        let fixture = manifest();
+        let project = fixture.project;
+        let limits = Limits::default();
+        let mut receiver = Receiver::open(&root, fixture, limits).unwrap();
+        receiver.receive_chunk(0, &[1; 16]).unwrap();
+        drop(receiver);
+        let before = snapshot(&root);
+        let stop = StopDuringHash(std::cell::Cell::new(4));
+        let result = quiescent_cache(|| {
+            list_cached_model_deltas_cancellable(
+                &root,
+                project,
+                limits,
+                DiscoveryLimits::default(),
+                None,
+                &stop,
+            )
+        });
+        assert!(
+            matches!(result, Err(Error::Io(error)) if error.kind() == io::ErrorKind::Interrupted)
+        );
+        assert_eq!(snapshot(&root), before);
+        assert_eq!(
+            list_cache(&root, limits, DiscoveryLimits::default(), None)
+                .unwrap()
+                .transfers
+                .len(),
+            1
+        );
+    }
+
     #[test]
     #[ignore = "explicit subprocess worker only"]
     fn discovery_crash_worker() {

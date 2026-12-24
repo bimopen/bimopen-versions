@@ -2,24 +2,40 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One bounded, read-only transfer-cache observation per editor connection.
 use super::{Intake, error_code, invalid};
-use bimv_core::{ContentId, ProjectId, Result};
+use bimv_core::{ContentId, Error, ProjectId, Result, adapter::Cancellation};
 use bimv_exchange::transfer::CacheListReport;
 use serde::Serialize;
 use std::{
     io,
-    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    },
     thread::{self, Scope},
 };
+
+#[derive(Default)]
+struct Cancel(AtomicBool);
+
+impl Cancellation for Cancel {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 struct Work {
     after: Option<ContentId>,
     limit: u16,
+    cancel: Arc<Cancel>,
 }
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum State {
     Running,
+    Cancelling,
+    Cancelled,
     Ready { cache: CacheListReport },
     Failed { code: &'static str, error: String },
 }
@@ -34,7 +50,7 @@ pub(super) struct Info {
 pub(super) struct Jobs {
     send: SyncSender<Work>,
     receive: Receiver<Result<CacheListReport>>,
-    current: Option<Info>,
+    current: Option<(Info, Arc<Cancel>)>,
 }
 
 impl Jobs {
@@ -48,8 +64,16 @@ impl Jobs {
         thread::Builder::new()
             .name("bimv-editor-cache".into())
             .spawn_scoped(scope, move || {
-                while let Ok(Work { after, limit }) = requests.recv() {
-                    if completed.send(intake.list(project, after, limit)).is_err() {
+                while let Ok(Work {
+                    after,
+                    limit,
+                    cancel,
+                }) = requests.recv()
+                {
+                    if completed
+                        .send(intake.list(project, after, limit, &*cancel))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -62,14 +86,20 @@ impl Jobs {
     }
 
     fn refresh(&mut self) {
-        let Some(info) = self
+        let Some((info, cancel)) = self
             .current
             .as_mut()
-            .filter(|info| matches!(info.state, State::Running))
+            .filter(|(info, _)| matches!(info.state, State::Running | State::Cancelling))
         else {
             return;
         };
         info.state = match self.receive.try_recv() {
+            Ok(Ok(_)) if cancel.is_cancelled() => State::Cancelled,
+            Ok(Err(Error::Io(error)))
+                if cancel.is_cancelled() && error.kind() == io::ErrorKind::Interrupted =>
+            {
+                State::Cancelled
+            }
             Ok(Ok(cache)) => State::Ready { cache },
             Ok(Err(error)) => State::Failed {
                 code: error_code(&error),
@@ -88,18 +118,23 @@ impl Jobs {
         if self
             .current
             .as_ref()
-            .is_some_and(|info| matches!(info.state, State::Running))
+            .is_some_and(|(info, _)| matches!(info.state, State::Running | State::Cancelling))
         {
             return Err(invalid("a cache observation is already running"));
         }
+        let cancel = Arc::new(Cancel::default());
         self.send
-            .try_send(Work { after, limit })
+            .try_send(Work {
+                after,
+                limit,
+                cancel: Arc::clone(&cancel),
+            })
             .map_err(|_| invalid("editor cache worker is unavailable"))?;
         let info = Info {
             job,
             state: State::Running,
         };
-        self.current = Some(info.clone());
+        self.current = Some((info.clone(), cancel));
         Ok(info)
     }
 
@@ -107,8 +142,61 @@ impl Jobs {
         self.refresh();
         self.current
             .as_ref()
-            .filter(|info| info.job == job)
-            .cloned()
+            .filter(|(info, _)| info.job == job)
+            .map(|(info, _)| info.clone())
             .ok_or_else(|| invalid("unknown cache observation"))
+    }
+
+    pub(super) fn cancel(&mut self, job: u64) -> Result<Info> {
+        self.refresh();
+        let (info, cancel) = self
+            .current
+            .as_mut()
+            .filter(|(info, _)| info.job == job)
+            .ok_or_else(|| invalid("unknown cache observation"))?;
+        if matches!(info.state, State::Running) {
+            cancel.0.store(true, Ordering::Relaxed);
+            info.state = State::Cancelling;
+        }
+        Ok(info.clone())
+    }
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        if let Some((_, cancel)) = &self.current {
+            cancel.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_keeps_the_slot_until_the_worker_finishes() {
+        let (send, requests) = sync_channel(1);
+        let (completed, receive) = sync_channel(1);
+        let mut jobs = Jobs {
+            send,
+            receive,
+            current: None,
+        };
+        jobs.start(1, None, 1).unwrap();
+        let work = requests.recv().unwrap();
+        assert!(!work.cancel.is_cancelled());
+        assert!(jobs.cancel(2).is_err());
+        assert!(matches!(jobs.cancel(1).unwrap().state, State::Cancelling));
+        assert!(work.cancel.is_cancelled());
+        assert!(jobs.start(2, None, 1).is_err());
+        completed
+            .send(Err(io::Error::from(io::ErrorKind::Interrupted).into()))
+            .unwrap();
+        assert!(matches!(jobs.status(1).unwrap().state, State::Cancelled));
+        jobs.start(2, None, 1).unwrap();
+        let work = requests.recv().unwrap();
+        drop(jobs);
+        assert!(work.cancel.is_cancelled());
     }
 }

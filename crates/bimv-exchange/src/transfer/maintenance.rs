@@ -241,10 +241,10 @@ fn save(root: &Path, c: &Checkpoint, l: MaintenanceLimits, d: Deadline) -> Resul
     cache::sync_directory(root)?;
     d.check()
 }
-fn names(path: &Path, max: usize, d: Deadline) -> Result<Vec<String>> {
+fn names(path: &Path, max: usize, check: impl Fn() -> Result<()>) -> Result<Vec<String>> {
     let mut n = Vec::new();
     for e in fs::read_dir(path)? {
-        d.check()?;
+        check()?;
         if n.len() >= max {
             return Err(limit());
         }
@@ -258,7 +258,7 @@ fn names(path: &Path, max: usize, d: Deadline) -> Result<Vec<String>> {
     n.sort();
     Ok(n)
 }
-fn file_hash(path: &Path, length: u64, d: Deadline) -> Result<ContentId> {
+fn file_hash(path: &Path, length: u64, check: impl Fn() -> Result<()>) -> Result<ContentId> {
     if cache::regular(path)? != Some(length) {
         return Err(invalid("maintenance file changed"));
     }
@@ -267,7 +267,7 @@ fn file_hash(path: &Path, length: u64, d: Deadline) -> Result<ContentId> {
     let mut left = length;
     let mut b = [0; 65536];
     while left > 0 {
-        d.check()?;
+        check()?;
         let n = usize::try_from(left.min(b.len() as u64)).map_err(|_| limit())?;
         f.read_exact(&mut b[..n])?;
         h.update(&b[..n]);
@@ -278,7 +278,7 @@ fn file_hash(path: &Path, length: u64, d: Deadline) -> Result<ContentId> {
     }
     Ok(ContentId::from_bytes(h.finalize().into()))
 }
-fn assembled(path: &Path, m: &Manifest, d: Deadline) -> Result<()> {
+fn assembled(path: &Path, m: &Manifest, check: impl Fn() -> Result<()>) -> Result<()> {
     if cache::regular(path)? != Some(m.total_bytes) {
         return Err(invalid("maintenance assembly length"));
     }
@@ -288,7 +288,7 @@ fn assembled(path: &Path, m: &Manifest, d: Deadline) -> Result<()> {
         let mut left = c.length;
         let mut h = Sha256::new();
         while left > 0 {
-            d.check()?;
+            check()?;
             let n = usize::try_from(left.min(b.len() as u64)).map_err(|_| limit())?;
             f.read_exact(&mut b[..n])?;
             h.update(&b[..n]);
@@ -322,7 +322,7 @@ fn prepare(
     l: MaintenanceLimits,
     d: Deadline,
 ) -> Result<Plan> {
-    let rootnames = names(root, 5, d)?;
+    let rootnames = names(root, 5, || d.check())?;
     if rootnames.iter().any(|s| {
         !matches!(
             s.as_str(),
@@ -337,7 +337,7 @@ fn prepare(
         MaintenanceAction::RetireReceivedDelta(_) => Some(BTreeSet::new()),
         _ => None,
     };
-    let transfers = names(&root.join("transfers"), t.max_transfers, d)?;
+    let transfers = names(&root.join("transfers"), t.max_transfers, || d.check())?;
     if retire.as_ref().is_some_and(|r| !transfers.contains(r)) {
         return Err(invalid("unknown transfer retirement"));
     }
@@ -355,7 +355,7 @@ fn prepare(
         let id: ContentId = name.parse()?;
         let dir = root.join("transfers").join(name);
         cache::directory(&dir)?;
-        let entries = names(&dir, 2, d)?;
+        let entries = names(&dir, 2, || d.check())?;
         if !entries.contains(&"manifest.bin".to_owned())
             || entries
                 .iter()
@@ -437,9 +437,9 @@ fn prepare(
             let len = cache::regular(&path)?.ok_or_else(|| invalid("missing transfer file"))?;
             if file == "assembled.bundle" {
                 work.charge(len.checked_mul(3).ok_or_else(limit)?, l)?;
-                assembled(&path, &m, d)?;
+                assembled(&path, &m, || d.check())?;
             }
-            let hash = file_hash(&path, len, d)?;
+            let hash = file_hash(&path, len, || d.check())?;
             files.push(Guard {
                 name: format!("transfers/{name}/{file}"),
                 length: len,
@@ -449,7 +449,7 @@ fn prepare(
         }
     }
     let mut chunkbytes = 0u64;
-    for name in names(&root.join("chunks"), t.max_cache_entries, d)? {
+    for name in names(&root.join("chunks"), t.max_cache_entries, || d.check())? {
         let id: ContentId = name.parse()?;
         let path = root.join("chunks").join(&name);
         let len = cache::regular(&path)?.ok_or_else(|| invalid("missing chunk"))?;
@@ -462,7 +462,7 @@ fn prepare(
             return Err(limit());
         }
         work.charge(len.checked_mul(2).ok_or_else(limit)?, l)?;
-        let hash = file_hash(&path, len, d)?;
+        let hash = file_hash(&path, len, || d.check())?;
         if hash != id {
             return Err(invalid("cache chunk hash"));
         }
@@ -555,12 +555,12 @@ fn validate_remaining(
         return Err(limit());
     }
     let expectedroots = BTreeSet::from(["chunks", "transfers", ".bimv-transfer.lock", MARKER]);
-    for n in names(root, 5, d)? {
+    for n in names(root, 5, || d.check())? {
         if !expectedroots.contains(n.as_str()) {
             return Err(invalid("unknown cache root during maintenance"));
         }
     }
-    let dirs = names(&root.join("transfers"), t.max_transfers, d)?;
+    let dirs = names(&root.join("transfers"), t.max_transfers, || d.check())?;
     for n in &dirs {
         d.check()?;
         if p.transfers.binary_search(n).is_err() {
@@ -575,11 +575,11 @@ fn validate_remaining(
         }
     }
     let mut actual = BTreeSet::new();
-    for n in names(&root.join("chunks"), t.max_cache_entries, d)? {
+    for n in names(&root.join("chunks"), t.max_cache_entries, || d.check())? {
         actual.insert(format!("chunks/{n}"));
     }
     for n in dirs {
-        for f in names(&root.join("transfers").join(&n), 2, d)? {
+        for f in names(&root.join("transfers").join(&n), 2, || d.check())? {
             actual.insert(format!("transfers/{n}/{f}"));
         }
     }
@@ -629,7 +629,7 @@ fn validate_remaining(
         }
         if actual.remove(&f.name) {
             work.charge(f.length, l)?;
-            if file_hash(&root.join(&f.name), f.length, d)? != f.hash {
+            if file_hash(&root.join(&f.name), f.length, || d.check())? != f.hash {
                 return Err(invalid("maintenance guarded file changed"));
             }
         } else if !f.remove {
