@@ -106,6 +106,25 @@ does not measure BIMopen regeneration, browser performance or real dense
 models.
 [Raw measurements](benchmarks/spatial-editor-attachment-2026-12-24.json)
 
+## Buffered and streamed inputs for one million spatial elements (2026-12-24)
+
+Both paths read the same 201,123,803 bytes of synthetic BIMopen JSON from
+disk on Linux. Each mode had one parse-only run and two full runs in
+separate processes. Full-run values are medians. All four full runs
+produced the same ordered digest of 256 verified blocks.
+
+| Input path | Decode-only time | Decode-only peak RSS | Full-run peak RSS |
+| --- | ---: | ---: | ---: |
+| Buffered JSON | 1.93 s | 792.5 MiB | 951.6 MiB |
+| Streamed JSON | 2.21 s | 600.7 MiB | 951.4 MiB |
+
+Streaming reduced the decode-only peak by 24%. The full-run peak was
+effectively unchanged. The retained geometry and partition allocations
+still overlap after decoding, even when the JSON buffers are absent.
+The test did not attribute those allocations by type. The producer's
+input interface still needs a host capable of supplying streams.
+[Raw measurements](benchmarks/spatial-stream-readers-2026-12-24.json)
+
 ## Reopening a retained view (2026-12-03)
 
 The viewer can retain one verified small model when returning to the project.

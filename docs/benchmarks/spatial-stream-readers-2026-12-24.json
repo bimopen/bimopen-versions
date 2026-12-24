@@ -1,0 +1,86 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-24",
+  "source_commit": "380c2a519c1deb958e8ab85005a790b5729c39ba",
+  "environment": "Linux 7.0.0-48-generic, Intel Core i9-9880H, rustc 1.99.0, release build with LTO disabled",
+  "method": [
+    "Generate the million-element synthetic triangle grid as two files before timing.",
+    "Decode the exact same files through in-memory buffers or directly through the reader API.",
+    "Measure one parse-only run per mode and two full partition, encode and verification runs per mode, each in a fresh process.",
+    "Compare SHA-256 commitments over the ordered block digests. Both modes also verify each block and check for duplicate or omitted elements.",
+    "Measure process peak RSS with GNU time. The decode timer includes reading the input files. Filesystem caches and ambient load are uncontrolled."
+  ],
+  "runs": {
+    "buffered-parse": {
+      "mode": "buffered",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 1930.45,
+      "peak_rss_kib": 811528
+    },
+    "streamed-parse": {
+      "mode": "streamed",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 2208.04,
+      "peak_rss_kib": 615088
+    },
+    "buffered-1": {
+      "mode": "buffered",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 1862.35,
+      "tiles_ms": 8300.76,
+      "verify_ms": 1885.29,
+      "tiles": 256,
+      "wire_bytes": 351187040,
+      "max_tile_bytes": 1372090,
+      "max_tile_parts": 3907,
+      "ordered_block_digest": "d78d49a64d06c75de037643391620dd1c66b75d7a95951fa23bcd1544a3014b8",
+      "peak_rss_kib": 974548
+    },
+    "streamed-1": {
+      "mode": "streamed",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 2312.47,
+      "tiles_ms": 7897.0,
+      "verify_ms": 1758.11,
+      "tiles": 256,
+      "wire_bytes": 351187040,
+      "max_tile_bytes": 1372090,
+      "max_tile_parts": 3907,
+      "ordered_block_digest": "d78d49a64d06c75de037643391620dd1c66b75d7a95951fa23bcd1544a3014b8",
+      "peak_rss_kib": 974164
+    },
+    "streamed-2": {
+      "mode": "streamed",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 2163.84,
+      "tiles_ms": 7980.69,
+      "verify_ms": 1752.56,
+      "tiles": 256,
+      "wire_bytes": 351187040,
+      "max_tile_bytes": 1372090,
+      "max_tile_parts": 3907,
+      "ordered_block_digest": "d78d49a64d06c75de037643391620dd1c66b75d7a95951fa23bcd1544a3014b8",
+      "peak_rss_kib": 974400
+    },
+    "buffered-2": {
+      "mode": "buffered",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 2073.43,
+      "tiles_ms": 8273.09,
+      "verify_ms": 1807.68,
+      "tiles": 256,
+      "wire_bytes": 351187040,
+      "max_tile_bytes": 1372090,
+      "max_tile_parts": 3907,
+      "ordered_block_digest": "d78d49a64d06c75de037643391620dd1c66b75d7a95951fa23bcd1544a3014b8",
+      "peak_rss_kib": 974424
+    }
+  }
+}
