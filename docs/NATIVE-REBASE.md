@@ -71,11 +71,11 @@ The indexed-rebase addition passes all 16 new native regressions within a 1,173-
 Start with the existing `rebase start` and a strict `RebasePlan` JSON file with the native tuple above. That command verifies generic history; native validation occurs through the commands below. Generic cancellation and Ready publication remain available through `rebase cancel/publish`.
 
 ```sh
-gitb rebase start project.gitb --plan-json plan.json --transaction START_TX
-gitb bimopen rebase inspect project.gitb --genesis G --checkpoint W
-gitb bimopen rebase decide project.gitb --genesis G --checkpoint W \
+bimv rebase start project.bimv --plan-json plan.json --transaction START_TX
+bimv bimopen rebase inspect project.bimv --genesis G --checkpoint W
+bimv bimopen rebase decide project.bimv --genesis G --checkpoint W \
   --resolutions-json choices.json --transaction DECISION_TX
-gitb bimopen rebase apply project.gitb --genesis G --checkpoint CHOSEN_W \
+bimv bimopen rebase apply project.bimv --genesis G --checkpoint CHOSEN_W \
   --model-transaction MODEL_TX --completion-transaction COMPLETION_TX \
   --allow-unvalidated --hash-workers auto
 ```

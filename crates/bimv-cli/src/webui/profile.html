@@ -1,0 +1,56 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Profile · BIMopen Versions</title>
+    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/profile.css">
+    <script defer src="/profile.js"></script>
+  </head>
+  <body class="profile-page">
+    <header class="topbar profile-topbar">
+      <span class="brand">bimv</span>
+      <span class="profile-topbar-divider" aria-hidden="true"></span>
+      <span class="local-label"><span class="dot"></span>Local workspace</span>
+    </header>
+    <main class="profile-main">
+      <p id="profile-status" role="status">Loading profile…</p>
+      <div id="profile-content" hidden>
+        <section class="profile-header" aria-labelledby="profile-name">
+          <div class="profile-avatar" id="profile-avatar" aria-hidden="true"></div>
+          <div class="profile-identity">
+            <h1 id="profile-name"></h1>
+            <p class="profile-handle" id="profile-handle"></p>
+            <p id="profile-bio" class="profile-bio" hidden></p>
+          </div>
+        </section>
+        <nav class="profile-nav" aria-label="Profile sections">
+          <a id="profile-overview-link">Overview</a>
+          <a id="profile-repositories-link">Repositories <span id="profile-count" class="profile-count"></span></a>
+        </nav>
+        <section id="profile-overview" aria-labelledby="profile-featured-title" hidden>
+          <div class="profile-section-heading">
+            <h2 id="profile-featured-title">Featured repositories</h2>
+            <a class="profile-link" id="profile-browse">View all repositories <span aria-hidden="true">→</span></a>
+          </div>
+          <ul id="profile-featured" class="profile-featured"></ul>
+        </section>
+        <section id="profile-repositories" aria-labelledby="profile-repositories-title" hidden>
+          <div class="profile-section-heading"><h2 id="profile-repositories-title">Repositories</h2></div>
+          <div class="profile-tools">
+            <label for="repository-search">Search repositories</label>
+            <input id="repository-search" type="search" placeholder="Name, description or model" autocomplete="off">
+            <label class="profile-filter">Show <select id="repository-filter"><option value="all">All repositories</option><option value="featured">Featured</option></select></label>
+            <label class="profile-filter">Sort <select id="repository-sort"><option value="asc">Name A–Z</option><option value="desc">Name Z–A</option></select></label>
+          </div>
+          <p id="repository-results" class="profile-results" role="status"></p>
+          <ul id="repository-list" class="profile-list"></ul>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

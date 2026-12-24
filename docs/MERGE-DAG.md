@@ -16,9 +16,9 @@ Integration workspace profile 3 is separate from revision codec profile 2 and na
 
 The kind-3 object begins with `47 42 01 03`, followed by unsigned 16-bit big-endian revision profile `2`, project ID (16 bytes), transaction ID (16 bytes), unsigned one-byte parent count, each ordered parent ID (32 bytes), optional model root, request fingerprint (32 bytes), and a UTF-8 message prefixed by its unsigned 64-bit big-endian byte length. The root uses the existing tag-0/tag-1 optional-ID encoding. The message maximum remains 4,096 bytes. The largest valid encoding is 4,464 bytes; a kind-2 revision remains bounded to 4,238 bytes. Unknown profiles/tags, noncanonical parent lists and trailing bytes are refused.
 
-The merge request uses the domain `gitb/local-merge-request/v2` followed by one NUL byte, project ID, transaction ID, length-prefixed branch bytes, mandatory first-parent ID, one-byte additional-parent count and ordered IDs, length-prefixed message, unsigned 64-bit change count and sorted unique changes. Change encodings keep the existing expected-blob optional ID and deletion/replacement framing. Empty merge changes are legal; empty legacy v1 draft requests remain refused. Content and request identities are SHA-256 of their complete respective canonical bytes.
+The merge request uses the domain `bimv/local-merge-request/v2` followed by one NUL byte, project ID, transaction ID, length-prefixed branch bytes, mandatory first-parent ID, one-byte additional-parent count and ordered IDs, length-prefixed message, unsigned 64-bit change count and sorted unique changes. Change encodings keep the existing expected-blob optional ID and deletion/replacement framing. Empty merge changes are legal; empty legacy v1 draft requests remain refused. Content and request identities are SHA-256 of their complete respective canonical bytes.
 
-Canonical DAG archives use `GBBACK` plus version byte 5 and NUL, then one base-role tag: 1 local draft, 2 authority journal, 3 signed realization or 4 credential lifecycle. Remaining tables follow that role's existing canonical order. DAG exchange uses separate `GBEXCH` version-2 framing and a matching capability declaration in its canonical header; a recomputed transport checksum cannot make a declared linear payload accept kind-3 revisions.
+Canonical DAG archives use `BVBACK` plus version byte 5 and NUL, then one base-role tag: 1 local draft, 2 authority journal, 3 signed realization or 4 credential lifecycle. Remaining tables follow that role's existing canonical order. DAG exchange uses separate `GBEXCH` version-2 framing and a matching capability declaration in its canonical header; a recomputed transport checksum cannot make a declared linear payload accept kind-3 revisions.
 
 ## Explicit resolved merge publication
 
@@ -35,10 +35,10 @@ The plan remains whole-record, document-local integration. It does not infer per
 The CLI selects this workflow explicitly:
 
 ```text
-gitb bimopen integrate --dag start ...
-gitb bimopen integrate --dag inspect ...
-gitb bimopen integrate --dag resolve ...
-gitb bimopen integrate --dag finalize ... --allow-unvalidated
+bimv bimopen integrate --dag start ...
+bimv bimopen integrate --dag inspect ...
+bimv bimopen integrate --dag resolve ...
+bimv bimopen integrate --dag finalize ... --allow-unvalidated
 ```
 
 `--dag` and `--incremental` are mutually exclusive. The default remains complete-snapshot workspace profile 1; `--incremental` remains bounded single-parent workspace profile 2. A capability change retires an already open native session even when its public base role stays local draft; callers must explicitly open a new complete baseline. The early session receipt lookup rechecks the captured capability in its own pinned read; fresh and racing prepared writes recheck it inside the native writer. General historical receipt inspection retains its separate role-only contract. A separate CLI invocation does not preserve an in-process baseline. Native import, complete diff and export remain complete-copy operations.
@@ -46,7 +46,7 @@ gitb bimopen integrate --dag finalize ... --allow-unvalidated
 Enable the capability explicitly on each selected repository:
 
 ```text
-gitb storage enable-merge-dag project-repository
+bimv storage enable-merge-dag project-repository
 ```
 
 This verifies complete retained content before a guarded format transition. It refuses a changed verification preimage; it does not automatically convert another replica on intake. An already enabled repository returns a health/schema-checked no-op without another complete closure scan. The command accepts the maintenance limits described in [integrity and backups](BACKUP-AND-INTEGRITY.md). No existing user project is converted merely by building or starting the CLI.
@@ -55,9 +55,9 @@ This verifies complete retained content before a guarded format transition. It r
 
 `Repository::is_ancestor`, `merge_bases`, `first_parent_log` and `topological_log` use one pinned read, validate bounded revision bytes/hash/project and return explicit graph work reports. General ancestry and merge bases follow all parents. Criss-cross histories may produce several maximal merge bases; the query does not invent a semantic virtual base. First-parent traversal is an explicitly narrower request.
 
-`gitb bimopen history PATH --dag` performs a complete bounded deterministic all-parent traversal and then truncates its display. `--limit` is a display allowance, not a resumable DAG cursor. The output reports the complete visited revision count and `resumable: false`. `--max-graph-revisions` bounds the graph walk; the remaining graph budgets retain their explicit library defaults. Default linear history refuses merge-kind rather than hiding its additional parents.
+`bimv bimopen history PATH --dag` performs a complete bounded deterministic all-parent traversal and then truncates its display. `--limit` is a display allowance, not a resumable DAG cursor. The output reports the complete visited revision count and `resumable: false`. `--max-graph-revisions` bounds the graph walk; the remaining graph budgets retain their explicit library defaults. Default linear history refuses merge-kind rather than hiding its additional parents.
 
-`gitb revision PATH REVISION --dag` explicitly displays a bounded envelope, kind and every parent; default revision inspection retains the old linear JSON shape and refuses merge-kind.
+`bimv revision PATH REVISION --dag` explicitly displays a bounded envelope, kind and every parent; default revision inspection retains the old linear JSON shape and refuses merge-kind.
 
 Graph revision/edge/work/byte/scratch/deadline allowances are separate from model treap depth and full maintenance limits. Graph defaults are 100,000 revisions, 800,000 edges, 64 MiB encoded revision bytes, 100,000 pending tasks, 4,000,000 work units, 64 MiB logical scratch and a 30-second cooperative graph deadline. Parent preparation also has a complete-closure allowance: default 10,000,000 objects and 4 GiB bytes, with the maintenance deadline covering the entire preparation. These defaults can refuse a larger repository. `DagIntegrationLimits.parents` permits explicit library overrides. The CLI also accepts optional `--max-parent-objects`, `--max-parent-bytes` and `--max-parent-seconds` only on `bimopen integrate --dag finalize`. Omitted flags preserve the defaults: 10,000,000 immutable CAS objects, 4,294,967,296 verified object bytes and a 600-second cooperative complete-parent-preparation deadline. Objects include tree nodes, values and revisions rather than native Element rows; the byte allowance is not database file size. The preparation deadline starts before its graph walk and covers graph plus closure work; it cannot interrupt an operating-system I/O call. These flags change only the three corresponding closure-maintenance fields. The graph's separate 30-second deadline and all other graph, scratch, shape, history, candidate and session caps remain unchanged. Non-DAG use is refused before opening the repository. The four-size measurement includes successful finalization at ten million synthetic native Elements under explicit library overrides, including a parent-closure allowance of 20,010,000 objects and a 16 GiB aggregate-byte allowance. It does not establish availability under the default CLI limits or qualification for arbitrary native models.
 

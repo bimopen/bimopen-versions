@@ -12,7 +12,7 @@ This is an experimental local, unattributed workflow. It does not establish perm
 
 `merge::plan_three_way(base, ours, theirs, limits)` accepts three structurally valid native version-2 snapshots. Every input must represent clean saved state: any journal row or `journal_header` causes refusal. The planner never clears a working journal or guesses a recovered-state materialization.
 
-Persistent `workflow::start_integration` additionally requires immutable GitB source revision IDs in the same local-draft repository. The declared base must be an ancestor of both input revisions within the ancestry budget. The target head must equal the explicitly supplied `ours` revision when beginning a new draft. The caller remains responsible for establishing that the native copies belong to one document lineage.
+Persistent `workflow::start_integration` additionally requires immutable BIMopen Versions source revision IDs in the same local-draft repository. The declared base must be an ancestor of both input revisions within the ancestry budget. The target head must equal the explicitly supplied `ours` revision when beginning a new draft. The caller remains responsible for establishing that the native copies belong to one document lineage.
 
 An element is one logical planning unit across the native element/type/view placement tables. Other data remains grouped by its exact native namespace/key, including document-wide header and opaque resources. The initial rules are:
 
@@ -28,7 +28,7 @@ Whole envelopes are selected; there is no property/geometric merge. Equal numeri
 
 The planner detects concurrent additions absent from the base, but cannot detect delete/recreate or undo-based incarnation reuse hidden behind an ID already present in the base. Such cases can appear as ordinary modifications or equal changes. A common base and matching native ID/kind do not prove object-incarnation continuity; the unvalidated-result opt-in does not supply that missing provenance.
 
-Plan and conflict IDs bind the exact ordered input context. They are SHA-256 summary commitments, not GitB revision addresses, signatures or admission receipts. Conflict summaries contain keys, placement and content hashes rather than raw payloads. The original source snapshots remain unchanged. Resolution IDs from a different plan cannot be silently reused.
+Plan and conflict IDs bind the exact ordered input context. They are SHA-256 summary commitments, not BIMopen Versions revision addresses, signatures or admission receipts. Conflict summaries contain keys, placement and content hashes rather than raw payloads. The original source snapshots remain unchanged. Resolution IDs from a different plan cannot be silently reused.
 
 ## Persistent draft and decisions
 
@@ -70,9 +70,9 @@ A storage error can have an uncertain outcome. Keep the exact retry identity and
 The repository must already contain the three native input revisions. Replace uppercase placeholders with their full revision/conflict identifiers. Example public transaction IDs below are distinct; use fresh identities for separate real operations.
 
 ```sh
-gitb bimopen integrate start project.gitb integration/review --target main --base BASE_REVISION --ours OURS_REVISION --theirs THEIRS_REVISION --expected-target-head OURS_REVISION --transaction 101112131415161718191a1b1c1d1e1f
-gitb bimopen integrate inspect project.gitb integration/review --limit 100
-gitb bimopen integrate resolve project.gitb integration/review --expected-head WORKSPACE_REVISION --conflict CONFLICT_ID --choice theirs --transaction 202122232425262728292a2b2c2d2e2f
+bimv bimopen integrate start project.bimv integration/review --target main --base BASE_REVISION --ours OURS_REVISION --theirs THEIRS_REVISION --expected-target-head OURS_REVISION --transaction 101112131415161718191a1b1c1d1e1f
+bimv bimopen integrate inspect project.bimv integration/review --limit 100
+bimv bimopen integrate resolve project.bimv integration/review --expected-head WORKSPACE_REVISION --conflict CONFLICT_ID --choice theirs --transaction 202122232425262728292a2b2c2d2e2f
 ```
 
 Repeat resolution and inspection as needed, using the returned workspace revision each time. Resolution choices are `ours`, `theirs`, `base` and `delete`. The inspection sample limit bounds the displayed conflict and resolution lists; it does not reduce the full validation work.
@@ -80,9 +80,9 @@ Repeat resolution and inspection as needed, using the returned workspace revisio
 Only after reviewing the explicit unvalidated-result boundary:
 
 ```sh
-gitb bimopen integrate finalize project.gitb integration/review --expected-head RESOLVED_WORKSPACE_REVISION --transaction 303132333435363738393a3b3c3d3e3f --allow-unvalidated --message "Reviewed local record selections"
-gitb bimopen integrate inspect project.gitb integration/review
-gitb bimopen export project.gitb RESULT_REVISION integrated-copy.bimopen
+bimv bimopen integrate finalize project.bimv integration/review --expected-head RESOLVED_WORKSPACE_REVISION --transaction 303132333435363738393a3b3c3d3e3f --allow-unvalidated --message "Reviewed local record selections"
+bimv bimopen integrate inspect project.bimv integration/review
+bimv bimopen export project.bimv RESULT_REVISION integrated-copy.bimopen
 ```
 
 Native export writes a new file with all retained model rows. It does not insert workflow metadata into that file or make a semantic validation claim. No network, voter cluster or credential store is required for this local-draft subset.

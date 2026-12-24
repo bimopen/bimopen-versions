@@ -763,10 +763,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitb-bimopen"
+name = "bimv-bimopen"
 version = "0.1.0"
 dependencies = [
- "gitb-core",
+ "bimv-core",
  "redb",
  "serde",
  "serde_json",
@@ -776,18 +776,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitb-cli"
+name = "bimv-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
  "getrandom 0.4.3",
- "gitb-bimopen",
- "gitb-core",
- "gitb-credentials",
- "gitb-editor-client",
- "gitb-exchange",
- "gitb-trust",
+ "bimv-bimopen",
+ "bimv-core",
+ "bimv-credentials",
+ "bimv-editor-client",
+ "bimv-exchange",
+ "bimv-trust",
  "hex",
  "redb",
  "serde",
@@ -797,7 +797,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitb-core"
+name = "bimv-core"
 version = "0.1.0"
 dependencies = [
  "atomicwrites",
@@ -813,12 +813,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitb-credentials"
+name = "bimv-credentials"
 version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
  "getrandom 0.4.3",
- "gitb-core",
+ "bimv-core",
  "hex",
  "keyring-core",
  "serde",
@@ -830,20 +830,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitb-editor-client"
+name = "bimv-editor-client"
 version = "0.1.0"
 dependencies = [
- "gitb-core",
+ "bimv-core",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "gitb-exchange"
+name = "bimv-exchange"
 version = "0.1.0"
 dependencies = [
- "gitb-core",
+ "bimv-core",
  "rustix 1.1.5",
  "serde",
  "serde_json",
@@ -852,12 +852,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitb-trust"
+name = "bimv-trust"
 version = "0.1.0"
 dependencies = [
  "atomicwrites",
  "getrandom 0.4.3",
- "gitb-core",
+ "bimv-core",
  "redb",
  "rustix 1.1.5",
  "serde",

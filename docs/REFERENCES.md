@@ -18,8 +18,8 @@ These identify the retained research snapshot, not a claim of current upstream s
 - [ifcmerge](https://github.com/brunopostle/ifcmerge), inspected commit `0ff5998424ffde472f2bfdc2d6f601cf01e44756`.
 - [IfcOpenShell and Bonsai](https://github.com/IfcOpenShell/IfcOpenShell), inspected commit `f44ef5a74df94a3d81d1b9e5c135240785a335bc` in the October 22, 2026 research snapshot.
 
-Third-party manuals and code retain their original terms. None is incorporated as GitB implementation by the documentation consolidation.
+Third-party manuals and code retain their original terms. None is incorporated as BIMopen Versions implementation by the documentation consolidation.
 
 ## License decision
 
-GitB adopts BIMopen's license, `AGPL-3.0-or-later`. [LICENSE](../LICENSE) copies the terms verbatim. [NOTICE](../NOTICE) identifies GitB-owned materials. Rust package manifests must declare or inherit `license = "AGPL-3.0-or-later"`. This does not relicense third-party research sources or imply that GitB uses BIMopen's dependencies.
+BIMopen Versions adopts BIMopen's license, `AGPL-3.0-or-later`. [LICENSE](../LICENSE) copies the terms verbatim. [NOTICE](../NOTICE) identifies BIMopen Versions-owned materials. Rust package manifests must declare or inherit `license = "AGPL-3.0-or-later"`. This does not relicense third-party research sources or imply that BIMopen Versions uses BIMopen's dependencies.

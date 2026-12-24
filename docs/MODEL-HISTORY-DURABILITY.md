@@ -32,7 +32,7 @@ Decoder callbacks receive provisional events before the final checksum and EOF h
 
 ## Implemented guarded storage envelope and witness
 
-The independent version-1 floor adds one canonical `metadata.storage` row over all four logical profiles. It binds the logical project/profile, a random physical replica identifier, sequence, previous floor identity, exact delta report and sorted table counts. Counts exclude the storage row itself. The independent `.gitb-storage` container retains checksummed prepared/completed `witness.json`, immutable `floors/<id>.json` and `redo/<digest>.delta`. Old binaries reject the three-row metadata inventory; old two-row repositories remain logically read-only. A legacy verified backup can be restored into a new protected replica; no automatic in-place adoption is performed.
+The independent version-1 floor adds one canonical `metadata.storage` row over all four logical profiles. It binds the logical project/profile, a random physical replica identifier, sequence, previous floor identity, exact delta report and sorted table counts. Counts exclude the storage row itself. The independent `.bimv-storage` container retains checksummed prepared/completed `witness.json`, immutable `floors/<id>.json` and `redo/<digest>.delta`. Old binaries reject the three-row metadata inventory; old two-row repositories remain logically read-only. A legacy verified backup can be restored into a new protected replica; no automatic in-place adoption is performed.
 
 An independently retained sequence and content-derived floor identity can detect selection of an older atomic database transaction. It does not independently prove arbitrary row membership under selective coherent rewriting. Complete-state membership commitments and incremental scrubbing require a separately qualified inventory design; a generation marker must not be described as such a proof. A verified full baseline plus retained, hash-linked exact deltas supplies reconstruction evidence only when every required segment remains available and is checked.
 
@@ -51,10 +51,10 @@ Any uncertain error after prepared-witness publication must retain evidence and 
 ## Available commands
 
 ```text
-gitb storage status REPOSITORY
-gitb storage recover SOURCE NEW_DESTINATION
-gitb storage inspect-pending SOURCE
-gitb storage recover-pending SOURCE NEW_DESTINATION \
+bimv storage status REPOSITORY
+bimv storage recover SOURCE NEW_DESTINATION
+bimv storage inspect-pending SOURCE
+bimv storage recover-pending SOURCE NEW_DESTINATION \
   --trust-store ACCOUNT_TRUST --confirm CONFIRMATION
 ```
 
@@ -80,7 +80,7 @@ The coordinator first acquires an account guard to learn and validate policy evi
 
 The original source remains byte-preserved and quarantined after success. Only the proposed state can be selected; inspection of the prior state is not a prior-state publication command. The destination has a new physical replica identity and preserves original logical revisions, signatures and receipts. The host receipt reports independent policy verification separately from shared admission, which remains false. Low-level core `publish_proposed` verifies content confirmation and source stability only: it is not fresh business authorization, organization identity, or shared admission. Hosts using that API directly must enforce their independent policy context.
 
-A publication or later host-finalization error is not proof that nothing happened. The structured coordination result distinguishes `not_attempted`, `returned_success` and `uncertain`. If publication returned success but host finalization failed, preserve the reported operation and continue with `gitb trust recover NEW_DESTINATION --trust-store ACCOUNT_TRUST --operation OPERATION_ID`. Do not overwrite the destination or clear the original barrier. For an uncertain publication, inspect any reserved destination before choosing a fresh destination for an exact retry. See [host trust](HOST-TRUST.md).
+A publication or later host-finalization error is not proof that nothing happened. The structured coordination result distinguishes `not_attempted`, `returned_success` and `uncertain`. If publication returned success but host finalization failed, preserve the reported operation and continue with `bimv trust recover NEW_DESTINATION --trust-store ACCOUNT_TRUST --operation OPERATION_ID`. Do not overwrite the destination or clear the original barrier. For an uncertain publication, inspect any reserved destination before choosing a fresh destination for an exact retry. See [host trust](HOST-TRUST.md).
 
 Recovery exposes `--max-floors` (10,000), `--max-redo-bytes` (8 GiB), all maintenance limits, and `--max-database-bytes` (8 GiB) for prepared inspection/recovery. The floor and redo-work budgets charge the reconstructed prior chain, the proposed transition and any additional ancestor-suffix replay; physical snapshot copying and full snapshot inspections have separate bounds. Maintenance snapshot budgets remain separate; ten million model records can exceed the default ten-million-object allowance because immutable nodes and blobs are additional objects. Cooperative duration limits apply to individual preparation, staging and revalidation phases; they are not one hard end-to-end timeout and cannot cancel blocked OS I/O.
 

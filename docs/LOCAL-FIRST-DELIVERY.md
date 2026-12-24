@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Local workflow delivery priority
 
-GitB's delivery priority is a usable BIMopen-oriented local workflow: save a version, inspect history, create a branch, compare changes, and integrate selected work with explicit conflicts. Experimental adapter, integration and offline exchange components now connect that local sequence without a voter cluster or mandatory signing. This is a locally exercised subset, with final aggregate qualification recorded separately; it is not stable storage or a complete collaboration product.
+BIMopen Versions's delivery priority is a usable BIMopen-oriented local workflow: save a version, inspect history, create a branch, compare changes, and integrate selected work with explicit conflicts. Experimental adapter, integration and offline exchange components now connect that local sequence without a voter cluster or mandatory signing. This is a locally exercised subset, with final aggregate qualification recorded separately; it is not stable storage or a complete collaboration product.
 
 Keep the implemented signing, protected software-key and independent host-trust interfaces as foundations. They do not authenticate the unsigned offline exchange path or complete the user workflow. Distributed consensus and shared admission remain planned, not implemented; their design is not an end-to-end delivery claim. Independent model/history floors, completed-history reconstruction and explicitly confirmed proposed-state recovery are implemented experimentally. Administrative resolution of incompatible policies and further filesystem, platform, power-loss and long-history qualification remain release blockers for a stable-storage claim.
 
@@ -29,7 +29,7 @@ packaging pattern of its vegetation plugin. The observed plugin interface
 covers element creation, regeneration and symbols. Collaboration needs a host
 interface for document lifecycle, bounded change batches and guarded
 application of model revisions. The host supplies permanent element identities
-and its versioned reference schema. The GitB editor protocol is one candidate
+and its versioned reference schema. The BIMopen Versions editor protocol is one candidate
 for connecting a host-owned native service to the plugin workflow. The
 supported plugin API version and backend on each platform remain open.
 
@@ -62,32 +62,32 @@ The following observations describe the currently inspected BIMopen implementati
 
 - Native element identifiers are document-local `u64` counters. Existing objects keep their numbers during ordinary edits, but disconnected copies can allocate the same number, and restoring an editor undo snapshot can reuse a number for a different newly created object. Treat concurrent-add and delete/recreate ambiguity conservatively; numeric equality alone does not establish permanent object identity.
 - `Document::changes` compares two copy-on-write snapshots by allocation identity in a linear map walk. It is non-destructive, but it is neither a persistent event feed nor a semantic comparison of independently loaded files. Independently loaded equal records need content-based comparison.
-- The native project description has no persistent global project UUID. Establish an explicit GitB project/lineage binding outside originals; filenames and descriptive names cannot establish it.
+- The native project description has no persistent global project UUID. Establish an explicit BIMopen Versions project/lineage binding outside originals; filenames and descriptive names cannot establish it.
 - Loading older documents can add defaults or migrate values. Retain raw source preimages and make any normalization versioned and visible.
 - Project header changes are separate from element changes. Units, project parameters, view settings, drawing order, documentation and allocation counters must also be retained and compared.
 - The native database separates elements, types, views, metadata, blobs, families and a working journal. The journal retains current unsaved changes and is cleared by save/discard; it is not an append-only version history.
 - Native project opening can request write access, and project-object cleanup can discard the working journal. Inspection must operate on an explicitly exported/quiescent copy or a qualified read-only snapshot; originals must remain untouched.
 - JSON document conversion does not preserve all database-only blob/family records. A complete adapter must retain those records and unknown supported opaque data, not only the document's visible elements.
-- Some imported geometry is inline in element payloads. Large records require a qualified resource/chunk mapping or an explicit bounded rejection. Never truncate content to fit GitB's current signed-edit limits.
-- Native blob keys are not GitB cryptographic commitments. Preserve the original key mapping and hash the actual retained bytes with GitB's own content identity.
+- Some imported geometry is inline in element payloads. Large records require a qualified resource/chunk mapping or an explicit bounded rejection. Never truncate content to fit BIMopen Versions's current signed-edit limits.
+- Native blob keys are not BIMopen Versions cryptographic commitments. Preserve the original key mapping and hash the actual retained bytes with BIMopen Versions's own content identity.
 
-The current undo representation already shares element payloads through `Arc`, while document snapshots clone their maps and header collections. Replacing undo storage with GitB needs a separate latency, grouping, cancellation and memory qualification; a persisted version is not automatically one editor undo step.
+The current undo representation already shares element payloads through `Arc`, while document snapshots clone their maps and header collections. Replacing undo storage with BIMopen Versions needs a separate latency, grouping, cancellation and memory qualification; a persisted version is not automatically one editor undo step.
 
 ## Evolving native formats
 
-The `.bimopen` file format is not final. Keep native layout, table names, encoding and migrations inside versioned adapter codecs, outside GitB's format-independent history and integration engine. The logical integration boundary represents element identity, properties, relationships, document context, resources and changes; it must not depend on today's database layout or `Document::changes` implementation.
+The `.bimopen` file format is not final. Keep native layout, table names, encoding and migrations inside versioned adapter codecs, outside BIMopen Versions's format-independent history and integration engine. The logical integration boundary represents element identity, properties, relationships, document context, resources and changes; it must not depend on today's database layout or `Document::changes` implementation.
 
-Each imported version must retain an adapter manifest identifying the source format/version, adapter/normalization version, source identity scheme, explicit project/lineage binding and supported read/write capabilities. A future native UUID scheme must be mapped explicitly to retained GitB identities rather than changing historical object identity by accident. An adapter projection is versioned data; decoding the same source through a different normalizer is not automatically the same canonical content.
+Each imported version must retain an adapter manifest identifying the source format/version, adapter/normalization version, source identity scheme, explicit project/lineage binding and supported read/write capabilities. A future native UUID scheme must be mapped explicitly to retained BIMopen Versions identities rather than changing historical object identity by accident. An adapter projection is versioned data; decoding the same source through a different normalizer is not automatically the same canonical content.
 
-Retain original supported source preimages and resource mappings. Reading a historical GitB version uses the recorded compatible decoder; exporting it to a newer native format is a separate explicit conversion into a new file. Conversion must not rewrite earlier commits, content identities or signed evidence. If migration changes the logical model, represent that change and its provenance in a new version.
+Retain original supported source preimages and resource mappings. Reading a historical BIMopen Versions version uses the recorded compatible decoder; exporting it to a newer native format is a separate explicit conversion into a new file. Conversion must not rewrite earlier commits, content identities or signed evidence. If migration changes the logical model, represent that change and its provenance in a new version.
 
 Separate capabilities for exact archival preservation, object-level inspection/comparison, qualified integration, and writing a particular native version. An unknown newer format may be archived as opaque original bytes where explicitly supported, but that does not imply object-level collaboration or safe native export. Refuse unsupported edits/exports and incompatible cross-version integration explicitly; never guess a schema, silently discard unknown data or convert everything to a mesh.
 
-Qualification must cover every advertised read/write version and migration pair, including added/removed fields, unknown records/resources, identity-scheme changes and independent reloads. Preserve old-version round trips where claimed. Coordinate a logical adapter/change interface with BIMopen as its implementation evolves; a stable GitB interface does not require freezing its native file format.
+Qualification must cover every advertised read/write version and migration pair, including added/removed fields, unknown records/resources, identity-scheme changes and independent reloads. Preserve old-version round trips where claimed. Coordinate a logical adapter/change interface with BIMopen as its implementation evolves; a stable BIMopen Versions interface does not require freezing its native file format.
 
 ## Native adapter: delivered subset and remaining gates
 
-The GitB-owned Rust adapter operates on exported copies. It identifies the supported native schema, reads one consistent snapshot, preserves complete supported table records and records a versioned adapter manifest. The initial archive preserves both saved rows and the working journal. The [export state selector](BIMOPEN-ADAPTER.md#export-a-model-state) can write the saved state or recover the journal into a new file with host-declared placement.
+The BIMopen Versions-owned Rust adapter operates on exported copies. It identifies the supported native schema, reads one consistent snapshot, preserves complete supported table records and records a versioned adapter manifest. The initial archive preserves both saved rows and the working journal. The [export state selector](BIMOPEN-ADAPTER.md#export-a-model-state) can write the saved state or recover the journal into a new file with host-declared placement.
 
 Element identity must span the native element/type/view table placement: moving an existing element between those tables must not silently create a new object. Raw table records still need separate namespaces. Reject ambiguous duplicate element IDs and preserve the mapping to native identifiers.
 
@@ -102,7 +102,7 @@ branch head. It writes a new native file and returns a temporary receipt in
 its JSON response:
 
 ```sh
-gitb bimopen deliver project.gitb "$REVISION" offline-delivery.bimopen
+bimv bimopen deliver project.bimv "$REVISION" offline-delivery.bimopen
 ```
 
 The receipt is marked `local_export_only`. It identifies the project,
@@ -110,7 +110,7 @@ revision, export mode, native codec and record counts, and reports
 `semantically_validated: false`. It is not stored beside the file and does
 not assert a verified author or issuer, a delivery base, produced documents,
 complete dependency closure, approval or model validity. This provides a
-local offline materialization from the data already retained in GitB; it
+local offline materialization from the data already retained in BIMopen Versions; it
 does not complete REL-01 or REL-04. See [native export](BIMOPEN-ADAPTER.md#export-a-model-state)
 for the supported archive, saved and recovered modes and their limits.
 
@@ -137,8 +137,8 @@ Importing bytes, selecting a local branch and integrating work remain separate a
 ## Inspect and fork a branch
 
 ```sh
-gitb branches repository --limit 50
-gitb branch repository design/option-b --from "$REVISION"
+bimv branches repository --limit 50
+bimv branch repository design/option-b --from "$REVISION"
 ```
 
 The list returns branch names and heads in name order. Pass its
@@ -161,8 +161,8 @@ Remove an ordinary LocalDraft branch name only after confirming its exact
 head. For a nonempty branch, supply that revision:
 
 ```sh
-gitb head repository --branch design/option-b
-gitb branch-delete repository design/option-b --expected-head "$HEAD"
+bimv head repository --branch design/option-b
+bimv branch-delete repository design/option-b --expected-head "$HEAD"
 ```
 
 For an empty branch, use `--expected-empty`. The operation removes the
@@ -179,25 +179,25 @@ The expected-head check and reference removal occur in one durable write.
 The [editor protocol](EDITOR-STDIO.md#revert-a-local-revision) exposes
 preview and apply while the editor owns the repository.
 
-Use `gitb head` to obtain the current head of the working model branch.
+Use `bimv head` to obtain the current head of the working model branch.
 Give `revert preview` that head and the revision to undo. The preview
 reads immutable history and changes no branch.
 
 ```sh
-gitb head repository --branch structures
-gitb revert preview repository "$REVISION" --expected-head "$HEAD"
-gitb revert apply repository "$REVISION" --branch structures \
+bimv head repository --branch structures
+bimv revert preview repository "$REVISION" --expected-head "$HEAD"
+bimv revert apply repository "$REVISION" --branch structures \
   --expected-head "$HEAD" --transaction "$TRANSACTION" --allow-unvalidated
 ```
 
 The revision must be reachable from the expected head. For a merge, pass
-`--mainline` with the one-based parent number to both commands. GitB
+`--mainline` with the one-based parent number to both commands. BIMopen Versions
 compensates the changes relative to that parent. For a root revision,
 the baseline is the empty model. A merge and all its parents stay in the
 history, so a later merge still sees those ancestors as integrated.
 
 For each record changed by the selected revision, the preview shows its
-before, after and current identities. GitB restores the before value if
+before, after and current identities. BIMopen Versions restores the before value if
 the record still has the after value. A record already at its before
 value needs no change. Any other value conflicts and stops the whole
 operation. Records outside the original change keep their current values.
@@ -225,8 +225,8 @@ head, title, status and whether the observed source and destination branch
 heads still match the proposal.
 
 ```sh
-gitb review list repository --limit 20
-gitb review list repository --after "$NEXT_AFTER" --limit 20
+bimv review list repository --limit 20
+bimv review list repository --after "$NEXT_AFTER" --limit 20
 ```
 
 The listing is read-only and local to this replica. A matching pair of model
@@ -240,12 +240,12 @@ explicit common ancestor as the base. The optional `--candidate` names
 an existing result that descends from the destination revision.
 
 ```sh
-gitb review open repository --source-branch structures --source "$SOURCE" \
+bimv review open repository --source-branch structures --source "$SOURCE" \
   --destination-branch main --destination "$DESTINATION" --base "$BASE" \
   --transaction "$REVIEW_ID" --title "Review structural changes"
-gitb review comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --transaction "$COMMENT_ID" --text "Check the opening width."
-gitb review history repository "$REVIEW_ID" --limit 20
+bimv review history repository "$REVIEW_ID" --limit 20
 ```
 
 Use the opening transaction ID as the review ID. Each mutation returns
@@ -263,7 +263,7 @@ to a specific revision, pass `--anchor anchor.json`. The anchor's
 | `project` | None |
 | `branch` | `branch`, one of the two branch names recorded by the proposal |
 | `revision` | `revision`, one of the proposal's exact revision IDs |
-| `element` | `revision` and `element`, the GitB record ID in that revision |
+| `element` | `revision` and `element`, the BIMopen Versions record ID in that revision |
 | `property` | `revision`, `element` and a host-defined `path` |
 | `viewpoint` | `revision`, a host-defined `format` and opaque UTF-8 `data` |
 
@@ -278,9 +278,9 @@ a new proposal for the same source and destination branch names. Supply
 the current model heads and a changed revision context for a replacement.
 
 ```sh
-gitb review close repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review close repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --transaction "$CLOSE_ID" --reason "Withdrawn"
-gitb review supersede repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review supersede repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --transaction "$SUPERSEDE_ID" --replacement "$NEW_REVIEW_ID" \
   --source-branch structures --source "$NEW_SOURCE" \
   --destination-branch main --destination "$NEW_DESTINATION" --base "$NEW_BASE" \
@@ -312,7 +312,7 @@ the `Comment` permission in that review branch's domain. The exact
 anchor JSON described above also works for signed comments.
 
 ```sh
-gitb review prepare-comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review prepare-comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --transaction "$COMMENT_TRANSACTION" --text "Check the opening width." --anchor anchor.json \
   --domain "$DOMAIN" --policy "$POLICY" --action "$ACTION_ID" --user "$USER" \
   --credential "$CREDENTIAL" --node "$NODE" --session "$SESSION"
@@ -324,16 +324,16 @@ returned confirmation digest. Submit the same text, anchor, review
 head and transaction with the signed envelope.
 
 ```sh
-gitb review add-signed-comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review add-signed-comment repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --transaction "$COMMENT_TRANSACTION" --text "Check the opening width." --anchor anchor.json \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
   --trust-store account-trust --expected-policy "$POLICY" --action signed-comment.json
-gitb review inspect-comment repository "$REVIEW_ID" "$COMMENT_REVISION" \
+bimv review inspect-comment repository "$REVIEW_ID" "$COMMENT_REVISION" \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" --trust-store account-trust
 ```
 
 The signed intent binds the exact text, anchor, opening proposal,
-review branch identity, parent event and transaction. GitB records
+review branch identity, parent event and transaction. BIMopen Versions records
 the comment revision and signed envelope atomically. The command
 checks the expected policy, enrolled author and device before accepting
 a fresh event. Ordinary review history displays the comment and its
@@ -350,10 +350,10 @@ identity and applicable authority history. Each replica independently
 pins the project authority in its account trust store.
 
 ```sh
-gitb review export-comment sender.gitb "$REVIEW_ID" "$COMMENT_REVISION" comment.json \
+bimv review export-comment sender.bimv "$REVIEW_ID" "$COMMENT_REVISION" comment.json \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
   --trust-store sender-trust
-gitb review import-comment recipient.gitb comment.json \
+bimv review import-comment recipient.bimv comment.json \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
   --trust-store recipient-trust
 ```
@@ -373,7 +373,7 @@ historical evidence. The legacy `import-comment` path records no verified
 importer attribution. When recipient accountability is needed,
 `prepare-comment-import` creates a separate action for a user with `Import`
 permission; sign it with the normal explicit-confirmation flow, then use
-`import-comment-attributed`. GitB appends the original comment and a distinct
+`import-comment-attributed`. BIMopen Versions appends the original comment and a distinct
 attribution event in one durable write. The original author signature and
 revision remain unchanged; the new event links the exact source revision and
 signed content to the recipient's signed action. Exact retries return the
@@ -396,15 +396,15 @@ signing command. The validation inputs identify a caller-supplied
 validation profile and the SHA-256 of its external report.
 
 ```sh
-gitb review prepare-approval repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review prepare-approval repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --domain "$DOMAIN" --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
   --policy "$POLICY" --action "$ACTION_ID" --user "$USER" --credential "$CREDENTIAL" \
   --node "$NODE" --session "$SESSION"
-gitb credentials sign-action repository --project "$PROJECT" --domain "$DOMAIN" \
+bimv credentials sign-action repository --project "$PROJECT" --domain "$DOMAIN" \
   --trusted-root "$ROOT" --trust-store account-trust --expected-policy "$POLICY" \
   --handle reviewer.json --node "$NODE" --body action-body.json \
   --confirm "$CONFIRMATION" --output signed-approval.json
-gitb review retain-approval repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review retain-approval repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
   --trust-store account-trust --expected-policy "$POLICY" --action signed-approval.json
@@ -415,7 +415,7 @@ base and candidate, and validation profile. Its validation commitment
 also binds the project, review ID, immutable opening and declared report
 digest. A comment changes the expected review head without changing
 that opening. A distinct review or validation report requires a fresh
-signature. GitB verifies the native revision closure, independently
+signature. BIMopen Versions verifies the native revision closure, independently
 retained policy floor, confirmation, signature and reviewer permission.
 It checks the review, model heads, branch identities and policy again
 before retaining the evidence. Semantic validation of the external
@@ -433,7 +433,7 @@ same review, validation digests and trust inputs as for approval.
 Use the publisher's user, credential, node, session and action IDs.
 
 ```sh
-gitb review prepare-publication repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review prepare-publication repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
   --trust-store account-trust --expected-policy "$POLICY" --approval "$APPROVAL_ACTION" \
@@ -446,14 +446,14 @@ publisher's handle and the returned confirmation digest. Then inspect
 the signed publication with the same context and approval IDs.
 
 ```sh
-gitb review inspect-publication repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
+bimv review inspect-publication repository "$REVIEW_ID" --expected-head "$REVIEW_HEAD" \
   --validation-profile "$VALIDATOR" --validation-report "$REPORT" \
   --project "$PROJECT" --domain "$DOMAIN" --trusted-root "$ROOT" \
   --trust-store account-trust --expected-policy "$POLICY" --approval "$APPROVAL_ACTION" \
   --action signed-publication.json
 ```
 
-Repeat `--approval` to select additional retained actions. GitB checks
+Repeat `--approval` to select additional retained actions. BIMopen Versions checks
 each distinct reviewer's identity, approval context and current
 eligibility. The publisher requires the separate `Publish` permission
 and explicit confirmation. The publisher signs the candidate, expected

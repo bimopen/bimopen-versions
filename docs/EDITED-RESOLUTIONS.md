@@ -3,9 +3,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
-GitB can retain an explicit edited whole-record solution alongside the base, local, alternate and deletion choices. Integration workspace profile 4 and native rebase adapter profile 2 opt into this capability. Existing workspace profiles 1–3, native rebase adapter 1 and their encodings remain unchanged. This is experimental local, unattributed operation; it does not authenticate a person or implement shared admission.
+BIMopen Versions can retain an explicit edited whole-record solution alongside the base, local, alternate and deletion choices. Integration workspace profile 4 and native rebase adapter profile 2 opt into this capability. Existing workspace profiles 1–3, native rebase adapter 1 and their encodings remain unchanged. This is experimental local, unattributed operation; it does not authenticate a person or implement shared admission.
 
-An edited solution contains an exact native `RecordKey` and complete raw value. Element, Type and View placement can change only while preserving the conflict's exact local `u64` identifier. Every other record must keep its exact namespace/key. A zero-length opaque resource remains a resource; `delete` is a separate choice. Saved element values include their version-1 element envelope and matching identifier. Unknown fields are retained exactly when included in the supplied replacement; GitB does not reconstruct missing fields or infer a new identity.
+An edited solution contains an exact native `RecordKey` and complete raw value. Element, Type and View placement can change only while preserving the conflict's exact local `u64` identifier. Every other record must keep its exact namespace/key. A zero-length opaque resource remains a resource; `delete` is a separate choice. Saved element values include their version-1 element envelope and matching identifier. Unknown fields are retained exactly when included in the supplied replacement; BIMopen Versions does not reconstruct missing fields or infer a new identity.
 
 The adapter validates supported native codec 2 framing, matching local identifiers, clean Saved state, mandatory metadata, unique Element/Type/View placement and aggregate record/byte limits. It checks the combined candidate, not only individual edited rows. These checks do **not** establish permanent identity, complete references, geometry or editor validity. Finalization and replay still require explicit `--allow-unvalidated`. Reference findings never replace private preparation or authorize publication.
 
@@ -20,11 +20,11 @@ The portable `resolution::{RecordResolution, RecordResolutionChoice}` types own 
 Partial choices and replacements remain durable on the workspace branch. Each historical decision is revalidated against the exact source context; old edited values remain in immutable history. Finalization atomically publishes a genuine multiple-parent model result and finalized workspace status. A stale target or workspace rejects publication. Exact historical retries return the retained operation after later heads and do not reapply it. Source-deleted backup/restore retains source revisions and edited decision bytes; broader backup/storage qualification remains in the durability plan.
 
 ```sh
-gitb bimopen integrate --edited start project.gitb review --base BASE --ours OURS --theirs THEIRS --expected-target-head OURS --transaction TX
-gitb bimopen integrate --edited inspect project.gitb review
-gitb bimopen integrate --edited resolve project.gitb review --expected-head WORKSPACE --conflict CONFLICT --choice edited --record-key-json replacement-key.json --raw-file replacement.raw --transaction TX
-gitb bimopen integrate --edited impact project.gitb review --dependents-of 42
-gitb bimopen integrate --edited finalize project.gitb review --expected-head RESOLVED --transaction TX --allow-unvalidated
+bimv bimopen integrate --edited start project.bimv review --base BASE --ours OURS --theirs THEIRS --expected-target-head OURS --transaction TX
+bimv bimopen integrate --edited inspect project.bimv review
+bimv bimopen integrate --edited resolve project.bimv review --expected-head WORKSPACE --conflict CONFLICT --choice edited --record-key-json replacement-key.json --raw-file replacement.raw --transaction TX
+bimv bimopen integrate --edited impact project.bimv review --dependents-of 42
+bimv bimopen integrate --edited finalize project.bimv review --expected-head RESOLVED --transaction TX --allow-unvalidated
 ```
 
 The uppercase tokens represent actual immutable IDs or transaction IDs. For example, `replacement-key.json` can contain `{"element":"42"}`. The raw file contains the entire replacement native value, rather than a textual patch. Key/raw inputs must be bounded regular files without symlinks. Input flags require `--choice edited` and profile 4. `--edited` cannot be combined with `--incremental` or `--dag`; other choices remain available within profile 4.
@@ -36,10 +36,10 @@ Inspection returns bounded conflict and resolution samples. Edited choices are s
 `rebase_edited::NativeRebaseSession` mirrors the existing native replay facade under explicit adapter profile 2. Start a generic guarded LinearSource operation using a plan with `adapter_profile: 2`, `native_codec: 2` and `projection: 1`, then select `--adapter-profile 2` on native commands. Default native commands retain adapter 1. Mixed workspace, adapter and decision formats refuse; there is no automatic upgrade of retained decisions.
 
 ```sh
-gitb bimopen rebase inspect project.gitb --genesis GENESIS --checkpoint CHECKPOINT --adapter-profile 2
-gitb bimopen rebase decide project.gitb --genesis GENESIS --checkpoint CHECKPOINT --adapter-profile 2 --resolutions-json choices.json --transaction TX
-gitb bimopen rebase impact project.gitb --genesis GENESIS --checkpoint DECIDED --adapter-profile 2 --dependents-of 42
-gitb bimopen rebase apply project.gitb --genesis GENESIS --checkpoint DECIDED --adapter-profile 2 --model-transaction MODEL_TX --completion-transaction COMPLETE_TX --allow-unvalidated
+bimv bimopen rebase inspect project.bimv --genesis GENESIS --checkpoint CHECKPOINT --adapter-profile 2
+bimv bimopen rebase decide project.bimv --genesis GENESIS --checkpoint CHECKPOINT --adapter-profile 2 --resolutions-json choices.json --transaction TX
+bimv bimopen rebase impact project.bimv --genesis GENESIS --checkpoint DECIDED --adapter-profile 2 --dependents-of 42
+bimv bimopen rebase apply project.bimv --genesis GENESIS --checkpoint DECIDED --adapter-profile 2 --model-transaction MODEL_TX --completion-transaction COMPLETE_TX --allow-unvalidated
 ```
 
 An owned JSON choice has the following form; `raw` contains the real complete byte sequence for that value:

@@ -72,7 +72,7 @@ The native and index families do not silently widen configured writer/native lim
 The `native_reference_index_scale` example accepts one even saved-object count from 12 through 10,000,000. Its synthetic named records contain Level, WallType, OpeningType, Wall and Opening cohorts, duplicate header references, ordinary nonreference integers and one opaque one-MiB resource. They are reference-shaped native envelopes, not editor-loadable buildings or qualified geometry.
 
 ```sh
-cargo run --release -p gitb-bimopen --example native_reference_index_scale -- 100000
+cargo run --release -p bimv-bimopen --example native_reference_index_scale -- 100000
 ```
 
 The workload observes six cumulative states: baseline, a nonreference raw edit to the heavily referenced Level 1, one outgoing host change, Element-to-View placement of the same local ID and kind, a real target-kind change, and deletion of that target. It measures complete indexed opening, preparation and protected native commit separately. Both the actual kind change and deletion process the full affected incoming neighborhood under explicitly raised caps. The same-kind raw edit and placement require zero incoming-edge visits. A held older prepared operation is retried after later acknowledgements without rewinding the index or cursor.

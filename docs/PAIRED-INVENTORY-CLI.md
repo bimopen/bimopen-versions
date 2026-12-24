@@ -3,10 +3,10 @@
 SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
-`gitb exchange diff SOURCE TARGET` compares two actual complete local native repositories as bounded, redacted metadata observations. It does not merge, delete, admit history, move references or authenticate a user.
+`bimv exchange diff SOURCE TARGET` compares two actual complete local native repositories as bounded, redacted metadata observations. It does not merge, delete, admit history, move references or authenticate a user.
 
 ```sh
-gitb exchange diff ./source-replica ./target-replica \
+bimv exchange diff ./source-replica ./target-replica \
   --max-output-rows 200 --max-output-bytes 1048576 \
   --page-rows 128 --max-pages 1000
 ```
@@ -26,7 +26,7 @@ Successful output uses the normal `api_version`, `ok`, `result` envelope. `resul
 - `key_commitment`: project- and type-bound commitment of the native key.
 - `source` and/or `target`: complete stored `value_bytes` and `value_commitment`.
 
-Raw record contents, reference names, transaction IDs, project/replica labels and local paths are absent. Key commitments hash the domain `gitb/cli/exchange-diff/key/v1` followed by a zero byte, project bytes, one native key-kind tag, big-endian 64-bit key byte length and native key bytes. Commitments are linkable observations; redaction does not establish anonymity, user identity or confidentiality for guessable data.
+Raw record contents, reference names, transaction IDs, project/replica labels and local paths are absent. Key commitments hash the domain `bimv/cli/exchange-diff/key/v1` followed by a zero byte, project bytes, one native key-kind tag, big-endian 64-bit key byte length and native key bytes. Commitments are linkable observations; redaction does not establish anonymity, user identity or confidentiality for guessable data.
 
 Target-only records are retained-history observations, not deletion candidates. A `different` transaction/event row reports divergent records under the same native key; it is an explicit collision observation and confers no overwrite or merge authority. Matching object IDs are compared through the underlying actual-byte integrity check. The response explicitly sets `verified_user_identity: false`, `metadata_observations_only: true`, `merge_authority: false`, `target_only_deletion: false`, and `durable_resume: false`.
 

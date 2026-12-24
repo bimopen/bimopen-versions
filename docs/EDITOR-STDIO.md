@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Supervised local editor protocol
 
-An editor can launch `gitb serve-stdio` once for a protected LocalDraft
+An editor can launch `bimv serve-stdio` once for a protected LocalDraft
 repository. The child holds the repository lock until it exits and serves
 requests sequentially. One background worker can compare retained revisions
 while the child continues serving requests. Repeated reads reuse the open
@@ -11,7 +11,7 @@ and update only the affected records and tree paths through the native
 adapter session.
 
 ```sh
-gitb serve-stdio PROJECT_DIRECTORY --project PROJECT_ID --edit-branch main
+bimv serve-stdio PROJECT_DIRECTORY --project PROJECT_ID --edit-branch main
 ```
 
 The parent starts the executable with piped standard input and output and
@@ -34,11 +34,11 @@ Before launching `serve-stdio`, the host can import a complete structured
 projection into an existing LocalDraft repository and working branch.
 Pass the expected project ID independently of the projection and use a
 new transaction ID for the first import. A fresh import requires an empty
-branch. `gitb init PROJECT_DIRECTORY --project PROJECT_ID` creates a new
+branch. `bimv init PROJECT_DIRECTORY --project PROJECT_ID` creates a new
 repository with an empty `main` branch.
 
 ```sh
-gitb import-records PROJECT_DIRECTORY --project PROJECT_ID --branch main \
+bimv import-records PROJECT_DIRECTORY --project PROJECT_ID --branch main \
   --transaction TRANSACTION_ID --message "Import initial model records" < projection.bin
 ```
 
@@ -46,13 +46,13 @@ The host supplies the adapter declaration, including its project, lineage,
 identity and any reference schema. The declaration must specify
 `ExactRecords` reconstruction and incremental batch support. A Rust host
 can produce the canonical envelopes with
-`gitb_core::adapter::codec::{encode_declaration, encode_record}`. Send them
+`bimv_core::adapter::codec::{encode_declaration, encode_record}`. Send them
 on binary stdin using this layout. All integers are unsigned and big-endian.
-[Canonical adapter codec source](../crates/gitb-core/src/adapter/codec.rs).
+[Canonical adapter codec source](../crates/bimv-core/src/adapter/codec.rs).
 
 | Field | Encoding |
 | --- | --- |
-| Stream version | The eight ASCII bytes `GITBPRJ1`. |
+| Stream version | The eight ASCII bytes `BIMVPRJ1`. |
 | Adapter declaration | A `u32` byte length followed by the canonical `GBAD` envelope. |
 | Model record count | A `u64` count, excluding the declaration. |
 | Model records | For each record, a `u32` byte length followed by its canonical `GBAR` envelope. |
@@ -63,14 +63,14 @@ version `1`, then namespace, key and value in that order. Each of those
 three fields has a `u64` byte length followed by its exact bytes.
 
 Records may arrive in any order. Duplicate addresses and projected-ID
-collisions are refused. GitB stages and checks the complete stream before
+collisions are refused. BIMopen Versions stages and checks the complete stream before
 publishing one revision. The JSON result contains `receipt`, `records`,
 `semantically_validated: false` and `shared_admission: false`.
 Use `receipt.revision` with `open_edit` if it is still the working tip.
 
 If the reply is lost, retry with the same project, branch, transaction,
 message, declaration and address-to-payload map. Record order does not
-affect the retry. GitB verifies and returns the original receipt with
+affect the retry. BIMopen Versions verifies and returns the original receipt with
 `replayed: true`, even if later edits have advanced the branch.
 
 The defaults are one million model records (`--max-records`), 512 MiB of
@@ -84,8 +84,8 @@ row, its key, the active in-memory batch and transient encoded rows during
 flush. `--max-bytes` separately bounds the stream and payload spool. These
 logical limits do not bound redb's internal cache, file
 system overhead or total process RSS. Initial tree construction retains only
-its depth-bounded right spine. The host must close the write end of GitB's
-stdin pipe after sending the last byte so GitB can verify EOF. A blocked stdin
+its depth-bounded right spine. The host must close the write end of BIMopen Versions's
+stdin pipe after sending the last byte so BIMopen Versions can verify EOF. A blocked stdin
 read may hold the repository lock beyond the cooperative deadline.
 
 ## Framing
@@ -146,7 +146,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 
 For a generic adapter record, the element ID is the canonical address
 projection, and the returned bytes are the generic adapter envelope. Rust
-hosts can use `gitb_core::adapter::codec` to derive IDs and decode records.
+hosts can use `bimv_core::adapter::codec` to derive IDs and decode records.
 The comparison skips equal subtrees and uses blob IDs without loading
 payloads. The value limit is 1 MiB. A comparison can report up to 4,096 changes
 within a budget of 100,000 node reads, 16 MiB of encoded node reads, 2,048
@@ -196,7 +196,7 @@ read-only observations for the selected revisions.
 
 When the greeting advertises `revision_declarations`, send
 `revision_declaration` for each exact revision the host intends to compare.
-GitB checks the requested revision, the selected manifest's content hash
+BIMopen Versions checks the requested revision, the selected manifest's content hash
 and framing, and the declaration's project. It reads the manifest by its
 reserved key. The lookup is read-only and works for generic projections
 with or without incremental edit support. It leaves full model verification
@@ -207,7 +207,7 @@ The `declaration` object contains `project`, `lineage` as an array of bytes,
 and `descriptor`. The descriptor and optional `reference_schema` use the
 same field names as the Rust types. Enum values use snake_case, such as
 `permanent_birth`, `lineage_scoped_reusable`, `representation_only`,
-`exact_records` and `not_inspected`. See the [adapter types](../crates/gitb-core/src/adapter/types.rs).
+`exact_records` and `not_inspected`. See the [adapter types](../crates/bimv-core/src/adapter/types.rs).
 
 Before matching projected record IDs as the same objects in an overlay,
 check that both revisions use a compatible projection, identity scheme
@@ -218,7 +218,7 @@ declaration IDs is a conservative way to require identical declarations.
 
 When the greeting advertises `guarded_overlay_comparison`, send
 `compare_overlay_start` with the exact `before` and `after` revision IDs
-and the `declaration_id` expected at both endpoints. GitB checks that both
+and the `declaration_id` expected at both endpoints. BIMopen Versions checks that both
 revisions carry that exact canonical declaration, with `exact_records`
 reconstruction and an identity kind other than `representation_only`.
 A missing or incompatible declaration returns `invalid` before starting
@@ -277,7 +277,7 @@ can request unchanged dependencies from the same revision as the record it
 is evaluating. For a generic projection, decode the returned envelopes
 with the adapter contract and use the adapter's identity and reference
 rules. The host determines which records represent visible objects and
-derives geometry in each branch context. GitB returns exact stored bytes
+derives geometry in each branch context. BIMopen Versions returns exact stored bytes
 and leaves the edit session in place.
 
 ### List and create branches
@@ -400,7 +400,7 @@ later by the transfer process. The greeting advertises `delta_intake` and
    editor continues to own and use the repository.
 
    ```sh
-   gitb exchange transfer fetch-offered-delta-ssh HOST OFFER.json CACHE
+   bimv exchange transfer fetch-offered-delta-ssh HOST OFFER.json CACHE
    ```
 
    An interrupted transfer can be resumed with `--resume MANIFEST_ID` using
@@ -505,7 +505,7 @@ require the original branch tips.
 
 Each page examines at most `limit` references in workspace-name order
 under `workflow/editor/`. Names without a canonical operation ID and empty
-references are skipped. GitB filters candidates by the configured target
+references are skipped. BIMopen Versions filters candidates by the configured target
 branch before auditing their workspace history. Discovery reads
 workspace metadata and history without scanning model records. The page
 shares one workspace audit budget. On `limit`, try a smaller page or
@@ -627,7 +627,7 @@ compare archived scenes. Browser requests are read-only in this mode.
 Refresh the branch list after a save to select the new head. The revision
 currently open in the viewer stays pinned. Scenes attached by the host
 become available as soon as the attachment is acknowledged. The preview
-does not launch a separate GitB repository owner. The URL expires when the
+does not launch a separate BIMopen Versions repository owner. The URL expires when the
 supervised process exits, including after `shutdown` or clean pipe EOF.
 
 ## Archive a host-generated scene
@@ -653,7 +653,7 @@ renaming when producing a file directly there.
 | `scene_status` | `revision` | `revision`, `available`, `scene_bytes` |
 | `attach_scene` | `revision`, `digest` | The same fields for the archived scene |
 
-The request carries the digest as a content ID. GitB selects the file in the
+The request carries the digest as a content ID. BIMopen Versions selects the file in the
 configured directory and checks its byte limit, digest, complete scene data,
 project, exact revision and retained adapter declaration before archiving.
 `scene_status` reports `available: false` and `scene_bytes: null` for
@@ -665,7 +665,7 @@ Model save and scene attachment have separate acknowledgments. If the scene
 reply is lost, keep the same input and retry attachment with the same revision
 and digest after reconnecting, or query the revision's scene status if only
 availability is needed. A different scene for the same revision is refused.
-After acknowledgment, the host may remove the inbox file. GitB leaves the
+After acknowledgment, the host may remove the inbox file. BIMopen Versions leaves the
 inbox untouched and uses the same scene archive as the local WebUI. The
 handoff leaves the current edit and prepared batch in place and runs
 synchronously. Call it from the host's background worker.
@@ -720,7 +720,7 @@ scene subsystem, a worker can discover and deliver the package without
 opening the local repository:
 
 ```sh
-gitb exchange transfer fetch-scenes-ssh HOST CACHE INBOX --project PROJECT --revision REVISION
+bimv exchange transfer fetch-scenes-ssh HOST CACHE INBOX --project PROJECT --revision REVISION
 ```
 
 Use the project ID from the verified editor greeting and the exact retained
@@ -749,10 +749,10 @@ synchronous request on the host's background worker.
 
 ## Save and recover
 
-A Rust host can use the [editor client crate](../crates/gitb-editor-client)
+A Rust host can use the [editor client crate](../crates/bimv-editor-client)
 with the child process's private pipes. `EditorClient::connect` takes an
 independently obtained project ID, physical replica ID and working branch.
-Read the physical replica ID with `gitb storage status` before starting the
+Read the physical replica ID with `bimv storage status` before starting the
 owner. The client checks the greeting before sending requests. The client exposes the save
 operations below and accepts the adapter contract's `RecordBatch` directly.
 It bounds frames, matches replies to requests and keeps prepared tokens
@@ -798,12 +798,12 @@ For a lost acknowledgement after a child exits, open a new connection to the
 same physical replica and edit branch and call `recover_edit` with the exact
 original `batch`. When the transaction is retained, one pinned read
 transaction checks the declaration at the exact base revision and every
-affected record preimage. GitB reconstructs the canonical request, matches
+affected record preimage. BIMopen Versions reconstructs the canonical request, matches
 it to the retained transaction, and verifies the resulting native root.
 This verifies the retained edit within its affected-record scope. Complete
 integrity verification remains a separate operation.
 
-When the receipt is absent, GitB still verifies the complete historical
+When the receipt is absent, BIMopen Versions still verifies the complete historical
 baseline under the launch baseline limits before returning a verified miss.
 The result contains `receipt` (null on a verified miss) and
 `semantically_validated: false`. Recovery leaves the working branch, any

@@ -3,6 +3,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
+The historical reports under this directory were measured when the project was named GitB.
+
 The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
@@ -58,7 +60,7 @@ For the original revision its five warm samples ranged from
 25.3–219.9 ms. On the candidate
 the first orientation change reached the next animation-frame callback in
 roughly 3–12 ms by median. Selecting an element from the list took 102–347
-ms by median. The GitB service high-water RSS stayed below 15 MiB in all
+ms by median. The BIMopen Versions service high-water RSS stayed below 15 MiB in all
 available-scene trials. Browser process-tree PSS after the candidate's warm
 trials was about 368–373 MiB by median, including browser overhead.
 
@@ -145,7 +147,7 @@ building fixtures are still needed for a capacity claim.
 
 ## Disk-backed staged import and full replacement (2026-12-01)
 
-The release example `gitb-core/examples/staged_record_import_scale.rs`
+The release example `bimv-core/examples/staged_record_import_scale.rs`
 measured a synthetic exact-record adapter on an Intel Core i9-9880H
 (8 cores / 16 threads), Linux x86-64, with temporary data and the repository
 on the local NVMe ext4 filesystem. Each run used one sample, an 8-GiB
@@ -194,7 +196,7 @@ remeasured on the same filesystem:
 All three updated runs verified sampled values, branch heads and exact replay.
 At ten million records, the process-wide output counter fell from about
 232 GiB to 39.4 GiB; the repository file size stayed 4,294,971,392 bytes.
-Peak RSS was 2,193 MiB. The complete `gitb-core` suite and the targeted
+Peak RSS was 2,193 MiB. The complete `bimv-core` suite and the targeted
 4,100-record multi-batch replacement tests pass on this code. These are still
 single Linux measurements, not cross-platform or production BIM qualification.
 During the ten-million run, a spot check found 9.3 GiB under the benchmark's
@@ -372,7 +374,7 @@ The Linux x86-64 release build read a [host projection stream](EDITOR-STDIO.md#i
 from a local file on an Intel Core i9-9880H. Each record had the ASCII
 namespace `elements`, an eight-byte big-endian sequence key starting at
 zero, and an eight-byte value equal to that key. The declaration used
-adapter ID `org.gitb.benchmark`, lineage `initial-import-benchmark`,
+adapter ID `it.bimopen.versions.benchmark`, lineage `initial-import-benchmark`,
 identity scheme `synthetic-permanent` with permanent-birth identity, and
 version `1` throughout. It declared exact record reconstruction and
 incremental batches. The command ran once
@@ -1964,12 +1966,12 @@ The patched 10M whole-process peak includes constructing the large initial model
 ## Reproduction and budgets
 
 ```sh
-cargo build --release -p gitb-core --examples --locked
-cargo run --release -p gitb-core --example local_scale -- 1000000
-cargo run --release -p gitb-core --example maintenance_scale -- 1000000
-cargo run --release -p gitb-core --example authority_scale -- 1000000
-cargo run --release -p gitb-core --example signed_scale -- 10000000
-cargo build --release -p gitb-trust --example host_trust_scale --offline --locked
+cargo build --release -p bimv-core --examples --locked
+cargo run --release -p bimv-core --example local_scale -- 1000000
+cargo run --release -p bimv-core --example maintenance_scale -- 1000000
+cargo run --release -p bimv-core --example authority_scale -- 1000000
+cargo run --release -p bimv-core --example signed_scale -- 10000000
+cargo build --release -p bimv-trust --example host_trust_scale --offline --locked
 target/release/examples/host_trust_scale 10000000
 target/release/examples/host_trust_scale 10000000 --edits-only
 ```
@@ -2001,7 +2003,7 @@ All import timings include complete-snapshot validation/projection; one changed 
 Reproduce with a new destination directory:
 
 ```sh
-cargo run -p gitb-bimopen --release --example native_record_scale -- new-adapter-repository 100000
+cargo run -p bimv-bimopen --release --example native_record_scale -- new-adapter-repository 100000
 ```
 
 The harness accepts 1 through 100,000 elements and refuses an existing repository destination. The [adapter guide](BIMOPEN-ADAPTER.md) describes preservation, configurable limits and remaining identity/integration boundaries.
@@ -2031,7 +2033,7 @@ These operations still process complete snapshots. Repeated individual resolutio
 Reproduce into a new destination:
 
 ```sh
-cargo run -p gitb-bimopen --release --example local_integration_scale -- new-integration-repository 100000
+cargo run -p bimv-bimopen --release --example local_integration_scale -- new-integration-repository 100000
 ```
 
 The harness accepts 2 through 100,000 elements. See [local integration](LOCAL-INTEGRATION.md) for conflict choices, typed provenance, fixed limits and the explicit unvalidated-result gate.
@@ -2072,8 +2074,8 @@ The ignored release qualification `publishes_the_default_advertisement_ceiling` 
 Reproduce with a new destination directory:
 
 ```sh
-cargo build --release --locked -p gitb-exchange --example offline_scale
-cargo run --release --locked -p gitb-exchange --example offline_scale -- new-exchange-run 100000
+cargo build --release --locked -p bimv-exchange --example offline_scale
+cargo run --release --locked -p bimv-exchange --example offline_scale -- new-exchange-run 100000
 ```
 
 ## Temporary native mutation capture
@@ -2099,8 +2101,8 @@ Initial commit timers include temporary capture and flush; small-edit timers inc
 The spool is flushed and deleted; it is **not an independently durable model/history floor**. The rollback blocker remains open, and future witness persistence must be measured separately. No full graph verification or backup/restore runs in these three cases. Twenty edit samples per size, small opaque values and ordinary caches do not qualify native BIM capacity, geometry, semantic merging, networking, power-loss recovery or production latency. The JSON preserves exact timings, source/executable hashes, limits and a separately tested codec vector; older reports retain their original implementation identities.
 
 ```sh
-cargo build --release --locked -p gitb-core --example local_scale
-cargo run --release --locked -p gitb-core --example local_scale -- 10000000
+cargo build --release --locked -p bimv-core --example local_scale
+cargo run --release --locked -p bimv-core --example local_scale -- 10000000
 ```
 
 ## Protected writes with bounded independent-value hashing (2026-10-24)
@@ -2582,13 +2584,13 @@ A separate native reader checked keys, exact row bytes and table inventory
 in all twelve exports. The retained repository witnesses and native input
 hashes remained unchanged. The one-pass path was faster in the repeated
 100,000-element test and did not show a consistent latency advantage at one
-million. GitB keeps the two-pass default and exposes the new path as
+million. BIMopen Versions keeps the two-pass default and exposes the new path as
 `--single-pass`. These measurements use one Linux host and cover archival
 export. [Raw observations](benchmarks/native-2027-archive-one-pass-export-2026-12-02.json)
 
 ## Rust editor client incremental save scale (2026-12-02)
 
-The release probe opens a real `gitb serve-stdio` child from the Rust editor
+The release probe opens a real `bimv serve-stdio` child from the Rust editor
 client. The fixture uses eight-byte opaque values and eight-byte keys. Each
 initial model takes one complete baseline scan when the edit session opens.
 Then one session submits 12 batches of each size, rotating the order and
@@ -2619,8 +2621,8 @@ To repeat the probe, choose a private `TMPDIR` with enough local disk space
 and use one of the model counts in the table:
 
 ```sh
-cargo build --locked --release -p gitb-cli --bin gitb --example editor_save_scale
-target/release/examples/editor_save_scale target/release/gitb 100000
+cargo build --locked --release -p bimv-cli --bin bimv --example editor_save_scale
+target/release/examples/editor_save_scale target/release/bimv 100000
 ```
 
 ### One protected read per editor batch (2026-12-02)

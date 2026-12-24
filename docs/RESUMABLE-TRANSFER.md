@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Resumable artifact transfer
 
-The native `gitb-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta, reference-event artifact or revision scene set in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `gitb exchange transfer`.
+The native `bimv-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta, reference-event artifact or revision scene set in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `bimv exchange transfer`.
 
 The private cache supports local artifacts and authenticated SSH sessions. The [offline exchange contract](OFFLINE-EXCHANGE.md) governs history union and catalog publication. User identity, peer enrollment and shared admission follow separate contracts.
 
@@ -116,16 +116,16 @@ The cache does not automatically evict transfers or chunks. Use the explicit gua
 Uppercase arguments below are caller-supplied paths or full returned IDs, not literal values. Keep the exact bundle, manifest ID, bundle checksum, expected catalog head and transaction ID before submission. Export remains a complete-history operation:
 
 ```sh
-gitb exchange export SOURCE BUNDLE --staging-directory STAGING
-gitb exchange transfer prepare BUNDLE MANIFEST --staging-directory STAGING
+bimv exchange export SOURCE BUNDLE --staging-directory STAGING
+bimv exchange transfer prepare BUNDLE MANIFEST --staging-directory STAGING
 ```
 
 `prepare` creates a new manifest without overwriting an existing output. Preserve its returned `transfer_id` and `bundle_checksum`. Receive a bounded amount in each invocation, then repeat with the same inputs:
 
 ```sh
-gitb exchange transfer receive CACHE BUNDLE MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
-gitb exchange transfer status CACHE TRANSFER_ID --sample-limit 100
-gitb exchange transfer missing CACHE TRANSFER_ID --limit 100
+bimv exchange transfer receive CACHE BUNDLE MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
+bimv exchange transfer status CACHE TRANSFER_ID --sample-limit 100
+bimv exchange transfer missing CACHE TRANSFER_ID --limit 100
 ```
 
 `missing` returns `next` for use with `--after`. Status samples and missing pages permit 1 through 1,000 entries. They bound printed output; opening and checking the cache still covers its retained inventory. `receive` explicitly initializes/resumes cache state, while `status` and `missing` do not create or clean it. The example source is another local bundle file; obtaining that file over a LAN or WAN remains external to these commands.
@@ -133,7 +133,7 @@ gitb exchange transfer missing CACHE TRANSFER_ID --limit 100
 The destination must already have its explicit exchange catalog and required storage capabilities. After complete transport, import with all identities and the destination's observed catalog head:
 
 ```sh
-gitb exchange transfer import TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM --expected-catalog-head TARGET_CATALOG --transaction TX_IMPORT --staging-directory STAGING
+bimv exchange transfer import TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM --expected-catalog-head TARGET_CATALOG --transaction TX_IMPORT --staging-directory STAGING
 ```
 
 Import adds retained immutable history, catalog observations and received references. Existing local model branches remain unchanged. The returned catalog is a validated captured observation; another participant can make it historical immediately afterward. The implementation returns that captured result without a fallible post-ACK freshness read. Exact retained import retries follow the existing catalog-history rules; a no-change observation still requires current catalog context. See [offline exchange guards and retries](OFFLINE-EXCHANGE.md#guards-retries-and-manual-initialization).
@@ -144,10 +144,10 @@ For a replica that already has the declared base, exchange the
 delta and its manifest instead of exporting the complete archive:
 
 ```sh
-gitb exchange export-delta SOURCE DELTA --base BASE --expected-head HEAD
-gitb exchange transfer prepare-delta DELTA MANIFEST
-gitb exchange transfer receive CACHE DELTA MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
-gitb exchange transfer import-delta TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM
+bimv exchange export-delta SOURCE DELTA --base BASE --expected-head HEAD
+bimv exchange transfer prepare-delta DELTA MANIFEST
+bimv exchange transfer receive CACHE DELTA MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
+bimv exchange transfer import-delta TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM
 ```
 
 The sender can also choose the base from a recipient's
@@ -169,8 +169,8 @@ After the receiving repository retains the model delta, send the matching
 archived scenes as a separate portable directory:
 
 ```sh
-gitb scene pack SOURCE SCENE_SET --revision HEAD
-gitb scene unpack TARGET SCENE_SET --expected-index SCENE_INDEX
+bimv scene pack SOURCE SCENE_SET --revision HEAD
+bimv scene unpack TARGET SCENE_SET --expected-index SCENE_INDEX
 ```
 
 Repeat `--revision` to include additional retained revisions. Copy the full
@@ -191,17 +191,17 @@ shared folder or removable storage.
 To send the same package over resumable SSH, prepare one fixed artifact:
 
 ```sh
-gitb exchange transfer prepare-scenes SCENE_SET PREPARED --expected-index SCENE_INDEX
+bimv exchange transfer prepare-scenes SCENE_SET PREPARED --expected-index SCENE_INDEX
 ```
 
 Serve `PREPARED/scene-set.bin` and `PREPARED/manifest.bin` with
-`gitb exchange transfer serve` as a [configured SSH subsystem](#fetch-a-prepared-artifact-over-ssh).
+`bimv exchange transfer serve` as a [configured SSH subsystem](#fetch-a-prepared-artifact-over-ssh).
 Give the recipient the printed `transfer_id` and `scene_index` through a
 trusted channel. The recipient can repeat the download with the same IDs:
 
 ```sh
-gitb exchange transfer fetch-ssh HOST CACHE --expected-manifest TRANSFER_ID --max-chunks-per-run 64
-gitb exchange transfer unpack-scenes CACHE INBOX --expected-manifest TRANSFER_ID --expected-index SCENE_INDEX
+bimv exchange transfer fetch-ssh HOST CACHE --expected-manifest TRANSFER_ID --max-chunks-per-run 64
+bimv exchange transfer unpack-scenes CACHE INBOX --expected-manifest TRANSFER_ID --expected-index SCENE_INDEX
 ```
 
 The existing, private `INBOX` must be outside `CACHE`. Unpacking rechecks
@@ -216,7 +216,7 @@ The transfer defaults to 64 MiB of carrier bytes and a 30-second budget per
 command. The editor has its own separate intake limits.
 
 After receiving the matching model revisions, install the package with
-`gitb scene unpack TARGET INBOX/SCENE_INDEX --expected-index SCENE_INDEX`, or
+`bimv scene unpack TARGET INBOX/SCENE_INDEX --expected-index SCENE_INDEX`, or
 use the [live editor package intake](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit).
 Installation checks the target project, revisions and adapter bindings.
 Scene transfer and model history are selected separately. A configured
@@ -229,9 +229,9 @@ After [exporting an event](OFFLINE-EXCHANGE.md#transfer-a-retained-reference-eve
 prepare a manifest and retain a bounded number of chunks per run:
 
 ```sh
-gitb exchange transfer prepare-event ARTIFACT MANIFEST
-gitb exchange transfer receive CACHE ARTIFACT MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
-gitb exchange transfer import-event TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM --expected-event EVENT_ID
+bimv exchange transfer prepare-event ARTIFACT MANIFEST
+bimv exchange transfer receive CACHE ARTIFACT MANIFEST --expected-manifest TRANSFER_ID --max-chunks-per-run 100
+bimv exchange transfer import-event TARGET CACHE TRANSFER_ID --expected-manifest TRANSFER_ID --expected-bundle BUNDLE_CHECKSUM --expected-event EVENT_ID
 ```
 
 Repeat `receive` with the same manifest until the cache is
@@ -254,17 +254,17 @@ recipient has finished downloading.
 
 The server administrator selects both paths. This example uses a
 dedicated SSH account with read access to those files and no write
-access to a project repository. Install GitB on the serving machine
+access to a project repository. Install BIMopen Versions on the serving machine
 and configure the account to run only the fixed command:
 
 ```sshconfig
-Subsystem gitb-transfer /usr/local/bin/gitb exchange transfer serve /srv/gitb/changes.delta /srv/gitb/changes.manifest
-Match User gitb-transfer
+Subsystem bimv-transfer /usr/local/bin/bimv exchange transfer serve /srv/bimv/changes.delta /srv/bimv/changes.manifest
+Match User bimv-transfer
     AuthenticationMethods publickey
     DisableForwarding yes
     PermitTTY no
     PermitUserRC no
-    ForceCommand /usr/local/bin/gitb exchange transfer serve /srv/gitb/changes.delta /srv/gitb/changes.manifest
+    ForceCommand /usr/local/bin/bimv exchange transfer serve /srv/bimv/changes.delta /srv/bimv/changes.manifest
 ```
 
 Authorize the intended recipients' SSH keys for that account. Both
@@ -284,14 +284,14 @@ the client's normal configuration. For example:
 ```sshconfig
 Host project-source
     HostName source.example.org
-    User gitb-transfer
+    User bimv-transfer
     IdentitiesOnly yes
-    IdentityFile ~/.ssh/gitb-project
+    IdentityFile ~/.ssh/bimv-project
 ```
 
 ```sh
-gitb exchange transfer fetch-ssh project-source CACHE --expected-manifest "$TRANSFER_ID"
-gitb exchange transfer import-delta TARGET CACHE "$TRANSFER_ID" \
+bimv exchange transfer fetch-ssh project-source CACHE --expected-manifest "$TRANSFER_ID"
+bimv exchange transfer import-delta TARGET CACHE "$TRANSFER_ID" \
   --expected-manifest "$TRANSFER_ID" --expected-bundle "$BUNDLE_CHECKSUM"
 ```
 
@@ -343,7 +343,7 @@ Both CLI ends apply the configured transfer duration even when the
 stream is blocked. The library stream checks its budget at I/O
 boundaries and leaves interruption of a blocking I/O call to the
 transport owner. SSH authentication establishes the serving host
-and the receiving SSH account access. GitB authorship, model
+and the receiving SSH account access. BIMopen Versions authorship, model
 admission, remote delta negotiation and shared checkpoints follow
 separate contracts.
 
@@ -355,13 +355,13 @@ The SSH account runs only this fixed command and has the native
 access required by the serving replica's protected storage.
 
 ```sshconfig
-Subsystem gitb-delta /usr/local/bin/gitb exchange transfer serve-delta /srv/gitb/source --branch structures
-Match User gitb-delta
+Subsystem bimv-delta /usr/local/bin/bimv exchange transfer serve-delta /srv/bimv/source --branch structures
+Match User bimv-delta
     AuthenticationMethods publickey
     DisableForwarding yes
     PermitTTY no
     PermitUserRC no
-    ForceCommand /usr/local/bin/gitb exchange transfer serve-delta /srv/gitb/source --branch structures
+    ForceCommand /usr/local/bin/bimv exchange transfer serve-delta /srv/bimv/source --branch structures
 ```
 
 The source opens one verified read-only snapshot, selects from the
@@ -374,13 +374,13 @@ temporary directory for native verification scratch. Configure time and
 byte limits for the deployment. For a source with reference-event storage, the
 server must select `--model-only` explicitly to share model history.
 
-On the recipient, point GitB at a local replica of the same project
+On the recipient, point BIMopen Versions at a local replica of the same project
 with at least one shared revision. The command reads local revision
 hints and negotiates a delta for the current served branch tip:
 
 ```sh
-gitb exchange transfer fetch-delta-ssh project-source TARGET CACHE --branch structures
-gitb exchange transfer import-delta TARGET CACHE "$TRANSFER_ID" \
+bimv exchange transfer fetch-delta-ssh project-source TARGET CACHE --branch structures
+bimv exchange transfer import-delta TARGET CACHE "$TRANSFER_ID" \
   --expected-manifest "$TRANSFER_ID" --expected-bundle "$BUNDLE_CHECKSUM"
 ```
 
@@ -394,7 +394,7 @@ After an interruption, `cache-list CACHE` can locate the transfer by
 its `delta_head`. Use the returned `id` to request exact resumption:
 
 ```sh
-gitb exchange transfer fetch-delta-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
+bimv exchange transfer fetch-delta-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
 ```
 
 The cached header retains the chosen base and head. The source
@@ -412,7 +412,7 @@ When another local process owns the receiving repository, pass the
 portable JSON offer from that process to the transport command.
 
 ```sh
-gitb exchange transfer fetch-offered-delta-ssh project-source OFFER.json CACHE
+bimv exchange transfer fetch-offered-delta-ssh project-source OFFER.json CACHE
 ```
 
 Use the same SSH configuration and cache budgets as for
@@ -448,7 +448,7 @@ support branch synchronization. One invocation checks one source
 branch and retains its update under an immutable received reference.
 
 ```sh
-gitb exchange transfer sync-ssh project-source TARGET CACHE --branch structures
+bimv exchange transfer sync-ssh project-source TARGET CACHE --branch structures
 ```
 
 The source first sends a bounded ancestry prefix. The receiver
@@ -480,7 +480,7 @@ After interruption, find the transfer by `delta_head` in
 `cache-list CACHE` and retry:
 
 ```sh
-gitb exchange transfer sync-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
+bimv exchange transfer sync-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
 ```
 
 Exact retry fetches the pinned historical delta and imports it after
@@ -493,7 +493,7 @@ Run `watch-ssh` in the foreground to repeat the same verified
 synchronization pass:
 
 ```sh
-gitb exchange transfer watch-ssh project-source TARGET CACHE --branch structures
+bimv exchange transfer watch-ssh project-source TARGET CACHE --branch structures
 ```
 
 Each pass gets a fresh time budget and releases repository and cache
@@ -508,7 +508,7 @@ finite run.
 For a fixed revision with a prepared scene transfer on the same host, add:
 
 ```sh
-gitb exchange transfer watch-ssh project-source TARGET CACHE \
+bimv exchange transfer watch-ssh project-source TARGET CACHE \
   --scene-revision REVISION --scene-manifest SCENE_TRANSFER_ID \
   --scene-index SCENE_INDEX --scene-inbox INBOX
 ```
@@ -516,7 +516,7 @@ gitb exchange transfer watch-ssh project-source TARGET CACHE \
 The watcher checks the exact received revision before requesting the
 scene artifact. Scene chunks use the same cache and per-pass chunk allowance,
 with a separate transfer deadline. The scene subsystem defaults to
-`gitb-transfer` and can be selected with `--scene-subsystem`. A
+`bimv-transfer` and can be selected with `--scene-subsystem`. A
 `scene_delivery` result reports `partial` or `delivered`. The latter confirms
 that the verified package is present in the inbox. The editor or a standalone
 `scene unpack` still checks the adapter bindings when installing it. A scene
@@ -528,16 +528,16 @@ scene subsystem for the same project and publish each prepared directory
 under its exact revision ID:
 
 ```sh
-gitb scene pack SOURCE SCENE_SET --revision REVISION
-gitb exchange transfer prepare-scenes SCENE_SET PUBLISHED/REVISION --expected-index SCENE_INDEX
+bimv scene pack SOURCE SCENE_SET --revision REVISION
+bimv exchange transfer prepare-scenes SCENE_SET PUBLISHED/REVISION --expected-index SCENE_INDEX
 ```
 
 ```text
-Subsystem gitb-scenes /usr/local/bin/gitb exchange transfer serve-scenes /srv/gitb/scenes --project PROJECT
+Subsystem bimv-scenes /usr/local/bin/bimv exchange transfer serve-scenes /srv/bimv/scenes --project PROJECT
 ```
 
 ```sh
-gitb exchange transfer watch-ssh project-source TARGET CACHE --discover-scenes-inbox INBOX
+bimv exchange transfer watch-ssh project-source TARGET CACHE --discover-scenes-inbox INBOX
 ```
 
 This opt-in mode trusts the authenticated host to advertise a manifest for
@@ -575,7 +575,7 @@ long-running watcher, opt in to retiring each delta after native
 import:
 
 ```sh
-gitb exchange transfer watch-ssh project-source TARGET CACHE --retire-completed
+bimv exchange transfer watch-ssh project-source TARGET CACHE --retire-completed
 ```
 
 The watcher retires the exact admitted transfer and the chunks from
@@ -602,7 +602,7 @@ With an updated `serve-delta` subsystem, opt into session
 framing from the client:
 
 ```sh
-gitb exchange transfer watch-ssh project-source TARGET CACHE --session-rounds 4
+bimv exchange transfer watch-ssh project-source TARGET CACHE --session-rounds 4
 ```
 
 The flag allows 1 through 32 rounds per connection. The default
@@ -651,8 +651,8 @@ that complete history. Keep the backup and its manifest unchanged
 while they are available for download.
 
 ```sh
-gitb backup SOURCE /srv/gitb/checkpoint.backup
-gitb exchange transfer prepare-replica /srv/gitb/checkpoint.backup /srv/gitb/checkpoint.manifest
+bimv backup SOURCE /srv/bimv/checkpoint.backup
+bimv exchange transfer prepare-replica /srv/bimv/checkpoint.backup /srv/bimv/checkpoint.manifest
 ```
 
 Prepare checks the backup header, declared row limits and checksum.
@@ -661,13 +661,13 @@ Use a dedicated account and the same host-key and account controls
 as for [prepared artifact transfer](#fetch-a-prepared-artifact-over-ssh).
 
 ```sshconfig
-Subsystem gitb-replica /usr/local/bin/gitb exchange transfer serve-replica /srv/gitb/checkpoint.backup /srv/gitb/checkpoint.manifest
-Match User gitb-replica
+Subsystem bimv-replica /usr/local/bin/bimv exchange transfer serve-replica /srv/bimv/checkpoint.backup /srv/bimv/checkpoint.manifest
+Match User bimv-replica
     AuthenticationMethods publickey
     DisableForwarding yes
     PermitTTY no
     PermitUserRC no
-    ForceCommand /usr/local/bin/gitb exchange transfer serve-replica /srv/gitb/checkpoint.backup /srv/gitb/checkpoint.manifest
+    ForceCommand /usr/local/bin/bimv exchange transfer serve-replica /srv/bimv/checkpoint.backup /srv/bimv/checkpoint.manifest
 ```
 
 On the receiving machine, configure an OpenSSH host alias for the
@@ -677,12 +677,12 @@ trusted channel. Without `--expected-snapshot`, the configured
 authenticated endpoint selects the published checkpoint.
 
 ```sh
-gitb exchange transfer clone-ssh project-source NEW_REPLICA CACHE \
+bimv exchange transfer clone-ssh project-source NEW_REPLICA CACHE \
   --project "$PROJECT" --expected-snapshot "$SNAPSHOT"
 ```
 
 The target path must be new, outside the transfer cache, with an
-existing parent directory. GitB verifies the checkpoint and all
+existing parent directory. BIMopen Versions verifies the checkpoint and all
 native history and resources before publishing the new physical
 repository. Clone can return a partial cache when
 `--max-chunks-per-run` limits the request. The result reports
@@ -696,7 +696,7 @@ The source project can advance while the checkpoint files stay
 available. A complete cache also supports offline restoration:
 
 ```sh
-gitb exchange transfer restore-replica NEW_REPLICA CACHE "$TRANSFER_ID" \
+bimv exchange transfer restore-replica NEW_REPLICA CACHE "$TRANSFER_ID" \
   --project "$PROJECT" --expected-snapshot "$SNAPSHOT"
 ```
 

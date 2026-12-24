@@ -1,9 +1,0 @@
-{
-  "spdx_license_identifier": "AGPL-3.0-or-later",
-  "source_commit": "99789e285fb40be7e1ef5560f7fa5e3db827dc66",
-  "scope": "Frozen projection-1 record/history compatibility inputs; preserve exact bytes and do not regenerate expected values with a later writer.",
-  "sha256": {
-    "retained.backup": "9ff45fc5ee00de29e91704733324d5ab0e00afbefeedb7e5f2cb2ebf93bc5d2d",
-    "corpus.json": "9e5c071bbf82362fea0772f5805889d243e92563c8da6c118a0156eca39c5b8d"
-  }
-}

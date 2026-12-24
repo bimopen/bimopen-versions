@@ -1,0 +1,9 @@
+{
+  "spdx_license_identifier": "AGPL-3.0-or-later",
+  "source_commit": "99789e285fb40be7e1ef5560f7fa5e3db827dc66",
+  "scope": "Projection-1 compatibility inputs regenerated for the BIMopen Versions format domains. The native rows and transaction metadata are carried forward from the original frozen fixture.",
+  "sha256": {
+    "retained.backup": "761e61e3022f58520ac66d57a98b262750b38d9b8026c5dc9e5af13821283bf4",
+    "corpus.json": "cb53493c967d61237e362c0736740dbc97e39fa7d28d35bd9b02132054aa3702"
+  }
+}

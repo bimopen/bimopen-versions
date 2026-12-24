@@ -1,0 +1,661 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const vm = require("node:vm");
+
+const source = ["scene_diff.js", "model_viewer.js"]
+  .map((file) => readFileSync(path.join(__dirname, "../src/webui", file), "utf8")).join("\n");
+
+function frame(kind, bytes) {
+  const header = Buffer.alloc(5);
+  header[0] = kind;
+  header.writeUInt32BE(bytes.length, 1);
+  return Buffer.concat([header, bytes]);
+}
+
+function triangleScene(revision, present = false, vertices = 3) {
+  const descriptor = Buffer.from(JSON.stringify({
+    protocol_version: 1, project: "project", revision, object_count: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    geometry_coverage: present ? "partial" : "complete", identity_coverage: "none", units: "m",
+  }));
+  const triangle = Buffer.alloc(20 + 1 + 4 + vertices * 12 + 12);
+  for (const [index, value] of [1, 4, vertices, 3].entries()) triangle.writeUInt32BE(value, index * 4);
+  triangle.fill(255, 16, 20);
+  triangle.write("kwall", 20);
+  triangle.writeFloatLE(1, 25 + 12);
+  triangle.writeFloatLE(1, 25 + 28);
+  triangle.writeUInt32LE(1, triangle.length - 8);
+  triangle.writeUInt32LE(2, triangle.length - 4);
+  const footer = Buffer.alloc(32);
+  for (const [index, value] of [1n, BigInt(vertices), 3n, BigInt(triangle.length - 16)].entries()) footer.writeBigUInt64BE(value, index * 8);
+  const description = present ? [
+    frame(4, Buffer.from(JSON.stringify({ omissions: ["Roof omitted"] }))),
+    frame(5, Buffer.from(JSON.stringify({
+      category: "Walls", name: "South wall", type_name: "Brick",
+      material: null, properties: [{ name: "Height", value: "3 m" }],
+    }))),
+  ] : [];
+  return [
+    Buffer.concat([Buffer.from([71, 66, 83, 67, 0, present ? 2 : 1]), frame(1, descriptor), ...description, frame(2, triangle)]),
+    frame(3, footer),
+  ];
+}
+
+function browser() {
+  const nodes = new Map();
+  const requests = [];
+  const pickedPixels = [];
+  const camera = new Map();
+  const uploads = [];
+  const ranges = [];
+  let pixelId = 0;
+  let draws = 0;
+  let released = 0;
+  let contextRequests = 0;
+  const passes = [];
+  const graphics = new Proxy({
+    NO_ERROR: 0,
+    FRAMEBUFFER_COMPLETE: 1,
+    getError: () => 0,
+    checkFramebufferStatus: () => 1,
+    getShaderParameter: () => true,
+    getProgramParameter: () => true,
+    getAttribLocation: () => 0,
+    getUniformLocation: (_, name) => name,
+    getContextAttributes: () => ({ stencil: true }),
+    uniform1i: (name, value) => camera.set(name, value),
+    uniform1f: (name, value) => camera.set(name, value),
+    uniform2f: (name, ...values) => camera.set(name, values),
+    viewport: (...bounds) => camera.set("viewport", bounds),
+    readPixels: (_, __, ___, ____, _____, ______, pixel) => {
+      pixel[0] = pixelId;
+      pickedPixels.push(camera.get("viewport"));
+    },
+    bufferSubData: (_, offset, values) => uploads.push({ offset, values: values.slice() }),
+    drawElements: (_, count, __, offset) => {
+      draws += 1;
+      ranges.push({ pass: camera.get("drawPass"), count, offset });
+      passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter")]);
+    },
+    drawArrays: () => { passes.push([camera.get("drawPass"), camera.get("clipMode"), camera.get("surfaceFilter"), camera.get("dashed")]); },
+    deleteProgram: () => { released += 1; },
+  }, {
+    get: (target, key) => target[key] ?? (() => ({})),
+  });
+  graphics.isContextLost = () => false;
+  function node(selector) {
+    if (!nodes.has(selector)) {
+      const listeners = new Map();
+      nodes.set(selector, {
+        addEventListener: (event, handler) => listeners.set(event, handler),
+        fire: (event, fields) => listeners.get(event)?.(fields),
+        children: [], attributes: new Map(),
+        append(...items) { this.children.push(...items); },
+        replaceChildren() { this.children = []; this.textContent = ""; },
+        setAttribute(name, value) { this.attributes.set(name, value); },
+        setPointerCapture() {},
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ left: 30, top: 50, width: 400, height: 300 }),
+        querySelector: node, getContext: () => { contextRequests += 1; return graphics; }, clientWidth: 400, clientHeight: 300,
+        classList: { remove() {}, toggle() {} }, value: "", dataset: {}, style: {},
+      });
+    }
+    return nodes.get(selector);
+  }
+  const window = {};
+  let next = 0;
+  vm.runInNewContext(source, {
+    AbortController, TextDecoder, window,
+    document: { querySelector: node, createElement: (tag) => node(`${tag}-${next++}`), createTextNode: (text) => text },
+    ResizeObserver: class { observe() {} },
+    fetch: (url, { signal }) => new Promise((resolve) => requests.push({ signal, resolve, url })),
+  });
+  return {
+    viewer: window.BimvModelViewer.mount({ token: "fixture" }), requests, node,
+    draws: () => draws, released: () => released, contextRequests: () => contextRequests,
+    pickPixel: (id) => { pixelId = id; }, pickedPixels, camera, passes, uploads, ranges,
+  };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("batched uploads preserve colors, rebased indices and selection across a large mesh", async () => {
+  const { viewer, requests, node, draws, uploads, ranges, pickPixel } = browser();
+  const vertexCounts = [3, 3, 8193, 3, 3];
+  const descriptor = Buffer.from(JSON.stringify({
+    protocol_version: 1, project: "project", revision: "batch", object_count: vertexCounts.length,
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] }, geometry_coverage: "complete", units: "m",
+  }));
+  let logicalBytes = 0;
+  const meshes = vertexCounts.map((count, index) => {
+    const key = Buffer.from(String(index));
+    const label = Buffer.from(`Mesh ${index}`);
+    const mesh = Buffer.alloc(20 + key.length + label.length + count * 12 + 12);
+    [key.length, label.length, count, 3].forEach((value, i) => mesh.writeUInt32BE(value, i * 4));
+    mesh.set([index, 20, 40, 255], 16);
+    mesh.set(key, 20);
+    mesh.set(label, 20 + key.length);
+    mesh.writeUInt32LE(1, mesh.length - 8);
+    mesh.writeUInt32LE(2, mesh.length - 4);
+    logicalBytes += mesh.length - 16;
+    return frame(2, mesh);
+  });
+  const footer = Buffer.alloc(32);
+  [5, 8205, 15, logicalBytes].forEach((value, index) => footer.writeBigUInt64BE(BigInt(value), index * 8));
+  let finish;
+  viewer.selectRevision("project", "batch", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from([71, 66, 83, 67, 0, 1]));
+      controller.enqueue(frame(1, descriptor));
+      for (const mesh of meshes) controller.enqueue(mesh);
+      finish = () => {
+        controller.enqueue(frame(3, footer));
+        controller.close();
+      };
+    },
+  }) });
+  await tick();
+  assert.equal(draws(), 0);
+  finish();
+  await tick();
+  assert.equal(draws(), 1);
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+
+  const indices = uploads.filter(({ values }) => values.constructor.name === "Uint32Array");
+  assert.deepEqual(indices.map(({ offset, values }) => [offset, Array.from(values)]), [
+    [0, [0, 1, 2, 3, 4, 5]],
+    [24, [6, 7, 8]],
+    [36, [8199, 8200, 8201, 8202, 8203, 8204]],
+  ]);
+  const colors = uploads.filter(({ values }) => values.constructor.name === "Uint8Array");
+  assert.deepEqual(colors.map(({ offset, values }) => [offset, values.length, values[0]]),
+    [[0, 24, 0], [24, 32768, 2], [32792, 4, 2], [32796, 24, 3]]);
+  assert.equal(colors[0].values[12], 1);
+  assert.equal(colors[3].values[12], 4);
+
+  const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 50, clientY: 80 };
+  pickPixel(4);
+  node("#model-canvas").fire("pointerdown", pointer);
+  node("#model-canvas").fire("pointerup", pointer);
+  assert.equal(node("#model-selection").textContent, "Selected: Mesh 3");
+  assert.ok(ranges.some(({ pass, count, offset }) => pass === 2 && count === 3 && offset === 36));
+});
+
+test("the viewer decodes split frames from offset views and rejects trailing data", async () => {
+  for (const trailing of [false, true]) {
+    const { viewer, requests, draws } = browser();
+    const revision = "split-stream";
+    viewer.selectRevision("project", revision, "main");
+    viewer.setActive(true);
+    const bytes = Buffer.concat(triangleScene(revision, true));
+    requests[0].resolve({ ok: true, body: new ReadableStream({
+      start(controller) {
+        for (let offset = 0; offset < bytes.length;) {
+          const length = offset === 0 ? 13 : Math.min(7, bytes.length - offset);
+          const storage = new Uint8Array(length + 4);
+          storage.set(bytes.subarray(offset, offset + length), 3);
+          controller.enqueue(storage.subarray(3, 3 + length));
+          offset += length;
+        }
+        if (trailing) controller.enqueue(new Uint8Array([0]));
+        controller.close();
+      },
+    }) });
+    await tick();
+    assert.equal(draws(), trailing ? 0 : 1);
+  }
+});
+
+test("a stale stream cannot draw or replace the active scene", async () => {
+  const { viewer, requests, node, draws, released } = browser();
+  const [firstFrame] = triangleScene("first");
+  let stopFirst;
+  const waiting = new Promise((_, reject) => { stopFirst = reject; });
+  let firstRead = true;
+  viewer.selectRevision("project", "first", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: { getReader: () => ({
+    read: () => {
+      if (!firstRead) return waiting;
+      firstRead = false;
+      return Promise.resolve({ value: firstFrame });
+    },
+  }) } });
+  await tick();
+  assert.equal(draws(), 0);
+
+  viewer.selectRevision("project", "second", "design");
+  assert.equal(requests[0].signal.aborted, true);
+  assert.match(requests[1].url, /revision=second$/);
+  const body = new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("second")) controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+  requests[1].resolve({ ok: true, body });
+  await tick();
+  assert.equal(draws(), 1);
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+
+  stopFirst(new TypeError("Stream closed"));
+  await tick();
+  assert.equal(released(), 1);
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+
+  viewer.setActive(false);
+  assert.equal(released(), 1);
+  viewer.selectRevision("project", "third", "design");
+  assert.equal(released(), 2);
+  assert.equal(node("#model-object-search").disabled, true);
+});
+
+test("leaving the viewer aborts a pending request and ignores its late response", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectRevision("project", "first", "main");
+  viewer.setActive(true);
+  viewer.setActive(false);
+  assert.equal(requests[0].signal.aborted, true);
+  requests[0].resolve({ ok: false, status: 503, text: async () => "Unavailable" });
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Waiting");
+  viewer.setActive(true);
+  assert.equal(requests.length, 2);
+});
+
+test("reopening the same verified small scene reuses its buffers, camera and selection", async () => {
+  const { viewer, requests, node, draws, released, camera } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("saved", [[7, "Wall", 0, "3 m"]]));
+  await tick();
+
+  const orientation = node("#model-orientation");
+  orientation.value = "left";
+  orientation.fire("change");
+  node("#model-section").fire("click");
+  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  const yaw = camera.get("yaw");
+  const drawn = draws();
+
+  viewer.setActive(false);
+  assert.equal(draws(), drawn);
+  assert.equal(released(), 0);
+  viewer.selectRevision("project", "saved", "other branch");
+  viewer.setActive(true);
+  assert.equal(requests.length, 1);
+  assert.ok(draws() > drawn);
+  assert.equal(camera.get("yaw"), yaw);
+  assert.equal(node("#model-section").attributes.get("aria-pressed"), "true");
+  assert.equal(node("#model-selection").textContent, "Selected: Wall");
+
+  viewer.setActive(false);
+  let preventions = 0;
+  node("#model-canvas").fire("webglcontextlost", { preventDefault() { preventions += 1; } });
+  assert.equal(preventions, 1);
+  assert.ok(released() > 0);
+  viewer.setActive(true);
+  assert.equal(requests.length, 1);
+  node("#model-canvas").fire("webglcontextrestored");
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url, /revision=saved$/);
+});
+
+test("hiding a scene above the retention budget releases its buffers", async () => {
+  const { viewer, requests, node, released } = browser();
+  viewer.selectRevision("project", "large", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("large", false, 350000)) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+
+  viewer.setActive(false);
+  assert.equal(released(), 1);
+  viewer.setActive(true);
+  assert.equal(requests.length, 2);
+});
+
+test("missing and foreign revision scenes never initialize WebGL", async () => {
+  for (const scene of [
+    { ok: false, status: 503, text: async () => "No saved scene." },
+    comparisonScene("foreign", [[1, "Foreign wall", 0, "3 m"]]),
+  ]) {
+    const { viewer, requests, node, contextRequests } = browser();
+    viewer.selectRevision("project", "saved", "main");
+    viewer.setActive(true);
+    assert.equal(contextRequests(), 0);
+    requests[0].resolve(scene);
+    await tick();
+    assert.equal(contextRequests(), 0);
+    assert.equal(node("#model-scene-status").textContent, "Unavailable");
+  }
+});
+
+test("click selects the visible object, background clears it, and drag reverses both axes", async () => {
+  const { viewer, requests, node, pickPixel, pickedPixels, camera } = browser();
+  viewer.selectRevision("project", "current", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("current")) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+
+  const send = (type, x, y, overrides = {}) => node("#model-canvas").fire(type, {
+    pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y, preventDefault() {}, ...overrides,
+  });
+  const selection = node("#model-selection");
+  const before = [camera.get("yaw"), camera.get("pitch")];
+  pickPixel(1);
+  send("pointerdown", 50, 80);
+  send("pointermove", 51, 81);
+  send("pointerup", 51, 81);
+  assert.equal(selection.textContent, "Selected: wall");
+  assert.deepEqual(pickedPixels, [[-21, -268, 400, 300]]);
+  assert.deepEqual([camera.get("yaw"), camera.get("pitch")], before);
+
+  pickPixel(0);
+  send("pointerdown", 50, 80);
+  send("pointermove", 58, 89);
+  send("pointerup", 58, 89);
+  assert.ok(camera.get("yaw") < before[0]);
+  assert.ok(camera.get("pitch") < before[1]);
+  assert.equal(pickedPixels.length, 1);
+  assert.equal(selection.textContent, "Selected: wall");
+
+  send("pointerdown", 70, 90);
+  send("pointercancel", 70, 90);
+  send("pointerup", 70, 90);
+  assert.equal(pickedPixels.length, 1);
+
+  send("pointerdown", 70, 90);
+  send("pointerup", 70, 90);
+  assert.equal(pickedPixels.length, 2);
+  assert.equal(selection.textContent, "No element selected.");
+});
+
+test("the orientation follows orbit, pan tracks screen pixels and Home resets the view", async () => {
+  const { viewer, requests, node, camera } = browser();
+  viewer.selectRevision("project", "current", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("current")) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+
+  const canvas = node("#model-canvas");
+  const orientation = node("#model-orientation");
+  const stroke = (button, shiftKey = false) => {
+    const event = { pointerId: 1, isPrimary: true, button, shiftKey, preventDefault() {} };
+    canvas.fire("pointerdown", { ...event, clientX: 50, clientY: 80 });
+    canvas.fire("pointermove", { ...event, clientX: 90, clientY: 110 });
+    canvas.fire("pointerup", { ...event, clientX: 90, clientY: 110 });
+  };
+  orientation.value = "top";
+  orientation.fire("change");
+  assert.equal(camera.get("pitch"), -Math.PI / 2);
+  const cube = node("#orientation-cube");
+  const top = cube.style.transform;
+
+  stroke(1);
+  assert.deepEqual(camera.get("panOffset"), [0.2, -0.2]);
+  assert.equal(cube.style.transform, top);
+  assert.equal(orientation.value, "top");
+
+  stroke(1, true);
+  assert.deepEqual(camera.get("panOffset"), [0.2, -0.2]);
+  assert.notEqual(cube.style.transform, top);
+  assert.equal(orientation.value, "custom");
+  const last = cube.style.transform;
+  stroke(2);
+  assert.notEqual(cube.style.transform, last);
+
+  const before = camera.get("panOffset");
+  canvas.fire("wheel", { deltaY: -120, clientX: 40, clientY: 55, preventDefault() {} });
+  assert.ok(camera.get("zoom") > 1);
+  assert.notDeepEqual(camera.get("panOffset"), before);
+
+  node("#model-home").fire("click");
+  assert.equal(orientation.value, "home");
+  assert.deepEqual(camera.get("panOffset"), [0, 0]);
+  assert.equal(camera.get("zoom"), 1);
+});
+
+
+test("adapter details populate categories and properties; section planes affect drawing and picking", async () => {
+  const { viewer, requests, node, pickPixel, passes } = browser();
+  viewer.selectRevision("project", "current", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("current", true)) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+  assert.equal(node("#model-coverage").textContent, "Roof omitted");
+  assert.equal(node("#model-object-results").children[0].children[0].textContent, "Walls (1)");
+  const box = node("#model-section");
+  box.fire("click");
+  assert.equal(box.attributes.get("aria-pressed"), "true");
+  const handles = node("#model-section-handles");
+  assert.equal(handles.children.length, 6);
+  handles.children[3].fire("keydown", { key: "ArrowDown", preventDefault() {} });
+  assert.ok(passes.some(([mode, clip]) => mode === 0 && clip === 2));
+  assert.ok(passes.some(([mode]) => mode === 5));
+  const canvas = node("#model-canvas");
+  const click = { pointerId: 1, isPrimary: true, button: 0, clientX: 50, clientY: 80 };
+  pickPixel(1);
+  canvas.fire("pointerdown", click);
+  canvas.fire("pointerup", click);
+  assert.ok(passes.some(([mode, clip]) => mode === 1 && clip === 1));
+  assert.deepEqual(node("#model-properties").children[0].children.map((row) => row.textContent),
+    ["Category", "Walls", "Name", "South wall", "Type", "Brick", "Height", "3 m"]);
+  box.fire("click");
+  assert.equal(handles.hidden, true);
+});
+
+
+function comparisonScene(revision, objects, settings = {}) {
+  const descriptor = {
+    project: "project", revision, protocol_version: 1, object_count: objects.length,
+    bounds: { min: [0, 0, 0], max: [10, 5, 5] },
+    identity_coverage: "permanent", geometry_coverage: "complete", units: "m", geometry_scope: "Model",
+    coordinate_system: "Y up", adapter_declaration: "adapter", generator_id: "test", generator_version: "1",
+    ...settings,
+  };
+  const json = (kind, data) => frame(kind, Buffer.from(JSON.stringify(data)));
+  const frames = [Buffer.from([71, 66, 83, 67, 0, 2]), json(1, descriptor), json(4, {
+    omissions: descriptor.geometry_coverage === "partial" ? ["One layer is missing."] : [],
+  })];
+  let bytes = 0;
+  for (const [key, name, x, height] of objects) {
+    frames.push(json(5, { category: "Walls", name, type_name: "Brick", material: null,
+      properties: [{ name: "Height", value: height }] }));
+    const label = Buffer.from(name);
+    const mesh = Buffer.alloc(20 + 1 + label.length + 36 + 12);
+    for (const [index, value] of [1, label.length, 3, 3].entries()) mesh.writeUInt32BE(value, index * 4);
+    mesh.fill(255, 16, 20);
+    mesh[20] = key;
+    label.copy(mesh, 21);
+    const positions = [x, 0, 0, x + 1, 0, 0, x, 1, 0];
+    const start = 21 + label.length;
+    positions.forEach((value, i) => mesh.writeFloatLE(value, start + 4 * i));
+    [0, 1, 2].forEach((value, i) => mesh.writeUInt32LE(value, start + 36 + 4 * i));
+    frames.push(frame(2, mesh));
+    bytes += mesh.length - 16;
+  }
+  const footer = Buffer.alloc(32);
+  [objects.length, objects.length * 3, objects.length * 3, bytes].forEach((value, i) => footer.writeBigUInt64BE(BigInt(value), i * 8));
+  frames.push(frame(3, footer));
+  return { ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of frames) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) };
+}
+
+test("an exact-revision preview remains interactive and refines the selected permanent element", async () => {
+  const { viewer, requests, node, camera } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  assert.match(requests[0].url, /level=auto&revision=saved$/);
+  requests[0].resolve({
+    ...comparisonScene("saved", [[7, "Coarse wall", 0, "3 m"]], { geometry_coverage: "partial" }),
+    headers: new Headers({ "X-Bimv-Scene-Level": "preview" }),
+  });
+  await tick();
+  assert.match(node("#model-scene-status").textContent, /^Coarse preview/);
+  assert.match(node("#model-coverage").textContent, /One layer is missing/);
+  assert.match(requests[1].url, /scene\?revision=saved$/);
+
+  const orientation = node("#model-orientation");
+  orientation.value = "left";
+  orientation.fire("change");
+  const yaw = camera.get("yaw");
+  node("#model-section").fire("click");
+  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  assert.equal(node("#model-selection").textContent, "Selected: Coarse wall");
+
+  requests[1].resolve(comparisonScene("saved", [[1, "Other wall", 0, "2 m"], [7, "Detailed wall", 2, "3 m"]]));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Complete scene");
+  assert.equal(node("#model-selection").textContent, "Selected: Detailed wall");
+  assert.equal(camera.get("yaw"), yaw);
+  assert.equal(node("#model-section").attributes.get("aria-pressed"), "true");
+});
+
+test("incompatible detail leaves the preview and coverage in place", async () => {
+  const { viewer, requests, node, draws } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  requests[0].resolve({
+    ...comparisonScene("saved", [[7, "Coarse wall", 0, "3 m"]], { geometry_coverage: "partial" }),
+    headers: new Headers({ "X-Bimv-Scene-Level": "preview" }),
+  });
+  await tick();
+  assert.equal(draws(), 1);
+  requests[1].resolve(comparisonScene("saved", [[7, "Another view", 2, "3 m"]], { geometry_scope: "Roof" }));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Preview only");
+  assert.match(node("#model-coverage").textContent, /One layer is missing\..*different view/);
+  assert.equal(draws(), 1);
+});
+
+test("the overlay classifies stable identities and a list row centers the changed geometry", async () => {
+  const { viewer, requests, node, draws, camera, passes } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  assert.match(requests[0].url, /revision=before$/);
+  requests[0].resolve(comparisonScene("before", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, "3 m"], [3, "Old wall", 4, "3 m"]]));
+  await tick();
+  assert.equal(draws(), 0);
+  assert.match(requests[1].url, /revision=after$/);
+  requests[1].resolve(comparisonScene("after", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, "4 m"], [4, "New wall", 6, "3 m"]]));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "3D comparison");
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 1", "Modified 1", "Removed 1", "Unchanged 1"]);
+  assert.deepEqual(passes.slice(0, 3), [[7, 0, 1], [7, 0, 1], [7, 0, 2]]);
+  assert.ok(passes.every(([mode]) => mode !== 8)); // Only a property changed.
+  const list = node("#model-diff-results");
+  assert.deepEqual(list.children.map((row) => row.className), ["model-diff-row modified", "model-diff-row added", "model-diff-row removed"]);
+  list.children[0].fire("click");
+  assert.equal(node("#model-selection").textContent, "Selected: Divider");
+  assert.ok(camera.get("panOffset").some((value) => value !== 0));
+  const [present, previous] = node("#model-properties").children;
+  assert.ok(present.children.some((row) => row.textContent === "4 m"));
+  assert.ok(previous.children[1].children.some((row) => row.textContent === "3 m"));
+});
+
+test("partial coverage does not claim additions or removals", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"], [2, "Only base", 2, "3 m"]], { geometry_coverage: "partial" }));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [[1, "Shared", 1, "3 m"], [3, "Only target", 2, "3 m"]]));
+  await tick();
+  assert.match(node("#model-coverage").textContent, /cannot be confirmed/);
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2", "Previous geometry"]);
+  assert.equal(node("#model-diff-results").children.length, 1);
+});
+
+test("incompatible scene identities, generators and duplicate keys fail before drawing", async () => {
+  for (const [settings, objects, message] of [
+    [{ identity_coverage: "representation_only" }, [[1, "Shared", 0, "3 m"]], /permanent element identities/],
+    [{ coordinate_system: "Z up" }, [[1, "Shared", 0, "3 m"]], /coordinate system/],
+    [{}, [[1, "Shared", 0, "3 m"], [1, "Duplicate", 0, "3 m"]], /repeated element identity/],
+  ]) {
+    const { viewer, requests, node, draws } = browser();
+    viewer.selectComparison("project", "before", "after", "base", "target");
+    viewer.setActive(true);
+    requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"]]));
+    await tick();
+    requests[1].resolve(comparisonScene("after", objects, settings));
+    await tick();
+    assert.match(node("p").textContent, message);
+    assert.equal(draws(), 0);
+  }
+});
+
+
+test("branches with the same revision share a single scene load", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectComparison("project", "same", "same", "main", "copy");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("same", [[1, "Shared", 0, "3 m"]], { identity_coverage: "representation_only" }));
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 0", "Removed 0", "Unchanged 1"]);
+});
+
+test("a failed target does not display a partial comparison", async () => {
+  const { viewer, requests, node, draws } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"]]));
+  await tick();
+  requests[1].resolve({ ok: false, status: 503, text: async () => "No saved scene." });
+  await tick();
+  assert.equal(node("p").textContent, "Target revision: No saved scene.");
+  assert.equal(node("#model-diff-legend").hidden, true);
+  assert.equal(draws(), 0);
+});
+
+
+test("moved geometry draws the previous mesh with a dashed outline and respects section clipping", async () => {
+  const { viewer, requests, node, passes } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Wall", 0, "3 m"]]));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [[1, "Wall", 3, "3 m"]]));
+  await tick();
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Previous geometry"]);
+  assert.equal(node("#model-diff-results").children.length, 1);
+  assert.deepEqual(passes.slice(0, 5), [[7, 0, 1], [7, 0, 1], [8, 0, 0], [8, 0, 0], [7, 0, 2]]);
+  assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
+  node("#model-section").fire("click");
+  assert.ok(passes.some(([mode, clip]) => mode === 8 && clip === 1));
+});

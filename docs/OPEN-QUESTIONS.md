@@ -120,7 +120,7 @@ checks an exposed branch and retains verified updates in separate
 received references. A [foreground watcher](RESUMABLE-TRANSFER.md#watch-a-remote-branch)
 repeats this pass with bounded retry and resumable transport. A
 persistent owner for editor following, checkpoint publication,
-resumable native transactions, GitB peer enrollment and shared
+resumable native transactions, BIMopen Versions peer enrollment and shared
 completeness remain open.
 
 The [selected native-save recovery owner](SELECTED-NATIVE-SAVE-RECOVERY.md) reconstructs one exact retained save and permits explicit guarded continuation. It does not discover a pending queue, grant cancellation authority, consume an editor generation or complete D-02/D-08. Materialization, editor restart/consumption and broader recovery administration remain separate contracts.
@@ -134,7 +134,7 @@ element `Uid` is currently derived from the project UID and the document-local
 `ElementId` when an element is added (`crates/model/src/uid.rs` and
 `crates/model/src/document.rs`). Two disconnected copies of the same project
 can therefore assign the same `ElementId` to separate births and derive the
-same `Uid`. GitB must not treat this current value as collision-free birth
+same `Uid`. BIMopen Versions must not treat this current value as collision-free birth
 identity for projection 2. The host must provide a GUID scheme that distinguishes
 those births, plus an explicit correspondence for existing elements, before
 the adapter can claim permanent identity across branches.

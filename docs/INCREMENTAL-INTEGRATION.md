@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Incremental clean-saved integration
 
-GitB's experimental `gitb_bimopen::workflow::incremental` path retains a complete three-way whole-record plan, explicit conflict choices and atomic local finalization. It uses native codec version 2 and unchanged adapter projection version 1, with a distinct integration-workspace profile 2. It does not provide permanent numeric identity, property/geometry/dependency validation, editor undo semantics, shared admission or network collaboration.
+BIMopen Versions's experimental `bimv_bimopen::workflow::incremental` path retains a complete three-way whole-record plan, explicit conflict choices and atomic local finalization. It uses native codec version 2 and unchanged adapter projection version 1, with a distinct integration-workspace profile 2. It does not provide permanent numeric identity, property/geometry/dependency validation, editor undo semantics, shared admission or network collaboration.
 
 ## Complete base once, bounded endpoints thereafter
 
@@ -63,17 +63,17 @@ Profile-2 model results keep one parent. Its metadata retains base/ours/theirs a
 The existing complete-snapshot workflow remains the default. Opt into profile 2 explicitly on every invocation:
 
 ```sh
-gitb bimopen integrate --incremental start project.gitb integration/review \
+bimv bimopen integrate --incremental start project.bimv integration/review \
   --target main --base BASE --ours OURS --theirs THEIRS \
   --expected-target-head OURS --transaction START_TX
 
-gitb bimopen integrate --incremental inspect project.gitb integration/review --limit 100
+bimv bimopen integrate --incremental inspect project.bimv integration/review --limit 100
 
-gitb bimopen integrate --incremental resolve project.gitb integration/review \
+bimv bimopen integrate --incremental resolve project.bimv integration/review \
   --expected-head WORKSPACE_HEAD --conflict CONFLICT_ID \
   --choice theirs --transaction RESOLVE_TX
 
-gitb bimopen integrate --incremental finalize project.gitb integration/review \
+bimv bimopen integrate --incremental finalize project.bimv integration/review \
   --expected-head RESOLVED_HEAD --transaction FINAL_TX --allow-unvalidated
 ```
 

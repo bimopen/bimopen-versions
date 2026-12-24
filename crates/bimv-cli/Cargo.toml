@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "bimv-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line interface for BIMopen Versions"
+
+[[bin]]
+name = "bimv"
+path = "src/main.rs"
+
+[dependencies]
+bimv-exchange = { path = "../bimv-exchange" }
+bimv-bimopen = { path = "../bimv-bimopen" }
+bimv-core = { path = "../bimv-core" }
+bimv-credentials = { path = "../bimv-credentials" }
+bimv-trust = { path = "../bimv-trust" }
+tempfile.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+getrandom = "=0.4.3"
+hex.workspace = true
+ctrlc = { version = "=3.5.2", features = ["termination"] }
+
+[dev-dependencies]
+bimv-editor-client = { path = "../bimv-editor-client" }
+tempfile.workspace = true
+redb.workspace = true
+
+[lints]
+workspace = true

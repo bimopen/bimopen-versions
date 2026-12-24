@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Bounded native-record comparison and explicit adoption
 
-`gitb_bimopen::repository::session::comparison` extends a validated `NativeEditSession` with complete owned raw-record changes and an explicit in-memory cursor advance. It supports local draft repositories, native codec version 2 and adapter projection version 1. It does not merge branches, write model data, authenticate edits or provide an editor subscription.
+`bimv_bimopen::repository::session::comparison` extends a validated `NativeEditSession` with complete owned raw-record changes and an explicit in-memory cursor advance. It supports local draft repositories, native codec version 2 and adapter projection version 1. It does not merge branches, write model data, authenticate edits or provide an editor subscription.
 
 ## Prepare, consume, adopt
 

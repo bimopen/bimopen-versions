@@ -3,16 +3,16 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
-GitB can hash independent replacement values concurrently inside the native model writer. Native reads, collision checks, tree updates, transaction records, durability and acknowledgment remain on the coordinator. Existing canonical request, BLOB, tree and revision bytes are unchanged. CPU scheduling neither creates author identity nor shared admission, and it does not distribute work over the network.
+BIMopen Versions can hash independent replacement values concurrently inside the native model writer. Native reads, collision checks, tree updates, transaction records, durability and acknowledgment remain on the coordinator. Existing canonical request, BLOB, tree and revision bytes are unchanged. CPU scheduling neither creates author identity nor shared admission, and it does not distribute work over the network.
 
 ## Selection
 
 Serial execution remains the default. A Rust caller can set a local handle policy before preparing or writing an operation:
 
 ```rust,ignore
-repository.set_cpu_execution(gitb_core::CpuExecution::bounded(4)?);
-repository.set_cpu_execution(gitb_core::CpuExecution::automatic());
-repository.set_cpu_execution(gitb_core::CpuExecution::serial());
+repository.set_cpu_execution(bimv_core::CpuExecution::bounded(4)?);
+repository.set_cpu_execution(bimv_core::CpuExecution::automatic());
+repository.set_cpu_execution(bimv_core::CpuExecution::serial());
 ```
 
 A bounded request accepts one to 32 participants, including the coordinator. Automatic mode captures available parallelism, capped at eight, when the policy is constructed; copying the policy preserves that choice through reservation and execution. Reconstruct and reconfigure it explicitly to refresh availability. WebAssembly uses serial fallback. The policy is local to the handle and is never stored in a project, request identity, archive or reference event. Reopening/recovery starts with serial policy.
@@ -20,9 +20,9 @@ A bounded request accepts one to 32 participants, including the coordinator. Aut
 The CLI exposes opt-in selection on value-writing commands:
 
 ```sh
-gitb commit project.gitb --request changes.json --hash-workers 4
-gitb bimopen import project.gitb exported.bimopen --hash-workers auto
-gitb rebase apply project.gitb --genesis G --checkpoint W --request-json changes.json --completion-transaction TX --hash-workers 4
+bimv commit project.bimv --request changes.json --hash-workers 4
+bimv bimopen import project.bimv exported.bimopen --hash-workers auto
+bimv rebase apply project.bimv --genesis G --checkpoint W --request-json changes.json --completion-transaction TX --hash-workers 4
 ```
 
 `--hash-workers 1` is the default. Invalid counts fail argument parsing before input or repository access. Other command paths retain their existing serial selection. This setting does not enable geometry processing, semantic replay, parallel full verification, concurrent native writers or a background service.

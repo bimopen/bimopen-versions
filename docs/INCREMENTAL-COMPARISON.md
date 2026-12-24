@@ -2,11 +2,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Bounded incremental identity comparison
 
-GitB exposes a portable immutable-tree comparison and a native revision wrapper. They enumerate added, removed and modified opaque record identities while skipping compatible unchanged subtrees. They read structural nodes, not model value payloads. This identity-only API is a library primitive. The BIMopen importer, complete-snapshot diff and default integration profile 1 still process complete native snapshots. The separate [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) combines native endpoint proofs and a fully validated private base for bounded three-way whole-record planning; public structural reports alone cannot establish those proofs. The separate [native comparison API](NATIVE-COMPARISON.md) now uses the primitive to stage complete bounded native-record deltas and explicitly adopt their target into a validated session. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) now applies bounded declared record batches after complete baseline validation. Editor feeds and semantic identity mapping remain unfinished.
+BIMopen Versions exposes a portable immutable-tree comparison and a native revision wrapper. They enumerate added, removed and modified opaque record identities while skipping compatible unchanged subtrees. They read structural nodes, not model value payloads. This identity-only API is a library primitive. The BIMopen importer, complete-snapshot diff and default integration profile 1 still process complete native snapshots. The separate [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) combines native endpoint proofs and a fully validated private base for bounded three-way whole-record planning; public structural reports alone cannot establish those proofs. The separate [native comparison API](NATIVE-COMPARISON.md) now uses the primitive to stage complete bounded native-record deltas and explicitly adopt their target into a validated session. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) now applies bounded declared record batches after complete baseline validation. Editor feeds and semantic identity mapping remain unfinished.
 
 ## Library entry points
 
-The portable API is reexported through `gitb_core::tree`:
+The portable API is reexported through `bimv_core::tree`:
 
 ```rust
 pub fn visit_changes<O: Objects>(

@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "bimv-bimopen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Versioned, lossless native-record adapter for BIMopen"
+
+[features]
+default = ["native"]
+native = ["bimv-core/native-store", "dep:redb", "dep:tempfile"]
+
+[dependencies]
+bimv-core = { path = "../bimv-core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+redb = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "native_record_scale"
+required-features = ["native"]
+
+[[example]]
+name = "local_integration_scale"
+required-features = ["native"]
+
+[[example]]
+name = "incremental_native_scale"
+required-features = ["native"]
+
+[[example]]
+name = "native_comparison_scale"
+required-features = ["native"]
+
+[[example]]
+name = "incremental_integration_scale"
+required-features = ["native"]
+
+[[example]]
+name = "dag_integration_scale"
+required-features = ["native"]
+
+[[example]]
+name = "native_reference_scale"
+required-features = ["native"]
+
+[[example]]
+name = "native_reference_index_scale"
+required-features = ["native"]

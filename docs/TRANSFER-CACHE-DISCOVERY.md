@@ -41,9 +41,9 @@ A pending plan or private temporary is inspectable without repairing it. A trunc
 ## CLI
 
 ```sh
-gitb exchange transfer cache-list CACHE --limit 100
-gitb exchange transfer cache-list CACHE --limit 100 --after LAST_TRANSFER_ID
-gitb exchange transfer maintenance-status CACHE
+bimv exchange transfer cache-list CACHE --limit 100
+bimv exchange transfer cache-list CACHE --limit 100 --after LAST_TRANSFER_ID
+bimv exchange transfer maintenance-status CACHE
 ```
 
 List output is under `result.cache`; status is under `result.maintenance`. Both commands retain `model_branches_updated: false` and `verified_user_identity: false`. They produce no project changes and require no expected-head or transaction guard because they publish nothing.

@@ -25,7 +25,7 @@ The experimental opaque-v1 profile uses separate byte domains for package, reads
 Reads and resources are each bounded to 100,000 entries, resource edges to one million, and aggregate resource payload to 16 MiB. Replacement plus resource payload must fit `Limits::max_commit_bytes`. Existing draft limits also bound change count, replacement size, and the profile's 4,096-byte message ceiling. Library callers must bound transport bytes before deserialization. The CLI limits package input to 32 MiB.
 
 ```sh
-gitb inspect-edit edit-package.json
+bimv inspect-edit edit-package.json
 ```
 
 Inspection returns exact package identity and derived intent. It explicitly reports `model_applied: false` and `semantic_dependencies_inferred: false`.

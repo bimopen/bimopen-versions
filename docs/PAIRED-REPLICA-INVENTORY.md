@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `PinnedReplicaInventoryDifference` provides bounded read-only observations between two actual verified native inventory pins. It does not authorize object admission, semantic merge, reference updates, deletion, transaction replay or participant identity.
 
-The [local comparison CLI](PAIRED-INVENTORY-CLI.md) exposes this owner through `gitb exchange diff SOURCE TARGET`, with bounded redacted output and explicit prefix truncation. It does not serialize private cursors or avoid complete cold-opening costs.
+The [local comparison CLI](PAIRED-INVENTORY-CLI.md) exposes this owner through `bimv exchange diff SOURCE TARGET`, with bounded redacted output and explicit prefix truncation. It does not serialize private cursors or avoid complete cold-opening costs.
 
 ## Construction and ownership
 

@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "bimv-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Incremental immutable local repository foundations for BIMopen Versions"
+
+[features]
+default = ["native-store"]
+native-store = ["dep:redb", "dep:tempfile", "dep:getrandom", "dep:atomicwrites"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+redb = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+getrandom = { version = "=0.4.3", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+atomicwrites = { version = "=0.4.4", optional = true }
+
+[dependencies]
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "local_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "maintenance_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "authority_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "signed_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "incremental_compare_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "structural_edit_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "cached_structural_edit_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "parallel_write_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "generic_record_merge_scale"
+required-features = ["native-store"]
+
+[[example]]
+name = "staged_record_import_scale"
+required-features = ["native-store"]

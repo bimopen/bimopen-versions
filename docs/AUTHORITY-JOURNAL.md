@@ -6,7 +6,7 @@ The native repository can retain signed controls and action evidence durably. Th
 
 ## Explicit repository upgrade
 
-`Repository::enable_authority_journal` atomically changes the repository marker from `gitb-local-draft-v1` to `gitb-authority-journal-v2` and creates three authoritative tables. Existing objects, revisions, branch heads, request fingerprints, and transaction receipts keep their exact bytes and identities. Repeating the upgrade is safe. On profiles 3 and 4, enabling the journal validates the complete declared inventory and preserves its format. Older binaries reject the new marker, preventing them from silently ignoring the journal.
+`Repository::enable_authority_journal` atomically changes the repository marker from `bimv-local-draft-v1` to `bimv-authority-journal-v2` and creates three authoritative tables. Existing objects, revisions, branch heads, request fingerprints, and transaction receipts keep their exact bytes and identities. Repeating the upgrade is safe. On profiles 3 and 4, enabling the journal validates the complete declared inventory and preserves its format. Older binaries reject the new marker, preventing them from silently ignoring the journal.
 
 `Repository::open` requires the exact table inventory associated with the declared format. A missing journal table causes an error; a write must not silently recreate an empty table and lose the earlier evidence. Unknown tables are also rejected. Profile 1 remains readable and its backups remain restorable.
 
@@ -68,13 +68,13 @@ Process-termination tests check before/after upgrade and around acknowledged con
 First independently enroll the root using the [host trust workflow](HOST-TRUST.md). The account directory must be outside `project-repository`.
 
 ```sh
-gitb enable-journal project-repository
-gitb register-authority project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key>
-gitb append-control project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> \
+bimv enable-journal project-repository
+bimv register-authority project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key>
+bimv append-control project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> \
   --expected-policy <predecessor> --record control.json
-gitb retain-action project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --action action.json
-gitb retain-actions project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --actions actions.json
-gitb retained-action project-repository --domain <domain-id> --action <action-id>
+bimv retain-action project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --action action.json
+bimv retain-actions project-repository --trust-store account-trust --project <project-id> --domain <domain-id> --trusted-root <trusted-public-key> --actions actions.json
+bimv retained-action project-repository --domain <domain-id> --action <action-id>
 ```
 
 Historically unverifiable or malformed proposals are rejected by these APIs; their input files are left unchanged. A separate bounded untrusted intake/quarantine and signed importer records remain required before the full offline-import workflow is complete.

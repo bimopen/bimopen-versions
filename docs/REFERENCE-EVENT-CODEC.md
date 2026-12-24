@@ -3,7 +3,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
-`gitb_core::ref_event` defines strict canonical bytes for a purpose-specific reference-publication request and event. The module is portable and does not open a repository. This framing is used by [controlled local rebase](CONTROLLED-REBASE.md); the portable module itself supplies no native reference writer, stored event table, capability-family-v6 migration or rebase command. Existing model revision/request/archive encodings remain unchanged.
+`bimv_core::ref_event` defines strict canonical bytes for a purpose-specific reference-publication request and event. The module is portable and does not open a repository. This framing is used by [controlled local rebase](CONTROLLED-REBASE.md); the portable module itself supplies no native reference writer, stored event table, capability-family-v6 migration or rebase command. Existing model revision/request/archive encodings remain unchanged.
 
 The public types are `RefState`, `RefGuard`, `RefOnto`, `RefUpdateRequest` and `RefUpdateEvent`, with a separate `RebaseOperationId`. Constructed or deserialized values are input data. Successful `validate`, `canonical_bytes`, `decode`, `commitment` or `id` calls do not prove ownership, checkpoint closure, native model validity, authorization, current heads or atomic publication.
 
@@ -39,8 +39,8 @@ The maximum canonical request length is **10,258 bytes**. `RefUpdateEvent` is `"
 Identities use separate domains, each including its final NUL byte:
 
 ```text
-request.commitment() = SHA256("gitb/ref-update-request/v1\0" || request bytes)
-event.id()           = SHA256("gitb/ref-update-event/v1\0" || event bytes)
+request.commitment() = SHA256("bimv/ref-update-request/v1\0" || request bytes)
+event.id()           = SHA256("bimv/ref-update-event/v1\0" || event bytes)
 ```
 
 An event contains predetermined request input. It contains the completion transaction, but no completion revision ID. A future exact completion may refer to the event transaction and event ID without creating an event/completion hash cycle. The current codec neither derives nor verifies such a completion.

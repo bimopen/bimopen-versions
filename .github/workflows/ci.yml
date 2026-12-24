@@ -28,13 +28,13 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo test -p gitb-core --no-default-features --lib --locked
-      - run: cargo test -p gitb-core --no-default-features --test identity_dossier --locked
-      - run: cargo test -p gitb-credentials --no-default-features --lib --locked
-      - run: cargo test -p gitb-exchange --no-default-features --lib --locked
-      - run: cargo test -p gitb-bimopen --no-default-features --lib --locked
-      - run: cargo test -p gitb-bimopen --no-default-features --test portable_compare --locked
-      - run: cargo test -p gitb-bimopen --no-default-features --test merge --locked
+      - run: cargo test -p bimv-core --no-default-features --lib --locked
+      - run: cargo test -p bimv-core --no-default-features --test identity_dossier --locked
+      - run: cargo test -p bimv-credentials --no-default-features --lib --locked
+      - run: cargo test -p bimv-exchange --no-default-features --lib --locked
+      - run: cargo test -p bimv-bimopen --no-default-features --lib --locked
+      - run: cargo test -p bimv-bimopen --no-default-features --test portable_compare --locked
+      - run: cargo test -p bimv-bimopen --no-default-features --test merge --locked
   portable:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -43,10 +43,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown,aarch64-linux-android,x86_64-pc-windows-gnu,x86_64-unknown-freebsd
-      - run: cargo check -p gitb-core --no-default-features --target wasm32-unknown-unknown --locked
-      - run: cargo check -p gitb-credentials --target wasm32-unknown-unknown --locked
-      - run: cargo check -p gitb-bimopen --no-default-features --target wasm32-unknown-unknown --locked
-      - run: cargo check -p gitb-exchange --no-default-features --target wasm32-unknown-unknown --locked
+      - run: cargo check -p bimv-core --no-default-features --target wasm32-unknown-unknown --locked
+      - run: cargo check -p bimv-credentials --target wasm32-unknown-unknown --locked
+      - run: cargo check -p bimv-bimopen --no-default-features --target wasm32-unknown-unknown --locked
+      - run: cargo check -p bimv-exchange --no-default-features --target wasm32-unknown-unknown --locked
       - run: cargo check --workspace --target aarch64-linux-android --locked
       - run: cargo check --workspace --target x86_64-pc-windows-gnu --locked
       - run: cargo check --workspace --target x86_64-unknown-freebsd --locked
@@ -58,10 +58,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
-      - run: cargo check -p gitb-core --target aarch64-apple-ios --locked
-      - run: cargo check -p gitb-credentials --target aarch64-apple-ios --locked
-      - run: cargo check -p gitb-bimopen --target aarch64-apple-ios --locked
-      - run: cargo check -p gitb-exchange --target aarch64-apple-ios --locked
+      - run: cargo check -p bimv-core --target aarch64-apple-ios --locked
+      - run: cargo check -p bimv-credentials --target aarch64-apple-ios --locked
+      - run: cargo check -p bimv-bimopen --target aarch64-apple-ios --locked
+      - run: cargo check -p bimv-exchange --target aarch64-apple-ios --locked
 
   msrv:
     runs-on: ubuntu-latest

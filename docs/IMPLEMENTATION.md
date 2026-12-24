@@ -14,7 +14,7 @@ The supervised editor protocol now also drives the W-01 LinearReplay lifecycle: 
 
 ## Implemented foundation
 
-- Rust workspace with independent `gitb-core` and `gitb-bimopen` libraries and the `gitb` CLI, licensed AGPL-3.0-or-later.
+- Rust workspace with independent `bimv-core` and `bimv-bimopen` libraries and the `bimv` CLI, licensed AGPL-3.0-or-later.
 - Portable 128-bit identifiers, strict lowercase textual encoding, canonical binary content and SHA-256 identities, known-answer vectors.
 - Deterministic immutable model trees with incremental path copying and linear initial bulk construction. Model versions share unchanged content.
 - Native packed transactional storage with immutable local revisions, parent history, local branches, and historical point reads.
@@ -40,7 +40,7 @@ The supervised editor protocol now also drives the W-01 LinearReplay lifecycle: 
 - [Structured integration from branch tips](STRUCTURED-WORKFLOW-CLI.md#start-an-integration-from-branch-tips) uses the same merge-base selection and guarded W-01 start as the supervised editor. The CLI accepts exact branch tips and returns the retained workspace for inspection and resolution.
 - [Structured workflow preview and conflict pages](STRUCTURED-WORKFLOW-CLI.md#preview-the-current-result) report automatic changes, retained choices and unresolved conflicts. The CLI and editor share one checked affected-record walk. Saving a choice verifies the selected conflict and uses the original guarded workspace writer. Finalization still requires complete model checks.
 - [Retained Integration retry](BENCHMARKS.md#retained-structured-integration-retry-2026-11-13) reconstructs the exact request from affected records and verifies the original model and workspace receipts. The CLI and supervised editor use this read path before opening complete models for a fresh merge.
-- [Editor branch pages and creation](EDITOR-STDIO.md#list-and-create-branches) list live references by name and fork an ordinary branch at an exact retained revision under an explicit launch permission. The existing edit session and prepared batch remain usable. The standalone `gitb branches` command uses the same native page reader.
+- [Editor branch pages and creation](EDITOR-STDIO.md#list-and-create-branches) list live references by name and fork an ordinary branch at an exact retained revision under an explicit launch permission. The existing edit session and prepared batch remain usable. The standalone `bimv branches` command uses the same native page reader.
 - [Editor revert](EDITOR-STDIO.md#revert-a-local-revision) previews and applies whole-record compensation through the existing native draft writer. One checked plan is reusable under the same repository owner and exact selection. Fresh apply checks the branch head and preimages, and exact retries preserve newer edits.
 - [Detached editor transfer](EDITOR-STDIO.md#receive-remote-history-during-an-edit) uses a bounded ancestry offer, an independent resumable SSH process, and explicit native intake by the current repository owner. Editor hosts can rediscover complete and partial project downloads from the configured cache and page the retained received references after restart. A Linux loopback run resumed the same manifest after the source advanced. Verified intake preserved the working branch, and the structured editor fixture also preserved its prepared local batch. Cache discovery and native intake verification run synchronously.
 - [Editor integration](EDITOR-STDIO.md#integrate-a-revision) exposes the same durable structured workflow as the CLI, with a computed unique merge base, conflict pages, explicit choices, cancellation and guarded two-parent finalization. The editor can select a received revision or pin the exact tip of another local working branch. A fresh local start writes only the workspace, and an exact retry recovers its original genesis after either model branch advances. The owner reuses checked endpoint summaries for one exact model selection while auditing each requested checkpoint. A fresh merge invalidates the old edit baseline, and exact retries preserve newer work.
@@ -338,7 +338,7 @@ Plans and results remain semantically unvalidated. Finalization requires explici
 
 ## Offline local-draft exchange
 
-The independent `gitb-exchange` crate and `exchange init/publish/export/import/list` CLI implement complete-history local-draft transfer. A distinct versioned bundle wraps a pinned verified backup and stable immutable branch advertisements. Advertisements are forwarded unchanged; receiver tracking names depend on logical advertisement IDs rather than transport checksums. No incoming model head is installed over an owned branch, and repeated converged transfers create no new catalog revisions merely to acknowledge different transport bytes.
+The independent `bimv-exchange` crate and `exchange init/publish/export/import/list` CLI implement complete-history local-draft transfer. A distinct versioned bundle wraps a pinned verified backup and stable immutable branch advertisements. Advertisements are forwarded unchanged; receiver tracking names depend on logical advertisement IDs rather than transport checksums. No incoming model head is installed over an owned branch, and repeated converged transfers create no new catalog revisions merely to acknowledge different transport bytes.
 
 Private staging checks framing, canonical metadata, outer and inner checksums, complete retained graph closure, project, profile and advertised revision heads. Native intake verifies the source and target under an acquired target writer, then joins every retained object/transaction, selected tracking refs and optional catalog change in one immediate two-phase transaction. Matching IDs require exact bytes; conflicts roll back. Combined quotas include overlapping input work before deduplication. Signed profiles are explicitly unsupported by this exchange subset; hashes and origin labels provide no user authentication or admission.
 
@@ -427,7 +427,7 @@ A separate [initial adapter measurement](benchmarks/bimopen-adapter-2026-10-23.j
 The [synthetic measurement report](benchmarks/local-store-2026-10-23.json) records 100k, 500k, and 1M opaque 16-byte records, initial load, twenty single-record edits per size, peak process memory, and apparent database file length. Each edit verifies the edited value and the retained initial value. The benchmark is reproducible with:
 
 ```sh
-cargo run -p gitb-core --release --example local_scale -- 1000000
+cargo run -p bimv-core --release --example local_scale -- 1000000
 ```
 
 This measures the local repository's incremental costs. It does not qualify heterogeneous BIM geometry, editor integration, view calculation, full history growth, network replication, signatures, or concurrent collaboration. Numeric production budgets and reference hardware remain D-10 work.
@@ -521,7 +521,7 @@ Final host execution uses the ordinary parallel runner. Earlier integrated runs 
 
 ## Portable adapter contract and opaque files
 
-The initial [adapter contract](ADAPTER-CONTRACT.md) is implemented in the portable `gitb_core::adapter` module. It provides bytewise namespaced records, explicit identity/reconstruction/reference capabilities, candidate-validation result types and the reserved unimplemented field-merge proposal shape. Canonical `GBAD` declarations and `GBAR` records have independent literal framing/hash vectors. Declarations are committed through new model roots; existing core revision bytes and legacy adapter roots are not rewritten. No dependency or storage capability was added.
+The initial [adapter contract](ADAPTER-CONTRACT.md) is implemented in the portable `bimv_core::adapter` module. It provides bytewise namespaced records, explicit identity/reconstruction/reference capabilities, candidate-validation result types and the reserved unimplemented field-merge proposal shape. Canonical `GBAD` declarations and `GBAR` records have independent literal framing/hash vectors. Declarations are committed through new model roots; existing core revision bytes and legacy adapter roots are not rewritten. No dependency or storage capability was added.
 
 At this implementation checkpoint, reusable conformance checks compare complete independent literal record/identity/reference expectations, repeat imports and test reconstruction. Structured reconstruction requires a caller-supplied independent decoder; a self-consistent encoder/decoder roundtrip alone is explicitly `NotExercised`. Exact opaque reconstruction compares all original/output bytes. The later `check_candidate_validation_case` exercises a declared candidate validator against an exact fixture and reports its actual outcome; advancing incremental equivalence and persistence still need separate qualification. These are fixture observations, not semantic validation or publication authority. The default outcomes remain `NotInspected`, `NotValidated` and unsupported field proposals.
 
@@ -537,7 +537,7 @@ Independent literal oracles cover unknown/binary/present-empty structured record
 
 ### Opaque file commands
 
-`gitb opaque save` writes a complete first revision or a guarded
+`bimv opaque save` writes a complete first revision or a guarded
 change to the selected prior revision. The default adapter uses
 256 KiB blocks and accepts local inputs through 256 MiB. The generic
 native staged writer keeps a sorted record index in memory and encoded
@@ -547,8 +547,8 @@ admission, head checks and receipt persistence with the ordinary
 draft path. Updates verify the prior artifact and persist only changed
 records. Exact retries compare the retained revision with the complete
 candidate projection before returning the original receipt.
-`gitb opaque export` verifies the full digest before publishing a
-new output file. `gitb opaque diff` reports both file digests and
+`bimv opaque export` verifies the full digest before publishing a
+new output file. `bimv opaque diff` reports both file digests and
 bounded changed-block samples. See [opaque file history](OPAQUE-FILES.md)
 for commands and limits.
 
@@ -749,7 +749,7 @@ events and missing receipts. It did not remeasure the archived binaries.
 
 ### Generic record-merge measurement runner
 
-The [generic scale example](../crates/gitb-core/examples/generic_record_merge_scale.rs) measures the contract-managed structured-record path separately from older native-adapter measurements. Its synthetic model has namespaced numeric keys, declared reusable lineage-scoped identity and 32-byte nonempty values. Two endpoints produce six affected addresses, one explicit edited conflict and five actual result changes, including deletion, addition and a present empty value. This supplies no real building geometry, host identity/schema, references, editor feed or semantic validator.
+The [generic scale example](../crates/bimv-core/examples/generic_record_merge_scale.rs) measures the contract-managed structured-record path separately from older native-adapter measurements. Its synthetic model has namespaced numeric keys, declared reusable lineage-scoped identity and 32-byte nonempty values. Two endpoints produce six affected addresses, one explicit edited conflict and five actual result changes, including deletion, addition and a present empty value. This supplies no real building geometry, host identity/schema, references, editor feed or semantic validator.
 
 The runner separates full fixture import, independent base verification, complete endpoint/session openings, sparse plan/candidate/pair preparation, publication with complete selected-parent closure, exact retained retry, independent full-result verification and complete repository verification. Literal address/envelope framing and complete expected-byte/occupancy checks form the model oracle independently of the production adapter codec/selection. It checks both actual model parents, the literal completion frame, unchanged storage generation on retry and release of the shared pending leases. The default-operation probe retains raised repository writer limits and must be reported with that scope, rather than described as an untouched-default end-to-end run.
 
@@ -950,7 +950,7 @@ adapter passed 272 and 90 tests. Windows GNU lint and compilation,
 Android ARM64 compilation and portable WebAssembly compilation passed.
 
 The [structured workflow CLI](STRUCTURED-WORKFLOW-CLI.md) now connects
-the W-01 lifecycle to an explicit `gitb workflow` route. Start accepts
+the W-01 lifecycle to an explicit `bimv workflow` route. Start accepts
 bounded canonical Context and Inputs files. Status and conflicts use the
 audited branch roles and exact model endpoints. Conflict output uses
 bounded hexadecimal address samples and distinguishes retained decisions.
@@ -1045,7 +1045,7 @@ one serial observation per build and size with uncontrolled host load.
 
 ### Incremental local replica pull
 
-`gitb exchange pull` receives one exact source branch head. It
+`bimv exchange pull` receives one exact source branch head. It
 walks missing native objects and their receipts, compares shared
 object bytes, and verifies the resulting selected closure with the
 existing integrity walker over the provisional writer tables.
@@ -1075,7 +1075,7 @@ and Android ARM64 pass.
 
 ### Portable incremental bundles
 
-`gitb exchange export-delta` and `gitb exchange import-delta`
+`bimv exchange export-delta` and `bimv exchange import-delta`
 move a selected native closure through a file using a prerequisite
 revision. They share the same closure verifier as local pull.
 Both endpoints use ordered temporary indexes to compute the exact
@@ -1327,7 +1327,7 @@ portable WebAssembly exchange compilation passed.
 
 ### Local compensating undo
 
-`gitb revert preview` and `gitb revert apply` compensate one local
+`bimv revert preview` and `bimv revert apply` compensate one local
 revision against an exact expected head. The planner verifies bounded
 ancestry, compares the selected revision with its chosen parent and
 checks the corresponding records at the expected head. Shared subtrees
@@ -1341,7 +1341,7 @@ See [undo a revision](LOCAL-FIRST-DELIVERY.md#undo-a-revision).
 
 ### Streaming native v2 export and selected states
 
-`gitb bimopen export` streams one validated revision into a staged native
+`bimv bimopen export` streams one validated revision into a staged native
 file. Its default archive preserves exact rows. `--state saved` omits
 the working journal. `--state recovered` materializes the journal's
 header, upserts and deletions and leaves an empty journal. The v2 journal
@@ -1390,7 +1390,7 @@ The atomic opening creates a dedicated review ref only if the
 model heads match. Comments use ordinary guarded linear writes
 and bind their original anchor to the opening proposal. The
 typed payload uses canonical UTF-8 JSON after a domain prefix and NUL.
-The `gitb/local-review-event/v1` prefix continues to encode initial
+The `bimv/local-review-event/v1` prefix continues to encode initial
 openings and comments. The `v2` prefix adds terminal and replacement
 opening events without rewriting v1 history. The native
 revision graph retains the complete event sequence, so later model
@@ -1402,7 +1402,7 @@ shared intake remain separate contracts.
 
 Signed review evidence reuses the canonical `Approve` action and
 authority journal. Its validation root is SHA-256 over
-`gitb/review-validation/v1` and NUL, followed by the fixed project ID,
+`bimv/review-validation/v1` and NUL, followed by the fixed project ID,
 review ID, opening revision ID and external report digest. Existing
 action bytes and policy permission tags keep their interpretation.
 Preparation verifies selected native closure. Retention repeats the
@@ -1415,7 +1415,7 @@ publication and consensus ordering remain open.
 See [retain a signed approval](LOCAL-FIRST-DELIVERY.md#retain-a-signed-approval).
 
 Publication evidence reuses the existing signed `Publish` operation.
-Its manifest root is SHA-256 over `gitb/review-publication/v1` and NUL,
+Its manifest root is SHA-256 over `bimv/review-publication/v1` and NUL,
 then fixed-width project, domain and review IDs, opening revision,
 expected review head, observed policy, validation profile and
 validation commitment, then a big-endian 16-bit approval count and the
@@ -1428,9 +1428,9 @@ evidence. No threshold or branch-protection decision is inferred.
 See [signed publication evidence](LOCAL-FIRST-DELIVERY.md#prepare-and-inspect-signed-publication-evidence).
 
 Signed comments reuse the existing `Comment` action and authority
-journal. The text root commits `gitb/review-comment-text/v1`, NUL and
+journal. The text root commits `bimv/review-comment-text/v1`, NUL and
 the UTF-8 text. The anchor root commits
-`gitb/review-comment-anchor/v1`, NUL, fixed-width project, domain,
+`bimv/review-comment-anchor/v1`, NUL, fixed-width project, domain,
 bound branch and review IDs, opening and parent revisions, transaction
 ID and canonical anchor JSON. A v3 local review event references the
 retained envelope. Native publication commits both together. Inspection
@@ -1463,9 +1463,9 @@ explicitly absent, transaction pairs and publish separation are unchanged,
 and the API adds no persisted codec or migration. Existing historical readers
 and profile-specific handlers remain intact.
 
-Verification on this source: `cargo check -p gitb-core -p gitb-cli`, strict
+Verification on this source: `cargo check -p bimv-core -p bimv-cli`, strict
 all-target Clippy for those two packages, and the complete `cargo test
--p gitb-core` package run passed. The core library reported **675 passed, 0
+-p bimv-core` package run passed. The core library reported **675 passed, 0
 failed, 11 ignored**; all executing core integration suites passed. CLI
 `workflow_list` passed **3/3**, including stop/resume of batch replay; the
 structured-workflow suite passed **5 tests** when excluding its transfer case.
@@ -1477,7 +1477,7 @@ host/editor integration remain open.
 
 ## Initial local web view
 
-`gitb web <repository> --project <id>` starts an embedded local browser view
+`bimv web <repository> --project <id>` starts an embedded local browser view
 for one selected repository. It binds an ephemeral IPv4 loopback port and
 shows the project ID, bounded pages of local branches and revision history,
 and local review summaries. The service retains at most one bounded all-parent
@@ -1560,7 +1560,7 @@ The four C ambiguities and ten D contracts remain tracked in [Open questions](OP
 
 ## Bounded scene source API
 
-The portable `gitb_core::adapter::scene` source API defines version 1 for
+The portable `bimv_core::adapter::scene` source API defines version 1 for
 read-only, derived presentation scenes without adding them to persisted model
 or workflow records. A descriptor binds the project and exact revision to an
 adapter declaration, scene-generator identity, coordinate system, units,
@@ -1591,7 +1591,7 @@ binding, complete object count, triangle validation, duplicate identities,
 cumulative limits, and temporary-budget release. Three additional wire tests
 check descriptor and geometry encoding, final completeness behavior, limits,
 and disconnected receivers. The complete
-`cargo test -p gitb-core --locked` run passes: **685 unit tests passed, zero
+`cargo test -p bimv-core --locked` run passes: **685 unit tests passed, zero
 failed, 11 ignored**, and every integration-test target passed. Strict
 all-target core Clippy passes. The no-default-features WebAssembly core check
 also passes; it reports the existing unused `with_encoded_record` helper in

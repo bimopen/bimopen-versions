@@ -44,7 +44,7 @@ Enrollment IDs are retained as domain-scoped consumed challenges. Exact retries 
 
 ## Explicit native profile 4
 
-The marker is `gitb-credential-lifecycle-v4`. It preserves all twelve profile-3 tables and adds:
+The marker is `bimv-credential-lifecycle-v4`. It preserves all twelve profile-3 tables and adds:
 
 | Table | Key | Value |
 |---|---|---|
@@ -65,7 +65,7 @@ Full verification rebuilds expected public reservations and challenge receipts f
 
 ## Protected software keys
 
-The separate [`gitb-credentials`](../crates/gitb-credentials/README.md) crate implements a bounded manager with injected providers and explicit desktop adapters:
+The separate [`bimv-credentials`](../crates/bimv-credentials/README.md) crate implements a bounded manager with injected providers and explicit desktop adapters:
 
 - Linux: persistent Secret Service with encrypted transport.
 - Windows: local Credential Manager persistence, without selecting the upstream roaming default.
@@ -88,7 +88,7 @@ Independent [host root/policy persistence](HOST-TRUST.md) is implemented separat
 
 ## Command-line workflow
 
-`gitb credentials --help` lists explicit public inspection, preparation and signing operations. No private seed is accepted through arguments, environment variables or JSON. Every signing command requires an independently enrolled `--trust-store` and the expected `--project`, `--domain`, `--trusted-root`, `--expected-policy`, local `--node`, account-local `--handle`, exact `--confirm` digest and a new output file. The saved policy floor is automatic; `--remembered-policy` adds another known-history constraint. Failed public-context checks run before native-store initialization/unlock; actual mutation still rechecks the database transaction.
+`bimv credentials --help` lists explicit public inspection, preparation and signing operations. No private seed is accepted through arguments, environment variables or JSON. Every signing command requires an independently enrolled `--trust-store` and the expected `--project`, `--domain`, `--trusted-root`, `--expected-policy`, local `--node`, account-local `--handle`, exact `--confirm` digest and a new output file. The saved policy floor is automatic; `--remembered-policy` adds another known-history constraint. Failed public-context checks run before native-store initialization/unlock; actual mutation still rechecks the database transaction.
 
 `credentials create --scope scope.json --handle local-handle.json` creates a pending local software key. Scope contains `project`, `owner` and logical `node`; owner distinguishes `AuthorityRoot` from a typed `Subject`. The command publishes a synced account-local public handle before requesting the store write. Keep the handle in trusted account-local configuration outside versioned project data, even if creation reports an uncertain outcome. `credentials inspect local-handle.json` reads public metadata without accessing the store. Creation itself does not authorize a key. `credentials probe` initializes only the selected provider connection and reports capabilities; it touches no secret entry.
 

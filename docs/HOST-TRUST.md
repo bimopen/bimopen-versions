@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Independent host roots and remembered policy
 
-GitB separates a project's public authority declarations from the host's decision to trust them. The experimental `gitb-trust` crate stores explicitly confirmed roots and the minimum verified policy checkpoint already known to that host. Authenticated CLI inspection, administration, proposal retention, signed realization and credential signing require this independent store. A copied or restored model repository cannot select its own trusted root or erase a remembered revocation.
+BIMopen Versions separates a project's public authority declarations from the host's decision to trust them. The experimental `bimv-trust` crate stores explicitly confirmed roots and the minimum verified policy checkpoint already known to that host. Authenticated CLI inspection, administration, proposal retention, signed realization and credential signing require this independent store. A copied or restored model repository cannot select its own trusted root or erase a remembered revocation.
 
 This store protects **root and policy history**. Model/history floors are implemented separately; the prepared-storage recovery coordinator consults this store before publishing a proposed model replica. Neither layer establishes a shared latest head, a shared signed-audit floor, quorum admission, endpoint identity, or unseen revocation detection. Core `Repository` APIs remain low-level interfaces whose callers supply and protect their trust context; using them directly does not implicitly use this host store.
 
@@ -11,18 +11,18 @@ This store protects **root and policy history**. Model/history floors are implem
 Choose an account-local directory outside the model repository. The CLI requires an explicit `--trust-store`; there is no automatic default, missing-store creation, or weaker fallback for authenticated commands. The example directories below are separate siblings.
 
 ```sh
-gitb trust init --trust-store account-trust
-gitb trust prepare-pin --trust-store account-trust \
+bimv trust init --trust-store account-trust
+bimv trust prepare-pin --trust-store account-trust \
   --project <project-id> --domain <domain-id> --trusted-root <root-public-key>
 ```
 
 `prepare-pin` displays the complete public context, a domain-separated root fingerprint and the exact confirmation digest. It does not open the store or establish trust. Obtain and compare the root fingerprint through an independently trusted administrative channel. A fingerprint copied from the same untrusted project or message supplies no independent verification.
 
 ```sh
-gitb trust pin-root --trust-store account-trust \
+bimv trust pin-root --trust-store account-trust \
   --project <project-id> --domain <domain-id> --trusted-root <root-public-key> \
   --fingerprint <independently-verified-fingerprint> --confirm <exact-context-digest>
-gitb trust status --trust-store account-trust
+bimv trust status --trust-store account-trust
 ```
 
 The confirmation binds the project, domain and exact root key. It records the caller's assertion of independent verification; matching bytes cannot prove a person's identity, physical presence or a secure display. Enrollment starts at that anchor's sequence-zero policy checkpoint. Repeating enrollment for the same root preserves its existing floor. A different root for the same project/domain is rejected; root replacement and rotation are not implemented by this command.
@@ -34,9 +34,9 @@ Stored pins are public account state, not private signing keys. No trust command
 Single-domain authenticated commands require the store and independently expected project/domain/root. Prepared-storage recovery instead checks every candidate declaration against its independently saved pin and binds the project through exact recovery confirmation. `--trusted-root` cross-checks the saved pin; it cannot override it. Optional `--remembered-policy` adds another checkpoint that must occur in the same verified chain. It never replaces or lowers the stored floor, and unrelated checkpoint hashes are never compared numerically to choose a winner.
 
 ```sh
-gitb inspect-action evidence.json --trust-store account-trust \
+bimv inspect-action evidence.json --trust-store account-trust \
   --project <project-id> --domain <domain-id> --trusted-root <root-public-key>
-gitb retain-action project-repository --trust-store account-trust \
+bimv retain-action project-repository --trust-store account-trust \
   --project <project-id> --domain <domain-id> --trusted-root <root-public-key> \
   --action action.json
 ```
@@ -52,7 +52,7 @@ For signing and public enrollment preparation, the CLI checks the saved floor an
 `CheckpointAdvanceProof` transports a bounded canonical full signed policy prefix. A host or library integration can export this public evidence independently of model data. The receiving host must already have independently confirmed the root.
 
 ```sh
-gitb trust observe-checkpoint --trust-store account-trust \
+bimv trust observe-checkpoint --trust-store account-trust \
   --project <project-id> --domain <domain-id> --trusted-root <root-public-key> \
   --proof checkpoint-proof.json
 ```
@@ -68,8 +68,8 @@ Policy-changing operations affect two independent durable stores. Before authori
 A pending barrier blocks other authenticated work for that project, including inspection, signing and new checkpoint observation. Status remains available. Normal commands may retry the exact retained operation; explicit recovery uses its displayed operation ID:
 
 ```sh
-gitb trust status --trust-store account-trust
-gitb trust recover project-repository --trust-store account-trust \
+bimv trust status --trust-store account-trust
+bimv trust recover project-repository --trust-store account-trust \
   --operation <pending-operation-id>
 ```
 
@@ -82,8 +82,8 @@ Success is acknowledged after repository processing and durable trust finalizati
 A model with an unresolved prepared storage witness cannot be opened normally, so ordinary `trust recover` cannot repair that original container. First inspect its exact retained candidates without mutably opening it:
 
 ```sh
-gitb storage inspect-pending quarantined-repository
-gitb storage recover-pending quarantined-repository new-repository \
+bimv storage inspect-pending quarantined-repository
+bimv storage recover-pending quarantined-repository new-repository \
   --trust-store account-trust --confirm <displayed-confirmation>
 ```
 
@@ -96,7 +96,7 @@ When a project has a host pending intent, its original exact records and target 
 If the new replica was published but host finalization failed, keep the structured `returned_success` result and original operation ID, then continue through the healthy new replica:
 
 ```sh
-gitb trust recover new-repository --trust-store account-trust \
+bimv trust recover new-repository --trust-store account-trust \
   --operation <original-pending-operation-id>
 ```
 

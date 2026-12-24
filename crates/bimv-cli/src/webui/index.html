@@ -1,0 +1,211 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>BIMopen Versions local project</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/scene_diff.js"></script>
+    <script defer src="/model_viewer.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <span class="brand" aria-label="BIMopen Versions local project">bimv</span>
+      <span class="local-label"><span class="dot"></span>Local project view</span>
+      <a id="profile-link" class="project-profile-link" href="/profile">Profile</a>
+      <button id="refresh" type="button">Refresh</button>
+    </header>
+    <main>
+      <section class="project-heading">
+        <h1 id="project-title">Loading local repository…</h1>
+        <details class="project-technical"><summary>Technical project identifier</summary><code id="project-id" class="full-id">Loading…</code></details>
+        <p id="status" role="status" aria-live="polite">Connecting to BIMopen Versions on this computer.</p>
+      </section>
+      <nav class="tabs" aria-label="Project sections">
+        <button class="tab selected" data-panel="contents" type="button" aria-controls="contents-panel" aria-pressed="true">Files</button>
+        <button class="tab" data-panel="changes" type="button" aria-controls="changes-panel" aria-pressed="false">Compare</button>
+        <button class="tab" data-panel="code" type="button" aria-controls="code-panel" aria-pressed="false">History</button>
+        <button class="tab" data-panel="reviews" type="button" aria-controls="reviews-panel" aria-pressed="false">Reviews</button>
+      </nav>
+      <section id="contents-panel" class="panel">
+        <div class="layout project-content-layout">
+          <div class="project-file-area">
+            <div class="project-file-toolbar">
+              <label class="branch-picker">Branch <select id="contents-branch-select" aria-label="Project branch" disabled></select></label>
+              <button id="contents-older" class="inline-action" type="button" hidden>Load more branches</button>
+              <button id="contents-history" class="inline-action" data-open-panel="code" type="button" disabled>Branch history</button>
+            </div>
+            <section class="history-pane project-contents" aria-label="Files on the selected branch">
+              <div class="file-latest">
+                <span class="file-latest-label">Latest revision</span>
+                <span id="contents-latest" aria-live="polite">Loading…</span>
+              </div>
+              <div class="project-model-entry" id="project-model-entry" hidden>
+                <span class="project-model-icon" aria-hidden="true">◇</span>
+                <button id="project-model-name" class="project-model-name text-action" type="button">Project model</button>
+                <span class="muted file-kind">Model</span>
+              </div>
+              <p id="contents-empty" class="empty" hidden>This branch has no saved files.</p>
+            </section>
+          </div>
+          <aside class="model-project-sidebar">
+            <h2>About</h2>
+            <p id="contents-about" class="model-note">Local version history.</p>
+            <button class="sidebar-action" data-open-panel="changes" type="button">Compare branches</button>
+          </aside>
+        </div>
+      </section>
+      <section id="model-panel" class="panel" hidden>
+        <div class="model-home-layout">
+          <div class="model-home-main">
+            <button id="model-back" class="back-button" data-open-panel="contents" type="button">← Project files</button>
+            <div class="model-toolbar">
+              <h2 id="model-file-title" tabindex="-1">Project model</h2>
+              <span id="model-scene-status" class="status-pill">Waiting for a revision</span>
+            </div>
+            <ul id="model-diff-legend" class="model-diff-legend" aria-label="Comparison legend" hidden></ul>
+            <section class="model-viewport" aria-labelledby="model-view-title">
+              <div class="viewport-grid" aria-hidden="true"></div>
+              <canvas id="model-canvas" aria-label="Read-only 3D model viewport"></canvas>
+              <div id="model-viewport-message" class="viewport-message">
+                <div class="model-glyph" aria-hidden="true"><span></span><span></span><span></span></div>
+                <h3 id="model-view-title">Choose a revision to view</h3>
+                <p>The viewer displays geometry supplied by the format adapter for that exact saved revision.</p>
+              </div>
+              <div id="model-section-handles" class="section-handles" role="group" aria-label="Section box faces" hidden></div>
+              <p id="model-selection" class="model-selection" role="status" hidden></p>
+              <div id="model-navigation" class="model-navigation" role="group" aria-label="View navigation" hidden>
+                <div class="orientation-cube-stage">
+                  <div id="orientation-cube" class="orientation-cube">
+                    <button class="cube-face cube-front" data-orientation="front" type="button" tabindex="-1">Front</button>
+                    <button class="cube-face cube-back" data-orientation="back" type="button" tabindex="-1">Back</button>
+                    <button class="cube-face cube-left" data-orientation="left" type="button" tabindex="-1">Left</button>
+                    <button class="cube-face cube-right" data-orientation="right" type="button" tabindex="-1">Right</button>
+                    <button class="cube-face cube-top" data-orientation="top" type="button" tabindex="-1">Top</button>
+                    <button class="cube-face cube-bottom" data-orientation="bottom" type="button" tabindex="-1">Bottom</button>
+                  </div>
+                </div>
+                <select id="model-orientation" aria-label="Model orientation">
+                  <option value="home">Home view</option>
+                  <option value="front">Front</option>
+                  <option value="back">Back</option>
+                  <option value="left">Left</option>
+                  <option value="right">Right</option>
+                  <option value="top">Top</option>
+                  <option value="bottom">Bottom</option>
+                  <option value="custom" disabled>Custom view</option>
+                </select>
+                <div class="view-actions">
+                  <button id="model-home" class="inline-action" type="button" aria-label="Reset to home view">Home</button>
+                  <button id="model-pan" class="inline-action" type="button" aria-pressed="false">Pan</button>
+                </div>
+                <button id="model-section" class="inline-action" type="button" aria-pressed="false" title="Drag a face handle, or use its arrow keys">Section box</button>
+              </div>
+              <div class="viewport-footer"><span id="model-branch-label">Branch: —</span><span id="model-revision-label">Revision: —</span></div>
+            </section>
+            <p id="model-coverage" class="model-coverage" hidden></p>
+            <div id="model-object-controls" class="viewer-controls">
+              <label for="model-object-search">Find an element</label>
+              <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
+              <div id="model-object-results" class="viewer-object-results" aria-live="polite"></div>
+              <p id="model-viewer-help" class="model-note">Middle drag to pan. Right drag or Shift + middle drag to orbit. Scroll to zoom at the pointer. Click an element to select it.</p>
+              <p id="model-scene-description" class="model-note" hidden></p>
+            </div>
+          </div>
+          <aside class="model-project-sidebar">
+            <section id="model-diff-sidebar" hidden>
+              <h2>Changed elements</h2>
+              <label class="diff-search">Find a change <input id="model-diff-search" type="search" autocomplete="off" placeholder="Name, category or change"></label>
+              <div id="model-diff-results" class="model-diff-results"></div>
+              <div id="model-diff-pagination" class="model-diff-pagination" hidden>
+                <button id="model-diff-previous" class="inline-action" type="button">Previous</button>
+                <span id="model-diff-page" role="status"></span>
+                <button id="model-diff-next" class="inline-action" type="button">Next</button>
+              </div>
+              <button id="model-diff-records" class="sidebar-action" type="button">Record details</button>
+              <button id="model-diff-base" class="sidebar-action" type="button">Open base model</button>
+              <button id="model-diff-target" class="sidebar-action" type="button">Open target model</button>
+            </section>
+            <section id="model-summary">
+              <h2>Model details</h2>
+              <dl>
+                <dt>Branch</dt><dd id="model-summary-branch">—</dd>
+                <dt>Saved revision</dt><dd id="model-summary-revision">—</dd>
+                <dt>Revision message</dt><dd id="model-summary-message">—</dd>
+              </dl>
+              <button class="sidebar-action" data-open-panel="code" type="button">Branch history</button>
+            </section>
+            <h2 class="model-properties-title">Element properties</h2>
+            <div id="model-properties" class="model-properties" aria-live="polite">Select an element to inspect its properties.</div>
+          </aside>
+        </div>
+      </section>
+      <section id="changes-panel" class="panel" hidden>
+        <div class="history-pane changes-pane">
+          <div class="section-title history-heading">
+            <h2 id="compare-title">Compare model revisions</h2>
+          </div>
+          <section class="comparison-tools" aria-labelledby="compare-title">
+            <div class="comparison-controls">
+              <label for="compare-before">Base</label>
+              <select id="compare-before" aria-label="Base branch"></select>
+              <span aria-hidden="true">→</span>
+              <label for="compare-after">Compare</label>
+              <select id="compare-after" aria-label="Compare branch"></select>
+              <button id="compare-branches" class="older" type="button" disabled>Compare in 3D</button>
+              <button id="compare-records" class="inline-action" type="button" disabled>Record details</button>
+            </div>
+            <p class="muted">Compare two saved scenes to see changes on the model.</p>
+            <div id="compare-results" class="compare-results" aria-live="polite" hidden></div>
+          </section>
+        </div>
+      </section>
+      <section id="code-panel" class="panel" hidden>
+        <div class="layout">
+          <aside class="sidebar">
+            <div class="section-title"><h2>Branches</h2><span id="branch-count" class="count">0</span></div>
+            <label class="filter-label" for="branch-filter">Filter loaded branches</label>
+            <input id="branch-filter" class="filter-input" type="search" autocomplete="off" placeholder="Branch name">
+            <ul id="branches" class="branch-list" aria-label="Local branches"></ul>
+            <p id="branch-filter-empty" class="empty filter-empty" hidden>No loaded branch matches this filter.</p>
+            <button id="branches-older" class="older" type="button" hidden>Load more branches</button>
+          </aside>
+          <section class="history-pane" aria-labelledby="history-title">
+            <div class="section-title history-heading">
+              <div><p class="eyebrow">HISTORY</p><h2 id="history-title">Select a branch</h2></div>
+              <span id="history-count" class="muted"></span>
+            </div>
+            <div id="history" class="history-list"></div>
+            <button id="older" class="older" type="button" hidden>Load older revisions</button>
+          </section>
+        </div>
+      </section>
+      <section id="reviews-panel" class="panel" hidden>
+        <div id="review-list-view">
+          <div class="section-title"><div><p class="eyebrow">LOCAL DISCUSSION</p><h2>Reviews</h2></div></div>
+          <div id="reviews" class="review-list"></div>
+          <button id="reviews-older" class="older" type="button" hidden>Load more reviews</button>
+        </div>
+        <section id="review-detail" class="review-detail" aria-labelledby="review-detail-title" hidden>
+          <button id="reviews-back" class="back-button" type="button">← All reviews</button>
+          <div class="section-title"><div><p class="eyebrow">LOCAL REVIEW</p><h2 id="review-detail-title">Review</h2></div><span id="review-status" class="status-pill"></span></div>
+          <div id="review-proposal" class="proposal-card"></div>
+          <div class="section-title"><div><p class="eyebrow">IMMUTABLE EVENTS</p><h3>Discussion history</h3></div></div>
+          <div id="review-events" class="review-events"></div>
+          <button id="review-older" class="older" type="button" hidden>Load older events</button>
+          <form id="comment-form" class="comment-form" hidden>
+            <label for="comment-text">Add a local comment</label>
+            <textarea id="comment-text" rows="4" maxlength="8192" required></textarea>
+            <p class="muted">Stored on this computer without verified user attribution.</p>
+            <button id="comment-submit" class="older" type="submit">Add comment</button>
+          </form>
+        </section>
+      </section>
+      <footer>BIMopen Versions is showing records retained by this local repository. This view does not synchronize with other computers.</footer>
+    </main>
+  </body>
+</html>

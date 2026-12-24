@@ -14,13 +14,13 @@ Every immutable object begins with bytes `47 42 01` followed by a one-byte kind.
 - Kind 1: tree node; 16-byte element ID, 32-byte blob ID, optional left node, optional right node. An optional ID is tag 0 for absence or tag 1 followed by 32 bytes. Reject other tags and trailing bytes.
 - Kind 2: local revision; 16-byte project ID, 16-byte transaction ID, optional parent revision, optional model root, 32-byte request fingerprint, then a UTF-8 message prefixed by its unsigned 64-bit big-endian byte length (maximum 4096 bytes).
 
-Trees are deterministic persistent treaps ordered by element ID. Node priority is SHA-256 of `gitb/treap-priority/v1` followed by one NUL byte and the raw element ID; ties use element ID. The smaller tuple is above the larger tuple. Bound traversal depth to 256. Reject excessive depth rather than overflowing the stack or losing previous state.
+Trees are deterministic persistent treaps ordered by element ID. Node priority is SHA-256 of `bimv/treap-priority/v1` followed by one NUL byte and the raw element ID; ties use element ID. The smaller tuple is above the larger tuple. Bound traversal depth to 256. Reject excessive depth rather than overflowing the stack or losing previous state.
 
 Initial bulk construction writes final nodes once; an ordinary update copies only affected paths. Immutable prior roots and content are retained. Expected logarithmic behavior follows the hash priorities; this is not a proof of a worst-case logarithmic bound against adversarially chosen keys.
 
 ## Request identity
 
-The fingerprint starts with `gitb/local-draft-request/v1` and one NUL byte, then project ID, transaction ID, length-prefixed branch UTF-8 bytes, optional expected head, length-prefixed message, unsigned 64-bit change count, and changes sorted by element ID. Each change contains element ID, optional expected blob ID, and tag 0 for deletion or tag 1 followed by length-prefixed replacement bytes. All variable byte lengths and counts are unsigned 64-bit big-endian integers. Duplicate element IDs are rejected.
+The fingerprint starts with `bimv/local-draft-request/v1` and one NUL byte, then project ID, transaction ID, length-prefixed branch UTF-8 bytes, optional expected head, length-prefixed message, unsigned 64-bit change count, and changes sorted by element ID. Each change contains element ID, optional expected blob ID, and tag 0 for deletion or tag 1 followed by length-prefixed replacement bytes. All variable byte lengths and counts are unsigned 64-bit big-endian integers. Duplicate element IDs are rejected.
 
 Transaction IDs are scoped to a project and must be independently collision-resistant in future offline editing clients. This initial low-level API accepts caller-supplied IDs. An identical retry returns the original receipt even if the branch has since advanced. Reusing an ID for changed content fails. No timestamp decides conflict resolution.
 

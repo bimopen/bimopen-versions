@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Incremental native-record sessions
 
-The experimental `gitb_bimopen::repository::session` API applies declared native-record batches after one complete baseline validation. Its [bounded native comparison](NATIVE-COMPARISON.md) API also prepares complete owned record deltas and explicitly adopts a validated target into the same in-memory session. It supports local, unattributed draft repositories, native codec version 2 and the unchanged adapter projection version 1. Existing record, revision and transaction identities remain unchanged.
+The experimental `bimv_bimopen::repository::session` API applies declared native-record batches after one complete baseline validation. Its [bounded native comparison](NATIVE-COMPARISON.md) API also prepares complete owned record deltas and explicitly adopts a validated target into the same in-memory session. It supports local, unattributed draft repositories, native codec version 2 and the unchanged adapter projection version 1. Existing record, revision and transaction identities remain unchanged.
 
 An opt-in [indexed native facade](INCREMENTAL-REFERENCE-INDEX.md) additionally stages recognized-reference updates before ordinary native batch publication. It owns its session/index together and supports explicit comparison/adoption. Separate native-rebase facades maintain mapped candidate indexes; automatic editor following remains unfinished.
 

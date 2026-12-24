@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Structured workflow commands
 
-`gitb workflow` runs W-01 on a local repository containing
+`bimv workflow` runs W-01 on a local repository containing
 contract-managed structured model revisions. The adapter or host supplies
 the exact declaration, record identities and initial model revisions
 through the [adapter contract](ADAPTER-CONTRACT.md). The existing
@@ -17,13 +17,13 @@ branch and an exact received revision or another working branch tip.
 ## Start a workspace
 
 To supply a plan from a host, encode its Inputs and Context using
-`gitb_core::workflow::encode`. Context includes the exact project,
+`bimv_core::workflow::encode`. Context includes the exact project,
 operation, declaration, branch roles and SHA-256 of the complete encoded
 Inputs. Inputs identifies either the Integration endpoints or the
 oldest-first LinearReplay range and destination.
 
 ```sh
-gitb workflow start project --context context.gbwf --inputs inputs.gbwf \
+bimv workflow start project --context context.gbwf --inputs inputs.gbwf \
   --transaction "$START_TX"
 ```
 
@@ -36,12 +36,12 @@ also needs explicit reference-event capability. Keep the returned
 ### Start an integration from branch tips
 
 ```sh
-gitb workflow start-integration project --target main --target-tip "$OURS" \
+bimv workflow start-integration project --target main --target-tip "$OURS" \
   --source topic --source-tip "$THEIRS" \
   --operation "$OPERATION_ID" --transaction "$START_TX"
 ```
 
-GitB uses the two exact revisions to find one common merge base in
+BIMopen Versions uses the two exact revisions to find one common merge base in
 their all-parent history. Identical tips, unrelated histories or
 multiple equally valid merge bases require a different selection.
 The command checks both branch tips before creating the workspace at
@@ -61,7 +61,7 @@ selections. It takes the commits after the excluded boundary up to
 the original source tip, in oldest-first order.
 
 ```sh
-gitb workflow start-replay project --source topic --source-tip "$ORIGINAL_TIP" \
+bimv workflow start-replay project --source topic --source-tip "$ORIGINAL_TIP" \
   --boundary "$BOUNDARY" --onto "$DESTINATION" --onto-branch main \
   --operation "$OPERATION_ID" --transaction "$START_TX"
 ```
@@ -78,7 +78,7 @@ genesis and checkpoint for subsequent commands. Creation is atomic.
 The archive points to the original tip. The source branch moves only
 when the completed replay is explicitly published.
 
-Keep the original command arguments for an exact retry. GitB derives
+Keep the original command arguments for an exact retry. BIMopen Versions derives
 the plan from the same immutable IDs and returns the original start
 receipt, including after the source advances. Hosts can still supply
 canonical files with `workflow start` to use their own branch names.
@@ -86,10 +86,10 @@ canonical files with `workflow start` to use their own branch names.
 ## List workspaces
 
 ```sh
-gitb workflow list project --limit 16
-gitb workflow list project --after "$CURSOR" --limit 16
-gitb workflow list project --include-custom --limit 16
-gitb workflow list project --include-custom --after "$CURSOR" --limit 16
+bimv workflow list project --limit 16
+bimv workflow list project --after "$CURSOR" --limit 16
+bimv workflow list project --include-custom --limit 16
+bimv workflow list project --include-custom --after "$CURSOR" --limit 16
 ```
 
 By default, this read-only command lists only canonical workspaces created
@@ -102,7 +102,7 @@ archives, are skipped as entries. A custom ref that happens to use an
 Integration or Replay prefix is still skipped unless its suffix is an exact
 canonical operation ID.
 
-Pass `--include-custom` to scan all live refs in bounded pages. GitB probes
+Pass `--include-custom` to scan all live refs in bounded pages. BIMopen Versions probes
 the reserved W-01 context row, verifies that its recorded workspace role
 matches the ref, and audits valid matches with the typed reader. This also
 finds host-named workspaces outside `workflow/`; ordinary model branches and
@@ -111,19 +111,19 @@ non-revision refs are skipped. The response scope changes to
 changes the cursor's range and meaning.
 
 The limit counts every ref scanned under the selected range, so skipped refs
-still advance the cursor. GitB may inspect one additional ref as a bounded
+still advance the cursor. BIMopen Versions may inspect one additional ref as a bounded
 lookahead to determine whether another page exists. A page may contain no
 workspaces and still return `next_after`; continue until it is `null`. Returned
 entries include exact genesis and current checkpoint, kind, phase and
-branch roles. GitB audits each entry against one pinned repository view.
+branch roles. BIMopen Versions audits each entry against one pinned repository view.
 A malformed canonical target or invalid workspace fails the listing
 closed. Listing does not mutate repository state.
 
 ## Inspect and resolve
 
 ```sh
-gitb workflow status project --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
-gitb workflow conflicts project --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
+bimv workflow status project --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
+bimv workflow conflicts project --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
 ```
 
 Status identifies the exact branches, declaration, state and step.
@@ -137,7 +137,7 @@ on the same checkpoint until the offset is null. Conflict listing
 reports `verification_scope: "affected-records"`.
 
 ```sh
-gitb workflow resolve project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+bimv workflow resolve project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
   --namespace-hex "$NAMESPACE" --key-hex "$KEY" --take theirs \
   --transaction "$CHOICE_TX"
 ```
@@ -155,7 +155,7 @@ can be retried with its original predecessor and transaction.
 ### Preview the current result
 
 ```sh
-gitb workflow preview project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" --limit 20
+bimv workflow preview project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" --limit 20
 ```
 
 Preview works on an active Integration or LinearReplay step. Counts
@@ -171,7 +171,7 @@ Use `--offset` with the returned `next_offset` and the same checkpoint.
 The limit ranges from 0 through 100. Zero returns counts without rows.
 Preview reads the selected checkpoint without writing the model or
 workspace. The result reports `verification_scope: "affected-records"`.
-GitB verifies the workspace and declarations, checks both delta paths,
+BIMopen Versions verifies the workspace and declarations, checks both delta paths,
 and reads all alternatives for affected records. It skips identical
 subtrees. Conflict listing uses the same checked affected-record walk.
 Finishing opens complete models, prepares the complete candidate and
@@ -184,13 +184,13 @@ The same `workflow status` command can inspect retained BIMopen
 integration profiles 1–4 and native replay profiles 1–2.
 
 ```sh
-gitb workflow status project --workspace-branch "$ORIGINAL_WORKSPACE" \
+bimv workflow status project --workspace-branch "$ORIGINAL_WORKSPACE" \
   --checkpoint "$CHECKPOINT"
-gitb workflow status project --genesis "$REPLAY_GENESIS" --checkpoint "$CHECKPOINT"
+bimv workflow status project --genesis "$REPLAY_GENESIS" --checkpoint "$CHECKPOINT"
 ```
 
 Supply the original workspace name for legacy integration because its
-reader verifies that binding. For a genesis-based lookup, GitB checks
+reader verifies that binding. For a genesis-based lookup, BIMopen Versions checks
 the two reserved format keys in the exact genesis and dispatches to the
 corresponding typed reader. Missing or competing format keys are refused.
 The native reader selects its integration or replay profile from the
@@ -209,7 +209,7 @@ choice count. Edited payloads stay out of the status response.
 Every status response also includes an additive `workflow_summary` for
 presentation across these formats. It reports `summary_version`, `format`,
 `schema_version`, `adapter_profile`, `kind`, `phase`, `checkpoint`,
-`workspace_branch` and `model_branch`. W-01 uses `format: "gitb-w01"` with
+`workspace_branch` and `model_branch`. W-01 uses `format: "bimv-w01"` with
 the core schema version and no adapter profile. Historical BIMopen
 integrations and replays keep their `bimopen-integration` or
 `bimopen-replay` tag and original adapter profile; their schema version is
@@ -228,7 +228,7 @@ remaining steps in order using explicit transaction IDs. Supply one model ID
 and one workspace ID per remaining source revision, oldest first:
 
 ```sh
-gitb workflow replay-run project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+bimv workflow replay-run project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
   --model-transaction "$MODEL_TX_1" --workspace-transaction "$WORKSPACE_TX_1" \
   --model-transaction "$MODEL_TX_2" --workspace-transaction "$WORKSPACE_TX_2" \
   --message "Replay structural changes" --allow-unvalidated
@@ -241,7 +241,7 @@ that checkpoint, then run `replay-run` again with only the transaction pairs
 from that offset onward. Reuse the same pair for a step that did not complete.
 If `requires_reinspection` is true while the checkpoint is confirmed, retry
 from that checkpoint with the same pair IDs at the reported offset; retained
-receipts let GitB acknowledge a step that committed before its response was
+receipts let BIMopen Versions acknowledge a step that committed before its response was
 lost. If `checkpoint_confirmed` is false, use `workflow list` and `workflow
 status` to audit the current checkpoint before calculating the remaining pair
 list; do not rely on the returned offset until then. When all steps finish,
@@ -249,7 +249,7 @@ the result is `outcome: "ready"`; run `workflow publish` separately. The
 command never moves the source branch itself.
 
 ```sh
-gitb workflow finish project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+bimv workflow finish project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
   --model-transaction "$MODEL_TX" --workspace-transaction "$FINISH_TX" \
   --message "Resolve structured records" --allow-unvalidated
 ```
@@ -260,10 +260,10 @@ workspace. LinearReplay advances one step and reports `applied` or
 model receipt. When replay reaches Ready, publish explicitly.
 
 ```sh
-gitb workflow publish project --genesis "$GENESIS" --checkpoint "$READY" \
+bimv workflow publish project --genesis "$GENESIS" --checkpoint "$READY" \
   --event-transaction "$EVENT_TX" --workspace-transaction "$PUBLISH_TX" \
   --allow-unvalidated
-gitb workflow cancel project --genesis "$GENESIS" --checkpoint "$ACTIVE_OR_READY" \
+bimv workflow cancel project --genesis "$GENESIS" --checkpoint "$ACTIVE_OR_READY" \
   --transaction "$CANCEL_TX"
 ```
 

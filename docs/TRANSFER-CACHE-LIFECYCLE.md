@@ -6,7 +6,7 @@ This API retires local transport artifacts. It does not open a project repositor
 
 ## Selected operations and guards
 
-`gitb_exchange::transfer::maintenance(cache, request, transfer_limits, maintenance_limits)` takes the same exclusive operating-system cache lock as `Receiver`. A live cooperating receiver blocks maintenance, and maintenance blocks new receivers. Existing private ancestry, file ownership, exact Unix modes, regular-file, symlink and hard-link checks still apply. The maintenance API never creates an absent cache or replaces the retained lock.
+`bimv_exchange::transfer::maintenance(cache, request, transfer_limits, maintenance_limits)` takes the same exclusive operating-system cache lock as `Receiver`. A live cooperating receiver blocks maintenance, and maintenance blocks new receivers. Existing private ancestry, file ownership, exact Unix modes, regular-file, symlink and hard-link checks still apply. The maintenance API never creates an absent cache or replaces the retained lock.
 
 A request contains a caller-selected `operation` content ID, `expected_previous` checkpoint, and one action:
 
@@ -37,8 +37,8 @@ A truncated initial plan temporary is preserved as a diagnostic refusal before a
 Uppercase IDs are complete caller-supplied content IDs or returned checkpoint IDs:
 
 ```sh
-gitb exchange transfer retire CACHE TRANSFER_ID --operation OPERATION_ID --expected-empty
-gitb exchange transfer collect CACHE --operation NEXT_OPERATION_ID --expected-previous CHECKPOINT
+bimv exchange transfer retire CACHE TRANSFER_ID --operation OPERATION_ID --expected-empty
+bimv exchange transfer collect CACHE --operation NEXT_OPERATION_ID --expected-previous CHECKPOINT
 ```
 
 Add `--collect-unreferenced` to `retire` to combine selected metadata retirement and proven collection in one plan. Exactly one of `--expected-empty` and `--expected-previous CHECKPOINT` is required. Preserve the exact request before submission; after an interrupted response, resend the same request rather than inventing a new operation ID.

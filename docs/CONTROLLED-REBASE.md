@@ -18,9 +18,9 @@ All four base roles can retain, verify, archive, restore and recover event histo
 The CLI exposes explicit storage capability selection and maintenance quotas:
 
 ```sh
-gitb storage enable-merge-dag project.gitb
-gitb storage enable-ref-events project.gitb
-gitb storage status project.gitb
+bimv storage enable-merge-dag project.bimv
+bimv storage enable-ref-events project.bimv
+bimv storage status project.bimv
 ```
 
 Both upgrades verify before mutation. The generic scripting commands below expose the implemented LinearSource lifecycle; a qualified native editor replay flow remains unfinished. Native format version 6 and exchange envelope profile 3 are distinct capability numbers.
@@ -64,13 +64,13 @@ The fixed fresh-step guards preserve the original source/archive tips, mapped ca
 After explicit capability selection, the CLI exposes the generic engine:
 
 ```sh
-gitb rebase start project.gitb --plan-json plan.json --transaction TX
-gitb rebase status project.gitb --genesis G --checkpoint W --adapter-context CONTEXT
-gitb rebase decision project.gitb --genesis G --checkpoint W --decision decision.bin --transaction TX
-gitb rebase apply project.gitb --genesis G --checkpoint W --request-json changes.json --completion-transaction TX
-gitb rebase skip project.gitb --genesis G --checkpoint W --completion-transaction TX
-gitb rebase publish project.gitb --genesis G --checkpoint W --request publication.bin
-gitb rebase cancel project.gitb --genesis G --checkpoint W --transaction TX
+bimv rebase start project.bimv --plan-json plan.json --transaction TX
+bimv rebase status project.bimv --genesis G --checkpoint W --adapter-context CONTEXT
+bimv rebase decision project.bimv --genesis G --checkpoint W --decision decision.bin --transaction TX
+bimv rebase apply project.bimv --genesis G --checkpoint W --request-json changes.json --completion-transaction TX
+bimv rebase skip project.bimv --genesis G --checkpoint W --completion-transaction TX
+bimv rebase publish project.bimv --genesis G --checkpoint W --request publication.bin
+bimv rebase cancel project.bimv --genesis G --checkpoint W --transaction TX
 ```
 
 `G`, `W` and `CONTEXT` stand for exact 64-digit hexadecimal content IDs; `TX` stands for an explicit 32-digit hexadecimal transaction ID. Each operation has its own transaction identity. Preserve its exact inputs and **pre-operation** checkpoint for retries. The CLI never substitutes the latest workspace head or upgrades a repository implicitly. All commands accept the maintenance flags above/below. Standard output is the existing JSON result envelope; failures use the existing JSON error channel. Argument-parser failures report `invalid_arguments` and exit status 2.

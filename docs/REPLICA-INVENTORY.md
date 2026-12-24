@@ -31,7 +31,7 @@ The order is object IDs, reference names, transaction IDs, then reference-event 
 
 `ReplicaInventoryRow` contains the key, complete value length and SHA-256 value commitment. An empty reference is present with length zero and the hash of empty bytes; it is not an absent key. Reference-event descriptors bind their stored key to the event's project and transaction context. Native objects must hash to their actual object IDs.
 
-`ReplicaInventorySummary` captures project, optional protected replica label, exact `LocalDraftCapabilities`, capability flags, all four counts, total rows, logical descriptor bytes, full verification report and the logical inventory commitment. The commitment uses domain `gitb/replica-inventory/v1`, project, exact storage-profile marker, category counts and every ordered descriptor with explicit key framing, value length and value hash. The replica label is separate from this logical-content commitment.
+`ReplicaInventorySummary` captures project, optional protected replica label, exact `LocalDraftCapabilities`, capability flags, all four counts, total rows, logical descriptor bytes, full verification report and the logical inventory commitment. The commitment uses domain `bimv/replica-inventory/v1`, project, exact storage-profile marker, category counts and every ordered descriptor with explicit key framing, value length and value hash. The replica label is separate from this logical-content commitment.
 
 Hashes detect differences relative to an independently retained expected value. They do not authenticate a participant, prove ownership or declare a model semantically valid. Public summaries, row descriptors and byte ranges cannot construct a private native admission proof.
 

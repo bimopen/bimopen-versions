@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Tree edit depth and work limits
 
-GitB's deterministic persistent treap has a fixed `tree::MAX_DEPTH` of 256. The root is at depth zero, so at most 257 nonempty node levels are permitted. Empty children beyond the last permitted node do not add a level. Initial bulk construction checks the resulting depth before returning a root.
+BIMopen Versions's deterministic persistent treap has a fixed `tree::MAX_DEPTH` of 256. The root is at depth zero, so at most 257 nonempty node levels are permitted. Empty children beyond the last permitted node do not add a level. Initial bulk construction checks the resulting depth before returning a root.
 
 ## Inherited structure and edits
 

@@ -5,7 +5,7 @@ The separate [incremental recognized-reference index](INCREMENTAL-REFERENCE-INDE
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
-GitB can inspect recognized references in clean saved BIMopen records and show direct incoming references to an element. This is an experimental, read-only prerequisite for dependent-change previews. It does **not** certify a complete dependency graph or make record-level integration semantically safe. Every report states `complete_reference_coverage: false` and `semantically_validated: false`; no writer accepts the report as validation evidence.
+BIMopen Versions can inspect recognized references in clean saved BIMopen records and show direct incoming references to an element. This is an experimental, read-only prerequisite for dependent-change previews. It does **not** certify a complete dependency graph or make record-level integration semantically safe. Every report states `complete_reference_coverage: false` and `semantically_validated: false`; no writer accepts the report as validation evidence.
 
 The opt-in [edited-resolution workflows](EDITED-RESOLUTIONS.md) also inspect before/candidate recognized consequences with bounded full scans. This diagnostic subset does not complete dependency coverage, cascades or semantic publication gating.
 
@@ -28,9 +28,9 @@ Malformed recognized reference fields, duplicate requested reference fields, uns
 `ReferenceAudit` exposes nodes, full edges, sampled issues and unsupported diagnostics, and exact counts. `dependents(id)` returns **direct recognized incoming occurrences**, including header references. It is neither transitive deletion planning nor permission to delete, detach or renumber objects. Edges are ordered by target, source and path. Issue sampling follows that order. Unsupported observations are sampled during traversal and then sorted: truncated sample subsets can differ between raw-key snapshot order and repository tree order, while totals/full recognized edges agree. Display limits do not limit graph construction.
 
 ```sh
-gitb bimopen references project.gitb REVISION
-gitb bimopen references project.gitb REVISION --dependents-of 42 --limit 100
-gitb bimopen references project.gitb REVISION --limit 0 --max-reference-diagnostics 0
+bimv bimopen references project.bimv REVISION
+bimv bimopen references project.bimv REVISION --dependents-of 42 --limit 100
+bimv bimopen references project.bimv REVISION --limit 0 --max-reference-diagnostics 0
 ```
 
 The command returns the summary, samples, exact direct-dependent count when requested, truncation flags and `read_only: true`. It prints no raw native payloads. A report with missing/unknown references is still a successful inspection, not a certification. `--limit` samples up to 1,000 entries per list; zero returns counts only.

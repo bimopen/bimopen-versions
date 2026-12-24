@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Portable typed rebase records
 
-Status: experimental portable code foundation. `gitb_core::rebase_data` encodes bounded generic workspace records, derives their keys and commitments, and constructs an exact publication-completion request. It does not enable a native repository format, event table, replay writer, branch reset or rebase command. No native rebase runtime or capacity result is asserted here.
+Status: experimental portable code foundation. `bimv_core::rebase_data` encodes bounded generic workspace records, derives their keys and commitments, and constructs an exact publication-completion request. It does not enable a native repository format, event table, replay writer, branch reset or rebase command. No native rebase runtime or capacity result is asserted here.
 
 This module complements the [reference-event codec](REFERENCE-EVENT-CODEC.md). The existing [multiple-parent model history](MERGE-DAG.md) remains a separate implemented capability. Native model validity, exact historical closure, reference ownership, current guards, fresh transaction identity, authorization and atomic publication require additional qualified consumers. Decoded records and serialized reports are data, not validation certificates.
 
@@ -37,7 +37,7 @@ source_count:u32, ordered_sources[ContentId], selected_range_commitment
 
 The only accepted replay mode is `LinearSource`. Sources are nonempty, unique, exclude the boundary and end at the declared original tip. Their order is preserved. Source, candidate, archive, workspace and an observed onto branch are distinct roles. Adapter/codec/projection identifiers must be nonzero; the generic core does not interpret them or infer that an adapter supports their values.
 
-The range commitment is SHA-256 of the domain `gitb/rebase-range/v1` followed by NUL, project, operation, replay-mode byte `0`, boundary, unsigned 32-bit count and exact ordered source IDs. The plan identity is SHA-256 of `gitb/rebase-plan/v1` followed by NUL and the complete canonical PLAN bytes. Its onto context and reference names are therefore bound even though the range commitment alone does not include them.
+The range commitment is SHA-256 of the domain `bimv/rebase-range/v1` followed by NUL, project, operation, replay-mode byte `0`, boundary, unsigned 32-bit count and exact ordered source IDs. The plan identity is SHA-256 of `bimv/rebase-plan/v1` followed by NUL and the complete canonical PLAN bytes. Its onto context and reference names are therefore bound even though the range commitment alone does not include them.
 
 These checks do not prove that the supplied sources form the actual linear interval, that every original parent exists or that their native payloads are valid. The [retained workspace inspector](REBASE-WORKSPACE-INSPECTION.md) establishes that generic interval correspondence from immutable revisions; it remains an obligation for any other codec consumer. The excluded boundary and onto revision may have DAG ancestry; `LinearSource` does not justify flattening a selected merge vertex.
 
@@ -60,12 +60,12 @@ Applied rejects a result equal to its original revision or mapped parent. The re
 
 A record's `blob_id()` is the ordinary core BLOB identity: SHA-256 of `GB`, profile byte `1`, BLOB kind byte `0`, and the exact record payload. It is distinct from a bare payload SHA-256, a plan identity, workspace revision ID or reference-event identity.
 
-The empty mapping digest is SHA-256 of `gitb/rebase-mapping-chain/v1` followed by NUL and the plan identity. Each link hashes `gitb/rebase-mapping-link/v1` followed by NUL, previous digest, unsigned 32-bit index and the mapping's core BLOB ID. This digest is an audit aid; retaining only a digest cannot replace complete mapping/decision/source history.
+The empty mapping digest is SHA-256 of `bimv/rebase-mapping-chain/v1` followed by NUL and the plan identity. Each link hashes `bimv/rebase-mapping-link/v1` followed by NUL, previous digest, unsigned 32-bit index and the mapping's core BLOB ID. This digest is an audit aid; retaining only a digest cannot replace complete mapping/decision/source history.
 
 `original_delta_commitment` hashes:
 
 ```text
-"gitb/rebase-original-delta/v1\0"
+"bimv/rebase-original-delta/v1\0"
 project[16], original_parent[32], original[32], count:u32,
 for each strictly ordered entry:
   ElementId[16], old:Option<ContentId>, new:Option<ContentId>
@@ -73,7 +73,7 @@ for each strictly ordered entry:
 
 Each optional identity uses tag `0` for absence or tag `1` plus 32 bytes for presence. A present empty-value BLOB is an actual BLOB identity and differs from absence. Duplicate/out-of-order elements and unchanged entries are rejected. The helper checks the supplied change-count budget and streams the hash without allocating a complete encoded copy. It accepts a reconstructed delta; a complete actual tree comparison and hash-verified preimages must establish that no changed entry was omitted.
 
-Workspace keys are the first 16 SHA-256 bytes of `gitb/rebase-record-key/v1` followed by NUL and the labels `plan`, `state`, `publication`, or `mapping`/`decision` followed by unsigned 32-bit index. Indices are below 4,096. `workspace_keys(count)` returns the sorted complete key universe and rejects truncated-key collisions. The retained inspector rejects unknown rows and hidden historical changes; other consumers need equivalent checks.
+Workspace keys are the first 16 SHA-256 bytes of `bimv/rebase-record-key/v1` followed by NUL and the labels `plan`, `state`, `publication`, or `mapping`/`decision` followed by unsigned 32-bit index. Indices are below 4,096. `workspace_keys(count)` returns the sorted complete key universe and rejects truncated-key collisions. The retained inspector rejects unknown rows and hidden historical changes; other consumers need equivalent checks.
 
 ## Exact publication template and unfinished native work
 
@@ -98,6 +98,6 @@ Nine independent vector tests pass, covering manual framing and fixed hashes, re
 
 At this record-codec checkpoint, the complete portable core suite passes 187 cases and the portable adapter 21, with no failures or ignores. The host workspace passes 863 cases with zero failures and eleven intentionally ignored top-level cases. Formatting, strict host/portable lint, Windows GNU strict lint, Android ARM64 compilation and portable WebAssembly compilation pass locally. Cross-checks do not establish target-runtime, native rebase, semantic, capacity or performance qualification. See [implementation status](IMPLEMENTATION.md) for the checkpoint scope.
 
-The later portable `gitb_core::rebase_request` module fixes exact genesis, decision-update and mapping-completion requests. Its native [retained workspace inspector](REBASE-WORKSPACE-INSPECTION.md) verifies generic historical correspondence and complete selected closure. Those additions do not enable native replay, source-reference movement or version-6 publication.
+The later portable `bimv_core::rebase_request` module fixes exact genesis, decision-update and mapping-completion requests. Its native [retained workspace inspector](REBASE-WORKSPACE-INSPECTION.md) verifies generic historical correspondence and complete selected closure. Those additions do not enable native replay, source-reference movement or version-6 publication.
 
 The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) adds guarded purpose framing and private event/completion verification and transfer handlers. The subsequent [controlled local rebase](CONTROLLED-REBASE.md) adds operational migration, generic native writers and public lifecycle tests; full native semantic replay and broader rebase modes remain unfinished.

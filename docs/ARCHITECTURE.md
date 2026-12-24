@@ -1,12 +1,12 @@
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# GitB architecture
+# BIMopen Versions architecture
 
-Status: target architecture; implementation is in progress. Initial storage evidence is recorded in [Implementation status](IMPLEMENTATION.md). Rust is selected for GitB-owned implementation. Storage, transport, consensus dependencies, and adapter fidelity profiles are still subject to qualification. See [open contracts](OPEN-QUESTIONS.md).
+Status: target architecture; implementation is in progress. Initial storage evidence is recorded in [Implementation status](IMPLEMENTATION.md). Rust is selected for BIMopen Versions-owned implementation. Storage, transport, consensus dependencies, and adapter fidelity profiles are still subject to qualification. See [open contracts](OPEN-QUESTIONS.md).
 
 ## Independent engine and clients
 
-GitB is an independent Rust core library with a CLI and an optional persistent local service. BIMopen is the first client; another application or an operator can use GitB without BIMopen. Format adapters expose explicit capabilities rather than promising identical editing semantics for every format.
+BIMopen Versions is an independent Rust core library with a CLI and an optional persistent local service. BIMopen is the first client; another application or an operator can use BIMopen Versions without BIMopen. Format adapters expose explicit capabilities rather than promising identical editing semantics for every format.
 
 ```text
  BIMopen editor       Other editors/plugins        Operator/automation
@@ -62,7 +62,7 @@ Unsupported data must be preserved under a qualified rule, rejected explicitly, 
 
 The CAD profile must include blocks, layers, styles, dimensions, associations, and external references as dependencies. Pin Xrefs by resource revision and placement, rather than resolving an uncontrolled latest path. Unknown proxy objects must not disappear silently. Begin with a declared DXF subset, then qualify required DWG versions and writing fidelity. Repeated DWG-to-DXF conversion on every synchronization is not an assumed lossless transport.
 
-GitB-owned adapters are Rust. External codecs and bindings require explicit dependency, license, portability, and fidelity review. Necessary host-specific glue is a separate design decision; it does not change the core language.
+BIMopen Versions-owned adapters are Rust. External codecs and bindings require explicit dependency, license, portability, and fidelity review. Necessary host-specific glue is a separate design decision; it does not change the core language.
 
 ## Source authority and import/export
 

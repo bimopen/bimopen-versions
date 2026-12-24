@@ -2,18 +2,18 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Local web view
 
-GitB can serve a browser view for one repository selected when the
+BIMopen Versions can serve a browser view for one repository selected when the
 command starts:
 
 ```sh
-gitb web ./project.gitb --project "$PROJECT_ID"
+bimv web ./project.bimv --project "$PROJECT_ID"
 ```
 
 The **Profile** link shows the current repository. To start on a named
 profile with several repositories, pass a workspace manifest:
 
 ```sh
-gitb web --workspace ./workspace.json
+bimv web --workspace ./workspace.json
 ```
 
 ```json
@@ -26,7 +26,7 @@ gitb web --workspace ./workspace.json
   "repositories": [
     {
       "slug": "courtyard",
-      "path": "./courtyard.gitb",
+      "path": "./courtyard.bimv",
       "project": "01010101010101010101010101010101",
       "title": "Courtyard",
       "description": "Concept design and review revisions.",
@@ -66,9 +66,9 @@ stopped. The format host supplies a GBSC file generated from the exact
 retained revision:
 
 ```sh
-gitb scene status ./project.gitb "$REVISION"
-gitb scene attach ./project.gitb "$REVISION" ./model.gbsc
-gitb scene export ./project.gitb "$REVISION" ./shared-model.gbsc
+bimv scene status ./project.bimv "$REVISION"
+bimv scene attach ./project.bimv "$REVISION" ./model.gbsc
+bimv scene export ./project.bimv "$REVISION" ./shared-model.gbsc
 ```
 
 Status reports `available: false` for a retained revision with no saved scene.
@@ -77,7 +77,7 @@ complete file and its project, revision and adapter declaration before saving.
 It accepts files up to 32 MiB and can be retried with the same bytes. Export
 writes the original GBSC bytes to a new file. Give that file to a participant
 who already has the exact model revision. They can attach it to their copy and
-open the model in the viewer. Only one GitB process owns the repository at a
+open the model in the viewer. Only one BIMopen Versions process owns the repository at a
 time, including an editor service started with `serve-stdio`. A host using
 that service can [deliver a scene through the editor session](EDITOR-STDIO.md#archive-a-host-generated-scene). It can also
 [open a read-only preview in the same process](EDITOR-STDIO.md#preview-the-project-while-editing).
@@ -85,8 +85,8 @@ that service can [deliver a scene through the editor session](EDITOR-STDIO.md#ar
 ## Back up a project with archived scenes
 
 ```sh
-gitb backup ./project.gitb ./portable-project --include-scenes
-gitb restore ./portable-project ./restored.gitb \
+bimv backup ./project.bimv ./portable-project --include-scenes
+bimv restore ./portable-project ./restored.bimv \
   --expected-snapshot "$SNAPSHOT" --expected-scene-index "$SCENE_INDEX"
 ```
 
@@ -126,7 +126,7 @@ automatically generate a scene. The UI does not verify the commenter's identity,
 accept remote connections, or synchronize replicas.
 
 A host can also archive a smaller GBSC with
-`gitb scene attach PROJECT REVISION PREVIEW.gbsc --level preview`. Add
+`bimv scene attach PROJECT REVISION PREVIEW.gbsc --level preview`. Add
 `--level preview` to `scene status` or `scene export` to select this copy.
 The preview has a 2 MiB and 10,000-object limit. When opening a single
 revision, the viewer shows a verified preview first if supplied and loads the
@@ -193,6 +193,6 @@ This is a local view, not a collaboration server. It does not expose a LAN or
 WAN endpoint, establish shared user identity, synchronize replicas, or provide
 GitHub-style review and branch protection. The process owns the local
 repositories for the session. Press Ctrl-C in the terminal to stop it before
-opening any of them from another GitB process. On Unix, SIGTERM and SIGHUP
+opening any of them from another BIMopen Versions process. On Unix, SIGTERM and SIGHUP
 also request an orderly stop. The service interrupts any open connection and
 finishes an active repository operation before releasing the repositories.

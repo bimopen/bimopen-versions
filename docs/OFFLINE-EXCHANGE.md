@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental offline history exchange
 
-`gitb-exchange` joins complete local-draft history and retains stable branch observations. It supports transferring a bundle by removable media or another transport chosen by the caller. Import adds immutable objects, transaction history and received references; it never advances a local model branch or integrates a model automatically.
+`bimv-exchange` joins complete local-draft history and retains stable branch observations. It supports transferring a bundle by removable media or another transport chosen by the caller. Import adds immutable objects, transaction history and received references; it never advances a local model branch or integrates a model automatically.
 
 This subset requires `RepositoryProfile::LocalDraft` on both sides. It neither upgrades nor accepts signed-authority repository profiles automatically. A recipient can [fetch a prepared artifact over SSH](RESUMABLE-TRANSFER.md#fetch-a-prepared-artifact-over-ssh) before explicit import. SSH access is separate from model origin, authorship and admission. Peer discovery, live synchronization, shared admission and automatic merge remain open. See the [native adapter](BIMOPEN-ADAPTER.md), [local integration](LOCAL-INTEGRATION.md) and [implementation status](IMPLEMENTATION.md) for the separate boundaries.
 
@@ -25,17 +25,17 @@ Both repositories must already be initialized with the same independently establ
 Initialize the catalog explicitly on each replica:
 
 ```sh
-gitb exchange init replica-a.gitb --transaction TX_INIT_A
-gitb exchange init replica-b.gitb --transaction TX_INIT_B
-gitb exchange list replica-a.gitb
-gitb exchange list replica-b.gitb
+bimv exchange init replica-a.bimv --transaction TX_INIT_A
+bimv exchange init replica-b.bimv --transaction TX_INIT_B
+bimv exchange list replica-a.bimv
+bimv exchange list replica-b.bimv
 ```
 
 Read the catalog heads from the results. After saving a local model version on replica A, publish that exact observation and export a new bundle:
 
 ```sh
-gitb exchange publish replica-a.gitb --branch main --origin ORIGIN_A --expected-head MODEL_A --expected-catalog-head CATALOG_A --transaction TX_PUBLISH_A
-gitb exchange export replica-a.gitb a-to-b.bundle
+bimv exchange publish replica-a.bimv --branch main --origin ORIGIN_A --expected-head MODEL_A --expected-catalog-head CATALOG_A --transaction TX_PUBLISH_A
+bimv exchange export replica-a.bimv a-to-b.bundle
 ```
 
 `ORIGIN_A` is a public claimed label. To publish an empty branch, use `--expected-empty` instead of `--expected-head`; one of these guards is required. The branch name defaults to `main`. Preserve the bundle checksum returned by export if checking the exact transported bytes separately is useful.
@@ -43,22 +43,22 @@ gitb exchange export replica-a.gitb a-to-b.bundle
 Import on B with its current catalog head and, optionally, the expected bundle checksum:
 
 ```sh
-gitb exchange import replica-b.gitb a-to-b.bundle --expected-catalog-head CATALOG_B --expected-bundle BUNDLE_CHECKSUM --transaction TX_IMPORT_B
-gitb exchange list replica-b.gitb --limit 100
+bimv exchange import replica-b.bimv a-to-b.bundle --expected-catalog-head CATALOG_B --expected-bundle BUNDLE_CHECKSUM --transaction TX_IMPORT_B
+bimv exchange list replica-b.bimv --limit 100
 ```
 
 B's existing model branches are unchanged. Inspect the received immutable model head before explicitly creating a local working branch:
 
 ```sh
-gitb branch replica-b.gitb proposal --from MODEL_A
+bimv branch replica-b.bimv proposal --from MODEL_A
 ```
 
 After saving work on `proposal`, publish its observed head with B's current catalog head and export another bundle. Existing observations, including A's, are forwarded unchanged:
 
 ```sh
-gitb exchange publish replica-b.gitb --branch proposal --origin ORIGIN_B --expected-head MODEL_B --expected-catalog-head UPDATED_CATALOG_B --transaction TX_PUBLISH_B
-gitb exchange export replica-b.gitb b-to-a.bundle
-gitb exchange import replica-a.gitb b-to-a.bundle --expected-catalog-head UPDATED_CATALOG_A --transaction TX_IMPORT_A
+bimv exchange publish replica-b.bimv --branch proposal --origin ORIGIN_B --expected-head MODEL_B --expected-catalog-head UPDATED_CATALOG_B --transaction TX_PUBLISH_B
+bimv exchange export replica-b.bimv b-to-a.bundle
+bimv exchange import replica-a.bimv b-to-a.bundle --expected-catalog-head UPDATED_CATALOG_A --transaction TX_IMPORT_A
 ```
 
 The receiving model branch still does not move. For native BIMopen model revisions, compare the retained revision IDs and start a new [local integration workspace](LOCAL-INTEGRATION.md#cli-sequence) using an explicit common base, local `ours` and received `theirs`. Structural-only finalization continues to require `--allow-unvalidated`; exchange supplies neither that choice nor semantic validation.
@@ -89,15 +89,15 @@ Catalog validation checks canonical typed rows and bounded append-only transitio
 
 ## Incremental local pull
 
-Use `gitb exchange pull` when both repository directories are
+Use `bimv exchange pull` when both repository directories are
 accessible locally and you want to receive the history of one model
 branch. Read the source branch head, then pass that exact revision.
 
 ```sh
-gitb head source-repository --branch structures
-gitb exchange pull source-repository target-repository \
+bimv head source-repository --branch structures
+bimv exchange pull source-repository target-repository \
   --branch structures --expected-head "$SOURCE_HEAD"
-gitb head target-repository --branch "received/closure/$SOURCE_HEAD"
+bimv head target-repository --branch "received/closure/$SOURCE_HEAD"
 ```
 
 The pull requires two distinct repositories for the same project.
@@ -106,7 +106,7 @@ its revision graph. For an event-enabled source, add `--model-only`
 to select the model closure explicitly:
 
 ```sh
-gitb exchange pull source-repository target-repository \
+bimv exchange pull source-repository target-repository \
   --branch structures --expected-head "$SOURCE_HEAD" --model-only
 ```
 
@@ -146,11 +146,11 @@ before importing. The base can be any known model revision,
 including a revision on another branch.
 
 ```sh
-gitb exchange export-delta source-repository changes.gbdelta \
+bimv exchange export-delta source-repository changes.gbdelta \
   --branch structures --base "$BASE" --expected-head "$SOURCE_HEAD"
-gitb exchange import-delta target-repository changes.gbdelta \
+bimv exchange import-delta target-repository changes.gbdelta \
   --expected-checksum "$BUNDLE_CHECKSUM"
-gitb head target-repository --branch "received/closure/$SOURCE_HEAD"
+bimv head target-repository --branch "received/closure/$SOURCE_HEAD"
 ```
 
 When the recipient has worked independently and the shared base is
@@ -158,8 +158,8 @@ unclear, create an offer on the receiving replica and send the small
 offer file to the sender:
 
 ```sh
-gitb exchange offer-delta target-repository recipient.json --branch structures
-gitb exchange export-delta source-repository changes.gbdelta \
+bimv exchange offer-delta target-repository recipient.json --branch structures
+bimv exchange export-delta source-repository changes.gbdelta \
   --branch structures --offer recipient.json --expected-head "$SOURCE_HEAD"
 ```
 
@@ -240,9 +240,9 @@ event-enabled LocalDraft replica of the same project. The source needs
 the retained event transaction used to publish the rebase.
 
 ```sh
-gitb exchange export-event source-repository publication.gbback \
+bimv exchange export-event source-repository publication.gbback \
   --transaction "$EVENT_TRANSACTION"
-gitb exchange import-event target-repository publication.gbback \
+bimv exchange import-event target-repository publication.gbback \
   --expected-snapshot "$CAPSULE_SNAPSHOT" --expected-event "$EVENT_ID"
 ```
 
@@ -274,17 +274,17 @@ When the recipient already has a revision in the event's dependency
 closure, the sender can exclude that revision's entire native closure:
 
 ```sh
-gitb exchange export-event source-repository publication.delta \
+bimv exchange export-event source-repository publication.delta \
   --transaction "$EVENT_TRANSACTION" --base "$BASE"
-gitb exchange import-event target-repository publication.delta --thin \
+bimv exchange import-event target-repository publication.delta --thin \
   --expected-snapshot "$DELTA_SNAPSHOT" --expected-event "$EVENT_ID"
 ```
 
 The recipient can also offer revisions from its local branch:
 
 ```sh
-gitb exchange offer-delta target-repository recipient.json --branch structures
-gitb exchange export-event source-repository publication.delta \
+bimv exchange offer-delta target-repository recipient.json --branch structures
+bimv exchange export-event source-repository publication.delta \
   --transaction "$EVENT_TRANSACTION" --offer recipient.json
 ```
 
@@ -299,9 +299,9 @@ The recipient can also offer revisions from several branches, and the
 sender can choose all eligible bases in one export:
 
 ```sh
-gitb exchange offer-delta target-repository recipient.json \
+bimv exchange offer-delta target-repository recipient.json \
   --branch structures --branch architecture
-gitb exchange export-event source-repository publication.delta \
+bimv exchange export-event source-repository publication.delta \
   --transaction "$EVENT_TRANSACTION" --offer recipient.json --all-offered-bases
 ```
 
@@ -317,7 +317,7 @@ whether named explicitly or selected from an offer.
 To name multiple shared revisions explicitly, repeat `--base`:
 
 ```sh
-gitb exchange export-event source-repository publication.delta \
+bimv exchange export-event source-repository publication.delta \
   --transaction "$EVENT_TRANSACTION" --base "$BASE_A" --base "$BASE_B"
 ```
 
@@ -354,7 +354,7 @@ closure.
 
 ## Opaque content and evolving native codecs
 
-Exchange treats model and workflow payloads as opaque immutable bytes. It performs core storage/history validation, not native BIM/CAD schema migration, geometry checks, reference repair or adapter normalization. The evolving `.bimopen` codec remains separately versioned in `gitb-bimopen`. The current adapter rejects unsupported native versions/layouts and preserves unknown supported fields; exchanging retained bytes does not expand that adapter's supported versions or qualify their native export.
+Exchange treats model and workflow payloads as opaque immutable bytes. It performs core storage/history validation, not native BIM/CAD schema migration, geometry checks, reference repair or adapter normalization. The evolving `.bimopen` codec remains separately versioned in `bimv-bimopen`. The current adapter rejects unsupported native versions/layouts and preserves unknown supported fields; exchanging retained bytes does not expand that adapter's supported versions or qualify their native export.
 
 Model objects, source revisions and workflow decision bytes can all be retained in the imported object history. Imported workflow metadata still names its original workspace and target. A received alias is not automatically a usable renamed integration workspace: typed workflow checks bind those original names and exact context. Exchange does not rewrite that metadata or reconnect its target to a local branch. Create a new local integration from the retained model revision IDs instead of renaming an imported workspace and treating its choices as local authorization.
 

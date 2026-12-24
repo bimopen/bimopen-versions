@@ -1,10 +1,12 @@
+**BIMopen Versions** is version control for BIM: save versions, work on branches, compare and integrate changes. The command is `bimv`.
+
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# GitB
+# BIMopen Versions
 
-GitB began as a collaboration and version-control system for BIMopen. It is written in Rust as an independent library and command-line application, with the intention of supporting other CAD and BIM software through format adapters.
+BIMopen Versions began as a collaboration and version-control system for BIMopen. It is written in Rust as an independent library and command-line application, with the intention of supporting other CAD and BIM software through format adapters.
 
-**GitB is experimental and incomplete.** It currently supports local, record-level version control and explicit exchange between replicas.
+**BIMopen Versions is experimental and incomplete.** It currently supports local, record-level version control and explicit exchange between replicas.
 
 ## What you can do today
 
@@ -23,12 +25,12 @@ The BIMopen plugin workflow, live shared editing, shared replica completeness an
 ```sh
 cargo build --workspace --locked
 cargo test --workspace --locked
-cargo run -p gitb-cli -- --help
+cargo run -p bimv-cli -- --help
 ```
 
 Start with `bimopen import`, `bimopen history`, `branch`, `bimopen diff`, `bimopen integrate`, `bimopen export` and `bimopen deliver`; the workflow guide links their detailed usage. These commands are local: a server or voting cluster is not required.
 
-For a browser view of one local repository, run `gitb web <repository> --project <project-id>`. Use `gitb web --workspace <manifest>` for a local profile with multiple repositories. Choose a branch above the file list and select the model to open the viewer for that revision. Use branch history to open older revisions or compare a revision with its parent. With compatible adapter scenes, Compare in 3D highlights added, modified, and removed elements. Inspect element properties and use the section box to cut through the model. The viewer opens scenes exported by the format host and can retain them locally by revision. See the [viewer design](docs/WEB-MODEL-VIEWER.md) and [local web view guide](docs/LOCAL-WEB.md).
+For a browser view of one local repository, run `bimv web <repository> --project <project-id>`. Use `bimv web --workspace <manifest>` for a local profile with multiple repositories. Choose a branch above the file list and select the model to open the viewer for that revision. Use branch history to open older revisions or compare a revision with its parent. With compatible adapter scenes, Compare in 3D highlights added, modified, and removed elements. Inspect element properties and use the section box to cut through the model. The viewer opens scenes exported by the format host and can retain them locally by revision. See the [viewer design](docs/WEB-MODEL-VIEWER.md) and [local web view guide](docs/LOCAL-WEB.md).
 
 Use [opaque file commands](docs/OPAQUE-FILES.md) to save, compare and restore exact file bytes through the same local history.
 
@@ -48,7 +50,7 @@ Further guides are linked from implementation status and the workflow documents.
 
 ## Development and review
 
-GitB is developed with the assistance of artificial intelligence. AI-assisted contributions require the same review, testing and qualification as other contributions. Automated checks and agent reviews do not replace independent human review.
+BIMopen Versions is developed with the assistance of artificial intelligence. AI-assisted contributions require the same review, testing and qualification as other contributions. Automated checks and agent reviews do not replace independent human review.
 
 Project content, including comments, documentation, CLI messages and commit messages, is written in English. Contributions must preserve the documented correctness, durability and compatibility requirements. Commits must be signed. See [contributor instructions](AGENTS.md).
 

@@ -2,9 +2,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Experimental BIMopen native-record adapter
 
-`gitb-bimopen` is an initial local adapter for preserving and comparing exported BIMopen native version-2 records. It can save those records as unattributed GitB draft revisions, load earlier snapshots, and write a newly materialized native file. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) accepts bounded declared record batches after one complete baseline validation. Its [native comparison/adoption API](NATIVE-COMPARISON.md) stages complete bounded changed records and explicitly advances local in-memory session evidence; file import, CLI diff and default integration profile 1 still use complete in-memory snapshots. File export streams validated rows to a staged native database. The opt-in [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) reuses a complete validated base and bounded endpoint deltas; each separate CLI command cold-opens the complete base again. The [local integration workflow](LOCAL-INTEGRATION.md) retains three-way record conflicts and explicit choices. Editor integration, qualified semantic integration and a complete collaboration workflow remain unfinished.
+`bimv-bimopen` is an initial local adapter for preserving and comparing exported BIMopen native version-2 records. It can save those records as unattributed BIMopen Versions draft revisions, load earlier snapshots, and write a newly materialized native file. A separate [native-session API](INCREMENTAL-NATIVE-SESSIONS.md) accepts bounded declared record batches after one complete baseline validation. Its [native comparison/adoption API](NATIVE-COMPARISON.md) stages complete bounded changed records and explicitly advances local in-memory session evidence; file import, CLI diff and default integration profile 1 still use complete in-memory snapshots. File export streams validated rows to a staged native database. The opt-in [profile-2 integration workflow](INCREMENTAL-INTEGRATION.md) reuses a complete validated base and bounded endpoint deltas; each separate CLI command cold-opens the complete base again. The [local integration workflow](LOCAL-INTEGRATION.md) retains three-way record conflicts and explicit choices. Editor integration, qualified semantic integration and a complete collaboration workflow remain unfinished.
 
-The native format is evolving. This adapter records its versioned projection separately from GitB's general history engine. It does not freeze the native format or establish compatibility with unqualified future versions. See the [local delivery plan](LOCAL-FIRST-DELIVERY.md), [implementation status](IMPLEMENTATION.md), and [open contracts](OPEN-QUESTIONS.md).
+The native format is evolving. This adapter records its versioned projection separately from BIMopen Versions's general history engine. It does not freeze the native format or establish compatibility with unqualified future versions. See the [local delivery plan](LOCAL-FIRST-DELIVERY.md), [implementation status](IMPLEMENTATION.md), and [open contracts](OPEN-QUESTIONS.md).
 
 The explicitly selected [DAG integration workflow](MERGE-DAG.md) adds workspace profile 3 and real model parent edges after a native repository capability upgrade. It keeps the same native codec-2/projection-1 records and bounded complete-base/endpoint-validation boundary. [Clean native-record rebase](NATIVE-REBASE.md) is available separately; native format conversion, qualified semantic integration and editor delivery remain unfinished. `bimopen history --dag` traverses all parents under graph limits; default linear history refuses merge revisions rather than hiding edges.
 
@@ -15,18 +15,18 @@ adapter contract. Use it to retain and reconstruct a quiescent file
 such as a project, template or component.
 
 ```sh
-gitb bimopen archive import project.gitb model.bpr --transaction "$TRANSACTION"
-gitb bimopen archive import project.gitb updated.bpr \
+bimv bimopen archive import project.bimv model.bpr --transaction "$TRANSACTION"
+bimv bimopen archive import project.bimv updated.bpr \
   --expected-head "$PREVIOUS" --transaction "$NEXT_TRANSACTION"
-gitb bimopen history project.gitb
-gitb bimopen archive diff project.gitb "$PREVIOUS" "$REVISION" --table elements
-gitb bimopen archive export project.gitb "$REVISION" restored.bpr
+bimv bimopen history project.bimv
+bimv bimopen archive diff project.bimv "$PREVIOUS" "$REVISION" --table elements
+bimv bimopen archive export project.bimv "$REVISION" restored.bpr
 ```
 
 The first import requires an empty branch. Each update uses the exact
 predecessor and writes only changed projected records. An exact retry
 returns the original receipt. An unchanged input creates no receipt.
-Source files open read-only. GitB stages the complete projection on private
+Source files open read-only. BIMopen Versions stages the complete projection on private
 scratch storage in the repository directory. To limit payload scratch on an
 update, pass `--max-spool-bytes BYTES` with `--expected-head`. This path stages
 only added and changed payloads. It indexes addresses and commitments and
@@ -140,7 +140,7 @@ The library exposes `NativeSnapshot { records }`, a map from typed `RecordKey` v
 A typical library sequence is:
 
 ```rust,no_run
-use gitb_bimopen::{AdapterLimits, NativeState, diff, native, repository};
+use bimv_bimopen::{AdapterLimits, NativeState, diff, native, repository};
 
 // `repo` is an existing mutable local draft Repository. The caller has
 // independently established that both exported copies share its lineage.
@@ -156,9 +156,9 @@ native::write_new(&retained, "restored-copy.bimopen", limits)?;
 
 The excerpt assumes caller-owned `repo` and `request` values and an error-returning context. `ImportRequest` contains `branch`, `transaction`, `expected_head`, and `message`. The expected head supplies the local whole-branch compare-and-swap condition. An exact successful transaction retry with its original inputs returns its retained draft receipt. A changed transaction request is rejected; a no-change observation returns no new revision or durable transaction receipt.
 
-Imports currently require `RepositoryProfile::LocalDraft`. They configure native draft commit limits from the supplied adapter limits; they do not widen the fixed signed-edit profile or attach authorship to a draft. Existing generic GitB branch and history APIs remain available.
+Imports currently require `RepositoryProfile::LocalDraft`. They configure native draft commit limits from the supplied adapter limits; they do not widen the fixed signed-edit profile or attach authorship to a draft. Existing generic BIMopen Versions branch and history APIs remain available.
 
-The adapter manifest binds the GitB project to native version `2`, adapter projection `1`, and the local numeric identity scheme. Table keys are namespaced before projection into GitB record identities. The stored record envelopes retain the original keys and payloads; loading rejects missing/incompatible manifests, foreign records and key/identity mismatches. Native blob keys are retained mappings, not accepted as GitB cryptographic content commitments.
+The adapter manifest binds the BIMopen Versions project to native version `2`, adapter projection `1`, and the local numeric identity scheme. Table keys are namespaced before projection into BIMopen Versions record identities. The stored record envelopes retain the original keys and payloads; loading rejects missing/incompatible manifests, foreign records and key/identity mismatches. Native blob keys are retained mappings, not accepted as BIMopen Versions cryptographic content commitments.
 
 ## Incremental batch sessions
 
@@ -170,12 +170,12 @@ The separate `prepare_comparison` producer validates changed native envelopes an
 
 ## Command-line workflow
 
-The `bimopen` commands operate on an existing GitB repository and exported native copies. They do not require a credential store or introduce verified authorship. For example:
+The `bimopen` commands operate on an existing BIMopen Versions repository and exported native copies. They do not require a credential store or introduce verified authorship. For example:
 
 ```sh
-gitb init project.gitb --project 000102030405060708090a0b0c0d0e0f
-gitb bimopen import project.gitb exported-copy.bimopen --expected-empty --transaction 101112131415161718191a1b1c1d1e1f --message "First native snapshot"
-gitb bimopen history project.gitb
+bimv init project.bimv --project 000102030405060708090a0b0c0d0e0f
+bimv bimopen import project.bimv exported-copy.bimopen --expected-empty --transaction 101112131415161718191a1b1c1d1e1f --message "First native snapshot"
+bimv bimopen history project.bimv
 ```
 
 The project identifier above is an example public identifier; establish a distinct project/lineage binding for actual work. Import returns its transaction ID, original expected head, branch, revision and unattributed-draft status. When `--transaction` is omitted it generates a public retry ID, returned only on success. Supply an explicit transaction ID before the first submission when recovery must survive a lost response or uncertain failure; an unreported generated ID cannot be reconstructed from the failed response. Without an explicit expected head it uses the observed current branch head. To retry an acknowledged or uncertain import exactly, retain the original transaction, head condition, message and source contents; use `--expected-empty` for an originally empty branch or `--expected-head` with the original revision.
@@ -183,11 +183,11 @@ The project identifier above is an example public identifier; establish a distin
 Replace `FIRST_REVISION` and `SECOND_REVISION` below with the full revision IDs returned by import/history:
 
 ```sh
-gitb branch project.gitb proposal --from FIRST_REVISION
-gitb bimopen import project.gitb later-export.bimopen --branch proposal --message "Updated native snapshot"
-gitb bimopen history project.gitb --branch proposal --limit 50
-gitb bimopen diff project.gitb FIRST_REVISION SECOND_REVISION --state recovered --limit 100
-gitb bimopen export project.gitb FIRST_REVISION restored-copy.bimopen
+bimv branch project.bimv proposal --from FIRST_REVISION
+bimv bimopen import project.bimv later-export.bimopen --branch proposal --message "Updated native snapshot"
+bimv bimopen history project.bimv --branch proposal --limit 50
+bimv bimopen diff project.bimv FIRST_REVISION SECOND_REVISION --state recovered --limit 100
+bimv bimopen export project.bimv FIRST_REVISION restored-copy.bimopen
 ```
 
 History is newest-first, with `--start REVISION` for inclusive pagination and `--limit` from 1 to 1,000. Diff defaults to `--state saved`; its sample limit is 0 to 1,000 for each list, where zero requests counts only. Import, diff and export accept `--max-records`, `--max-record-bytes`, `--max-total-bytes`, `--max-key-bytes` and `--max-file-bytes`. Values are integer byte/count limits with the defaults below. Export defaults to the archive. Select a clean model state explicitly as described below.
@@ -210,11 +210,11 @@ Byte equality is not geometric equivalence, and a modified envelope does not ide
 ## Export a model state
 
 ```sh
-gitb bimopen export project.gitb "$REVISION" archive.bimopen
-gitb bimopen export project.gitb "$REVISION" saved.bimopen --state saved
-gitb bimopen export project.gitb "$REVISION" recovered.bimopen \
+bimv bimopen export project.bimv "$REVISION" archive.bimopen
+bimv bimopen export project.bimv "$REVISION" saved.bimopen --state saved
+bimv bimopen export project.bimv "$REVISION" recovered.bimopen \
   --state recovered --placements placements.json
-gitb bimopen deliver project.gitb "$REVISION" offline-delivery.bimopen
+bimv bimopen deliver project.bimv "$REVISION" offline-delivery.bimopen
 ```
 
 - The archive retains all native rows, including the saved header and the working journal.
@@ -233,7 +233,7 @@ this as an offline file export, not a complete or approved BIM delivery.
 The native v2 journal encodes element IDs and values but has no
 destination table field. BIMopen owns the placement decision. For a
 revision with nonempty journal rows, pass a version-1 JSON declaration
-from the host. Use the full selected GitB revision ID and exactly one
+from the host. Use the full selected BIMopen Versions revision ID and exactly one
 entry for every nonempty journal row. IDs are decimal strings. Table
 names are `element`, `type` and `view`. For example, for a revision
 whose only journal upsert is ID 42:
@@ -247,7 +247,7 @@ whose only journal upsert is ID 42:
 ```
 
 Omit the declaration for a journal containing only deletions or a
-header change. GitB rejects a stale declaration, duplicate IDs, missing
+header change. BIMopen Versions rejects a stale declaration, duplicate IDs, missing
 destinations and entries that name no upsert. The CLI bounds the
 declaration to 64 MiB. It checks the declaration's coverage and the
 native envelopes, while the caller supplies the placement semantics.

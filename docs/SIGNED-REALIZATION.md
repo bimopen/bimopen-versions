@@ -8,7 +8,7 @@ Ordinary `commit` calls still save explicitly unattributed drafts. Retaining a s
 
 ## Explicit profile upgrade
 
-`Repository::enable_signed_realization` upgrades an existing authority journal to `gitb-signed-realization-v3`. The caller supplies a `BranchBinding` for every existing branch: portable name, stable `BranchId`, and declared authority domain. Names and IDs must be unique; domains must be registered. The upgrade creates five additional authoritative tables and changes the format marker atomically.
+`Repository::enable_signed_realization` upgrades an existing authority journal to `bimv-signed-realization-v3`. The caller supplies a `BranchBinding` for every existing branch: portable name, stable `BranchId`, and declared authority domain. Names and IDs must be unique; domains must be registered. The upgrade creates five additional authoritative tables and changes the format marker atomically.
 
 Existing revisions, model objects, request fingerprints, transaction receipts, controls, and signed envelopes retain their exact bytes and identities. Existing drafts remain unattributed and journal proposals remain proposals. Repeating the upgrade with the same complete bindings is safe; changing a binding fails. Older binaries reject the new format rather than ignoring its evidence. New code continues to read and restore profiles 1 and 2.
 
@@ -120,9 +120,9 @@ The native writer, verifier, integration, and CLI tests cover successful atomic 
 After independent [host root enrollment](HOST-TRUST.md), journal setup and authorized credential controls:
 
 ```sh
-gitb enable-signed-realization project-repository --project <project-id> --bindings branches.json
-gitb branch-with-identity project-repository --project <project-id> --binding new-branch.json
-gitb realize-edit project-repository --project <project-id> --domain <domain-id> \
+bimv enable-signed-realization project-repository --project <project-id> --bindings branches.json
+bimv branch-with-identity project-repository --project <project-id> --binding new-branch.json
+bimv realize-edit project-repository --project <project-id> --domain <domain-id> \
   --trust-store account-trust --trusted-root <trusted-public-key> --remembered-policy <known-policy-head> \
   --expected-policy <current-local-policy-head> --edit signed-edit.json
 ```

@@ -18,7 +18,7 @@ The binding proves that the trusted control authority attested a subject identif
 
 The experimental cryptographic profile uses Ed25519 with strict verification from `ed25519-dalek` 2.2.0. Public keys must have canonical compressed encodings and must not be weak keys. Public keys and signatures use exact lowercase hexadecimal JSON encodings. Credential IDs hash a domain separator and the public key, rather than an email or machine name. [Provider documentation](https://docs.rs/ed25519-dalek/2.2.0/ed25519_dalek/) describes the primitive; protocol encoding is defined by this implementation and its fixed vectors.
 
-`Signer` is the platform-provider boundary. Signing helpers validate provider output before success. `MemorySigner` is for embedding and testing; it is not protected credential storage. It does not generate seeds, persist keys, prevent process dumps, or erase caller-owned seed copies. The underlying key zeroizes its owned secret when dropped. Production key enrollment needs qualified randomness and platform or hardware credential providers. The separate `gitb-credentials` crate supplies experimental sealed software-key storage adapters with explicit native runtime limitations; see [credential lifecycle](CREDENTIAL-LIFECYCLE.md).
+`Signer` is the platform-provider boundary. Signing helpers validate provider output before success. `MemorySigner` is for embedding and testing; it is not protected credential storage. It does not generate seeds, persist keys, prevent process dumps, or erase caller-owned seed copies. The underlying key zeroizes its owned secret when dropped. Production key enrollment needs qualified randomness and platform or hardware credential providers. The separate `bimv-credentials` crate supplies experimental sealed software-key storage adapters with explicit native runtime limitations; see [credential lifecycle](CREDENTIAL-LIFECYCLE.md).
 
 `SigningSession` takes caller-supplied monotonic durations, avoiding a native clock dependency. It drops its provider on explicit lock, an idle deadline, or clock rollback. Signing checks the deadline; a host requiring idle lock without a signing attempt must call `expire_at` from its lifecycle/timer integration. This wrapper cannot invalidate key copies held elsewhere or guarantee that an external device forgets a key.
 
@@ -39,7 +39,7 @@ Signed node and session fields record origin claims. Authenticating the actual t
 `AuthorityDossier` contains a profile, retained control records, and one signed action. It contains no private keys and deliberately carries no automatically trusted root. The library reconstructs policy from verified records. The CLI limits its input to 16 MiB; control history is bounded to 65,536 records, permission lists to eleven entries, and action provenance to 256 unique ascending content hashes. Direct library callers must also bound their transport input before deserialization.
 
 ```sh
-gitb inspect-action evidence.json \
+bimv inspect-action evidence.json \
   --project <project-id> --domain <domain-id> \
   --trust-store account-trust --trusted-root <trusted-public-key> \
   --remembered-policy <previously-authenticated-policy-head>

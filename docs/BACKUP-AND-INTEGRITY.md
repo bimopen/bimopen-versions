@@ -9,9 +9,9 @@ The explicit [DAG capability family v5](MERGE-DAG.md) preserves each base profil
 ## Commands
 
 ```sh
-gitb verify project-repository
-gitb backup project-repository project.backup
-gitb restore project.backup restored-repository
+bimv verify project-repository
+bimv backup project-repository project.backup
+bimv restore project.backup restored-repository
 ```
 
 The backup command reports a `snapshot` identifier. Keep that identifier separately when a known checkpoint is required, then supply it through `--expected-snapshot` on restore. A checksum in the same file detects accidental damage but does not authenticate the person who created it or prevent an attacker from replacing the entire file with another valid snapshot.
@@ -53,7 +53,7 @@ The destination parent must be a trusted local directory. An existing destinatio
 
 A crash before publication may leave an unpublished staging directory or an empty reserved destination; neither is accepted as a usable repository. A crash or directory-sync error after publication may leave a complete repository even if the caller received no successful result. This is an uncertain outcome, rather than evidence that the destination is absent. Inspect that repository rather than overwriting it. Original backups remain unchanged, and a retry to a fresh destination remains possible. Automatic recovery/cleanup of interrupted staging directories remains future work; never delete a staging area merely because another process's operation appears slow.
 
-For a quarantined protected source with a surviving completed floor and complete retained redo, `gitb storage recover SOURCE NEW_DESTINATION` reconstructs the captured acknowledged history without mutably opening the original database. It fully verifies that history and publishes a new protected replica plus source-bound recovery report. This completed-history command refuses missing/corrupt evidence and does not select a merely prepared intention. Prepared storage has a separate `storage inspect-pending` / `storage recover-pending` workflow: full prior/proposed verification, exact source-bound confirmation, mandatory independent account-store checks, and new-destination publication only. Unavailable native data can be reconstructed from complete retained evidence. A valid older ancestor additionally requires exact retained-floor membership, preimage-checked suffix replay and full proposal-snapshot equality; unrelated or mixed readable states are refused. Existing nonzero policy floors and exact host pending records cannot be omitted or replaced. The original remains unchanged and quarantined. These workflows are separate from restoring an independently supplied archive; see [model/history durability](MODEL-HISTORY-DURABILITY.md).
+For a quarantined protected source with a surviving completed floor and complete retained redo, `bimv storage recover SOURCE NEW_DESTINATION` reconstructs the captured acknowledged history without mutably opening the original database. It fully verifies that history and publishes a new protected replica plus source-bound recovery report. This completed-history command refuses missing/corrupt evidence and does not select a merely prepared intention. Prepared storage has a separate `storage inspect-pending` / `storage recover-pending` workflow: full prior/proposed verification, exact source-bound confirmation, mandatory independent account-store checks, and new-destination publication only. Unavailable native data can be reconstructed from complete retained evidence. A valid older ancestor additionally requires exact retained-floor membership, preimage-checked suffix replay and full proposal-snapshot equality; unrelated or mixed readable states are refused. Existing nonzero policy floors and exact host pending records cannot be omitted or replaced. The original remains unchanged and quarantined. These workflows are separate from restoring an independently supplied archive; see [model/history durability](MODEL-HISTORY-DURABILITY.md).
 
 ## Resource controls
 

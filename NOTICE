@@ -1,8 +1,8 @@
-GitB
-Copyright (c) 2026 Antonio Sanna and the GitB contributors
+BIMopen Versions
+Copyright (c) 2026 Antonio Sanna and the BIMopen Versions contributors
 Licensed under the GNU Affero General Public License, version 3 or (at your option) any later version.
 
-GitB is an independent Rust project. Its original source code and maintained
+BIMopen Versions is an independent Rust project. Its original source code and maintained
 project documentation use the same license as BIMopen (AGPL-3.0-or-later).
 
 Third-party materials retain their original copyright and license notices.
@@ -10,4 +10,6 @@ They are not relicensed by this notice.
 
 The initial implementation provides experimental local draft storage.
 A production collaboration engine is still under development. BIMopen
-runtime dependencies, fonts, icons, and fixtures are not implied assets of GitB.
+runtime dependencies, fonts, icons, and fixtures are not implied assets of BIMopen Versions.
+
+Git is a trademark of Software Freedom Conservancy, Inc. BIMopen Versions is an independent project, not affiliated with or endorsed by the Git Project.

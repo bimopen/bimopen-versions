@@ -2,15 +2,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Format-independent adapter contract
 
-Status: **contract version 1 design baseline, accepted on 2026-10-24; initial portable implementation available**. The user resolved A-01 through A-04 and added GUID-keyed BIMopen projection 2, an optional future field-merge proposal capability and scoped incremental validation. The [public Rust module](../crates/gitb-core/src/adapter/mod.rs) implements the record boundary, bounded canonical declaration/record codecs, reusable conformance checks and opaque adapter. BIMopen now has raw record views through the contract, including an unchanged projection-1 reader, and its existing sessions share core-owned retention/retirement services. The sketch below explains responsibilities rather than replacing the actual API. Advancing generic record sessions and atomic model/followup storage services are implemented; consolidation of legacy orchestration, the remaining in-repository adapter refactor and host integration remain unfinished. Executed qualification and measurements are recorded in [implementation status](IMPLEMENTATION.md).
+Status: **contract version 1 design baseline, accepted on 2026-10-24; initial portable implementation available**. The user resolved A-01 through A-04 and added GUID-keyed BIMopen projection 2, an optional future field-merge proposal capability and scoped incremental validation. The [public Rust module](../crates/bimv-core/src/adapter/mod.rs) implements the record boundary, bounded canonical declaration/record codecs, reusable conformance checks and opaque adapter. BIMopen now has raw record views through the contract, including an unchanged projection-1 reader, and its existing sessions share core-owned retention/retirement services. The sketch below explains responsibilities rather than replacing the actual API. Advancing generic record sessions and atomic model/followup storage services are implemented; consolidation of legacy orchestration, the remaining in-repository adapter refactor and host integration remain unfinished. Executed qualification and measurements are recorded in [implementation status](IMPLEMENTATION.md).
 
 ## Ownership and scope
 
-GitB owns opaque records, canonical trees, revisions, branches, multi-parent history, record-level three-way comparison/conflicts, explicit integration, exchange, limits and durability. It must not interpret application field names, object placement, file headers, working journals, geometry or native numeric IDs.
+BIMopen Versions owns opaque records, canonical trees, revisions, branches, multi-parent history, record-level three-way comparison/conflicts, explicit integration, exchange, limits and durability. It must not interpret application field names, object placement, file headers, working journals, geometry or native numeric IDs.
 
-An adapter owns its file codec, schema, migrations, record identities, recognized references, document-wide rules, descriptions and optional model validation. BIMopen knowledge will ultimately belong to a `bimopen-gitb` crate in its host repository. It remains in `gitb-bimopen` inside this repository while proving the contract. Shared format adapters may later live in a separate repository, one crate per format. Other applications may own their adapters. **No crate transfer or new adapter repository is authorized by this plan; both require the user's later go-ahead and host coordination.**
+An adapter owns its file codec, schema, migrations, record identities, recognized references, document-wide rules, descriptions and optional model validation. BIMopen knowledge will ultimately belong to a `bimopen-bimv` crate in its host repository. It remains in `bimv-bimopen` inside this repository while proving the contract. Shared format adapters may later live in a separate repository, one crate per format. Other applications may own their adapters. **No crate transfer or new adapter repository is authorized by this plan; both require the user's later go-ahead and host coordination.**
 
-The opaque adapter belongs in `gitb-core`. It must have no dependency on a format adapter. External adapters should depend only on the published portable contract and receive core services through that contract, rather than importing private repository internals. The initial implementation location is proposed as a public portable `gitb_core::adapter` module; extracting a small separate contract crate is an explicit packaging decision, not a prerequisite for the design.
+The opaque adapter belongs in `bimv-core`. It must have no dependency on a format adapter. External adapters should depend only on the published portable contract and receive core services through that contract, rather than importing private repository internals. The initial implementation location is proposed as a public portable `bimv_core::adapter` module; extracting a small separate contract crate is an explicit packaging decision, not a prerequisite for the design.
 
 The contract is a versioned Rust source interface. It does not promise a stable Rust binary ABI or dynamically load code named by a manifest. Stable foreign-language bindings or IPC need their own explicit, versioned boundary when required. Native file access and editor event bindings remain outside the portable record layer.
 
@@ -89,11 +89,11 @@ OBJ/STL indices and opaque chunk offsets must not be promoted to permanent objec
 
 Typed reference occurrences contain source address, target address or explicit unresolved external target, bounded adapter-owned relation tag and occurrence/path evidence. Repeated occurrences are preserved deterministically. The core treats relation/path tags as opaque. Coverage explicitly distinguishes `NotInspected`, `Partial` and complete coverage within a named schema/scope; unsupported kinds, unknown versions and unresolved external resources remain visible. A partial extractor must never gate publication as if it proved complete dependency closure.
 
-The BIMopen host will supply permanent per-element GUIDs, its generated reference schema with version/fingerprint, and batches from the document in memory. GitB must consume those host-owned declarations and must not invent permanent identity, infer GUIDs from local numbers, or generate a competing reference schema. The GUID format and the old-numeric-to-GUID correspondence come from the host integration, not a guessed engine migration. Historical local-numeric identities remain explicitly limited in their existing encoding.
+The BIMopen host will supply permanent per-element GUIDs, its generated reference schema with version/fingerprint, and batches from the document in memory. BIMopen Versions must consume those host-owned declarations and must not invent permanent identity, infer GUIDs from local numbers, or generate a competing reference schema. The GUID format and the old-numeric-to-GUID correspondence come from the host integration, not a guessed engine migration. Historical local-numeric identities remain explicitly limited in their existing encoding.
 
 **BIMopen projection 2 uses the permanent element GUID as the element record key.** The adapter/host supplies its canonical key representation and the mapping needed to read old local-ID state; the engine treats that key as opaque identity bytes. Renumbering local numeric IDs after a merge, rewriting local references and assigning native table placement belong to BIMopen. The engine must not allocate or infer replacement local IDs. Projection 1 remains readable with its original address mapping, bytes and identity limitations; reading it never silently converts it to GUID keys. Header/resource/other non-element addresses remain adapter-defined, not automatically GUID-shaped.
 
-The future BIMopen adapter must receive that generated schema instead of a second handwritten truth in GitB. A host-schema mismatch or unsupported schema refuses a complete-coverage claim. The current recognized-path catalog remains legacy adapter knowledge until a coordinated host export exists; moving it into a generic trait does not fix drift by itself.
+The future BIMopen adapter must receive that generated schema instead of a second handwritten truth in BIMopen Versions. A host-schema mismatch or unsupported schema refuses a complete-coverage claim. The current recognized-path catalog remains legacy adapter knowledge until a coordinated host export exists; moving it into a generic trait does not fix drift by itself.
 
 `ValidationOutcome` distinguishes `NotValidated`, `Invalid` with bounded diagnostics, and validation within an explicitly named version/scope. Structural checks and semantic validation are separate. Existing `semantically_validated: false` and incomplete-reference observations remain false through wrappers, rebases, export and exchange. Semantic checks cannot be inferred from clean record-level merging. A validator must consume the exact staged candidate and declared dependencies; serialized reports do not become reusable private proof.
 
@@ -167,7 +167,7 @@ An editor change feed, consumption acknowledgment, save artifact and working jou
 
 ## Core-owned conformance suite and opaque adapter
 
-The reusable suite lives in `gitb_core::adapter::conformance` and exercises adapters through the public contract. Every adapter must prove exact declared record preservation and its supported identity/version behavior. Reports distinguish passed checks from `NotSupported` and `NotExercised`; they are evidence for supplied fixtures, not an aggregate certificate. Optional capabilities have mandatory corresponding tests when advertised; an in-memory-only adapter explicitly declares file I/O unavailable and cannot claim file reconstruction. Each advertised supported version is tested within these declared capabilities:
+The reusable suite lives in `bimv_core::adapter::conformance` and exercises adapters through the public contract. Every adapter must prove exact declared record preservation and its supported identity/version behavior. Reports distinguish passed checks from `NotSupported` and `NotExercised`; they are evidence for supplied fixtures, not an aggregate certificate. Optional capabilities have mandatory corresponding tests when advertised; an in-memory-only adapter explicitly declares file I/O unavailable and cannot claim file reconstruction. Each advertised supported version is tested within these declared capabilities:
 
 | Requirement | Required evidence |
 |---|---|
@@ -365,7 +365,7 @@ The immutable selected-input record is encoded first and has no back-reference t
 | A: one tagged schema | Fewer public compatibility/version axes; one workflow format to document and qualify; fits the priority of avoiding artificial profile growth. Integration and replay can still have separate, strictly typed Rust state machines. | Changes to the outer schema need coordinated compatibility handling; the tagged format can grow; unrelated operation changes can share a release/version boundary. Old readers still need support. |
 | B: shared context and separate payload schemas | Integration/replay payloads can evolve independently; state-specific encoding boundaries are explicit; useful if operation protocols truly need independent release cycles. | More version combinations and decoder/compatibility tests; extra manifest/body consistency rules; shared-context changes still affect both. No automatic performance or reliability improvement. |
 
-Engineering assessment for review: **A is the simpler starting point for GitB's stated consolidation priority**, unless independent operation-payload evolution becomes a demonstrated requirement. A tagged union can contain separate strictly typed states; it need not be a flat bag of optional fields, duplicate algorithms or weaken state validation. B remains a valid alternative, with a real version-combination cost. Current rebase algorithm reuse is possible in both designs and does not by itself decide the persistence layout. This assessment explains the accepted direction; it is not a measured performance result.
+Engineering assessment for review: **A is the simpler starting point for BIMopen Versions's stated consolidation priority**, unless independent operation-payload evolution becomes a demonstrated requirement. A tagged union can contain separate strictly typed states; it need not be a flat bag of optional fields, duplicate algorithms or weaken state validation. B remains a valid alternative, with a real version-combination cost. Current rebase algorithm reuse is possible in both designs and does not by itself decide the persistence layout. This assessment explains the accepted direction; it is not a measured performance result.
 
 The existing rebase plan's `adapter_profile`, `native_codec` and `projection` fields do not commit the full generic adapter declaration. Option B therefore cannot reinterpret old bytes or merely rename those fields. New declaration-bound records need an explicit codec/binding and retained legacy interpretation; current guarded branch/history algorithms can be shared behind that boundary. Neither option supplies host GUID/schema mappings or enables a generic workflow today.
 
@@ -379,7 +379,7 @@ The current internal CLI mode/preflight cleanup is preparatory consolidation onl
 
 #### Implemented workflow data
 
-The portable `gitb_core::workflow` module defines five record types
+The portable `bimv_core::workflow` module defines five record types
 under the common workflow schema. All begin with ASCII `GBWF`, a big-endian u16
 version (1), a u8 record tag and a u8 kind tag. Kind 0 is Integration and kind 1
 is LinearReplay. Integers are unsigned and big-endian. A field marked
@@ -441,13 +441,13 @@ The mapping's workspace predecessor refers to the checkpoint before the
 step finishes. Each choice retains the predecessor before its introduction.
 
 The choice-set digest is SHA-256 over the domain
-`gitb/workflow-choice-set/v1\0`, context digest, kind byte, the same fixed
+`bimv/workflow-choice-set/v1\0`, context digest, kind byte, the same fixed
 endpoint fields as Choice, and each complete Choice record's raw SHA-256
 digest in strictly ascending namespace/key order. The domain strings use a
 literal NUL terminator. Empty sets still bind the exact operation and step.
 The initial replay mapping digest is SHA-256 over
-`gitb/workflow-mapping-start/v1\0` and the context digest. Each step computes
-SHA-256 over `gitb/workflow-mapping-link/v1\0`, the previous mapping digest
+`bimv/workflow-mapping-start/v1\0` and the context digest. Each step computes
+SHA-256 over `bimv/workflow-mapping-link/v1\0`, the previous mapping digest
 and raw SHA-256 of the complete tagged Mapping record. The initial mapped
 tip comes from onto. Each mapping transition checks context, phase, selected
 source endpoints, mapped cursor and the supplied workspace predecessor. The writer
@@ -497,11 +497,11 @@ model heads stay at their existing revisions.
 
 The workspace begins with one linear revision with an empty parent and
 three rows. Their keys are the first 16 bytes of SHA-256 over
-`gitb/workflow-workspace-key/v1\0` followed by the ASCII label `context`,
+`bimv/workflow-workspace-key/v1\0` followed by the ASCII label `context`,
 `inputs` or `state`. The values are the exact canonical GBWF records, with
 the state derived from the selected context. The request message is
 `Start generic workflow`. The revision and receipt use SHA-256 over
-`gitb/workflow-guarded-request/v1\0`, the start-purpose byte 0, the kind
+`bimv/workflow-guarded-request/v1\0`, the start-purpose byte 0, the kind
 byte, the context digest, a big-endian u64 length and the exact canonical
 local draft request bytes. The purpose domain distinguishes guarded genesis
 from a regular commit containing the same rows.
@@ -535,7 +535,7 @@ Candidate preparation and model publication still require the complete
 checked model and complete choice set.
 
 A choice occupies one row keyed by the first 16 bytes of SHA-256 over
-`gitb/workflow-choice-key/v1\0`, context digest, kind byte, the same fixed
+`bimv/workflow-choice-key/v1\0`, context digest, kind byte, the same fixed
 step fields as Choice, and the length-framed namespace and key. The bytes
 are the canonical GBWF Choice record. The exact address is checked when a
 row is replaced, and the three genesis keys are reserved. The revision
@@ -599,7 +599,7 @@ distinct transaction IDs and receipts.
 The workspace completion changes only the state row under the message
 `Finalize workflow integration`. The writer stamps the actual model CID
 into the checked final 32-byte slot of the encoded terminal state. The
-workspace request fingerprint uses `gitb/workflow-guarded-request/v1\0`,
+workspace request fingerprint uses `bimv/workflow-guarded-request/v1\0`,
 purpose byte 2, the Integration kind tag, the context and genesis CIDs, and
 the big-endian 64-bit length and bytes of the canonical draft request. The
 model keeps the ordinary merge request encoding.
@@ -719,7 +719,7 @@ writes one workspace receipt.
 
 ## Licensing boundary
 
-GitB-owned contract, suite and opaque implementation use `AGPL-3.0-or-later`, matching the package manifests and the [LICENSE](../LICENSE) file. An adapter can be maintained and licensed separately where the AGPL allows it.
+BIMopen Versions-owned contract, suite and opaque implementation use `AGPL-3.0-or-later`, matching the package manifests and the [LICENSE](../LICENSE) file. An adapter can be maintained and licensed separately where the AGPL allows it.
 
 Every actual external adapter, codec, SDK, binding and redistributed asset still needs its own compatibility/notice review. No external codec has been selected or cleared by this proposal. Separate repositories or IPC are not automatic licensing exemptions. Existing third-party notices remain; the project's dual license is not a claim that all current dependencies have that exact license. The source-code license does not relicense imported models, embedded resources or other user/third-party content retained as artifacts.
 

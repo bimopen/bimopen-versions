@@ -26,7 +26,7 @@ The design must distinguish exclusive ownership from advisory reservations, logi
 
 Complete local history and autonomous work improve continuity but require disk capacity, explicit divergence handling, independently qualified recovery, and usable conflict resolution. Work areas should reduce active memory without weakening full-replica retention. Signature validity, user identity, authorization, and observed admission remain separate claims.
 
-The workflow review led to the following implementation proposals. They describe GitB's own requirements, not comparisons with another product. No performance advantage is claimed without measurements.
+The workflow review led to the following implementation proposals. They describe BIMopen Versions's own requirements, not comparisons with another product. No performance advantage is claimed without measurements.
 
 The following REV proposals retain their original identifiers:
 
@@ -51,9 +51,9 @@ The retained research snapshot inspected ifc-git, ifcmerge, and Bonsai's IFC Git
 
 The inspected ifcmerge implementation is data integration, not a complete BIM semantic conflict system. Placement prioritization, set-like treatment of some lists, and floating-point normalization must not be copied blindly into rules for ordered geometry or signed canonical content. The Rust implementation in that snapshot did not have full feature parity with the Perl implementation. This was static inspection, not a performance benchmark.
 
-Bonsai demonstrates history, tags, remotes, and visual differences, with experimental merge behavior. That does not supply GitB's proposed live collaboration, voter consensus, autonomous authority domains, or user-signature system. A name and email in commit metadata do not alone prove who performed an action.
+Bonsai demonstrates history, tags, remotes, and visual differences, with experimental merge behavior. That does not supply BIMopen Versions's proposed live collaboration, voter consensus, autonomous authority domains, or user-signature system. A name and email in commit metadata do not alone prove who performed an action.
 
-| ID | Idea to retain | GitB adaptation |
+| ID | Idea to retain | BIMopen Versions adaptation |
 |---|---|---|
 | IG-01 | Native editor fidelity profile | Separate stable native editing from arbitrary export/reimport; advertise the actual support level. |
 | IG-02 | Persistent identity reconciliation | Record mapping, collisions, deletions, and provenance rather than assuming line numbers are identity. |
@@ -63,6 +63,6 @@ Bonsai demonstrates history, tags, remotes, and visual differences, with experim
 | IG-06 | Validate the exact candidate | Bind checks and approvals to immutable candidate roots and invalidate them when relevant inputs change. |
 | IG-07 | Compare storage approaches experimentally | Evaluate Git, native, and hybrid backends with the same corpus and full history/resource requirements. |
 
-Third-party research sources retain their own licenses. Their availability is not permission to relabel their implementation under GitB's dual license. No such implementation is incorporated in GitB by this documentation update.
+Third-party research sources retain their own licenses. Their availability is not permission to relabel their implementation under BIMopen Versions's dual license. No such implementation is incorporated in BIMopen Versions by this documentation update.
 
 See [acceptance scenarios](ACCEPTANCE.md) for the proposed validation and [open questions](OPEN-QUESTIONS.md) for unresolved contracts.

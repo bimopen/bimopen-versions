@@ -13,15 +13,15 @@ Set `PROJECT`, `FIRST_TX` and `UPDATE_TX` to 32-digit hexadecimal
 identifiers. Use a different transaction ID for each new save.
 
 ```sh
-gitb init repository --project "$PROJECT"
-gitb opaque save repository artifact.bin --transaction "$FIRST_TX"
+bimv init repository --project "$PROJECT"
+bimv opaque save repository artifact.bin --transaction "$FIRST_TX"
 ```
 
 The first save requires an empty branch. The default branch is `main`.
 Use the returned receipt revision as the expected head for the next save.
 
 ```sh
-gitb opaque save repository artifact.bin --transaction "$UPDATE_TX" \
+bimv opaque save repository artifact.bin --transaction "$UPDATE_TX" \
   --expected-head "$BEFORE"
 ```
 
@@ -33,7 +33,7 @@ An exact retry returns the original receipt and preserves any later
 branch head.
 
 Each input file may contain up to 256 MiB, including an empty file.
-Use `--max-file-bytes` to set a lower ceiling for a save. GitB reads
+Use `--max-file-bytes` to set a lower ceiling for a save. BIMopen Versions reads
 the regular file in blocks, stages encoded records on temporary storage
 inside the repository directory, and verifies the complete prior
 artifact before preparing an update. The input and request payloads are
@@ -50,8 +50,8 @@ larger local save can require a larger transfer budget.
 ## Compare and restore
 
 ```sh
-gitb opaque diff repository "$BEFORE" "$AFTER" --limit 20
-gitb opaque export repository "$AFTER" restored.bin
+bimv opaque diff repository "$BEFORE" "$AFTER" --limit 20
+bimv opaque export repository "$AFTER" restored.bin
 ```
 
 The comparison verifies both complete artifacts and reports their sizes,
