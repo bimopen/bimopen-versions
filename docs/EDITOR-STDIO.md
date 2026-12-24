@@ -731,7 +731,12 @@ one bounded v3 region to a temporary file in the existing private inbox,
 syncs it and publishes it under its digest without clobbering. It accepts
 an existing exact file and returns the digest to pass to
 `EditorClient::attach_scene_tiles`. The caller supplies the retained
-revision, declaration, view scope and checked host query data.
+revision, declaration, view scope and checked host query data. To prepare the automatic partition,
+use `HostSceneInput::stage_wire_tiles` with the negotiated total wire-byte
+limit. It finishes all blocks in private scratch storage before offering
+their digest-named files. Send the returned digest list in one attachment
+request. If a failure occurs during publication, files already offered
+remain available for an exact retry.
 
 ### Publish an archived scene during an edit
 

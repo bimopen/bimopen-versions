@@ -524,44 +524,66 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             .success()
     );
 
-    let mut tile_bytes = Vec::new();
     let host = bimv_bimopen::scene_input::HostSceneInput::from_plugin_queries(
-        br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"}]"#,
-        br#"[{"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]}]"#,
+        br#"[
+            {"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"West wall"},
+            {"id":8,"uid":"02020202020202020202020202020202","category":"Walls","name":"East wall"}
+        ]"#,
+        br#"[
+            {"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]},
+            {"id":8,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[3,0,0,4,0,0,3,1,0]}
+        ]"#,
         SceneLimits::default(),
         &mut cx,
     ).unwrap();
-    host.write_wire_region(
-        scene.0.clone(),
-        Default::default(),
-        bimv_core::adapter::scene::Bounds3 {
-            min: [0.; 3],
-            max: [1.; 3],
-        },
-        &mut tile_bytes,
-        SceneLimits::default(),
-        &mut cx,
-    )
-    .unwrap();
-    let tile_digest = ContentId::hash(&tile_bytes);
+    let tile_limits = SceneLimits {
+        max_objects: 1,
+        ..SceneLimits::default()
+    };
+    let before = fs::read_dir(inbox.path()).unwrap().count();
+    let mut stage = |max_bytes| {
+        host.stage_wire_tiles(
+            scene.0.clone(),
+            Default::default(),
+            inbox.path(),
+            tile_limits,
+            max_bytes,
+            &mut cx,
+        )
+    };
+    assert!(stage(1).is_err());
+    assert_eq!(fs::read_dir(inbox.path()).unwrap().count(), before);
+    let tile_digests = stage(1024 * 1024).unwrap();
+    assert_eq!(tile_digests.len(), 2);
+    assert_eq!(stage(1024 * 1024).unwrap(), tile_digests);
+    let tile_digest = tile_digests[0];
     let tile = inbox.path().join(format!("{tile_digest}.gbsc"));
+    let tile_bytes = fs::read(&tile).unwrap();
+    let total_tile_bytes = tile_digests
+        .iter()
+        .map(|digest| {
+            fs::metadata(inbox.path().join(format!("{digest}.gbsc")))
+                .unwrap()
+                .len() as usize
+        })
+        .sum::<usize>();
     fs::write(&tile, b"wrong bytes").unwrap();
     let (mut child, mut client) = launch(true);
     assert!(client.spatial_scene_attachment());
     assert!(matches!(
-        client.attach_scene_tiles(revision, &[tile_digest]),
+        client.attach_scene_tiles(revision, &tile_digests),
         Err(ClientError::Remote {
             terminal: false,
             ..
         })
     ));
     fs::write(&tile, &tile_bytes).unwrap();
-    assert!(client.attach_scene_tiles(other, &[tile_digest]).is_err());
-    let attached = client.attach_scene_tiles(revision, &[tile_digest]).unwrap();
-    assert_eq!(attached.tile_count, 1);
-    assert_eq!(attached.tile_bytes, tile_bytes.len());
+    assert!(client.attach_scene_tiles(other, &tile_digests).is_err());
+    let attached = client.attach_scene_tiles(revision, &tile_digests).unwrap();
+    assert_eq!(attached.tile_count, 2);
+    assert_eq!(attached.tile_bytes, total_tile_bytes);
     assert_eq!(
-        client.attach_scene_tiles(revision, &[tile_digest]).unwrap(),
+        client.attach_scene_tiles(revision, &tile_digests).unwrap(),
         attached
     );
     assert_eq!(client.head().unwrap(), Some(other));
@@ -580,7 +602,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         &rev,
     ]);
     assert_eq!(tile_set["version"], 2);
-    assert_eq!(tile_set["spatial"]["tiles"], 1);
+    assert_eq!(tile_set["spatial"]["tiles"], 2);
     let tile_index = tile_set["scene_index"].as_str().unwrap();
     let tile_prepared = directory.path().join("prepared-spatial-scenes");
     let tile_transfer = run(&[
@@ -703,7 +725,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         .import_spatial_scene_package(spatial_index)
         .unwrap();
     assert_eq!(imported.version, 2);
-    assert_eq!(imported.spatial.unwrap().tiles, 1);
+    assert_eq!(imported.spatial.unwrap().tiles, 2);
     assert_eq!(imported.spatial_installed, Some(1));
     assert_eq!(
         spatial_client
@@ -758,7 +780,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     ]);
     assert_eq!(spatial_report["snapshot"], report["snapshot"]);
     assert_eq!(spatial_report["spatial"]["sets"], 1);
-    assert_eq!(spatial_report["spatial"]["tiles"], 1);
+    assert_eq!(spatial_report["spatial"]["tiles"], 2);
     let spatial_restore = directory.path().join("spatial-restore");
     assert_eq!(
         run(&[
