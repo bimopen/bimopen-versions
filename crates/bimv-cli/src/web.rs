@@ -444,6 +444,20 @@ impl WebService {
             if level == SceneRequest::Preview {
                 return Response::text(503, "No preview scene is saved for this revision.");
             }
+            if level == SceneRequest::Auto && self.scene_provider.is_none() {
+                match self.scene_files.spatial(&self.repo, revision, None) {
+                    Ok(Some(bytes)) => {
+                        return Response::json(200, bytes).header("X-Bimv-Scene-Level", "spatial");
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return Response::text(
+                            500,
+                            &format!("Cannot read the spatial scene: {error}"),
+                        );
+                    }
+                }
+            }
             let Some(provider) = self.scene_provider.clone() else {
                 return Response::text(
                     503,
@@ -1662,6 +1676,27 @@ mod tests {
         .unwrap();
         assert_eq!(service.respond(&request).status, 500);
         request.target = format!("/api/scene?revision={}", ContentId::hash(b"other revision"));
+        assert_eq!(service.respond(&request).status, 503);
+        for suffix in ["gbsc", "preview.gbsc"] {
+            std::fs::remove_file(
+                repo_path
+                    .join("scenes")
+                    .join(format!("{revision}.{suffix}")),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            repo_path
+                .join("scenes")
+                .join("spatial")
+                .join(revision.to_string())
+                .join(format!("{digest}.gbsc")),
+            tile_bytes,
+        )
+        .unwrap();
+        request.target = format!("/api/scene?level=auto&revision={revision}");
+        assert_eq!(level(service.respond(&request)), "spatial");
+        request.target = format!("/api/scene?revision={revision}");
         assert_eq!(service.respond(&request).status, 503);
     }
 

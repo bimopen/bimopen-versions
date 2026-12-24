@@ -732,6 +732,34 @@ test("leaving a grouped comparison during its upload discards the candidate", as
   assert.ok(released() > 0);
 });
 
+test("opening a spatial-only revision loads the central region first", async () => {
+  const { viewer, requests, node } = browser({ defer: () => 1, cancel: () => {} });
+  const left = "a".repeat(64), center = "b".repeat(64), right = "c".repeat(64);
+  const a = { min: [0, 0, 0], max: [1, 1, 0] };
+  const b = { min: [4, 0, 0], max: [5, 1, 0] };
+  const c = { min: [8, 0, 0], max: [9, 1, 0] };
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  requests[0].resolve({
+    ok: true, headers: new Headers({ "X-Bimv-Scene-Level": "spatial" }),
+    json: async () => ({
+      version: 1, project: "project", revision: "saved",
+      tiles: { [right]: { bounds: c, mesh_count: 1 }, [left]: { bounds: a, mesh_count: 1 },
+        [center]: { bounds: b, mesh_count: 1 } },
+    }),
+  });
+  await tick();
+  assert.equal(requests.length, 2);
+  assert.ok(requests[1].url.endsWith("revision=saved&tile=" + center));
+  requests[1].resolve(comparisonScene("saved", [[7, "Central wall", 4, "3 m", "aa"]],
+    { geometry_coverage: "partial", bounds: b }, 3));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Region view");
+  assert.equal(node("#model-region").value, center);
+  assert.deepEqual(node("#model-region").children.map((option) => option.value), [left, center, right]);
+  assert.equal(node("#model-region-follow").checked, true);
+});
+
 test("browsing regions loads only the selected block and abandons the previous request", async () => {
   const { viewer, requests, node } = browser();
   const near = "a".repeat(64);

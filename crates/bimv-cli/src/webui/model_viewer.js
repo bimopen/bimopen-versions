@@ -1155,6 +1155,39 @@
       return digest ? `${address}&tile=${encodeURIComponent(digest)}` : address;
     }
 
+    function installRegionIndex(index, includeWholeModel = true) {
+      const entries = Object.entries(index.tiles ?? {});
+      if (index.version !== 1 || index.revision !== revision || index.project !== project ||
+          !entries.length || entries.length > 1024 ||
+          !entries.every(([digest, entry]) => /^[0-9a-f]{64}$/.test(digest) &&
+            Number.isSafeInteger(entry?.mesh_count) && entry.mesh_count > 0 &&
+            ["min", "max"].every((corner) => Array.isArray(entry.bounds?.[corner]) &&
+              entry.bounds[corner].length === 3 && entry.bounds[corner].every(Number.isFinite)))) {
+        throw new Error("The saved region index is invalid.");
+      }
+      entries.sort(([, a], [, b]) => a.bounds.min[0] - b.bounds.min[0] ||
+        a.bounds.min[1] - b.bounds.min[1] || a.bounds.min[2] - b.bounds.min[2]);
+      regions = new Map(entries);
+      regionSelect.replaceChildren();
+      const addOption = (value, label) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        regionSelect.append(option);
+      };
+      if (includeWholeModel) addOption("", "Whole model");
+      entries.forEach(([digest, entry], index) => {
+        const extent = [0, 1, 2].map((axis) => [entry.bounds.min[axis], entry.bounds.max[axis]]
+          .map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 })).join("–"));
+        addOption(digest, `Region ${index + 1} · X ${extent[0]}, Y ${extent[1]}, Z ${extent[2]}`);
+      });
+      regionSelect.value = region ?? "";
+      regionSelect.hidden = false;
+      nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
+      browseRegions.hidden = true;
+      regionStatus.textContent = "";
+    }
+
     async function discoverRegions() {
       if (!active || !revision || baseRevision || indexRequest) return;
       const request = new AbortController();
@@ -1171,36 +1204,7 @@
         if (!response.ok) throw new Error("Saved regions could not be read.");
         const index = await response.json();
         signal.throwIfAborted();
-        const entries = Object.entries(index.tiles ?? {});
-        if (index.version !== 1 || index.revision !== revision || index.project !== project ||
-            !entries.length || entries.length > 1024 ||
-            !entries.every(([digest, entry]) => /^[0-9a-f]{64}$/.test(digest) &&
-              Number.isSafeInteger(entry?.mesh_count) && entry.mesh_count > 0 &&
-              ["min", "max"].every((corner) => Array.isArray(entry.bounds?.[corner]) &&
-                entry.bounds[corner].length === 3 && entry.bounds[corner].every(Number.isFinite)))) {
-          throw new Error("The saved region index is invalid.");
-        }
-        entries.sort(([, a], [, b]) => a.bounds.min[0] - b.bounds.min[0] ||
-          a.bounds.min[1] - b.bounds.min[1] || a.bounds.min[2] - b.bounds.min[2]);
-        regions = new Map(entries);
-        regionSelect.replaceChildren();
-        const addOption = (value, label) => {
-          const option = document.createElement("option");
-          option.value = value;
-          option.textContent = label;
-          regionSelect.append(option);
-        };
-        addOption("", "Whole model");
-        entries.forEach(([digest, entry], index) => {
-          const extent = [0, 1, 2].map((axis) => [entry.bounds.min[axis], entry.bounds.max[axis]]
-            .map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 })).join("–"));
-          addOption(digest, `Region ${index + 1} · X ${extent[0]}, Y ${extent[1]}, Z ${extent[2]}`);
-        });
-        regionSelect.value = region ?? "";
-        regionSelect.hidden = false;
-        nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
-        browseRegions.hidden = true;
-        regionStatus.textContent = "";
+        installRegionIndex(index);
       } catch (error) {
         if (!signal.aborted) regionStatus.textContent = error.message;
       } finally {
@@ -1225,6 +1229,11 @@
         throw new Error(detail || `Scene request failed (${response.status}).`);
       }
       const level = tile ? "tile" : response.headers?.get("X-Bimv-Scene-Level") ?? "detail";
+      if (auto && level === "spatial") {
+        const index = await response.json();
+        signal.throwIfAborted();
+        return { level, index };
+      }
       if (!tile && level !== "detail" && !(auto && level === "preview")) {
         throw new Error("The service returned an unexpected scene level.");
       }
@@ -1463,7 +1472,19 @@
             onDescriptor: (descriptor, _, level) => prepare(descriptor, level === "preview"),
             onMesh: (mesh) => candidate.add(mesh),
           }, signal, true);
-          if (loaded.level === "preview") {
+          if (loaded.level === "spatial") {
+            installRegionIndex(loaded.index, false);
+            const frame = spatialFrame();
+            const distance = ({ bounds }) => Math.hypot(...bounds.min.map((min, axis) =>
+              min / 2 + bounds.max[axis] / 2 - frame.min[axis] / 2 - frame.max[axis] / 2));
+            const nearest = [...regions].reduce((best, entry) =>
+              distance(entry[1]) < distance(best[1]) ? entry : best);
+            region = regionSelect.value = nearest[0];
+            follow.checked = true;
+            nearbyControl.hidden = followControl.hidden = regions.size < 2;
+            loaded = await readRegions(currentProject, current, [nearest], budget, prepare,
+              (mesh) => candidate.add(mesh), signal, frame);
+          } else if (loaded.level === "preview") {
             signal.throwIfAborted();
             candidate.finish();
             showScene(candidate, loaded, null);
