@@ -18,6 +18,18 @@ BIMopen Versions targets all operating systems and, wherever practical, the plat
 
 The initial CI run (run 39923421066) passed all five jobs for implementation commit `5528f91`. Later changes require their own passing run. Mobile and browser nodes need not host an unrestricted long-running voter or worker service to use the library.
 
+### Current editor client and CLI cross-check
+
+At source commit `e571bb9`, locked offline `cargo check` with Rust 1.99
+passed for `bimv-editor-client` and `bimv-cli` on
+`x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc`,
+`aarch64-apple-darwin` and `aarch64-linux-android`. The client also
+passed on `wasm32-unknown-unknown`, with the portable protocol types
+and no native repository backend. This covers compilation of the
+client APIs for record history, local revert, branch integration and
+conflict resolution. The checks did not link or execute binaries on
+any of those targets. In a browser the client needs host-provided I/O.
+
 ## Backend boundary
 
 `bimv-core` exposes backend-neutral immutable tree operations, canonical identifiers, and portable identity/action verification. Signing sessions use caller-supplied monotonic durations and have no native timer or protected-key-store dependency. The default `native-store` feature adds the native transactional repository on non-WebAssembly targets. Disable default features to use the portable core independently. The CLI, persistent authority journal, and signed local-realization writer currently require the native backend. Exact edit packages, normalized descriptors, typed resource codecs, and draft-request preimages compile without native storage. Native signed local application is implemented with a separate declared-closure boundary; the separate protected software-credential crate supplies desktop adapters, while native provider runtime, browser trust persistence, shared admission and platform durability remain separately unqualified. A passing earlier CI run must not be treated as evidence for later signed-realization changes.
