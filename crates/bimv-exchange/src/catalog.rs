@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Bound::{Excluded, Unbounded},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::Instant,
@@ -1436,8 +1437,7 @@ pub fn list(
     aliases(repo, &catalog, remaining(limits, start)?)?;
     let mut values = catalog
         .ads
-        .iter()
-        .filter(|(id, _)| after.is_none_or(|after| **id > after));
+        .range((after.map_or(Unbounded, Excluded), Unbounded));
     let items = values
         .by_ref()
         .take(limit)

@@ -1541,15 +1541,18 @@ Contract/conformance, the opaque adapter and the in-repository structured-adapte
 
 Local-draft exchange supports bounded offline history union, resumable
 archives and deltas, and a concrete two-replica native-model flow.
-Sparse negotiated exchange, authenticated shared synchronization and
-network deployment remain open. The broader user-facing milestone
+[Negotiated deltas](OFFLINE-EXCHANGE.md#incremental-local-pull) select a
+retained common model revision, and the [SSH workflow](RESUMABLE-TRANSFER.md#synchronize-a-remote-branch-over-ssh)
+can resume missing chunks. Shared application-level authentication,
+general sparse exchange across collaboration history and network deployment
+qualification remain open. The broader user-facing milestone
 remains the [local BIMopen workflow](LOCAL-FIRST-DELIVERY.md).
 The specification retains the advanced collaboration requirements
 that follow the working local path.
 
 1. Extend the initial version-2 native-record adapter with qualified stable lineage/identity mapping, host-supplied recovery placement, incremental editor changes and large-resource handling. Preserve existing exact archive/import/export and unsupported-version rejection.
 2. Extend delivered local history, bounded native comparison/adoption and persistent record-conflict workflows with qualified semantic/dependency rules and permanent identity mapping, and extend guarded LinearSource/native-record rebase with qualified model semantics, preserve-merges and signed reapplication. Broader graph qualification remains required. Keep document-wide settings, identity collisions and coupled references explicit. Connect the delivered comparison data to a qualified editor overlay before claiming completed editor integration.
-3. Extend the delivered resumable local archive and delta transfer and pinned replica inventory with incremental catalog-history inspection, sparse negotiated exchange and authenticated synchronization. Preserve complete replicas and separate synchronization from model integration.
+3. Extend the delivered resumable local archive and delta transfer and pinned replica inventory with further incremental catalog-history inspection, generalized sparse exchange across collaboration history and authenticated synchronization. Preserve complete replicas and separate synchronization from model integration.
 4. Extend the delivered completed/proposed-history recovery with incompatible-policy administrative resolution, verified checkpoint coverage and long-history/platform qualification. Complete further power-loss, capacity, filesystem, portable persistence and materialization qualification before a stable-storage claim. Existing integrity checks and independent backups are a foundation, not closure of this gap.
 5. Extend model-aware dependency validation, field-level merging, rebase provenance, staging, adapter-validated and signed revert, general-purpose workspaces and property history based on the first adapter's evidence.
 6. Extend protected authentication/root lifecycle, organization identity, authenticated/signed-profile intake, quarantine/importer evidence and shared audit/admission. Retain implemented signing/host-trust interfaces and optional unsigned local drafts; further authentication work must not block the local demonstration.
