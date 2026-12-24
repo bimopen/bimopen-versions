@@ -333,6 +333,29 @@ fn inspect_decide_apply_and_old_retries_preserve_later_candidate_head() {
     assert_eq!(active["step"]["mapped_parent"], json!(f.onto));
     assert_eq!(active["retained_choices"], 1);
     let ready = historical(checkpoint);
+    let recovered = |checkpoint: ContentId| {
+        success(&[
+            "workflow",
+            "status",
+            path(&f.repository),
+            "--checkpoint",
+            &checkpoint.to_string(),
+        ])
+    };
+    assert_eq!(recovered(chosen), active);
+    assert_eq!(recovered(checkpoint), ready);
+    failure(
+        &[
+            "workflow",
+            "status",
+            path(&f.repository),
+            "--checkpoint",
+            &checkpoint.to_string(),
+            "--max-rebase-workspace-revisions",
+            "1",
+        ],
+        "rebase audit workspace revisions",
+    );
     assert_eq!(ready["state"]["phase"], "ready");
     assert_eq!(ready["state"]["mapped_tip"], json!(model));
     assert!(ready["retained_choices"].is_null());

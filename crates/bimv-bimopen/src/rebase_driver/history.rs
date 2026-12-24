@@ -74,6 +74,28 @@ pub fn inspect_rebase_at(
 ) -> Result<LegacyRebaseInspection<'_>> {
     let start = Instant::now();
     let workspace = repository.inspect_guarded_rebase_workspace(genesis, checkpoint, limits)?;
+    describe_rebase(workspace, limits, max_decision_choices, start)
+}
+
+pub fn inspect_rebase_checkpoint(
+    repository: &Repository,
+    checkpoint: ContentId,
+    limits: MaintenanceLimits,
+    max_decision_choices: usize,
+) -> Result<Option<LegacyRebaseInspection<'_>>> {
+    let start = Instant::now();
+    repository
+        .inspect_guarded_rebase_checkpoint(checkpoint, limits)?
+        .map(|workspace| describe_rebase(workspace, limits, max_decision_choices, start))
+        .transpose()
+}
+
+fn describe_rebase(
+    workspace: RetainedRebaseInspection<'_>,
+    limits: MaintenanceLimits,
+    max_decision_choices: usize,
+    start: Instant,
+) -> Result<LegacyRebaseInspection<'_>> {
     let decision_summary = match workspace.plan().adapter_profile {
         Legacy::ADAPTER_PROFILE => inspect_decision::<Legacy>(&workspace, max_decision_choices)?,
         Edited::ADAPTER_PROFILE => inspect_decision::<Edited>(&workspace, max_decision_choices)?,

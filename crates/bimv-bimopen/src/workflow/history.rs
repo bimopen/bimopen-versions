@@ -6,7 +6,7 @@
 //! Observations grant no preparation, authorship or publication evidence.
 use super::{IntegrationInspection, IntegrationLimits, dag, edited, incremental};
 pub use crate::rebase_driver::history::{
-    LegacyRebaseDecision, LegacyRebaseInspection, inspect_rebase_at,
+    LegacyRebaseDecision, LegacyRebaseInspection, inspect_rebase_at, inspect_rebase_checkpoint,
 };
 use crate::{Error, Result};
 use bimv_core::{ContentId, Repository};

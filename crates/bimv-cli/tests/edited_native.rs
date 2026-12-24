@@ -629,6 +629,16 @@ fn adapter_two_owned_choices_are_redacted_and_apply_a_real_edited_change() {
     assert_eq!(historical["history_format"], "bimopen-replay");
     assert_eq!(historical["history_profile"], 2);
     assert_eq!(
+        ok(&args(&[
+            "workflow",
+            "status",
+            path(&f.repository),
+            "--checkpoint",
+            &checkpoint.to_string()
+        ])),
+        historical
+    );
+    assert_eq!(
         historical["workflow_summary"],
         json!({
             "summary_version": 1,

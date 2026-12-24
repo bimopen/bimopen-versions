@@ -709,7 +709,8 @@ impl Repository {
         limits: MaintenanceLimits,
     ) -> Result<PreparedRebaseWorkspace<'_>> {
         Ok(self
-            .read_guarded_rebase_workspace(genesis, checkpoint, limits, false)?
+            .read_guarded_rebase_workspace(Some(genesis), checkpoint, limits, false)?
+            .ok_or_else(|| Error::Integrity("missing selected rebase workspace".into()))?
             .workspace)
     }
 
@@ -723,21 +724,34 @@ impl Repository {
         checkpoint: ContentId,
         limits: MaintenanceLimits,
     ) -> Result<RetainedRebaseInspection<'_>> {
-        self.read_guarded_rebase_workspace(genesis, checkpoint, limits, true)
+        self.read_guarded_rebase_workspace(Some(genesis), checkpoint, limits, true)?
+            .ok_or_else(|| Error::Integrity("missing selected rebase workspace".into()))
+    }
+
+    /// Find and verify the legacy guarded rebase owning this exact checkpoint.
+    pub fn inspect_guarded_rebase_checkpoint(
+        &self,
+        checkpoint: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<Option<RetainedRebaseInspection<'_>>> {
+        self.read_guarded_rebase_workspace(None, checkpoint, limits, true)
     }
 
     fn read_guarded_rebase_workspace(
         &self,
-        genesis: ContentId,
+        genesis: Option<ContentId>,
         checkpoint: ContentId,
         limits: MaintenanceLimits,
         inspect: bool,
-    ) -> Result<RetainedRebaseInspection<'_>> {
+    ) -> Result<Option<RetainedRebaseInspection<'_>>> {
         let start = Instant::now();
         let read = self.db.begin_read()?;
         let profile = crate::schema::read_profile(&read)?;
         if inspect {
             if !profile.has_ref_events() || !profile.has_dag() {
+                if genesis.is_none() {
+                    return Ok(None);
+                }
                 return Err(Error::Invalid(
                     "guarded rebase inspection requires reference-event capability".into(),
                 ));
@@ -749,6 +763,16 @@ impl Repository {
         typed.max_duration = typed.max_duration.min(limits.max_duration);
         let mut audit =
             RebaseAudit::new(&read, self.project(), typed, limits.max_object_bytes, start)?;
+        let genesis = match genesis {
+            Some(genesis) => genesis,
+            None => match audit.discover_workspace_genesis(checkpoint)? {
+                Some(genesis) => genesis,
+                None => {
+                    audit.finish()?;
+                    return Ok(None);
+                }
+            },
+        };
         let publication = if inspect {
             audit.publication_at(genesis, checkpoint, profile, limits)?
         } else {
@@ -799,7 +823,7 @@ impl Repository {
             Some((state, event)) => (state, Some(event)),
             None => (checked.state, None),
         };
-        Ok(RetainedRebaseInspection {
+        Ok(Some(RetainedRebaseInspection {
             workspace: PreparedRebaseWorkspace {
                 repository: self,
                 profile,
@@ -812,7 +836,7 @@ impl Repository {
                 limits,
             },
             publication,
-        })
+        }))
     }
     pub fn record_rebase_decision(
         &self,

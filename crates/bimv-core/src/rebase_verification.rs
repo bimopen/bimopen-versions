@@ -654,6 +654,36 @@ impl<'tx> RebaseAudit<'tx> {
         self.store.budget.borrow_mut().rows(1)?;
         self.store.budget.borrow_mut().immutable_bytes(bytes)
     }
+    /// Locate the root of a legacy rebase workspace under the caller's audit budget.
+    pub(crate) fn discover_workspace_genesis(
+        &mut self,
+        checkpoint: ContentId,
+    ) -> Result<Option<ContentId>> {
+        let mut current = checkpoint;
+        let mut initial = true;
+        loop {
+            self.store.budget.borrow_mut().workspace_revision()?;
+            let (revision, charge) = self.store.revision(current)?;
+            if initial
+                && tree::get(&mut self.store, revision.root(), rebase_data::plan_key())?.is_none()
+            {
+                self.release_scratch(charge)?;
+                return Ok(None);
+            }
+            initial = false;
+            let RevisionEnvelope::Linear(revision) = revision else {
+                return Err(invalid("rebase workspace cannot hide merge parents"));
+            };
+            let parent = revision.parent;
+            drop(revision);
+            self.release_scratch(charge)?;
+            let Some(parent) = parent else {
+                return Ok(Some(current));
+            };
+            current = parent;
+        }
+    }
+
     /// A publication row selects a candidate event. The caller must verify the
     /// exact Published transition before returning either decoded value.
     pub(crate) fn publication_at(

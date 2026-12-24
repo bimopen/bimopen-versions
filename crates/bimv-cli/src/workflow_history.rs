@@ -60,6 +60,16 @@ impl StatusArgs {
             {
                 return Ok(report(status(description)));
             }
+            if self.workspace_branch.is_none()
+                && let Some(observation) = history::inspect_rebase_checkpoint(
+                    &repo,
+                    self.checkpoint,
+                    limits,
+                    self.max_decision_choices,
+                )?
+            {
+                return Ok(local_observation(legacy_replay(&observation)?));
+            }
             let limits = self.legacy.edited();
             let observation = match &self.workspace_branch {
                 Some(branch) => history::inspect_at(&repo, branch, self.checkpoint, limits)?,

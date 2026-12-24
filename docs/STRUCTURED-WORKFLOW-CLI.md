@@ -192,9 +192,10 @@ bimv workflow status project --genesis "$REPLAY_GENESIS" --checkpoint "$CHECKPOI
 
 A W-01 checkpoint alone is sufficient for status. The reader discovers its
 genesis through bounded parent traversal and then audits the typed history.
-An explicit genesis skips the discovery walk. Native legacy replay still
-requires its genesis. For legacy integration, the checkpoint can supply the
-original workspace name. Pass `--workspace-branch` to check a name explicitly. Both routes run
+Native legacy replay also discovers its genesis from a checkpoint, using
+the same audit budget for discovery and history verification. An explicit
+genesis skips the discovery walk. For legacy integration, the checkpoint
+can supply the original workspace name. Pass `--workspace-branch` to check a name explicitly. Both routes run
 the original typed reader and verify the binding and history. For a
 genesis-based lookup, BIMopen Versions checks
 the two reserved format keys in the exact genesis and dispatches to the
