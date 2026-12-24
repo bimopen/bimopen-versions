@@ -1,0 +1,52 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-24",
+  "source_commit": "36be7ced01b0f2ad1163e7f2a4fb7ff2503c16e4",
+  "environment": "Linux 7.0.0-48-generic, Intel Core i9-9880H, rustc 1.99.0, release build, one process per size",
+  "method": [
+    "Generate two host-format JSON arrays in memory for a deterministic grid containing one triangle and one material part per permanent element UID.",
+    "Decode and validate the arrays, then release the input buffers.",
+    "Partition and encode with the scene tile defaults. Time full verification separately, including a global one-bit-per-element presence check that refuses duplicate identities.",
+    "Measure maximum process resident memory with GNU time, including fixture construction, decoding, partitioning and verification.",
+    "Use a 120-second operation deadline and four billion work units for this producer measurement. The editor inbox limits are not changed."
+  ],
+  "runs": [
+    {
+      "objects": 100000,
+      "input_bytes": 19617098,
+      "parse_ms": 337.23,
+      "tiles_ms": 1028.8,
+      "verify_ms": 326.98,
+      "tiles": 32,
+      "wire_bytes": 35123322,
+      "max_tile_bytes": 1097606,
+      "max_tile_parts": 3125,
+      "peak_rss_kib": 100300
+    },
+    {
+      "objects": 500000,
+      "input_bytes": 100286298,
+      "parse_ms": 1094.93,
+      "tiles_ms": 5029.89,
+      "verify_ms": 1680.82,
+      "tiles": 128,
+      "wire_bytes": 175593480,
+      "max_tile_bytes": 1372089,
+      "max_tile_parts": 3907,
+      "peak_rss_kib": 488532
+    },
+    {
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 2125.82,
+      "tiles_ms": 9063.82,
+      "verify_ms": 2262.62,
+      "tiles": 256,
+      "wire_bytes": 351187040,
+      "max_tile_bytes": 1372090,
+      "max_tile_parts": 3907,
+      "peak_rss_kib": 974124
+    }
+  ]
+}

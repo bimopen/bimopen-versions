@@ -56,6 +56,27 @@ The combined view listed all 59 elements once. Returning to the west-only
 view required no tile request. These observations cover reuse within one
 open revision.
 
+## Host scene partition scale (2026-12-24)
+
+A release build on Linux decoded synthetic BIMopen query JSON and
+partitioned a grid with one triangle and one material part per element.
+An independent wire check verified every block and checked that every
+input UID appeared exactly once across the set.
+
+| Elements | JSON decode | Partition and encode | Verify | Blocks | Wire MiB | Peak RSS MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 0.34 s | 1.03 s | 0.33 s | 32 | 33.5 | 97.9 |
+| 500,000 | 1.09 s | 5.03 s | 1.68 s | 128 | 167.5 | 477.1 |
+| 1,000,000 | 2.13 s | 9.06 s | 2.26 s | 256 | 334.9 | 951.3 |
+
+The largest block was 1,372,090 bytes. The sets at 500,000 and 1,000,000
+elements exceeded the editor inbox's 128 MiB total wire budget even
+though each block met its individual limit. Peak RSS includes constructing
+the JSON arrays and verifying output. The benchmark excludes BIMopen
+geometry generation, disk staging, network transfer and browser
+rendering. The input triangles are much simpler than building elements.
+[Raw measurements](benchmarks/spatial-partition-scale-2026-12-24.json)
+
 ## Reopening a retained view (2026-12-03)
 
 The viewer can retain one verified small model when returning to the project.
