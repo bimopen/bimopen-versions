@@ -29,6 +29,16 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum TransferCommand {
+    #[command(flatten)]
+    Artifact(ArtifactCommand),
+    #[command(flatten)]
+    DeltaCache(DeltaCacheCommand),
+}
+
+// Keep command builders in separate frames. Clap's derived builders for a
+// large flat enum reserve stack for all of its variants in debug builds.
+#[derive(Subcommand)]
+pub(crate) enum ArtifactCommand {
     /// Verify an exported bundle and publish its no-clobber transfer manifest.
     Prepare {
         bundle: PathBuf,
@@ -164,6 +174,9 @@ pub(crate) enum TransferCommand {
         #[command(flatten)]
         transfer: TransferBudget,
     },
+}
+#[derive(Subcommand)]
+pub(crate) enum DeltaCacheCommand {
     /// Serve deltas negotiated from one configured branch through SSH.
     ServeDelta {
         source: PathBuf,
@@ -1164,20 +1177,35 @@ fn unpack_cached_scenes(
     )?)
 }
 
+pub(super) fn owns_stdout(command: &TransferCommand) -> bool {
+    matches!(
+        command,
+        TransferCommand::Artifact(
+            ArtifactCommand::Serve { .. }
+                | ArtifactCommand::ServeScenes(_)
+                | ArtifactCommand::ServeReplica { .. }
+        ) | TransferCommand::DeltaCache(
+            DeltaCacheCommand::ServeDelta { .. } | DeltaCacheCommand::WatchSsh { .. }
+        )
+    )
+}
+
 pub(super) fn run(command: TransferCommand) -> Result<Value> {
     let output_limit = match &command {
-        TransferCommand::CacheList {
-            discovery,
-            native,
-            transfer,
-            ..
-        }
-        | TransferCommand::MaintenanceStatus {
-            discovery,
-            native,
-            transfer,
-            ..
-        } => Some((
+        TransferCommand::DeltaCache(
+            DeltaCacheCommand::CacheList {
+                discovery,
+                native,
+                transfer,
+                ..
+            }
+            | DeltaCacheCommand::MaintenanceStatus {
+                discovery,
+                native,
+                transfer,
+                ..
+            },
+        ) => Some((
             discovery.max_output_bytes,
             transfer.limits(native.exchange()),
         )),
@@ -1185,7 +1213,19 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
     };
     let started = Instant::now();
     let mut value = match command {
-        TransferCommand::Prepare {
+        TransferCommand::Artifact(command) => run_artifact(command, started)?,
+        TransferCommand::DeltaCache(command) => run_delta_cache(command, started)?,
+    };
+    value["model_branches_updated"] = json!(false);
+    value["verified_user_identity"] = json!(false);
+    if let Some((maximum, limits)) = output_limit {
+        finish_discovery_response(&value, maximum, limits, started)?;
+    }
+    Ok(value)
+}
+fn run_artifact(command: ArtifactCommand, started: Instant) -> Result<Value> {
+    Ok(match command {
+        ArtifactCommand::Prepare {
             bundle,
             manifest,
             staging_directory,
@@ -1208,7 +1248,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             json!({"transfer_id":id,"project":prepared.project,"bundle_checksum":prepared.checksum,
                 "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
         }
-        TransferCommand::PrepareReplica {
+        ArtifactCommand::PrepareReplica {
             backup,
             manifest,
             native,
@@ -1227,7 +1267,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             json!({"transfer_id":id,"project":prepared.project,"snapshot":prepared.backup_snapshot,
                 "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
         }
-        TransferCommand::PrepareDelta {
+        ArtifactCommand::PrepareDelta {
             delta,
             manifest,
             native,
@@ -1248,7 +1288,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 "base":report.selection.base,"head":report.selection.head,"dag":report.selection.dag,
                 "total_chunks":prepared.chunks.len(),"total_bytes":prepared.total_bytes})
         }
-        TransferCommand::PrepareEvent {
+        ArtifactCommand::PrepareEvent {
             artifact,
             manifest,
             native,
@@ -1269,7 +1309,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 "event":report.event,"artifact_kind":report.kind,"total_chunks":prepared.chunks.len(),
                 "total_bytes":prepared.total_bytes})
         }
-        TransferCommand::PrepareScenes(args) => {
+        ArtifactCommand::PrepareScenes(args) => {
             let PrepareScenesArgs {
                 scene_set,
                 output,
@@ -1289,7 +1329,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 deadline,
             )?)?
         }
-        TransferCommand::UnpackScenes(args) => {
+        ArtifactCommand::UnpackScenes(args) => {
             let UnpackScenesArgs {
                 cache,
                 inbox,
@@ -1309,7 +1349,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 started,
             )?)?
         }
-        TransferCommand::Receive {
+        ArtifactCommand::Receive {
             cache,
             bundle,
             manifest,
@@ -1340,7 +1380,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             json!({"transfer_id":id,"received_chunks":received,"missing_chunks":missing,
                 "total_chunks":receiver.manifest().chunks.len(),"transport_complete":missing == 0})
         }
-        TransferCommand::Serve {
+        ArtifactCommand::Serve {
             artifact,
             manifest,
             native,
@@ -1354,7 +1394,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             Value::Null
         }
-        TransferCommand::ServeScenes(args) => {
+        ArtifactCommand::ServeScenes(args) => {
             ssh::serve_scenes(
                 &args.directory,
                 args.project,
@@ -1363,7 +1403,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             Value::Null
         }
-        TransferCommand::FetchScenesSsh(args) => serde_json::to_value(
+        ArtifactCommand::FetchScenesSsh(args) => serde_json::to_value(
             SceneFetch {
                 endpoint: ssh::Endpoint {
                     host: &args.host,
@@ -1379,7 +1419,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             }
             .deliver(started)?,
         )?,
-        TransferCommand::FetchSsh {
+        ArtifactCommand::FetchSsh {
             host,
             cache,
             expected_manifest,
@@ -1403,7 +1443,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             serde_json::to_value(report)?
         }
-        TransferCommand::ServeReplica {
+        ArtifactCommand::ServeReplica {
             backup,
             manifest,
             native,
@@ -1417,7 +1457,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             Value::Null
         }
-        TransferCommand::CloneSsh {
+        ArtifactCommand::CloneSsh {
             host,
             destination,
             cache,
@@ -1466,7 +1506,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             };
             json!({"transfer":download,"destination_created":backup.is_some(),"backup":backup})
         }
-        TransferCommand::RestoreReplica {
+        ArtifactCommand::RestoreReplica {
             destination,
             cache,
             transfer_id,
@@ -1488,7 +1528,12 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             json!({"transfer_id":transfer_id,"destination_created":true,"backup":backup})
         }
-        TransferCommand::ServeDelta {
+    })
+}
+
+fn run_delta_cache(command: DeltaCacheCommand, started: Instant) -> Result<Value> {
+    Ok(match command {
+        DeltaCacheCommand::ServeDelta {
             source,
             branch,
             model_only,
@@ -1510,7 +1555,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             Value::Null
         }
-        TransferCommand::FetchDeltaSsh {
+        DeltaCacheCommand::FetchDeltaSsh {
             args,
             expected_head,
         } => {
@@ -1524,17 +1569,17 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 &mut ssh::Reuse::new(1),
             )?)?
         }
-        TransferCommand::FetchOfferedDeltaSsh { args } => {
+        DeltaCacheCommand::FetchOfferedDeltaSsh { args } => {
             serde_json::to_value(args.fetch(started)?)?
         }
-        TransferCommand::SyncSsh { args } => serde_json::to_value(
+        DeltaCacheCommand::SyncSsh { args } => serde_json::to_value(
             args.sync_once(&mut PendingSync::new(args.resume), &mut ssh::Reuse::new(1))?,
         )?,
-        TransferCommand::WatchSsh { args, watch } => {
+        DeltaCacheCommand::WatchSsh { args, watch } => {
             watch::run(&args, *watch)?;
             Value::Null
         }
-        TransferCommand::Status {
+        DeltaCacheCommand::Status {
             cache,
             transfer_id,
             sample_limit,
@@ -1551,7 +1596,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 "missing_samples":missing.indices,
                 "transport_complete":missing.total_missing == 0,"native_verification_required":true})
         }
-        TransferCommand::Missing {
+        DeltaCacheCommand::Missing {
             cache,
             transfer_id,
             after,
@@ -1567,7 +1612,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             json!({"transfer_id":transfer_id,"missing_chunks":missing.total_missing,
                 "indices":missing.indices,"next":missing.next_after})
         }
-        TransferCommand::CacheList {
+        DeltaCacheCommand::CacheList {
             cache,
             after,
             discovery,
@@ -1583,7 +1628,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             json!({"cache": report})
         }
-        TransferCommand::MaintenanceStatus {
+        DeltaCacheCommand::MaintenanceStatus {
             cache,
             discovery,
             native,
@@ -1594,7 +1639,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
                 maintenance_status(&cache, remaining(limits, started)?, discovery.limits())?;
             json!({"maintenance": report})
         }
-        TransferCommand::Retire {
+        DeltaCacheCommand::Retire {
             cache,
             transfer_id,
             operation,
@@ -1623,7 +1668,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             // Do not introduce a fallible timeout or fresh read after its ACK.
             json!({"maintenance": report})
         }
-        TransferCommand::Collect {
+        DeltaCacheCommand::Collect {
             cache,
             operation,
             expected_previous,
@@ -1645,7 +1690,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             json!({"maintenance": report})
         }
-        TransferCommand::ImportDelta {
+        DeltaCacheCommand::ImportDelta {
             target,
             cache,
             transfer_id,
@@ -1670,7 +1715,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             json!({"transfer_id":transfer_id,"delta":delta})
         }
-        TransferCommand::ImportEvent {
+        DeltaCacheCommand::ImportEvent {
             target,
             cache,
             transfer_id,
@@ -1699,7 +1744,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             )?;
             json!({"transfer_id":transfer_id,"received":received})
         }
-        TransferCommand::Import {
+        DeltaCacheCommand::Import {
             target,
             cache,
             transfer_id,
@@ -1736,13 +1781,7 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             // No fallible timeout or fresh target read follows authoritative ACK.
             json!({"transfer_id":transfer_id,"exchange":exchange})
         }
-    };
-    value["model_branches_updated"] = json!(false);
-    value["verified_user_identity"] = json!(false);
-    if let Some((maximum, limits)) = output_limit {
-        finish_discovery_response(&value, maximum, limits, started)?;
-    }
-    Ok(value)
+    })
 }
 
 #[cfg(test)]

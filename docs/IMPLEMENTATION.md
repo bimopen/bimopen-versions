@@ -1649,3 +1649,12 @@ payloads did not resolve the overflow and was reverted. The larger
 test stack permits the suite to run and leaves the default-stack CLI
 test issue open. The standalone REUSE checker was unavailable in this
 environment. The changed Rust source headers were checked separately.
+
+The CLI correction splits the transfer subcommands into flattened groups,
+keeping the command names and options. In the Linux x86-64 debug binary,
+the largest transfer command construction path now reserves about
+319 KiB less stack before nested argument builders. With the default
+test-thread stack, all 71 CLI unit tests and the 15 exchange and
+resumable-exchange integration tests passed. Strict CLI Clippy and Rust
+formatting also passed. The full workspace run reported above predates
+this parser correction.

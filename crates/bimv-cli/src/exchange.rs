@@ -24,16 +24,7 @@ const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 const MAX_PUBLICATION_BATCH_BYTES: usize = 4 << 20;
 
 pub(crate) fn owns_stdout(command: &ExchangeCommand) -> bool {
-    matches!(
-        command,
-        ExchangeCommand::Transfer {
-            command: transfer::TransferCommand::Serve { .. }
-                | transfer::TransferCommand::ServeScenes(_)
-                | transfer::TransferCommand::ServeDelta { .. }
-                | transfer::TransferCommand::ServeReplica { .. }
-                | transfer::TransferCommand::WatchSsh { .. }
-        }
-    )
+    matches!(command, ExchangeCommand::Transfer { command } if transfer::owns_stdout(command))
 }
 
 #[derive(Subcommand)]
