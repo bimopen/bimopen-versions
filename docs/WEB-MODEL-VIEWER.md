@@ -313,9 +313,22 @@ displayed its material and UID, and both scenes displayed the declared
 coverage omission. The re-encoded scenes occupied 738,837 and 1,137,929
 bytes respectively.
 
-These checks cover the viewer and the host-to-wire handoff for these exports.
-Runtime plugin export, cross-revision identity for multipart elements
-and large-model latency remain separate checks.
+### Executed comparison across native revisions
+
+A second qualification copied `casa.bpr`, moved the living-room sofa in
+BIMopen and reopened the saved copy before exporting its geometry. Only
+the four material parts of that element changed in the host export.
+Both copies were archived as consecutive revisions. The original branch
+was kept at the base revision, and each v3 scene was verified and
+attached to its own revision.
+
+Chrome WebGL2 reported one modified element and 58 unchanged elements.
+The change list showed a single sofa entry, which could be selected,
+and the legend included the previous geometry overlay. Both scenes
+retained partial coverage because the qualification host did not load
+runtime geometry plugins. Runtime plugin export, visual additions and
+removals with complete host coverage, and large-model latency remain
+separate qualification tasks.
 
 ## Next delivery steps
 
