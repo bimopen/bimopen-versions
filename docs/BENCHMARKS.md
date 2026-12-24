@@ -829,6 +829,30 @@ after startup, took 31.28 ms. Every editor page matched the fixture's
 revision and parent order. This measures local revision metadata and
 leaves long and densely merged histories for separate qualification.
 
+### Alternating between two editor history tips
+
+Two Linux release builds from the same source tree compared the single-tip
+cache with the two-tip cache. The only source difference was
+`editor_history.rs` before and after commit `5891107`. Two branches each
+had 1,088 reachable revisions: 1,024 shared revisions and 64 exclusive ones.
+
+Each build served two fresh connections in before/after/after/before order.
+Within a connection, one initial request per tip warmed the process and was
+excluded. The next 32 requests alternated tips and cycled through the
+first eight 128-row pages. Times include the pipe round trip. All replies
+matched between builds, and revision IDs and parent links matched the
+fixture.
+
+| Cache | Samples | Median ms | p95 ms | Range ms |
+| --- | ---: | ---: | ---: | ---: |
+| Single tip | 64 | 4.783 | 5.524 | 4.542–6.574 |
+| Two tips | 64 | 0.892 | 0.939 | 0.852–1.071 |
+
+The median fell by a factor of 5.36 for this warm alternating workload.
+The fixture has linear ancestry per branch and small record changes.
+This does not measure a cold open, dense merge graphs or cache
+replacement across more than two tips.
+
 ## Reused editor integration verification (2026-11-10)
 
 Two Linux x86-64 debug builds ran serially on separate copies of the
