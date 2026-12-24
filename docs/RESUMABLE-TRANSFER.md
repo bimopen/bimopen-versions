@@ -740,12 +740,35 @@ Use the transfer ID from `result.transfer.transfer_id` or find it
 by `replica_snapshot` in `cache-list CACHE`. Retry with
 `--resume "$TRANSFER_ID"` against the same published checkpoint.
 The source project can advance while the checkpoint files stay
-available. A complete cache also supports offline restoration:
+available.
+
+### Restore a replica from removable storage
+
+Copy both the checkpoint and its manifest to a removable drive. Keep the
+transfer, project and snapshot IDs reported by `prepare-replica` with the
+handoff. Use a private local cache on the destination machine, under a
+directory that other accounts cannot replace.
 
 ```sh
-bimv exchange transfer restore-replica NEW_REPLICA CACHE "$TRANSFER_ID" \
+cache_parent=$(mktemp -d)
+CACHE="$cache_parent/transfer-cache"
+bimv exchange transfer receive "$CACHE" DRIVE/checkpoint.backup DRIVE/checkpoint.manifest \
+  --expected-manifest "$TRANSFER_ID"
+```
+
+If the copy stops, rerun the same command with the same files, IDs and
+cache directory.
+Once `transport_complete` is true, the drive can be removed. Restore from
+the local cache into a new directory:
+
+```sh
+bimv exchange transfer restore-replica NEW_REPLICA "$CACHE" "$TRANSFER_ID" \
   --project "$PROJECT" --expected-snapshot "$SNAPSHOT"
 ```
+
+The [Garden restore qualification](BENCHMARKS.md#offline-garden-replica-restore-2026-12-24)
+exercised interrupted receipt and exact offline restoration, including the
+retained review discussion.
 
 Cache transport and staged restoration require space for the
 retained blocks, assembled archive and native repository. Configure

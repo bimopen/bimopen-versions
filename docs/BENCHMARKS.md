@@ -2292,6 +2292,40 @@ Raw samples in milliseconds, in pair order:
 | Existing | Baseline | 217.758, 198.633, 209.300, 206.853, 217.463, 213.323, 213.840, 216.567, 203.666 |
 | Existing | Updated | 203.195, 212.863, 212.181, 212.986, 210.810, 220.800, 193.520, 196.828, 201.170 |
 
+## Offline Garden replica restore (2026-12-24)
+
+A separate run used the 2027 Garden archive with a second working branch
+and a local proposal containing one comment. The complete checkpoint was
+47,519,906 bytes in 46 blocks. One receive process retained seven blocks
+and exited. A new process fetched the other 39 without downloading the
+first seven again. The restore rejected both the incomplete cache and a
+wrong expected checkpoint before creating a destination. The source
+directory was moved away before the offline restore.
+
+The restored repository contained three branches and three revisions.
+Branch and discussion responses matched the source, including the two
+review events. The re-exported checkpoint matched the original byte for
+byte. Exporting the model yielded 1,417 native records, and reimporting
+it against the original revision reported an unchanged projection. The
+distribution sample retained its original checksum.
+
+| Phase | Wall time (s) |
+|---|---:|
+| Export source backup | 6.08 |
+| Prepare transfer inventory | 5.22 |
+| Receive first seven blocks | 1.73 |
+| Resume remaining 39 blocks | 10.48 |
+| Restore verified replica from cache | 20.45 |
+| Re-export restored backup | 6.07 |
+| Export restored native model | 5.87 |
+| Reimport native model and check for changes | 6.94 |
+
+This is one local Linux development-build run at `5583038`. It includes
+CLI startup for each timed phase. The run used 128 MiB object, resource
+and descriptor verification limits, a 256 MiB transfer ceiling and a
+120-second transfer duration limit. It does not measure network latency,
+physical media speed or power-loss durability.
+
 ## Complete-history offline exchange
 
 Source: [offline-exchange JSON](benchmarks/offline-exchange-2026-10-23.json), matching implementation `c047d29`. A fresh local-draft model contains 100,000 records with distinct eight-byte values. Two complete replicas make independent edits and explicitly publish one branch observation each. Two A-to-B/B-to-A rounds retain both histories, preserve owned model heads and converge on two stable advertisements. Export/import timers include complete verification, private restored staging and durable publication/atomic union.
