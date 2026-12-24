@@ -30,6 +30,18 @@ client APIs for record history, local revert, branch integration and
 conflict resolution. The checks did not link or execute binaries on
 any of those targets. In a browser the client needs host-provided I/O.
 
+### Consolidated local cross-check
+
+At commit `be9bfd0`, Rust 1.99.0 on Linux x86-64 passed locked,
+offline workspace `cargo check` for `aarch64-linux-android`,
+`x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc` and
+`aarch64-apple-darwin`. On `wasm32-unknown-unknown`, the core, BIMopen
+adapter and exchange crate passed with default features disabled, and
+the credentials crate passed with its default features. These checks
+cover compilation only. They neither link nor run the applications on
+those targets. The installed toolchain did not include iOS or FreeBSD,
+and this run did not verify the minimum supported Rust version.
+
 ## Backend boundary
 
 `bimv-core` exposes backend-neutral immutable tree operations, canonical identifiers, and portable identity/action verification. Signing sessions use caller-supplied monotonic durations and have no native timer or protected-key-store dependency. The default `native-store` feature adds the native transactional repository on non-WebAssembly targets. Disable default features to use the portable core independently. The CLI, persistent authority journal, and signed local-realization writer currently require the native backend. Exact edit packages, normalized descriptors, typed resource codecs, and draft-request preimages compile without native storage. Native signed local application is implemented with a separate declared-closure boundary; the separate protected software-credential crate supplies desktop adapters, while native provider runtime, browser trust persistence, shared admission and platform durability remain separately unqualified. A passing earlier CI run must not be treated as evidence for later signed-realization changes.
