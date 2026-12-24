@@ -9,6 +9,26 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Visual comparison of native Casa revisions (2026-12-24)
+
+Headless Chrome on Linux used SwiftShader WebGL2 and an unoptimized local
+CLI build. Each retained v3 scene held 59 elements, 339 meshes and 12,956
+triangles with partial host coverage. Each trial fetched both scenes on
+loopback (1,510,916 bytes total) and selected the one changed element.
+
+| Trial | Click to ready | Click to second animation callback | Change-row click dispatch |
+| --- | ---: | ---: | ---: |
+| First run, fresh browser profile | 523.3 ms | 530.9 ms | 0.6 ms |
+| Median of five fresh pages in the same browser and service | 182.0 ms | 183.0 ms | 0.4 ms |
+
+The frame callback measures scheduling. The selection column measures
+synchronous click dispatch. Browser-reported JavaScript heap samples after
+selection ranged from 5.36 to 12.00 MiB. Peak memory, decoded buffers, GPU
+memory and host export time were outside this measurement. Filesystem caches
+and ambient load were uncontrolled. This is a baseline for one small,
+already archived revision pair.
+[Raw measurements](benchmarks/web-casa-visual-comparison-2026-12-24.json)
+
 ## Reopening a retained view (2026-12-03)
 
 The viewer can retain one verified small model when returning to the project.

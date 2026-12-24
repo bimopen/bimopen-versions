@@ -1,0 +1,103 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-24",
+  "source_commit": "52c286fd05d13cfe706ddf72223e3781758c6319",
+  "environment": "Linux 7.0.0-48-generic, Intel Core i9-9880H, headless Chrome 159.0.8154.112, SwiftShader WebGL2, unoptimized CLI build without debug info",
+  "method": [
+    "Serve the two retained native Casa revisions and their attached v3 scenes on loopback.",
+    "Start a fresh browser profile for the first run. Repeat with a fresh page in the same process and service five times. Filesystem caches and ambient load are uncontrolled.",
+    "Measure from clicking Compare in 3D to observing the ready status, then to the second animation-frame callback. Measure synchronous dispatch of one change-row click.",
+    "Sample the browser-reported JavaScript heap after selection. This is neither a peak nor a measure of decoded array buffers, GPU allocations or total process memory."
+  ],
+  "scenes": [
+    {
+      "role": "before",
+      "revision": "19863f942b1c3270edc0a401f4072241a0157c4030b26b96ce6d4feaeacb6549",
+      "bytes": 755458,
+      "sha256": "f1ef38d2163c0de4b002e28c8e6d5f50831db0e8cf1b53427d3eba175bf013d7",
+      "element_count": 59,
+      "mesh_count": 339,
+      "triangle_count": 12956,
+      "coverage": "partial"
+    },
+    {
+      "role": "after",
+      "revision": "0126ec557943dc7b6acf91594c3bbc66cc938c3a9a7a704d1b75eb6ffe1cadfe",
+      "bytes": 755458,
+      "sha256": "df823b5f90f1cc7340aaafc9ad9024cb2b853786c7989091a847c2998b0ce7c5",
+      "element_count": 59,
+      "mesh_count": 339,
+      "triangle_count": 12956,
+      "coverage": "partial"
+    }
+  ],
+  "runs": [
+    {
+      "readyMs": 523.3,
+      "frameMs": 530.9,
+      "selectionMs": 0.6,
+      "bytes": [
+        755458,
+        755458
+      ],
+      "row": "Divano tre posti",
+      "jsHeapUsedMiB": 5.36
+    },
+    {
+      "readyMs": 180.6,
+      "frameMs": 181.7,
+      "selectionMs": 0.4,
+      "bytes": [
+        755458,
+        755458
+      ],
+      "row": "Divano tre posti",
+      "jsHeapUsedMiB": 9.77
+    },
+    {
+      "readyMs": 208.3,
+      "frameMs": 209.7,
+      "selectionMs": 0.5,
+      "bytes": [
+        755458,
+        755458
+      ],
+      "row": "Divano tre posti",
+      "jsHeapUsedMiB": 12.0
+    },
+    {
+      "readyMs": 173.6,
+      "frameMs": 174.6,
+      "selectionMs": 0.4,
+      "bytes": [
+        755458,
+        755458
+      ],
+      "row": "Divano tre posti",
+      "jsHeapUsedMiB": 6.0
+    },
+    {
+      "readyMs": 182,
+      "frameMs": 183,
+      "selectionMs": 0.4,
+      "bytes": [
+        755458,
+        755458
+      ],
+      "row": "Divano tre posti",
+      "jsHeapUsedMiB": 6.48
+    },
+    {
+      "readyMs": 182.9,
+      "frameMs": 183.9,
+      "selectionMs": 0.5,
+      "bytes": [
+        755458,
+        755458
+      ],
+      "row": "Divano tre posti",
+      "jsHeapUsedMiB": 5.7
+    }
+  ]
+}
