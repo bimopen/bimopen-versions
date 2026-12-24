@@ -340,6 +340,15 @@ fn batch_publication_is_atomic_replayable_and_visible_after_reopen() {
             .parent,
         Some(f.catalog)
     );
+    f.repository
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            transaction: tx(41),
+            expected_head: Some(f.main),
+            changes: vec![change(49, b"Later main revision")],
+            message: "Advance main before an exact batch retry".into(),
+        })
+        .unwrap();
     let retained = f.evidence();
     let retry = publish_batch(&mut f.repository, &observations, f.catalog, tx(40), limits).unwrap();
     assert!(retry.receipt.unwrap().replayed);
@@ -357,4 +366,28 @@ fn batch_publication_is_atomic_replayable_and_visible_after_reopen() {
     let mut expected = [first.advertisements[0].id(), first.advertisements[1].id()];
     expected.sort_unstable();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn guarded_writer_refuses_stale_heads_without_consuming_the_transaction() {
+    let f = Fixture::new();
+    let request = CommitRequest {
+        branch: "other".into(),
+        transaction: tx(50),
+        expected_head: Some(f.other),
+        changes: vec![change(50, b"guarded write")],
+        message: "Guarded local draft".into(),
+    };
+    let original = f.evidence();
+    assert!(matches!(
+        f.repository
+            .commit_in_local_draft_with_head_guards(&request, &[("main", Some(f.other))]),
+        Err(Error::HeadChanged)
+    ));
+    assert_eq!(f.evidence(), original);
+    let receipt = f
+        .repository
+        .commit_in_local_draft_with_head_guards(&request, &[("main", Some(f.main))])
+        .unwrap();
+    assert!(!receipt.replayed);
 }

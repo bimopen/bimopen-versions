@@ -403,9 +403,10 @@ The native Rust API `publish_batch` accepts a nonempty slice of
 `BranchObservation` values, one expected catalog head and one transaction
 ID. Each observation carries a branch name, origin and expected model
 head. Duplicate branch/origin pairs are rejected. The writer checks the
-expected model heads before a fresh write and stores the new observations
-in one durable catalog revision. Model branches are observations of
-immutable revisions and may advance independently after the checks.
+expected model heads inside the same native writer transaction that stores
+the new observations in one durable catalog revision. The observations
+name immutable revisions, and model branches may advance independently
+after publication.
 A fresh refusal leaves the whole catalog unchanged. A retry of the same
 transaction can return its historical receipt after verifying the exact
 retained transition. An input containing only already-known observations

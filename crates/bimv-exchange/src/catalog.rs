@@ -1192,12 +1192,19 @@ pub fn publish_batch(
     let base_staging_bytes = base.staging_bytes;
     let mut advertisements = Vec::new();
     let mut observed = BTreeSet::new();
+    let mut expected_heads = BTreeMap::new();
     for observation in observations {
         deadline(limits, start)?;
         if !observed.insert((observation.origin, observation.branch.as_str())) {
             return Err(Error::Invalid(
                 "duplicate branch observation in catalog batch".into(),
             ));
+        }
+        if expected_heads
+            .insert(observation.branch.as_str(), observation.expected_head)
+            .is_some_and(|prior| prior != observation.expected_head)
+        {
+            return Err(Error::HeadChanged);
         }
         let ad = Advertisement {
             project: repo.project(),
@@ -1289,11 +1296,11 @@ pub fn publish_batch(
         if let Some(receipt) = retained {
             Some(receipt)
         } else {
-            check_observed_heads(repo, observations)?;
+            let head_guards: Vec<_> = expected_heads.into_iter().collect();
             let before_epoch = repo.cache_epoch();
             let append_delta = preflight_append(repo, &current, &request, limits, start)?;
             deadline(limits, start)?;
-            let receipt = repo.commit(&request)?;
+            let receipt = repo.commit_in_local_draft_with_head_guards(&request, &head_guards)?;
             if !receipt.replayed {
                 let additions = if same_base {
                     additions.clone()
