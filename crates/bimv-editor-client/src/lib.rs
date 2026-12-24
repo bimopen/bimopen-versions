@@ -22,7 +22,7 @@ pub use integration::{
     FinalizedIntegration, IntegrationCheckpoint, IntegrationChoice, IntegrationEndpoints,
     IntegrationPhase, IntegrationPreview, IntegrationPreviewCounts, IntegrationPreviewRow,
     IntegrationState, IntegrationWorkspace, IntegrationWorkspacePage, SavedIntegration,
-    StartedIntegration,
+    StartedIntegration, WorkflowConflict, WorkflowConflictPage,
 };
 
 mod revert;

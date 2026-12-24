@@ -2205,14 +2205,12 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
     let mut workspace = started.workspace;
     let preview = client.replay_preview(workspace, 0, 100).unwrap();
     assert_eq!(preview.counts.unresolved, 2);
-    for (index, row) in preview
-        .rows
-        .iter()
-        .filter(|row| row.conflict.is_some())
-        .enumerate()
-    {
+    let conflicts = client.replay_conflicts(workspace, 0, 100).unwrap();
+    assert_eq!(conflicts.total_conflicts, 2);
+    assert_eq!(conflicts.unresolved_conflicts, 2);
+    for (index, row) in conflicts.conflicts.iter().enumerate() {
         workspace = client
-            .resolve_replay(
+            .resolve_replay_conflict(
                 workspace,
                 row,
                 ReplayChoice::Theirs,
@@ -2221,6 +2219,9 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
             .unwrap()
             .workspace;
     }
+    let chosen = client.replay_conflicts(workspace, 0, 100).unwrap();
+    assert_eq!(chosen.unresolved_conflicts, 0);
+    assert!(chosen.conflicts.iter().all(|row| row.choice_recorded));
     let advanced = client
         .advance_replay(
             workspace,
@@ -2432,6 +2433,34 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
         .integration_preview(started.workspace, 0, 10)
         .unwrap();
     assert_eq!(preview.counts.unresolved, 2);
+    let counts = client
+        .integration_conflicts(started.workspace, 0, 0)
+        .unwrap();
+    assert_eq!(counts.total_conflicts, 2);
+    assert!(counts.truncated);
+    assert!(counts.conflicts.is_empty());
+    assert_eq!(counts.next_offset, None);
+    let first = client
+        .integration_conflicts(started.workspace, 0, 1)
+        .unwrap();
+    let second = client
+        .integration_conflicts(started.workspace, first.next_offset.unwrap(), 1)
+        .unwrap();
+    assert_ne!(first.conflicts[0].element, second.conflicts[0].element);
+    assert_eq!(second.next_offset, None);
+    let resolved = client
+        .resolve_integration_conflict(
+            started.workspace,
+            &first.conflicts[0],
+            bimv_editor_client::IntegrationChoice::Ours,
+            TransactionId::from_bytes([11; 16]),
+        )
+        .unwrap();
+    let remaining = client
+        .integration_conflicts(resolved.workspace, 0, 2)
+        .unwrap();
+    assert_eq!(remaining.unresolved_conflicts, 1);
+    assert!(remaining.conflicts[0].choice_recorded);
     let retried = client
         .start_local_integration("topic", operation, ours, theirs, transaction)
         .unwrap();

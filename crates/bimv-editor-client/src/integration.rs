@@ -232,6 +232,76 @@ impl Preview {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct WorkflowConflict {
+    pub element: ElementId,
+    pub namespace_hex: String,
+    pub key_hex: String,
+    pub conflict: String,
+    pub choice_recorded: bool,
+    #[serde(deserialize_with = "present_option")]
+    pub base: Option<ContentId>,
+    #[serde(deserialize_with = "present_option")]
+    pub ours: Option<ContentId>,
+    #[serde(deserialize_with = "present_option")]
+    pub theirs: Option<ContentId>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct WorkflowConflictPage {
+    pub conflicts: Vec<WorkflowConflict>,
+    pub total_conflicts: usize,
+    pub unresolved_conflicts: usize,
+    pub truncated: bool,
+    #[serde(deserialize_with = "present_option")]
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Conflicts {
+    workflow: Workflow,
+    verification_scope: String,
+    #[serde(flatten)]
+    page: WorkflowConflictPage,
+}
+
+impl Conflicts {
+    pub(super) fn checked(
+        self,
+        workspace: IntegrationWorkspace,
+        branch: &str,
+        kind: &str,
+        offset: usize,
+        limit: u16,
+    ) -> Option<WorkflowConflictPage> {
+        let Self {
+            workflow,
+            verification_scope,
+            page,
+        } = self;
+        let remaining = page.total_conflicts.checked_sub(offset)?;
+        let rows = remaining.min(usize::from(limit));
+        let truncated = rows < remaining;
+        let unresolved_in_page = page
+            .conflicts
+            .iter()
+            .filter(|row| !row.choice_recorded)
+            .count();
+        let outside_page = page.total_conflicts - rows;
+        if !workflow.matches(workspace, branch, kind)
+            || verification_scope != "affected-records"
+            || page.conflicts.len() != rows
+            || page.unresolved_conflicts < unresolved_in_page
+            || page.unresolved_conflicts > unresolved_in_page + outside_page
+            || page.truncated != truncated
+            || page.next_offset != (limit != 0 && truncated).then_some(offset + rows)
+        {
+            return None;
+        }
+        Some(page)
+    }
+}
+
 #[derive(Deserialize)]
 struct Reply<T> {
     integration: T,
@@ -256,6 +326,11 @@ pub(super) enum Command<'a> {
     },
     Status {
         workspace: IntegrationWorkspace,
+    },
+    Conflicts {
+        workspace: IntegrationWorkspace,
+        offset: usize,
+        limit: u16,
     },
     Preview {
         workspace: IntegrationWorkspace,
@@ -411,6 +486,38 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(started)
     }
 
+    /// Page only the conflicted records and their recorded-choice indicators.
+    pub fn integration_conflicts(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        offset: usize,
+        limit: u16,
+    ) -> Result<WorkflowConflictPage> {
+        if !self.structured_integration || limit > MAX_PREVIEW_ROWS {
+            return Err(Error::Input(
+                "editor integration conflicts are unavailable or the page size is invalid",
+            ));
+        }
+        let reply: Reply<Conflicts> = self.request(Request::Integration {
+            command: Command::Conflicts {
+                workspace,
+                offset,
+                limit,
+            },
+        })?;
+        if reply.edit_session_closed {
+            return self.protocol_error("integration conflict listing closed the edit baseline");
+        }
+        let Some(page) =
+            reply
+                .integration
+                .checked(workspace, &self.target.branch, "integration", offset, limit)
+        else {
+            return self.protocol_error("invalid integration conflict page");
+        };
+        Ok(page)
+    }
+
     /// Inspect record changes and unresolved conflicts at an exact workspace checkpoint.
     pub fn integration_preview(
         &mut self,
@@ -454,6 +561,40 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if row.conflict.is_none() {
             return Err(Error::Input("integration row does not describe a conflict"));
         }
+        self.resolve_integration_address(
+            workspace,
+            &row.namespace_hex,
+            &row.key_hex,
+            choice,
+            transaction,
+        )
+    }
+
+    /// Record a choice directly from a conflict-only page.
+    pub fn resolve_integration_conflict(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        row: &WorkflowConflict,
+        choice: IntegrationChoice<'_>,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
+        self.resolve_integration_address(
+            workspace,
+            &row.namespace_hex,
+            &row.key_hex,
+            choice,
+            transaction,
+        )
+    }
+
+    fn resolve_integration_address(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        namespace_hex: &str,
+        key_hex: &str,
+        choice: IntegrationChoice<'_>,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
         if matches!(choice, IntegrationChoice::Edited { value } if value.len() > 1 << 20) {
             return Err(Error::Input("edited integration value exceeds one MiB"));
         }
@@ -461,8 +602,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             workspace,
             Command::Resolve {
                 workspace,
-                namespace_hex: &row.namespace_hex,
-                key_hex: &row.key_hex,
+                namespace_hex,
+                key_hex,
                 choice,
                 transaction,
             },

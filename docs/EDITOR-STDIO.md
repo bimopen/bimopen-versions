@@ -668,6 +668,12 @@ baseline closed. `cancel_replay` closes the workspace without moving the
 working branch. After a restart, `EditorClient::replay_workspaces` can
 recover the current checkpoint even if the previous response was lost.
 
+For a conflict-only list, use `EditorClient::integration_conflicts` or
+`EditorClient::replay_conflicts` with the exact current checkpoint. These
+operations page conflict records and report total and unresolved counts.
+A zero limit returns counts only. The client can submit a selected row
+with `resolve_integration_conflict` or `resolve_replay_conflict`.
+
 ## Revert a local revision
 
 Send `revert_preview` with a `selection` object containing `revision`

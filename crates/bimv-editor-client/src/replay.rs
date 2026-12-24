@@ -4,8 +4,10 @@
 
 use super::{
     DraftReceipt, EditorClient, Error, IntegrationCheckpoint, IntegrationPreviewRow, Request,
-    Result,
-    integration::{MAX_PREVIEW_ROWS, MAX_WORKSPACE_PAGE_ROWS, Preview, valid_workspace_cursor},
+    Result, WorkflowConflict, WorkflowConflictPage,
+    integration::{
+        Conflicts, MAX_PREVIEW_ROWS, MAX_WORKSPACE_PAGE_ROWS, Preview, valid_workspace_cursor,
+    },
     present_option,
 };
 use bimv_core::{ContentId, TransactionId, WorkflowOperationId};
@@ -140,6 +142,11 @@ pub(super) enum Command<'a> {
     Status {
         workspace: ReplayWorkspace,
     },
+    Conflicts {
+        workspace: ReplayWorkspace,
+        offset: usize,
+        limit: u16,
+    },
     Preview {
         workspace: ReplayWorkspace,
         offset: usize,
@@ -247,6 +254,36 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply.replay.state)
     }
 
+    /// Page only the conflicted records of the current replay step.
+    pub fn replay_conflicts(
+        &mut self,
+        workspace: ReplayWorkspace,
+        offset: usize,
+        limit: u16,
+    ) -> Result<WorkflowConflictPage> {
+        if limit > MAX_PREVIEW_ROWS {
+            return Err(Error::Input("invalid replay conflict page size"));
+        }
+        let reply: Reply<Conflicts> = self.replay_request(Command::Conflicts {
+            workspace,
+            offset,
+            limit,
+        })?;
+        if reply.edit_session_closed {
+            return self.protocol_error("replay conflict listing closed the edit baseline");
+        }
+        let Some(page) = reply.replay.checked(
+            workspace,
+            &self.target.branch,
+            "linear-replay",
+            offset,
+            limit,
+        ) else {
+            return self.protocol_error("invalid replay conflict page");
+        };
+        Ok(page)
+    }
+
     pub fn replay_preview(
         &mut self,
         workspace: ReplayWorkspace,
@@ -286,6 +323,40 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if row.conflict.is_none() {
             return Err(Error::Input("replay row does not describe a conflict"));
         }
+        self.resolve_replay_address(
+            workspace,
+            &row.namespace_hex,
+            &row.key_hex,
+            take,
+            transaction,
+        )
+    }
+
+    /// Record a choice directly from a conflict-only page.
+    pub fn resolve_replay_conflict(
+        &mut self,
+        workspace: ReplayWorkspace,
+        row: &WorkflowConflict,
+        take: ReplayChoice<'_>,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
+        self.resolve_replay_address(
+            workspace,
+            &row.namespace_hex,
+            &row.key_hex,
+            take,
+            transaction,
+        )
+    }
+
+    fn resolve_replay_address(
+        &mut self,
+        workspace: ReplayWorkspace,
+        namespace_hex: &str,
+        key_hex: &str,
+        take: ReplayChoice<'_>,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
         if matches!(take, ReplayChoice::Edited { value } if value.len() > 1 << 20) {
             return Err(Error::Input("edited replay value exceeds one MiB"));
         }
@@ -293,8 +364,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             workspace,
             Command::Resolve {
                 workspace,
-                namespace_hex: &row.namespace_hex,
-                key_hex: &row.key_hex,
+                namespace_hex,
+                key_hex,
                 take,
                 transaction,
             },
