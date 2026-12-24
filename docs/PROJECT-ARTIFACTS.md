@@ -25,9 +25,10 @@ project files should be distinguishable in the interface.
 
 ## Versioning boundary
 
-The core must retain exact artifact bytes and stable project-relative names,
-while format adapters own parsing, identity, semantic description, validation
-and viewer capabilities. A format viewer receives an immutable artifact
+The core must retain stable project-relative names and enforce each
+artifact's content contract. Opaque files retain exact bytes, and structured
+adapters retain exact projected records. Format adapters own parsing,
+identity, semantic description, validation and viewer capabilities. A format viewer receives an immutable artifact
 snapshot bound to its project revision; it must not silently display a newer
 working copy. Adapters may expose exact file previews, structured scenes,
 page or sheet navigation, and correspondence metadata, with each capability
@@ -58,19 +59,108 @@ change. Branches, exchange, backups and review proposals continue to address
 exact project revisions, so a participant can reproduce the complete
 artifact set at that point in history.
 
-This likely requires a versioned multi-artifact revision envelope and
-composition rules; the current adapter declaration binds one projection, and
-the current opaque workflow versions one whole file per branch. Do not treat
-the proposed model as implemented or change a persisted format until its
-migration and compatibility plan is reviewed. In particular, determine how
-artifact-specific ancestry, independent edits and merge bases fit the shared
-project DAG.
+This requires a versioned project inventory and rules for composing artifact
+roots. The current declaration binds one projection, and the current opaque
+workflow versions one whole file per branch. Review migration and compatibility
+before changing the persisted format. The existing model revision encodings
+remain the compatibility baseline.
 
 An artifact adapter should declare at least its stable format identifier and
 version, content and identity guarantees, safe display metadata, available
 viewer/comparison capabilities, applicable resource bounds, and the versions
 of its persistent projection readers. Names and media types supplied by an
 adapter are descriptive; they must not be used as proof of content validity.
+
+## Proposed first multi-artifact profile
+
+Keep one project branch and revision history. A revision pins a complete
+ordered inventory of named artifacts. Each entry binds a stable artifact
+identifier, a canonical display path, a versioned adapter declaration and
+an immutable content root. A file can retain its identity across an
+explicit rename; path spelling and content equality are insufficient
+evidence of identity. An opaque artifact root retains exact file bytes.
+A structured artifact root retains the adapter's exact record projection,
+with container reconstruction governed by that adapter.
+
+Separate the project inventory from artifact payload trees. This lets a
+README update reuse the model root, and lets a model save reuse every
+unchanged file. A partial update still commits one complete inventory root
+and one project revision. A viewer looks up a path in that revision, pins
+the entry it resolves and then reads the artifact. A page must never resolve
+a path against a branch again after it has started loading.
+
+| Design | Consequence |
+|---|---|
+| One ordered project inventory with typed edges to artifact roots | A single revision can pin model and deliverables together. Unchanged roots are shared. Backup, verification and sparse exchange must follow and bound the typed edges. |
+| One flat model tree with artifact-scoped record namespaces | Existing native tree walkers can reach all records. Composition must handle per-artifact declarations, slot replacement and existing adapter lookup rules. A rename must not rewrite payload addresses. |
+| Independent artifact branches with a project checkpoint | Each artifact can advance separately. A usable project checkpoint still needs an atomic completeness rule and independent branch movement complicates project review and offline reconciliation. |
+
+The first design is recommended because an existing model adapter can
+retain its namespace, keys and declaration unchanged. A commitment stored
+as bytes inside an ordinary record is not a traversable storage edge.
+If the inventory provides typed edges, the verifier, delta planner,
+intake, backup, restore and reachability accounting must share the same
+typed edge reader before this profile can write project revisions.
+
+### Initial merge and compatibility rules
+
+- Derive a common ancestor from the project DAG. Compare only changed
+  inventory entries when equal subtrees can be skipped. Use the artifact
+  roots pinned in the selected base and endpoints; do not infer an
+  artifact's base from timestamps or unrelated per-file heads.
+- Preserve independent changes to different artifacts when the resulting
+  paths are unique. Identical choices converge. Concurrent edits to one
+  opaque artifact, delete/edit, incompatible renames and destination-path
+  collisions require explicit decisions. A structured adapter may produce
+  a candidate only for compatible declarations and identities, with its
+  declared semantic validation status carried into the project result.
+- Treat two plausible merge bases that disagree about an affected artifact
+  as explicit ambiguity until an approved base-selection rule exists.
+  Record review comments against exact project revision and artifact
+  identity. An optional location is meaningful only in the selected
+  artifact snapshot and viewer schema.
+- Leave existing revision and declaration encodings readable. Move a
+  single-artifact branch to the new profile by an explicit transition that
+  assigns its first project path and records the existing retained root.
+  Keep the original revision IDs, signatures and full old history.
+  Older readers must report an unsupported profile rather than interpreting
+  an inventory as a model. An existing remote clone may require a compatible
+  reader before it can consume a new project revision.
+
+### Path and viewer rules to settle before the write format
+
+The proposed path input is normalized UTF-8 with forward-slash relative
+segments. Preserve display spelling and reject collisions under a fixed,
+versioned case-insensitive comparison. Reject absolute paths, empty segments,
+dot segments, control characters, host-reserved names and ambiguous trailing
+characters. Materialization must resolve inside a selected output directory
+without traversing symlinks or replacing existing files by default.
+Decide the exact comparison algorithm, reserved names and independent
+segment, total path and inventory limits before defining canonical bytes.
+
+Start with the existing text, Markdown, PNG, CSV and exact-download
+capabilities. Add other viewers only with explicit media validation,
+decode limits and isolation. A structured scene cache is derived from
+the exact artifact root and generator information. A preview failure
+leaves the retained artifact readable and eligible for exact export
+where its adapter supports it.
+
+### Qualification gates
+
+1. Preserve a model, README, license, drawing and report in the same project
+   revision. Update one auxiliary file without rewriting unchanged payload
+   roots. Open each original version through a pinned project revision.
+2. Exercise independent offline edits, rename/edit, delete/edit and
+   colliding paths. Confirm that unresolved choices and incomplete
+   validation are visible and prevent an unattended merge where required.
+3. Export, interrupt, resume and restore a revision with several artifact
+   roots. Omit a required dependency in a negative fixture and verify that
+   nothing is published. Repeat with a large model and many small files
+   while measuring peak memory, inventory paging and transfer size.
+4. Reopen legacy single-artifact history alongside a new project revision
+   and verify exact old exports, receipts and signatures. On supported
+   hosts, reject path escape and canonical name collisions before writing
+   any output files.
 
 ## Licensing
 
@@ -100,13 +190,12 @@ but it must not invent a license when the project has not supplied one.
 
 ## Current implementation
 
-The core opaque adapter can version, compare and restore exact bytes for one
-file. It does not retain that file's source path as a browsable project tree,
-list multiple files in a project revision or compose a file tree with a
-structured model adapter. The local WebUI can display a standalone opaque
-README, license, or text file at an exact saved revision. The bounded CommonMark preview
-formats Markdown and keeps a literal source view. The local WebUI's
-**Linked files** area is only populated when a format adapter exposes such
-data; no generic project-file listing is available yet. The [adapter
+The core opaque adapter versions, compares and restores exact bytes for
+one file. The local WebUI opens a standalone opaque README, license, text,
+PNG or CSV at an exact saved revision. It supports Markdown source,
+side-by-side PNG comparison, bounded CSV tables and exact downloads for
+opaque files. The project still has a single model or file projection.
+Archive reference rows preserve external paths and metadata as records;
+they do not automatically retain the referenced files. The [adapter
 contract](ADAPTER-CONTRACT.md), [opaque file workflow](OPAQUE-FILES.md) and
-[viewer design](WEB-MODEL-VIEWER.md) describe the existing boundaries.
+[local web viewers](LOCAL-WEB.md) describe the implemented boundaries.
