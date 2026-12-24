@@ -705,6 +705,47 @@ fn revision_declarations_are_checked_against_their_canonical_commitment() {
 }
 
 #[test]
+fn synchronous_cached_delta_pages_negotiate_and_validate_cursors() {
+    let target = target();
+    let mut hello = greeting(&target, MAX_FRAME_BYTES);
+    let mut legacy = EditorClient::connect(
+        frames(std::slice::from_ref(&hello)),
+        Vec::new(),
+        target.clone(),
+    )
+    .unwrap();
+    assert!(!legacy.cached_delta_pages_available());
+    assert!(matches!(
+        legacy.cached_deltas(None, 1),
+        Err(Error::Input(_))
+    ));
+    assert!(legacy.output.is_empty());
+
+    hello["cached_delta_pages"] = json!(true);
+    let transfer = ContentId::hash(b"cached transfer");
+    let reply = |id| {
+        json!({"version":1,"id":id,"ok":true,"result":{"cache":{
+            "transfers":[{"id":transfer,"project":target.project,"checksum":transfer,"delta_head":transfer,
+            "total_bytes":30,"total_chunks":3,"retained_chunks":3,"missing_chunks":0,
+            "transport_complete":true,"assembly_present":false,"assembly_verified":false}],
+            "next": null,"omitted_pending_transfer":null,"pending_maintenance":false
+        }}})
+    };
+    let mut client =
+        EditorClient::connect(frames(&[hello, reply(1), reply(2)]), Vec::new(), target).unwrap();
+    assert!(client.cached_delta_pages_available());
+    assert!(!client.background_cached_delta_pages());
+    let cache = client.cached_deltas(None, 1).unwrap();
+    assert_eq!(cache.transfers[0].id, transfer);
+    assert!(cache.transfers[0].transport_complete);
+    assert!(matches!(
+        client.cached_deltas(Some(transfer), 1),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}
+
+#[test]
 fn cached_delta_job_checks_capability_and_project() {
     let target = target();
     let hello = greeting(&target, MAX_FRAME_BYTES);

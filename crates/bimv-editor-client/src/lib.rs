@@ -472,6 +472,7 @@ pub struct EditorClient<R, W> {
     overlay_selection_rows: Option<usize>,
     comparison_limits: Option<ComparisonLimits>,
     comparison: Option<ActiveComparison>,
+    cached_delta_pages: bool,
     background_cached_delta_pages: bool,
     cancel_cached_delta_pages: bool,
     cached_delta_observation_pages: bool,
@@ -613,6 +614,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             overlay_selection_rows,
             comparison_limits,
             comparison: None,
+            cached_delta_pages: greeting.cached_delta_pages,
             background_cached_delta_pages: greeting.background_cached_delta_pages,
             cancel_cached_delta_pages: greeting.background_cached_delta_pages
                 && greeting.cancel_cached_delta_pages,
@@ -1140,6 +1142,32 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply.changes)
     }
 
+    /// Whether this owner can synchronously discover cached model deltas.
+    pub fn cached_delta_pages_available(&self) -> bool {
+        self.cached_delta_pages
+    }
+
+    /// Scan one page synchronously. Separate calls observe the cache afresh.
+    pub fn cached_deltas(
+        &mut self,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<CachedDeltaPage> {
+        if !self.cached_delta_pages_available() {
+            return Err(Error::Input("editor cache discovery is unavailable"));
+        }
+        if !(1..=MAX_CACHED_DELTA_ROWS).contains(&limit) {
+            return Err(Error::Input("invalid cached delta page size"));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            cache: CachedDeltaPage,
+        }
+        let Reply { cache } = self.request(Request::CachedDeltas { after, limit })?;
+        self.validate_cached_delta_page(after, limit, &cache)?;
+        Ok(cache)
+    }
+
     pub fn background_cached_delta_pages(&self) -> bool {
         self.background_cached_delta_pages
     }
@@ -1244,28 +1272,38 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("unexpected cached delta job");
         }
         if let CachedDeltaStatus::Ready { cache } = &reply.status {
-            let mut previous = job.after;
-            for row in &cache.transfers {
-                if row.project != self.target.project
-                    || previous.is_some_and(|id| row.id <= id)
-                    || row.total_chunks == 0
-                    || row.retained_chunks.checked_add(row.missing_chunks) != Some(row.total_chunks)
-                    || row.transport_complete != (row.missing_chunks == 0)
-                    || (row.assembly_verified && !row.assembly_present)
-                {
-                    return self.protocol_error("invalid cached delta row");
-                }
-                previous = Some(row.id);
-            }
-            if cache.transfers.len() > usize::from(job.limit)
-                || cache.next.is_some_and(|next| {
-                    cache.transfers.len() != usize::from(job.limit) || Some(next) != previous
-                })
-            {
-                return self.protocol_error("invalid cached delta pagination");
-            }
+            self.validate_cached_delta_page(job.after, job.limit, cache)?;
         }
         Ok(reply.status)
+    }
+
+    fn validate_cached_delta_page(
+        &mut self,
+        after: Option<ContentId>,
+        limit: u16,
+        cache: &CachedDeltaPage,
+    ) -> Result<()> {
+        let mut previous = after;
+        for row in &cache.transfers {
+            if row.project != self.target.project
+                || previous.is_some_and(|id| row.id <= id)
+                || row.total_chunks == 0
+                || row.retained_chunks.checked_add(row.missing_chunks) != Some(row.total_chunks)
+                || row.transport_complete != (row.missing_chunks == 0)
+                || (row.assembly_verified && !row.assembly_present)
+            {
+                return self.protocol_error("invalid cached delta row");
+            }
+            previous = Some(row.id);
+        }
+        if cache.transfers.len() > usize::from(limit)
+            || cache.next.is_some_and(|next| {
+                cache.transfers.len() != usize::from(limit) || Some(next) != previous
+            })
+        {
+            return self.protocol_error("invalid cached delta pagination");
+        }
+        Ok(())
     }
 
     /// Select retained revision hints for an incremental model download.
@@ -1785,6 +1823,8 @@ struct Greeting {
     #[serde(default)]
     guarded_overlay_comparison: bool,
     #[serde(default)]
+    cached_delta_pages: bool,
+    #[serde(default)]
     background_cached_delta_pages: bool,
     #[serde(default)]
     cancel_cached_delta_pages: bool,
@@ -2038,6 +2078,10 @@ enum Request<'a> {
     ImportDelta {
         transfer: ContentId,
         checksum: ContentId,
+    },
+    CachedDeltas {
+        after: Option<ContentId>,
+        limit: u16,
     },
     CachedDeltasStart {
         after: Option<ContentId>,

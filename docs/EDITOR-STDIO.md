@@ -481,7 +481,9 @@ until it is null. The page limit is 1 through 100. The cache can change
 between pages. Each page checks the whole bounded cache synchronously,
 including the hashes of retained chunks, under a nonblocking cache lock.
 An active transfer can return `storage_busy`. The discovery work budget
-can reject a cache even when the page would contain few results.
+can reject a cache even when the page would contain few results. Rust hosts can
+call `EditorClient::cached_deltas` when `cached_delta_pages_available`
+returns true.
 
 With the `background_cached_delta_pages` capability, send
 `{"op":"cached_deltas_start","after":null,"limit":32}` and keep the returned
