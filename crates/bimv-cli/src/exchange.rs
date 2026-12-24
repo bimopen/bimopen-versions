@@ -21,6 +21,7 @@ mod transfer;
 pub(crate) use transfer::{TransferBudget, receive_cached_delta};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
+const MAX_PUBLICATION_BATCH_BYTES: usize = 4 << 20;
 
 pub(crate) fn owns_stdout(command: &ExchangeCommand) -> bool {
     matches!(
@@ -161,6 +162,19 @@ pub(crate) enum ExchangeCommand {
         /// Publish an observed empty branch; mutually exclusive with expected-head.
         #[arg(long)]
         expected_empty: bool,
+        #[arg(long)]
+        expected_catalog_head: ContentId,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[command(flatten)]
+        limits: ExchangeBudget,
+    },
+    /// Publish several local branch observations in one durable catalog revision.
+    PublishBatch {
+        path: PathBuf,
+        /// JSON array of branch, origin and explicit expected_head fields.
+        #[arg(long)]
+        observations: PathBuf,
         #[arg(long)]
         expected_catalog_head: ContentId,
         #[arg(long)]
@@ -517,6 +531,37 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
                 limits.exchange(),
             )?;
             json!({"advertisement_id":publication.advertisement.id(),"publication":publication,
+                "origin_is_claimed":true,"model_branches_updated":false,"verified_user_identity":false})
+        }
+        ExchangeCommand::PublishBatch {
+            path,
+            observations,
+            expected_catalog_head,
+            transaction,
+            limits,
+        } => {
+            let bytes = crate::input::read_regular(
+                &observations,
+                MAX_PUBLICATION_BATCH_BYTES,
+                "catalog publication batch",
+                "catalog publication batch bytes",
+            )?;
+            let observations: Vec<bimv_exchange::BranchObservation> =
+                serde_json::from_slice(&bytes)?;
+            let mut repo = Repository::open(path)?;
+            let publication = bimv_exchange::publish_batch(
+                &mut repo,
+                &observations,
+                expected_catalog_head,
+                transaction,
+                limits.exchange(),
+            )?;
+            let advertisement_ids: Vec<_> = publication
+                .advertisements
+                .iter()
+                .map(bimv_exchange::Advertisement::id)
+                .collect();
+            json!({"advertisement_ids":advertisement_ids,"publication":publication,
                 "origin_is_claimed":true,"model_branches_updated":false,"verified_user_identity":false})
         }
         ExchangeCommand::Export {

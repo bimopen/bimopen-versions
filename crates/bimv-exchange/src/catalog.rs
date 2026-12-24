@@ -37,10 +37,12 @@ pub struct PublishRequest {
     pub transaction: TransactionId,
 }
 /// A named local branch and the exact head expected when it is observed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BranchObservation {
     pub branch: String,
     pub origin: NodeId,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub expected_head: Option<ContentId>,
 }
 

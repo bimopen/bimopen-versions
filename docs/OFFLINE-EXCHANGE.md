@@ -410,7 +410,19 @@ A fresh refusal leaves the whole catalog unchanged. A retry of the same
 transaction can return its historical receipt after verifying the exact
 retained transition. An input containing only already-known observations
 returns a no-change result when the expected heads still match.
-The existing single-observation API and CLI keep their existing behavior.
+The CLI accepts the observations from a regular JSON file up to 4 MiB.
+Every row requires `branch`, `origin` and an explicit `expected_head`.
+Use a retained revision ID as a string, or `null` to assert that the
+branch is empty. The origin remains a claimed label.
+
+```sh
+bimv exchange publish-batch repository --observations observations.json \
+  --expected-catalog-head "$CATALOG_HEAD" --transaction "$TRANSACTION"
+```
+
+Retry with the same observations, expected catalog head and transaction
+ID to recover the original receipt. The single-observation command
+remains available as `bimv exchange publish`.
 
 ## Resumable local artifacts and native inventory
 

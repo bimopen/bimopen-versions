@@ -568,3 +568,52 @@ fn offline_native_branch_can_be_reviewed_integrated_and_exported_without_losing_
     ok(&["verify", p(&a)]);
     ok(&["verify", p(&b)]);
 }
+
+#[test]
+fn cli_publication_batch_requires_explicit_heads_and_replays_one_catalog_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = init(temp.path(), "repo", 900);
+    let initial_catalog = catalog_head(&repo);
+    let head = draft(&repo, "main", 1, None, 1);
+    let file = temp.path().join("observations.json");
+    let transaction = tx(910);
+    let args = [
+        "exchange",
+        "publish-batch",
+        p(&repo),
+        "--observations",
+        p(&file),
+        "--expected-catalog-head",
+        &initial_catalog,
+        "--transaction",
+        &transaction,
+    ];
+    let write = |observations: Value| {
+        std::fs::write(&file, serde_json::to_vec(&observations).unwrap()).unwrap();
+    };
+    write(json!([{"branch":"main", "origin":ORIGIN_A}]));
+    fail(&args);
+    assert_eq!(catalog_head(&repo), initial_catalog);
+    write(json!([
+        {"branch":"main", "origin":ORIGIN_A, "expected_head":head},
+        {"branch":"main", "origin":ORIGIN_B, "expected_head":null}
+    ]));
+    fail(&args);
+    assert_eq!(catalog_head(&repo), initial_catalog);
+    write(json!([
+        {"branch":"main", "origin":ORIGIN_A, "expected_head":head},
+        {"branch":"main", "origin":ORIGIN_B, "expected_head":head}
+    ]));
+    let published = ok(&args);
+    assert_eq!(published["publication"]["catalog"]["advertisements"], 2);
+    assert_eq!(published["advertisement_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(published["publication"]["receipt"]["replayed"], false);
+    assert_eq!(published["verified_user_identity"], false);
+    let retry = ok(&args);
+    assert_eq!(retry["publication"]["receipt"]["replayed"], true);
+    assert_eq!(retry["advertisement_ids"], published["advertisement_ids"]);
+    assert_eq!(
+        catalog_head(&repo),
+        published["publication"]["receipt"]["revision"]
+    );
+}
