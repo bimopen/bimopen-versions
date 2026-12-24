@@ -105,6 +105,15 @@ not measure that change. The producer still materializes the
 host JSON, which dominates this workload's peak process memory. The run
 does not measure BIMopen regeneration, browser performance or real dense
 models.
+
+The read-only retry follow-up used the identical scene index and
+receipt. Three retries took 4.74–5.28 seconds (5.25-second median)
+and each added zero to the Linux process's storage-write counter.
+The first attachment in the follow-up wrote 351,318,016 bytes and took
+9.79 seconds. Each retry still read about 703 MB through system calls
+to verify both copies. The earlier retry took 8.61 seconds on a separate
+run. The first-attachment timings show that load was not controlled
+between runs.
 [Raw measurements](benchmarks/spatial-editor-attachment-2026-12-24.json)
 
 ## Buffered and streamed inputs for one million spatial elements (2026-12-24)

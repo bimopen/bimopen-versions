@@ -78,5 +78,49 @@
       ],
       "peak_rss_kib": 17056
     }
+  },
+  "read_only_retry": {
+    "source_commit": "13d024b",
+    "method": [
+      "Regenerate the identical block set and assert that every receipt matches the baseline.",
+      "Measure one first attachment and three exact retries on the same connection.",
+      "Sample Linux process write_bytes and read syscall byte counters before and after each request. Read syscall bytes include cached reads.",
+      "Use the same hardware and release settings as the baseline. Filesystem caches and ambient load are uncontrolled."
+    ],
+    "run": {
+      "receipt": {
+        "revision": "0126ec557943dc7b6acf91594c3bbc66cc938c3a9a7a704d1b75eb6ffe1cadfe",
+        "tile_count": 256,
+        "tile_bytes": 351187040,
+        "scene_index": "5b13912f31c53d6fd6b4454a5cf0c2c9aa6cbfdc0a0e5c2a872f05f438e64ba6"
+      },
+      "limits": {
+        "max_bytes": 536870912,
+        "max_seconds": 120
+      },
+      "peak_rss_kib": 16220,
+      "trials": [
+        {
+          "elapsed_ms": 9788.12,
+          "write_bytes": 351318016,
+          "read_syscall_bytes": 351673825
+        },
+        {
+          "elapsed_ms": 5280.27,
+          "write_bytes": 0,
+          "read_syscall_bytes": 702726771
+        },
+        {
+          "elapsed_ms": 5248.01,
+          "write_bytes": 0,
+          "read_syscall_bytes": 702726771
+        },
+        {
+          "elapsed_ms": 4736.17,
+          "write_bytes": 0,
+          "read_syscall_bytes": 702726771
+        }
+      ]
+    }
   }
 }
