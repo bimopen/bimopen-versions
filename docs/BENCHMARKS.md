@@ -2939,3 +2939,17 @@ Garden had 15 tables and 1,417 records, while Villa had 21 tables and
 1,904 records. These measurements cover local import and export of two
 distribution samples. Million-object throughput, repeated revision saves,
 and remote transfer latency require separate measurements.
+
+## Browser picking ID preparation
+
+A synthetic Chrome check used 100,000 mesh parts with 100 vertices
+each. The old and batched encoders produced identical 40,000,000 bytes
+for the WebGL color attribute. With a no-op upload sink, the median
+CPU preparation time was 71.70 ms before and 13.00 ms after, from seven
+measured runs per implementation after two warm-ups. The test
+alternated implementation order. These timings exclude GPU uploads,
+draw calls, readback and input latency.
+
+A separate WebGL 2 check in the same Chrome process used SwiftShader
+to confirm nearest-surface selection, selection of two mesh parts as
+the same element, selection of the background and section clipping.

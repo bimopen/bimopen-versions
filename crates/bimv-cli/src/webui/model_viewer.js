@@ -457,20 +457,26 @@
 
       gl.bindBuffer(gl.ARRAY_BUFFER, target.ids);
       gl.bufferData(gl.ARRAY_BUFFER, state.colorBytes, gl.STATIC_DRAW);
-      // Upload IDs in fixed-size batches, with zero reserved for the background.
-      const batch = new Uint8Array(64 * 1024);
+      // Build one RGBA word per mesh part and repeat it for its vertices.
+      // Keep the byte order seen by WebGL independent of the host.
+      const batch = new Uint32Array(16 * 1024);
+      const wordBuffer = new Uint32Array(1);
+      const packed = new DataView(wordBuffer.buffer);
       let written = 0;
       let used = 0;
-      for (let index = 0; index < state.objects.length; index += 1) {
-        const id = state.objects[index].primary + 1;
-        for (let vertex = 0; vertex < state.objects[index].count; vertex += 1) {
-          batch[used++] = id & 255;
-          batch[used++] = (id >>> 8) & 255;
-          batch[used++] = (id >>> 16) & 255;
-          batch[used++] = state.objects[index].context ? 82 : 255;
+      for (const object of state.objects) {
+        const id = object.primary + 1;
+        packed.setUint32(0, id | ((object.context ? 82 : 255) << 24), true);
+        const word = wordBuffer[0];
+        let remaining = object.count;
+        while (remaining > 0) {
+          const count = Math.min(remaining, batch.length - used);
+          batch.fill(word, used, used + count);
+          used += count;
+          remaining -= count;
           if (used === batch.length) {
             gl.bufferSubData(gl.ARRAY_BUFFER, written, batch);
-            written += used;
+            written += batch.byteLength;
             used = 0;
           }
         }
