@@ -2,12 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exact-revision scene archives shared by the CLI and the local web viewer.
 
+use bimv_bimopen::{
+    adapter::BimopenAdapter, native::archive2027::ArchiveAdapter, scene_input::HostSceneInput,
+};
 use bimv_core::{
     ContentId, Error, Repository, Result,
     adapter::{
-        Clock, NeverCancelled, OperationContext, OperationLimits,
+        Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
         native::read_revision_declaration,
-        scene::{SceneDescriptor, SceneLimits, wire::verify_scene},
+        scene::{
+            GeometryCoverage, IdentityCoverage, SCENE_PROTOCOL_VERSION, SceneCoverageDetails,
+            SceneDescriptor, SceneLimits, wire::verify_scene,
+        },
     },
 };
 use clap::{Args, Subcommand, ValueEnum};
@@ -72,6 +78,15 @@ pub(crate) enum SceneCommand {
         input: PathBuf,
         #[arg(long, default_value_t = SceneLevel::Detail, value_enum)]
         level: SceneLevel,
+    },
+    /// Archive a manual BIMopen plugin capture for an independently selected revision.
+    AttachBimopenCapture {
+        path: PathBuf,
+        revision: ContentId,
+        input: PathBuf,
+        /// Name of the captured view or extent.
+        #[arg(long)]
+        view_scope: String,
     },
     /// Archive a set of independently readable spatial blocks for a retained revision.
     AttachTiles {
@@ -171,6 +186,12 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
                 ContentId::hash(&bytes),
             )
         }
+        SceneCommand::AttachBimopenCapture {
+            path,
+            revision,
+            input,
+            view_scope,
+        } => attach_bimopen_capture(&path, revision, &input, view_scope),
         SceneCommand::AttachTiles {
             path,
             revision,
@@ -281,6 +302,80 @@ fn attach(
     let archive = ensure_archive(path)?;
     save_scene(&archive, revision, level, bytes, digest)?;
     Ok(summary(revision, Some(bytes.len())))
+}
+
+fn attach_bimopen_capture(
+    path: &Path,
+    revision: ContentId,
+    input: &Path,
+    view_scope: String,
+) -> Result<SceneStatus> {
+    if view_scope.trim().is_empty()
+        || view_scope.len() > 200
+        || view_scope.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid(
+            "capture view scope must contain 1 to 200 printable bytes".into(),
+        ));
+    }
+    let repo = Repository::open(path)?;
+    let clock = SceneClock(Instant::now());
+    let mut context = OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+    let (adapter_declaration, declaration) =
+        read_revision_declaration(&repo, revision, &mut context)?
+            .ok_or_else(|| Error::Invalid("capture revision has no adapter declaration".into()))?;
+    let adapter = &declaration.descriptor.adapter_id;
+    if adapter != &ArchiveAdapter::default().descriptor().adapter_id
+        && adapter != &BimopenAdapter::default().descriptor().adapter_id
+    {
+        return Err(Error::Invalid(
+            "capture revision does not use a BIMopen adapter".into(),
+        ));
+    }
+    let capture = crate::input::read_regular(
+        input,
+        MAX_FILE_BYTES,
+        "BIMopen scene capture",
+        "BIMopen scene capture bytes",
+    )?;
+    let limits = SceneLimits {
+        max_scene_bytes: MAX_FILE_BYTES,
+        ..SceneLimits::default()
+    };
+    let scene = HostSceneInput::from_plugin_capture(capture.as_slice(), limits, &mut context)
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    let bounds = scene
+        .bounds()
+        .ok_or_else(|| Error::Invalid("BIMopen capture contains no mesh geometry".into()))?;
+    let descriptor = SceneDescriptor {
+        protocol_version: SCENE_PROTOCOL_VERSION,
+        project: repo.project(),
+        revision,
+        adapter_declaration,
+        scene_id: ContentId::hash(&capture),
+        generator_id: "bimopen.command-capture".into(),
+        generator_version: "1".into(),
+        coordinate_system: "bimopen-model".into(),
+        units: "m".into(),
+        geometry_scope: view_scope,
+        bounds,
+        object_count: 0,
+        identity_coverage: IdentityCoverage::RepresentationOnly,
+        geometry_coverage: GeometryCoverage::Partial,
+    };
+    let coverage = SceneCoverageDetails { omissions: vec![
+        "The command capture reports the geometry returned for this view without certifying full view coverage.".into(),
+    ] };
+    let mut bytes = Vec::new();
+    scene.write_wire_scene(descriptor, coverage, &mut bytes, limits, &mut context)?;
+    attach(
+        &repo,
+        path,
+        revision,
+        SceneLevel::Detail,
+        &bytes,
+        ContentId::hash(&bytes),
+    )
 }
 
 /// Host-controlled read-only producer directory, distinct from the archive and

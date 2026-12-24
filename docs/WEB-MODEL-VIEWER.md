@@ -482,7 +482,20 @@ JSON arrays. The lengths and input limits are verified by
 `HostSceneInput::from_plugin_capture`. It returns representation-only
 query identities unless the host supplies a permanent mapping. The
 capture alone does not bind to a committed revision or certify complete
-geometry. That binding remains with the supervising host.
+geometry. Select the matching retained BIMopen revision and declare the
+captured view when attaching it:
+
+```sh
+bimv scene attach-bimopen-capture project.bimv "$REVISION" model.bimvquery \
+  --view-scope "Coordination 3D"
+```
+
+The command verifies the retained adapter declaration, encodes the geometry
+and attaches a partial scene for the exact revision. It retains an existing
+identical attachment and refuses to replace different archived bytes for the
+same revision. Open that revision in the local web viewer to inspect it.
+The producer remains responsible for ensuring the capture and revision
+describe the same document state.
 
 ## Next delivery steps
 

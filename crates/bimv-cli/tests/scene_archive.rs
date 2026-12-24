@@ -46,6 +46,109 @@ fn run(args: &[&str]) -> Value {
 }
 
 #[test]
+fn attaches_manual_capture_to_a_retained_bimopen_revision() {
+    use bimv_bimopen::native::archive2027::ArchiveAdapter;
+    use bimv_core::adapter::scene::{GeometryCoverage, IdentityCoverage, wire::verify_scene};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("repo");
+    let project = ProjectId::from_bytes([6; 16]);
+    let repo = Repository::create(&path, project).unwrap();
+    let clock = TestClock(Instant::now());
+    let mut cx =
+        OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled).unwrap();
+    let commit = |branch: &str, transaction, descriptor, cx: &mut OperationContext<'_>| {
+        let declaration = codec::encode_declaration(
+            &AdapterDeclaration {
+                project,
+                lineage: Vec::new(),
+                descriptor,
+            },
+            cx,
+        )
+        .unwrap();
+        repo.commit(&CommitRequest {
+            branch: branch.into(),
+            transaction,
+            expected_head: None,
+            message: "Initial revision".into(),
+            changes: vec![Change {
+                element: codec::manifest_id(),
+                expected: None,
+                value: Some(declaration),
+            }],
+        })
+        .unwrap()
+        .revision
+    };
+    let revision = commit(
+        "main",
+        TransactionId::from_bytes([7; 16]),
+        ArchiveAdapter::default().descriptor().clone(),
+        &mut cx,
+    )
+    .to_string();
+    repo.create_branch("opaque", None).unwrap();
+    let opaque = commit(
+        "opaque",
+        TransactionId::from_bytes([8; 16]),
+        OpaqueAdapter::default().descriptor().clone(),
+        &mut cx,
+    )
+    .to_string();
+    drop(repo);
+
+    let input = directory.path().join("model.bimvquery");
+    let elements =
+        br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"}]"#;
+    let parts = br#"[{"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]}]"#;
+    let mut bytes = b"BIMVQ\0\x01\0".to_vec();
+    bytes.extend_from_slice(&(elements.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(&(parts.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(elements);
+    bytes.extend_from_slice(parts);
+    fs::write(&input, &bytes).unwrap();
+    let attach = |revision, scope| {
+        [
+            "scene",
+            "attach-bimopen-capture",
+            path.to_str().unwrap(),
+            revision,
+            input.to_str().unwrap(),
+            "--view-scope",
+            scope,
+        ]
+    };
+    assert!(!call(&attach(&opaque, "Coordination 3D")).status.success());
+    assert!(!path.join("scenes").exists());
+    let first = run(&attach(&revision, "Coordination 3D"));
+    assert_eq!(first, run(&attach(&revision, "Coordination 3D")));
+    assert!(!call(&attach(&revision, "Another view")).status.success());
+    assert_eq!(fs::read(input).unwrap(), bytes);
+
+    let exported = directory.path().join("capture.gbsc");
+    run(&[
+        "scene",
+        "export",
+        path.to_str().unwrap(),
+        &revision,
+        exported.to_str().unwrap(),
+    ]);
+    let scene = fs::read(exported).unwrap();
+    let (descriptor, _) = verify_scene(&scene, SceneLimits::default(), &mut cx).unwrap();
+    assert_eq!(descriptor.revision.to_string(), revision);
+    assert_eq!(descriptor.project, project);
+    assert_eq!(descriptor.geometry_scope, "Coordination 3D");
+    assert_eq!(descriptor.coordinate_system, "right-handed-y-up");
+    assert_eq!(descriptor.object_count, 1);
+    assert_eq!(descriptor.geometry_coverage, GeometryCoverage::Partial);
+    assert_eq!(
+        descriptor.identity_coverage,
+        IdentityCoverage::RepresentationOnly
+    );
+}
+
+#[test]
 fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source");
