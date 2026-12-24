@@ -298,6 +298,20 @@ revision requires the native host to establish that the exact document
 state was saved. Large-model qualification requires bounded host geometry
 queries and a streaming handoff.
 
+### Regional export from the checked host input
+
+`HostSceneInput::write_wire_region` emits the full meshes of elements
+whose aggregate bounds intersect a closed box in BIMopen model metres.
+A crossing element keeps all of its material parts and the same mesh and
+element keys in overlapping exports. Each result is partial and carries
+a coverage explanation. Its wire bounds enclose the emitted meshes, which
+can extend past the request box.
+
+The encoder reuses element bounds collected during query validation. It
+still receives the full host query result, and the archive viewer does
+not yet request or combine these regional exports. A regional export is
+independently readable as a v3 scene.
+
 ### Executed scene handoff check
 
 A local Linux qualification invoked BIMopen's command query implementation

@@ -1,18 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use super::{HostElement, HostPart, HostSceneInput};
+use super::{HostElement, HostPart, HostSceneInput, include_bounds};
 use bimv_core::{
     ContentId, Error, ProjectId, Result,
     adapter::{
         OperationContext,
         scene::{
-            SceneCoverageDetails, SceneDescriptor, SceneLimits, SceneMaterial, SceneObjectDetails,
-            SceneObjectRef, ScenePresentation, SceneProperty, SceneProvider, SceneSink,
+            Bounds3, GeometryCoverage, SceneCoverageDetails, SceneDescriptor, SceneLimits,
+            SceneMaterial, SceneObjectDetails, SceneObjectRef, ScenePresentation, SceneProperty,
+            SceneProvider, SceneSink,
             wire::{SceneWireReport, write_scene_with_presentation},
         },
     },
 };
-use std::{collections::BTreeMap, io::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+};
 
 struct EncodedPart<'a> {
     mesh: &'a HostPart,
@@ -33,18 +37,60 @@ impl HostSceneInput {
     /// discard partial output on failure.
     pub fn write_wire_scene(
         &self,
-        mut descriptor: SceneDescriptor,
+        descriptor: SceneDescriptor,
         coverage: SceneCoverageDetails,
         writer: impl Write,
         limits: SceneLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<(SceneDescriptor, SceneWireReport)> {
-        if self.parts.len() > limits.max_objects {
-            return Err(Error::Limit("scene object count"));
+        self.write_scoped(descriptor, coverage, None, writer, limits, cx)
+    }
+
+    /// Write every part of each element whose bounds intersect a closed region
+    /// in host model metres (Z up). Bounds describe the emitted geometry.
+    /// Regions may overlap and their shared meshes retain the same keys.
+    pub fn write_wire_region(
+        &self,
+        descriptor: SceneDescriptor,
+        coverage: SceneCoverageDetails,
+        region: Bounds3,
+        writer: impl Write,
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<(SceneDescriptor, SceneWireReport)> {
+        region.validate()?;
+        self.write_scoped(descriptor, coverage, Some(region), writer, limits, cx)
+    }
+
+    fn write_scoped(
+        &self,
+        mut descriptor: SceneDescriptor,
+        mut coverage: SceneCoverageDetails,
+        region: Option<Bounds3>,
+        writer: impl Write,
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<(SceneDescriptor, SceneWireReport)> {
+        let mut selected = BTreeSet::new();
+        let mut bounds = self.bounds;
+        if let Some(region) = region {
+            bounds = None;
+            descriptor.geometry_coverage = GeometryCoverage::Partial;
+            coverage
+                .omissions
+                .push("Elements outside the requested spatial region are omitted.".into());
+            for (&id, &element) in &self.element_bounds {
+                cx.charge_work(1)?;
+                if (0..3).all(|axis| {
+                    element.min[axis] <= region.max[axis] && region.min[axis] <= element.max[axis]
+                }) {
+                    selected.insert(id);
+                    include_bounds(&mut bounds, element);
+                }
+            }
         }
-        descriptor.object_count = self.parts.len();
         descriptor.coordinate_system = "right-handed-y-up".into();
-        if let Some(bounds) = self.bounds {
+        if let Some(bounds) = bounds.or(region) {
             descriptor.bounds.min = [bounds.min[0], bounds.min[2], -bounds.max[1]];
             descriptor.bounds.max = [bounds.max[0], bounds.max[2], -bounds.min[1]];
         }
@@ -52,6 +98,12 @@ impl HostSceneInput {
         let mut meshes = BTreeMap::new();
         for (element, part) in self.parts() {
             cx.charge_work(1)?;
+            if region.is_some() && !selected.contains(&part.id) {
+                continue;
+            }
+            if meshes.len() >= limits.max_objects {
+                return Err(Error::Limit("scene object count"));
+            }
             let ordinal = seen.entry(part.id).or_default();
             let mut key = Vec::with_capacity(20);
             key.extend_from_slice(element.uid.as_bytes());
@@ -67,6 +119,7 @@ impl HostSceneInput {
                 },
             );
         }
+        descriptor.object_count = meshes.len();
         let (project, revision) = (descriptor.project, descriptor.revision);
         let source = WireScene {
             descriptor,

@@ -43,6 +43,7 @@ pub struct HostSceneInput {
     elements: BTreeMap<u64, HostElement>,
     parts: Vec<HostPart>,
     bounds: Option<Bounds3>,
+    element_bounds: BTreeMap<u64, Bounds3>,
 }
 
 impl HostSceneInput {
@@ -85,6 +86,7 @@ impl HostSceneInput {
         }
 
         let mut bounds = None;
+        let mut element_bounds = BTreeMap::new();
         let mut vertices = 0usize;
         for part in &parts {
             let count = part.tris.len() / 3;
@@ -108,25 +110,33 @@ impl HostSceneInput {
                 return Err(Error::Limit("scene vertex or index count"));
             }
             cx.charge_work(count)?;
+            let mut part_bounds = None;
             for &vertex in part.tris.as_chunks::<3>().0 {
                 let point = vertex.map(f64::from);
                 if !point.iter().all(|value| value.is_finite()) {
                     return Err(Error::Invalid("non-finite BIMopen scene coordinate"));
                 }
-                let bounds = bounds.get_or_insert(Bounds3 {
-                    min: point,
-                    max: point,
-                });
-                for (axis, coordinate) in point.into_iter().enumerate() {
-                    bounds.min[axis] = bounds.min[axis].min(coordinate);
-                    bounds.max[axis] = bounds.max[axis].max(coordinate);
-                }
+                include_bounds(
+                    &mut part_bounds,
+                    Bounds3 {
+                        min: point,
+                        max: point,
+                    },
+                );
+            }
+            if let Some(part_bounds) = part_bounds {
+                include_bounds(&mut bounds, part_bounds);
+                element_bounds
+                    .entry(part.id)
+                    .and_modify(|b| extend_bounds(b, part_bounds))
+                    .or_insert(part_bounds);
             }
         }
         Ok(Self {
             elements: elements_by_id,
             parts,
             bounds,
+            element_bounds,
         })
     }
 
@@ -138,6 +148,17 @@ impl HostSceneInput {
         self.parts
             .iter()
             .map(|part| (&self.elements[&part.id], part))
+    }
+}
+
+fn include_bounds(bounds: &mut Option<Bounds3>, other: Bounds3) {
+    extend_bounds(bounds.get_or_insert(other), other);
+}
+
+fn extend_bounds(bounds: &mut Bounds3, other: Bounds3) {
+    for axis in 0..3 {
+        bounds.min[axis] = bounds.min[axis].min(other.min[axis]);
+        bounds.max[axis] = bounds.max[axis].max(other.max[axis]);
     }
 }
 
@@ -213,7 +234,7 @@ mod tests {
         let mut bytes = Vec::new();
         let (actual, report) = scene
             .write_wire_scene(
-                descriptor,
+                descriptor.clone(),
                 SceneCoverageDetails::default(),
                 &mut bytes,
                 limits,
@@ -246,6 +267,30 @@ mod tests {
             b"01010101010101010101010101010101".as_slice(),
         ] {
             assert!(bytes.windows(text.len()).any(|window| window == text));
+        }
+
+        for (min, max, expected) in [
+            ([0.0, 0.0, 0.0], [1.0, 1.0, 0.5], 2),
+            ([5.0, 5.0, 5.0], [6.0, 6.0, 6.0], 0),
+        ] {
+            let mut chunk = Vec::new();
+            let (regional, report) = scene
+                .write_wire_region(
+                    descriptor.clone(),
+                    SceneCoverageDetails::default(),
+                    Bounds3 { min, max },
+                    &mut chunk,
+                    limits,
+                    &mut cx,
+                )
+                .unwrap();
+            assert_eq!(regional.geometry_coverage, GeometryCoverage::Partial);
+            assert_eq!(regional.object_count, expected);
+            assert_eq!(report.scene.objects, expected);
+            assert_eq!(
+                verify_scene(&chunk, limits, &mut cx).unwrap(),
+                (regional, report)
+            );
         }
     }
 
