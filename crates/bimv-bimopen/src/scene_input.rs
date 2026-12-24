@@ -224,7 +224,9 @@ mod tests {
             actual.identity_coverage,
             IdentityCoverage::RepresentationOnly
         );
-        assert_eq!(actual.bounds.max, [1.0, 1.0, 2.0]);
+        assert_eq!(actual.coordinate_system, "right-handed-y-up");
+        assert_eq!(actual.bounds.min, [0.0, 0.0, -1.0]);
+        assert_eq!(actual.bounds.max, [1.0, 2.0, 0.0]);
         assert_eq!(report.scene.objects, 2);
         assert_eq!(report.scene.vertices, 6);
         assert_eq!(report.scene.indices, 6);

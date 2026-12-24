@@ -47,8 +47,10 @@ impl HostSceneInput {
             return Err(Error::Limit("scene object count"));
         }
         descriptor.object_count = self.parts.len();
+        descriptor.coordinate_system = "right-handed-y-up".into();
         if let Some(bounds) = self.bounds {
-            descriptor.bounds = bounds;
+            descriptor.bounds.min = [bounds.min[0], bounds.min[2], -bounds.max[1]];
+            descriptor.bounds.max = [bounds.max[0], bounds.max[2], -bounds.min[1]];
         }
         let mut counts = BTreeMap::<_, u32>::new();
         for part in &self.parts {
@@ -168,7 +170,7 @@ impl SceneProvider for WireScene<'_> {
                 u32::try_from(vertices.len()).map_err(|_| Error::Limit("scene part indices"))?;
             let temporary = vertices
                 .len()
-                .checked_mul(std::mem::size_of::<u32>())
+                .checked_mul(std::mem::size_of::<u32>() + std::mem::size_of::<[f32; 3]>())
                 .ok_or(Error::Limit("scene part index bytes"))?;
             cx.reserve_staging(temporary)?;
             let result = (|| {
@@ -177,12 +179,17 @@ impl SceneProvider for WireScene<'_> {
                     .try_reserve_exact(vertices.len())
                     .map_err(|_| Error::Limit("scene part indices allocation"))?;
                 indices.extend(0..count);
+                let mut display_vertices = Vec::new();
+                display_vertices
+                    .try_reserve_exact(vertices.len())
+                    .map_err(|_| Error::Limit("scene part display vertices allocation"))?;
+                display_vertices.extend(vertices.iter().map(|&[x, y, z]| [x, z, -y]));
                 sink.object(
                     SceneObjectRef {
                         object_key: key,
                         label: &part.details.name,
                         color_rgba: display_color(part.mesh.color),
-                        vertices,
+                        vertices: &display_vertices,
                         indices: &indices,
                     },
                     cx,

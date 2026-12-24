@@ -268,7 +268,8 @@ one command invocation. The BIMopen adapter's
 element mapping and geometry limits, and keeps each host material part
 available for the scene encoder.
 `HostSceneInput::write_wire_scene` writes version 2 frames for the
-caller-supplied revision and view scope. Multipart elements retain
+caller-supplied revision and view scope. The encoder converts BIMopen's
+right-handed Z-up coordinates to right-handed Y-up for the viewer. Multipart elements retain
 their UID in the inspector. Their mesh ordinals are presentation-only,
 so such scenes do not qualify for permanent-identity visual comparison. Selection and 3D view scope must be recorded explicitly. If a
 part cannot be mapped to an element, the provider must describe incomplete
