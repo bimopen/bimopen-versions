@@ -4,7 +4,7 @@
 
 use crate::scenes::{LocalScenes, SceneLevel};
 use bimv_core::{
-    ContentId, ProjectId, Repository, RevisionEnvelope, TransactionId,
+    ContentId, Error, ProjectId, Repository, RevisionEnvelope, TransactionId,
     adapter::{
         Clock, NeverCancelled, OperationContext, OperationLimits,
         scene::{
@@ -397,6 +397,22 @@ impl WebService {
         }
         if let Some(asset) = shared_asset(&request.target) {
             return asset;
+        }
+        if request.target.starts_with("/api/file-text?") {
+            let revision = match revision_query(&request.target) {
+                Ok(revision) => revision,
+                Err(message) => return Response::text(400, &message),
+            };
+            return match crate::opaque::preview_text(&self.repo, revision) {
+                Ok(text) => Response::asset(200, "text/plain; charset=utf-8", "")
+                    .with_body(text.into_bytes()),
+                Err(Error::Limit(_)) => {
+                    Response::text(413, "File exceeds the text preview limits.")
+                }
+                Err(Error::Missing(_)) => Response::text(404, "Saved file revision was not found."),
+                Err(Error::Invalid(message)) => Response::text(400, &message),
+                Err(_) => Response::text(500, "Saved file could not be verified."),
+            };
         }
         if request.target.starts_with("/api/scene-tiles?") {
             let (revision, tile) = match scene_tile_query(&request.target) {
@@ -1912,6 +1928,76 @@ mod tests {
             IpAddr::V6(Ipv6Addr::LOCALHOST),
             1234
         )));
+    }
+
+    #[test]
+    fn previews_exact_opaque_text_under_the_local_session() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct OpaqueArgs {
+            #[command(subcommand)]
+            command: crate::opaque::OpaqueCommand,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo");
+        let file = dir.path().join("README.md");
+        drop(Repository::create(&path, ProjectId::from_bytes([6; 16])).unwrap());
+        let save = |mark, bytes: &[u8], previous: Option<&str>| {
+            std::fs::write(&file, bytes).unwrap();
+            let transaction = TransactionId::from_bytes([mark; 16]).to_string();
+            let mut args = vec![
+                "opaque",
+                "save",
+                path.to_str().unwrap(),
+                file.to_str().unwrap(),
+                "--transaction",
+                &transaction,
+            ];
+            if let Some(previous) = previous {
+                args.extend(["--expected-head", previous]);
+            }
+            let parsed = OpaqueArgs::parse_from(args);
+            crate::opaque::run(parsed.command).unwrap()["receipt"]["revision"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let first = b"# Casa\n<script>text only</script>\n";
+        let initial = save(1, first, None);
+        let second = save(2, b"# Casa\nSecond revision\n", Some(&initial));
+        let oversized = save(3, &vec![b'a'; (1 << 20) + 1], Some(&second));
+        let repo = Repository::open(&path).unwrap();
+        let mut service = WebService {
+            repo: Arc::new(repo),
+            session: WebSession {
+                host: "127.0.0.1:1234".into(),
+                token: [8; 32],
+            },
+            presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
+            history_index: None,
+            scene_provider: None,
+            allow_comments: true,
+        };
+        let mut req = read_request(&mut Cursor::new(format!(
+            "GET /api/file-text?revision={initial} HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
+        )))
+        .ok()
+        .unwrap();
+        assert_eq!(service.respond(&req).status, 403);
+        req.authorization = Some(format!("Bearer {}", hex::encode([8; 32])));
+        let response = service.respond(&req);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type, "text/plain; charset=utf-8");
+        assert_eq!(response.body, first);
+        req.target = format!("/api/file-text?revision={second}");
+        assert_eq!(service.respond(&req).body, b"# Casa\nSecond revision\n");
+        req.target = format!("/api/file-text?revision={oversized}");
+        assert_eq!(service.respond(&req).status, 413);
+        req.target = format!("/api/file-text?revision={second}&path=README.md");
+        assert_eq!(service.respond(&req).status, 400);
     }
 
     #[test]

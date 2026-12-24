@@ -208,6 +208,36 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
     )
 }
 
+/// Reconstruct one verified opaque revision for a bounded, text-only preview.
+pub(crate) fn preview_text(repo: &Repository, revision: ContentId) -> CoreResult<String> {
+    const MAX_TEXT_BYTES: usize = 1 << 20;
+    let clock = ProcessClock(Instant::now());
+    let limits = OperationLimits {
+        max_records: 512,
+        max_record_bytes: 8 * MAX_TEXT_BYTES,
+        max_value_bytes: MAX_TEXT_BYTES + 4096,
+        max_input_bytes: 8 * MAX_TEXT_BYTES,
+        max_output_bytes: MAX_TEXT_BYTES,
+        max_duration: Duration::from_secs(3),
+        ..OperationLimits::default()
+    };
+    let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
+    let adapter = OpaqueAdapter::default();
+    let snapshot = open_opaque(repo, revision, &adapter, &mut cx)?;
+    let mut bytes = Vec::new();
+    let mut output = Output {
+        writer: &mut bytes,
+        bytes: 0,
+    };
+    export_file_model(&snapshot, &adapter, &mut output, &mut cx)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::Invalid("retained file is not UTF-8 text".into()))?;
+    if text.contains('\0') {
+        return Err(Error::Invalid("retained file contains binary data".into()));
+    }
+    Ok(text)
+}
+
 fn export(
     repo: &Repository,
     revision: ContentId,

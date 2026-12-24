@@ -50,6 +50,13 @@ Pass `--title "Project name" --model-name model.bpr` to label the browser
 view. These optional names apply to the session. They do not refer to files
 on the local filesystem.
 
+For a repository containing one opaque text file, display a name such as
+`README.md`, `LICENSE` or `notes.txt`. The branch page and history then open
+the exact saved file as plain UTF-8 text. The local service reconstructs and
+verifies the selected revision with a 1 MiB output limit. Markup is displayed
+literally and does not trigger an external request. This view does not add
+a shared project file tree.
+
 Attach scenes exported by the model host with
 `--scene-file original.gbsc --scene-file updated.gbsc`. Each scene is bound
 to one retained revision. The local service verifies the complete wire data

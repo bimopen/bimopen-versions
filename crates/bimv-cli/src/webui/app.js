@@ -31,6 +31,8 @@
   let activePanel = "contents";
   let branchRequest = 0;
   let latestMessage = "";
+  let documentFile = false;
+  let documentRequest = null;
   let comparisonRequest = 0;
   let comparisonPending = false;
   let visualComparison = null;
@@ -84,6 +86,9 @@
       document.querySelector("#project-title").textContent = project.title;
       document.querySelector("#project-id").textContent = projectId;
       contentsModel.textContent = project.model_name;
+      documentFile = /\.(?:md|markdown|txt)$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
+      document.querySelector("#project-file-kind").textContent = documentFile ? "Document" : "Model";
+      compareButton.hidden = documentFile;
       document.querySelector("#model-file-title").textContent = project.model_name;
     }
     if (!append) {
@@ -136,8 +141,44 @@
     status.classList.remove("error");
   }
 
+  async function openDocument(revision, branchLabel) {
+    documentRequest?.abort();
+    const request = new AbortController();
+    documentRequest = request;
+    const title = document.querySelector("#document-file-title");
+    const info = document.querySelector("#document-status");
+    const text = document.querySelector("#document-text");
+    title.textContent = contentsModel.textContent;
+    document.querySelector("#document-revision").textContent = `${branchLabel} · ${revision.slice(0, 12)}`;
+    info.textContent = "Reading saved text…";
+    text.hidden = true;
+    text.textContent = "";
+    switchPanel("document");
+    title.focus();
+    try {
+      const response = await fetch(`${apiPrefix}/api/file-text?${new URLSearchParams({ revision })}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: "omit", cache: "no-store", signal: request.signal,
+      });
+      const body = await response.text();
+      if (request.signal.aborted) return;
+      if (!response.ok) throw new Error(body);
+      text.textContent = body;
+      text.hidden = false;
+      info.textContent = body.length ? "" : "This revision contains an empty file.";
+    } catch (error) {
+      if (!request.signal.aborted) info.textContent = error.message || "Saved text could not be read.";
+    } finally {
+      if (documentRequest === request) documentRequest = null;
+    }
+  }
+
   function openModel(revision, message = "", branchLabel = selectedBranch) {
     if (!revision) return;
+    if (documentFile) {
+      openDocument(revision, branchLabel);
+      return;
+    }
     visualComparison = null;
     modelBack.dataset.openPanel = "contents";
     modelBack.textContent = "← Project files";
@@ -163,7 +204,10 @@
   function switchPanel(panel) {
     const previousPanel = activePanel;
     activePanel = panel;
-    const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents") : panel;
+    const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents")
+      : panel === "document" ? "contents" : panel;
+    if (panel !== "document") documentRequest?.abort();
+    document.querySelector("#document-panel").hidden = panel !== "document";
     for (const tab of document.querySelectorAll(".tab")) {
       const selected = tab.dataset.panel === displayedTab;
       tab.classList.toggle("selected", selected);
@@ -426,11 +470,11 @@
         summary.append(heading);
         card.append(summary);
         const actions = el("div", "revision-actions");
-        const open = el("button", "inline-action", "View model at this revision");
+        const open = el("button", "inline-action", documentFile ? "View document at this revision" : "View model at this revision");
         open.type = "button";
         open.addEventListener("click", () => openModel(revision.revision, revision.message));
         actions.append(open);
-        if (revision.parents.length === 1) {
+        if (!documentFile && revision.parents.length === 1) {
           const compare = el("button", "inline-action", "Compare with previous revision in 3D");
           compare.type = "button";
           compare.addEventListener("click", () => {

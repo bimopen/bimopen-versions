@@ -47,7 +47,7 @@
               <div class="project-model-entry" id="project-model-entry" hidden>
                 <span class="project-model-icon" aria-hidden="true">◇</span>
                 <button id="project-model-name" class="project-model-name text-action" type="button">Project model</button>
-                <span class="muted file-kind">Model</span>
+                <span id="project-file-kind" class="muted file-kind">Model</span>
               </div>
               <p id="contents-empty" class="empty" hidden>This branch has no saved files.</p>
             </section>
@@ -58,6 +58,15 @@
             <button class="sidebar-action" data-open-panel="changes" type="button">Compare branches</button>
           </aside>
         </div>
+      </section>
+      <section id="document-panel" class="panel" hidden>
+        <button class="back-button" data-open-panel="contents" type="button">← Project files</button>
+        <div class="model-toolbar">
+          <h2 id="document-file-title" tabindex="-1"></h2>
+          <span id="document-revision" class="muted"></span>
+        </div>
+        <p id="document-status" class="muted" role="status"></p>
+        <pre id="document-text" class="document-text" hidden></pre>
       </section>
       <section id="model-panel" class="panel" hidden>
         <div class="model-home-layout">

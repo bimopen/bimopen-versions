@@ -102,8 +102,10 @@ but it must not invent a license when the project has not supplied one.
 
 The core opaque adapter can version, compare and restore exact bytes for one
 file. It does not retain that file's source path as a browsable project tree,
-list multiple files in a project revision, render documents in the WebUI, or
-compose a file tree with a structured model adapter. The local WebUI's
+list multiple files in a project revision or compose a file tree with a
+structured model adapter. The local WebUI can display a standalone opaque
+README, license, or text file at an exact saved revision. Its bounded
+plain-text viewer treats markup literally. The local WebUI's
 **Linked files** area is only populated when a format adapter exposes such
 data; no generic project-file listing is available yet. The [adapter
 contract](ADAPTER-CONTRACT.md), [opaque file workflow](OPAQUE-FILES.md) and
