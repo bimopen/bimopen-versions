@@ -74,6 +74,31 @@ The legend reported 38 unchanged elements and 20 with unknown coverage.
 The overlapping blocks account for redundant geometry in the target
 transfer. This fixture does not establish performance for larger models.
 
+## Streaming a BIMopen command capture into spatial blocks
+
+A synthetic 26,441,158-byte capture contained 25,000 meshes and 250,000
+triangles with fractional coordinates. A retained Casa archive supplied
+the adapter declaration and revision anchor. The synthetic geometry
+does not represent Casa. Each Linux release measurement staged, verified
+and published 16 blocks in a fresh copy of the repository.
+
+Both builds used the exact decimal-bound decoding from `e2df45f`.
+The baseline used the capture reader and CLI attachment code at `c90fd7a`.
+The streaming build used those paths at `6623d4e`. Four runs per build
+alternated in before/after/after/before order twice, under ordinary OS
+caches. GNU time measured elapsed time and whole-process peak RSS.
+
+| Capture reader | Median peak RSS MiB | Median seconds | Elapsed range seconds |
+| --- | ---: | ---: | ---: |
+| In-memory capture | 65.17 | 1.225 | 0.77–1.43 |
+| Single-pass file reader | 43.19 | 1.205 | 0.81–1.49 |
+
+The median peak RSS fell by 33.7%. All eight runs produced the same
+receipt, index and byte-identical block files. Geometry wire size remained
+19,642,748 bytes. The elapsed ranges overlap. The run measures local
+attachment on one synthetic capture and excludes host export, rendering
+and network transfer.
+
 ## Host scene partition scale (2026-12-24)
 
 A release build on Linux decoded synthetic BIMopen query JSON and
