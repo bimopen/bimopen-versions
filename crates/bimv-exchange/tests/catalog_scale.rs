@@ -8,7 +8,7 @@ use bimv_core::{
 use bimv_exchange::{
     CATALOG_BRANCH, ExchangeLimits, PublishRequest, catalog_status, initialize, list, publish,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, time::Instant};
 
 const ADVERTISEMENT_CEILING: usize = 10_000;
 
@@ -58,6 +58,7 @@ fn publishes_the_default_advertisement_ceiling() {
     let model_head = repository.head("main").unwrap().unwrap();
     let mut expected = BTreeMap::new();
 
+    let publication_started = Instant::now();
     for ordinal in 0..ADVERTISEMENT_CEILING {
         let origin = NodeId::from_bytes(id_bytes(ordinal as u64 + 1));
         let report = publish(
@@ -81,6 +82,7 @@ fn publishes_the_default_advertisement_ceiling() {
         catalog_head = report.catalog.head;
     }
 
+    let publication_elapsed = publication_started.elapsed();
     let overflow_origin = NodeId::from_bytes(id_bytes(ADVERTISEMENT_CEILING as u64 + 1));
     assert!(matches!(
         publish(
@@ -98,11 +100,14 @@ fn publishes_the_default_advertisement_ceiling() {
     ));
 
     drop(repository);
+    let reopen_started = Instant::now();
     let repository = Repository::open(&repository_path).unwrap();
     let final_status = catalog_status(&repository, limits).unwrap();
     assert_eq!(final_status.head, catalog_head);
     assert_eq!(final_status.advertisements, ADVERTISEMENT_CEILING as u64);
 
+    let reopen_elapsed = reopen_started.elapsed();
+    let pagination_started = Instant::now();
     let mut collected = BTreeMap::new();
     let mut after = None;
     loop {
@@ -119,6 +124,13 @@ fn publishes_the_default_advertisement_ceiling() {
             None => break,
         }
     }
+    let pagination_elapsed = pagination_started.elapsed();
     assert_eq!(collected, expected);
     assert_eq!(repository.head(CATALOG_BRANCH).unwrap(), Some(catalog_head));
+    eprintln!(
+        "catalog publications: {:.3} s; cold reopen and audit: {:.3} s; pagination: {:.3} s",
+        publication_elapsed.as_secs_f64(),
+        reopen_elapsed.as_secs_f64(),
+        pagination_elapsed.as_secs_f64(),
+    );
 }

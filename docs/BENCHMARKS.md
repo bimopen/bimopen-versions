@@ -2319,6 +2319,17 @@ These are sequential single runs without fixed host load. The 5.72 s
 difference in harness times does not establish a regression magnitude
 or identify a slow phase.
 
+The phase-instrumented release test, based on `c29ec90` with changes
+only to the test timer, passed in **115.04 s**. Its 10,000 individual
+publications took **110.857 s**, cold reopen plus catalog audit took
+**3.836 s**, and reading the ten pages took **0.012 s** after the audit.
+The remaining time includes setup, overflow refusal, comparison with the
+expected map and cleanup. This single run locates the dominant cost in
+the publication loop under these conditions. It does not separate durable
+write latency, catalog bookkeeping and other work within each publication.
+To repeat it, run the ignored `catalog_scale` test in release with
+`--nocapture`.
+
 Reproduce with a new destination directory:
 
 ```sh
