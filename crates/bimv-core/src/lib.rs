@@ -102,6 +102,7 @@ mod replica_pull;
 mod repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod revert;
+mod revert_data;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub mod review;
 pub mod revision;
@@ -163,10 +164,8 @@ pub use repository::{
     RepositoryProfile, WriteStats,
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use revert::{
-    PreparedLocalRevert, RevertLimits, RevertPlan, RevertRecord, RevertRequest, RevertSelection,
-    RevertStatus,
-};
+pub use revert::{PreparedLocalRevert, RevertLimits, RevertRequest};
+pub use revert_data::{RevertPlan, RevertRecord, RevertSelection, RevertStatus};
 pub use revision::{MergeRevision, Revision, RevisionEnvelope};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

@@ -25,6 +25,9 @@ pub use integration::{
     StartedIntegration,
 };
 
+mod revert;
+pub use bimv_core::{RevertPlan, RevertRecord, RevertSelection, RevertStatus};
+pub use revert::AppliedRevert;
 mod replay;
 pub use replay::{
     AdvancedReplay, PublishedReplay, ReplayChoice, ReplayOutcome, ReplayPhase, ReplayPreview,
@@ -451,6 +454,7 @@ pub struct EditorClient<R, W> {
     scene_attachment_limits: Option<SceneAttachmentLimits>,
     web_preview_url: Option<String>,
     last_id: u64,
+    local_revert: bool,
     pending: Option<u64>,
     closed: bool,
 }
@@ -584,6 +588,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             scene_attachment_limits: greeting.scene_attachment_limits,
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
+            local_revert: greeting.local_revert,
             pending: None,
             closed: false,
         })
@@ -1597,6 +1602,8 @@ struct Greeting {
     branch_create: bool,
     #[serde(default)]
     branch_delete: bool,
+    #[serde(default)]
+    local_revert: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -1729,6 +1736,15 @@ enum Request<'a> {
     DeleteBranch {
         name: &'a str,
         expected_head: Option<ContentId>,
+    },
+    RevertPreview {
+        selection: RevertSelection,
+    },
+    RevertApply {
+        selection: RevertSelection,
+        transaction: TransactionId,
+        message: &'a str,
+        allow_unvalidated: bool,
     },
     CompareOverlaySelection {
         before: ContentId,

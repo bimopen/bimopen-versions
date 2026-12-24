@@ -1246,6 +1246,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_seconds":args.baseline_seconds}
     });
     ready["replay_workspace_pages"] = json!(structured_replay);
+    ready["local_revert"] = json!(branch.is_some());
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);
     ready["scene_publication"] = json!(scene_outbox.is_some());

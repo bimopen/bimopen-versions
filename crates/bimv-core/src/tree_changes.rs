@@ -11,7 +11,7 @@
 //! provenance, freshness, authorization, or shared admission.
 use crate::tree::{self, Node, Objects};
 use crate::{ContentId, ElementId, Error, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const MAX_NODE_BYTES: usize = 118;
 const MIN_NODE_BYTES: u64 = 54;
@@ -41,7 +41,7 @@ impl Default for ChangeLimits {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeReport {
     pub nodes_read: u64,
     pub node_bytes: u64,

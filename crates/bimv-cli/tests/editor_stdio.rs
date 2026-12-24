@@ -1281,6 +1281,70 @@ fn comparison_values_are_read_in_bounded_pages_from_each_exact_revision() {
 }
 
 #[test]
+fn rust_editor_client_previews_applies_and_retries_revert() {
+    use bimv_editor_client::{EditTarget, EditorClient, RevertSelection, RevertStatus};
+
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    let revision = conflicting_edit(&repo, "main", fixture.base, 2);
+    let target = EditTarget {
+        project: fixture.project,
+        replica: repo.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repo);
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+
+    assert!(client.local_revert_available());
+    let selection = RevertSelection {
+        revision,
+        expected_head: revision,
+        mainline: None,
+    };
+    let plan = client.preview_revert(selection).unwrap();
+    assert_eq!(plan.parent, Some(fixture.base));
+    assert_eq!(plan.records.len(), 2);
+    assert!(
+        plan.records
+            .iter()
+            .all(|record| record.status == RevertStatus::Apply)
+    );
+    assert_eq!(client.head().unwrap(), Some(revision));
+
+    let transaction = TransactionId::from_bytes([7; 16]);
+    assert!(matches!(
+        client.apply_revert(selection, transaction, "Compensate draft", false),
+        Err(bimv_editor_client::Error::Input(_))
+    ));
+    assert_eq!(client.head().unwrap(), Some(revision));
+    let first = client
+        .apply_revert(selection, transaction, "Compensate draft", true)
+        .unwrap();
+    assert!(!first.receipt.replayed);
+    assert_ne!(first.receipt.revision, revision);
+    let replay = client
+        .apply_revert(selection, transaction, "Compensate draft", true)
+        .unwrap();
+    assert!(replay.receipt.replayed);
+    assert_eq!(replay.receipt.revision, first.receipt.revision);
+    assert_eq!(client.head().unwrap(), Some(first.receipt.revision));
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn editor_revert_preserves_later_edits_and_recovers_exact_receipts() {
     let fixture = Fixture::new(true);
     let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);

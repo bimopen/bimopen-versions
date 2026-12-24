@@ -9,7 +9,7 @@ use crate::{
     ContentId, Error, ProjectId, Result,
     revision::{MAX_REVISION_BYTES, RevisionEnvelope},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem::size_of,
@@ -39,7 +39,7 @@ impl Default for GraphLimits {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphReport {
     pub revisions: usize,
     pub edges: usize,

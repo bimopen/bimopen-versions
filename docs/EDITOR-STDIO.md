@@ -686,7 +686,10 @@ open, the reply reports `edit_session_closed: true`. Reload the resulting
 revision before reopening an edit baseline. For a lost response, retry
 the exact selection, transaction and message, including after a reconnect.
 Retained success returns the original receipt and preserves newer work
-and any newer edit baseline.
+and any newer edit baseline. Rust hosts can query
+`EditorClient::local_revert_available`, then use `preview_revert` and
+`apply_revert` with that exact selection. Earlier owners without the
+`local_revert` capability remain usable for other operations.
 
 ## Preview the project while editing
 

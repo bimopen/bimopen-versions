@@ -3,31 +3,21 @@
 //! Conservative local compensation against immutable record identities.
 
 use crate::{
-    Change, CommitRequest, ContentId, ElementId, Error, LocalDraftCapabilities, Receipt,
-    Repository, Result, TransactionId, codec,
+    Change, CommitRequest, ContentId, Error, LocalDraftCapabilities, Receipt, Repository, Result,
+    RevertPlan, RevertRecord, RevertSelection, RevertStatus, TransactionId, codec,
     merge_store::{self, NativeGraph},
     record_read::BoundedReadObjects,
     repository::{META, OBJECTS},
-    revision_graph::{self, GraphLimits, GraphReport},
+    revision_graph::{self, GraphLimits},
     schema::{self, Profile},
-    tree::{self, ChangeLimits, ChangeReport},
+    tree::{self, ChangeLimits},
 };
-use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RevertLimits {
     pub graph: GraphLimits,
     pub comparison: ChangeLimits,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RevertSelection {
-    pub revision: ContentId,
-    pub expected_head: ContentId,
-    /// One-based parent number, required only for a merge revision.
-    pub mainline: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,34 +27,6 @@ pub struct RevertRequest {
     pub transaction: TransactionId,
     pub message: String,
     pub allow_unvalidated: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RevertStatus {
-    Apply,
-    AlreadyRestored,
-    Conflict,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct RevertRecord {
-    pub element: ElementId,
-    pub before_revision: Option<ContentId>,
-    pub after_revision: Option<ContentId>,
-    pub at_expected_head: Option<ContentId>,
-    pub status: RevertStatus,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct RevertPlan {
-    #[serde(flatten)]
-    pub selection: RevertSelection,
-    pub parent: Option<ContentId>,
-    pub records: Vec<RevertRecord>,
-    pub graph: GraphReport,
-    pub comparison: ChangeReport,
-    pub semantically_validated: bool,
 }
 
 /// A checked compensation plan retained by the same native repository owner.
