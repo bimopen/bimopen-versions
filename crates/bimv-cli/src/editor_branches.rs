@@ -83,6 +83,27 @@ pub(super) struct Deleted {
     history_retained: bool,
 }
 
+pub(super) fn delete_merged(
+    repo: &Repository,
+    name: String,
+    expected_head: ContentId,
+    target: &str,
+    expected_target_head: ContentId,
+) -> Result<Deleted> {
+    repo.delete_merged_branch(
+        &name,
+        expected_head,
+        target,
+        expected_target_head,
+        Default::default(),
+    )?;
+    Ok(Deleted {
+        name,
+        deleted: true,
+        history_retained: true,
+    })
+}
+
 pub(super) fn delete(
     repo: &Repository,
     name: String,

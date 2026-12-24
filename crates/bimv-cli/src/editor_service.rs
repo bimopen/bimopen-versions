@@ -151,6 +151,12 @@ enum Request {
         #[serde(deserialize_with = "explicit_option")]
         expected_head: Option<ContentId>,
     },
+    DeleteMergedBranch {
+        name: String,
+        expected_head: ContentId,
+        target: String,
+        expected_target_head: ContentId,
+    },
     History {
         tip: ContentId,
         offset: usize,
@@ -622,6 +628,18 @@ impl<'repo> Service<'repo> {
         })
     }
 
+    fn check_branch_deletion(&self, name: &str) -> Result<()> {
+        if !self.allow_branch_delete {
+            return Err(invalid(
+                "editor was launched without branch deletion permission",
+            ));
+        }
+        if self.edit_branch == Some(name) {
+            return Err(invalid("cannot delete the editor's configured edit branch"));
+        }
+        Ok(())
+    }
+
     fn revert_plan(&mut self, selection: RevertSelection) -> Result<&PreparedLocalRevert<'repo>> {
         if self
             .revert_plan
@@ -674,16 +692,26 @@ impl<'repo> Service<'repo> {
                 name,
                 expected_head,
             } => {
-                if !self.allow_branch_delete {
-                    return Err(invalid(
-                        "editor was launched without branch deletion permission",
-                    ));
-                }
-                if self.edit_branch == Some(name.as_str()) {
-                    return Err(invalid("cannot delete the editor's configured edit branch"));
-                }
+                self.check_branch_deletion(&name)?;
                 Ok(Reply::DeletedBranch {
                     branch: branches::delete(self.repo, name, expected_head)?,
+                })
+            }
+            Request::DeleteMergedBranch {
+                name,
+                expected_head,
+                target,
+                expected_target_head,
+            } => {
+                self.check_branch_deletion(&name)?;
+                Ok(Reply::DeletedBranch {
+                    branch: branches::delete_merged(
+                        self.repo,
+                        name,
+                        expected_head,
+                        &target,
+                        expected_target_head,
+                    )?,
                 })
             }
             Request::History { tip, offset, limit } => Ok(Reply::History {
@@ -1298,6 +1326,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_seconds":args.baseline_seconds}
     });
     ready["replay_workspace_pages"] = json!(structured_replay);
+    ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["local_revert"] = json!(branch.is_some());
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);

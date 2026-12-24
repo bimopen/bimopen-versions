@@ -350,6 +350,15 @@ an absent branch is reported as `branch_missing`. Rust hosts can query
 `EditorClient::delete_branch`. The client checks the returned name and
 requires both deletion and history retention in the acknowledgement.
 
+With `merged_branch_delete` enabled, send `delete_merged_branch` with
+`name`, `expected_head`, `target` and `expected_target_head` to remove
+a nonempty working branch only if the target retains its history. The
+ancestry check follows all merge parents, and both observed heads must
+still match when the reference is removed. The same branch-deletion
+permission and active-branch guard apply. Rust hosts can query
+`merged_branch_deletion_available` and call `delete_merged_branch`.
+
+
 This operation is an additive request and greeting capability in protocol
 version 1. Clients must wait for `branch_delete: true` before sending it;
 older servers and clients can continue using their existing requests.

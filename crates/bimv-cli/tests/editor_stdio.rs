@@ -2397,6 +2397,7 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
     repo.create_branch("topic", Some(fixture.base)).unwrap();
     let ours = conflicting_edit(&repo, "main", fixture.base, 2);
     let theirs = conflicting_edit(&repo, "topic", fixture.base, 3);
+    repo.create_branch("cleanup", Some(ours)).unwrap();
     let target = EditTarget {
         project: fixture.project,
         replica: repo.physical_replica_id().unwrap(),
@@ -2406,7 +2407,7 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
 
     let mut child = fixture
         .command(fixture.project)
-        .args(["--edit-branch", "main"])
+        .args(["--edit-branch", "main", "--allow-branch-delete"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -2418,6 +2419,23 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
     )
     .unwrap();
     assert!(client.local_branch_integration_available());
+    assert!(client.merged_branch_deletion_available());
+    assert!(matches!(
+        client.delete_merged_branch("cleanup", ours, "topic", ours),
+        Err(bimv_editor_client::Error::Remote { code, .. }) if code == "head_changed"
+    ));
+    client
+        .delete_merged_branch("cleanup", ours, "main", ours)
+        .unwrap();
+    assert!(
+        client
+            .branches(None, 20)
+            .unwrap()
+            .branches
+            .iter()
+            .all(|branch| branch.name != "cleanup")
+    );
+
     let operation = WorkflowOperationId::from_bytes([1; 16]);
     let transaction = TransactionId::from_bytes([10; 16]);
     assert!(

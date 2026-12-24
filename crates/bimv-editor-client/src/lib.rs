@@ -150,6 +150,7 @@ struct BranchCapabilities {
     received: bool,
     create: bool,
     delete: bool,
+    delete_merged: bool,
 }
 
 /// Metadata for a retained revision in child-before-parent order.
@@ -578,6 +579,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 received: greeting.received_branch_pages,
                 create: greeting.branch_create,
                 delete: greeting.branch_delete,
+                delete_merged: greeting.branch_delete && greeting.merged_branch_delete,
             },
             value_page_limits,
             overlay_selection_rows,
@@ -702,6 +704,44 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if !self.branch_deletion_available() {
             return Err(Error::Input("editor branch deletion is unavailable"));
         }
+        self.request_branch_deletion(
+            name,
+            Request::DeleteBranch {
+                name,
+                expected_head,
+            },
+        )
+    }
+
+    /// Whether this connection permits deleting branches with an ancestry guard.
+    pub fn merged_branch_deletion_available(&self) -> bool {
+        self.branches.delete_merged
+    }
+
+    /// Remove a branch only if its observed head is in the observed target history.
+    /// After an uncertain response, list branches before repeating the request.
+    pub fn delete_merged_branch(
+        &mut self,
+        name: &str,
+        expected_head: ContentId,
+        target: &str,
+        expected_target_head: ContentId,
+    ) -> Result<()> {
+        if !self.merged_branch_deletion_available() {
+            return Err(Error::Input("editor merged branch deletion is unavailable"));
+        }
+        self.request_branch_deletion(
+            name,
+            Request::DeleteMergedBranch {
+                name,
+                expected_head,
+                target,
+                expected_target_head,
+            },
+        )
+    }
+
+    fn request_branch_deletion(&mut self, name: &str, request: Request<'_>) -> Result<()> {
         #[derive(Deserialize)]
         struct DeletedBranch {
             name: String,
@@ -712,10 +752,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         struct Reply {
             branch: DeletedBranch,
         }
-        let Reply { branch } = self.request(Request::DeleteBranch {
-            name,
-            expected_head,
-        })?;
+        let Reply { branch } = self.request(request)?;
         if branch.name != name || !branch.deleted || !branch.history_retained {
             return self.protocol_error("invalid editor branch deletion acknowledgement");
         }
@@ -1690,6 +1727,8 @@ struct Greeting {
     #[serde(default)]
     branch_delete: bool,
     #[serde(default)]
+    merged_branch_delete: bool,
+    #[serde(default)]
     local_revert: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
@@ -1825,6 +1864,12 @@ enum Request<'a> {
     DeleteBranch {
         name: &'a str,
         expected_head: Option<ContentId>,
+    },
+    DeleteMergedBranch {
+        name: &'a str,
+        expected_head: ContentId,
+        target: &'a str,
+        expected_target_head: ContentId,
     },
     RecordHistory {
         tip: ContentId,
