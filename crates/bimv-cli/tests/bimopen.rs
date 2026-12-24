@@ -521,6 +521,18 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
     }
     let original = std::fs::read(&old_file).unwrap();
     ok(&["init", path(&repo), "--project", PROJECT]);
+    fail(
+        &[
+            "bimopen",
+            "import",
+            path(&repo),
+            path(&old_file),
+            "--expected-empty",
+        ],
+        "Use `bimv bimopen archive import` for native 2027 files.",
+    );
+    assert!(ok(&["head", path(&repo)])["head"].is_null());
+    assert_eq!(std::fs::read(&old_file).unwrap(), original);
     let first_request = [
         "bimopen",
         "archive",

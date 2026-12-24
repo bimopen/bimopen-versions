@@ -85,16 +85,26 @@ pub fn read_exported_copy(path: impl AsRef<Path>, limits: AdapterLimits) -> Resu
     if tx.list_multimap_tables().map_err(storage)?.next().is_some() {
         return Err(Error::Invalid("native database contains multimap tables"));
     }
+    let unsupported_inventory = || {
+        if tx
+            .open_table(META)
+            .is_ok_and(|meta| archive2027::check_meta(&meta).is_ok())
+        {
+            Error::UnsupportedVersion(archive2027::VERSION)
+        } else {
+            Error::Invalid("native database table inventory")
+        }
+    };
     let mut names = Vec::with_capacity(TABLES.len());
     for table in tx.list_tables().map_err(storage)? {
         if names.len() == TABLES.len() || !TABLES.contains(&table.name()) {
-            return Err(Error::Invalid("native database table inventory"));
+            return Err(unsupported_inventory());
         }
         names.push(table.name().to_owned());
     }
     names.sort();
     if names.iter().map(String::as_str).ne(TABLES) {
-        return Err(Error::Invalid("native database table inventory"));
+        return Err(unsupported_inventory());
     }
     let meta = tx.open_table(META).map_err(storage)?;
     let format = meta.get("format").map_err(storage)?;

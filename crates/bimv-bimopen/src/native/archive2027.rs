@@ -27,7 +27,7 @@ pub use diff::{
     Kind as ArchiveChangeKind, Row as ArchiveDiffRow, TableChange as ArchiveTableChange, diff,
 };
 
-const VERSION: u32 = 2027;
+pub(super) const VERSION: u32 = 2027;
 const INVENTORY: &[u8] = b"bimv.table-inventory";
 const TEXT: [&str; 2] = ["meta", "references"];
 const NUMERIC: [&str; 10] = [
@@ -178,7 +178,7 @@ impl ModelAdapter for ArchiveAdapter {
     }
 }
 
-fn check_meta(table: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<()> {
+pub(super) fn check_meta(table: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<()> {
     if table
         .get("format")
         .map_err(storage)?

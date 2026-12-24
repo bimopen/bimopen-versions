@@ -688,7 +688,13 @@ pub(crate) fn run(command: BimopenCommand) -> Result<Value> {
         } => {
             let limits = limits.adapter();
             // Read-only opening never repairs or recovers the supplied native copy.
-            let snapshot = native::read_exported_copy(source, limits)?;
+            let snapshot = native::read_exported_copy(source, limits).map_err(|error| {
+                if matches!(error, bimv_bimopen::Error::UnsupportedVersion(2027)) {
+                    format!("{error}. Use `bimv bimopen archive import` for native 2027 files.")
+                } else {
+                    error.to_string()
+                }
+            })?;
             let mut repo = Repository::open(path)?;
             cpu.configure(&mut repo);
             let expected_head = if expected_empty {
