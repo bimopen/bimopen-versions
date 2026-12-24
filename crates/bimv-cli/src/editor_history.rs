@@ -13,7 +13,7 @@ pub(super) const PAGE_ROWS: u16 = 128;
 
 #[derive(Default)]
 pub(super) struct History {
-    selected: Option<Selection>,
+    recent: [Option<Selection>; 2],
 }
 
 struct Selection {
@@ -58,17 +58,24 @@ impl History {
         tip: ContentId,
         offset: usize,
         count: usize,
-    ) -> Result<(Selection, Range<usize>)> {
-        let selected = match self.selected.take() {
-            Some(selected) if selected.tip == tip => selected,
-            _ => Selection {
-                tip,
-                graph: repo.topological_log(&[tip], GraphLimits::default())?,
-            },
-        };
+    ) -> Result<(&Selection, Range<usize>)> {
+        if self.recent[0].as_ref().is_none_or(|entry| entry.tip != tip) {
+            if self.recent[1]
+                .as_ref()
+                .is_some_and(|entry| entry.tip == tip)
+            {
+                self.recent.swap(0, 1);
+            } else {
+                let selected = Selection {
+                    tip,
+                    graph: repo.topological_log(&[tip], GraphLimits::default())?,
+                };
+                self.recent[1] = self.recent[0].replace(selected);
+            }
+        }
+        let selected = self.recent[0].as_ref().expect("selected history");
         let total = selected.graph.value.len();
         if offset > total {
-            self.selected = Some(selected);
             return Err(Error::Invalid(
                 "editor history offset exceeds the revision count".into(),
             ));
@@ -111,7 +118,6 @@ impl History {
             graph_report: selected.graph.report,
             revisions,
         };
-        self.selected = Some(selected);
         Ok(page)
     }
 
@@ -138,7 +144,6 @@ impl History {
             GraphLimits::default().max_duration,
         )?;
         let end = offset + scan.scanned;
-        self.selected = Some(selected);
         Ok(RecordPage {
             tip,
             element,

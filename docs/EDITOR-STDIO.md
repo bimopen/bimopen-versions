@@ -370,11 +370,12 @@ the echoed tip, page boundaries and child-before-parent order within the page.
 The first request verifies the reachable revision graph under the native
 graph limits. These allow up to 100,000 revisions, 800,000 parent edges,
 64 MiB of encoded revision data and 30 seconds of graph work, subject to
-the other native graph limits. The editor retains one ordered ID list for
-the selected tip and verifies the metadata for each returned page in one
-native read. This is revision metadata evidence for a LocalDraft repository.
-Full model closure, semantic validity and user attribution use separate
-verification.
+the other native graph limits. The editor retains the two most recently
+used ordered ID lists, keyed by exact tip. Switching between them reuses
+the already verified order. It verifies the metadata for each returned
+page in one native read. This is revision metadata evidence for a
+LocalDraft repository. Full model closure, semantic validity and user
+attribution use separate verification.
 
 ### Trace changes to one record
 
