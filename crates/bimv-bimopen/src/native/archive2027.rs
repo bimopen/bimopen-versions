@@ -88,12 +88,15 @@ impl Inventory {
         bytes
     }
 
-    fn names(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = tables()
-            .filter(|name| bit(name).is_some_and(|bit| self.mask & bit != 0))
-            .collect();
-        names.extend(self.slots.iter().map(String::as_str));
-        names
+    fn names(&self) -> impl Iterator<Item = &str> {
+        tables()
+            .enumerate()
+            .filter_map(|(index, name)| (self.mask & (1 << index) != 0).then_some(name))
+            .chain(self.slots.iter().map(String::as_str))
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        bit(name).map_or_else(|| self.slots.contains(name), |bit| self.mask & bit != 0)
     }
 }
 fn decode_inventory(key: &[u8], bytes: &[u8]) -> Result<Inventory> {

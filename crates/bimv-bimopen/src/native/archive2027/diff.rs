@@ -129,6 +129,22 @@ impl<'a> NativeKey<'a> {
     }
 }
 
+fn inventory_difference(
+    left: &super::Inventory,
+    right: &super::Inventory,
+    cx: &mut OperationContext<'_>,
+) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in left.names() {
+        cx.charge_work(1 + name.len())?;
+        if !right.contains(name) {
+            cx.reserve_staging(std::mem::size_of::<String>() + name.len())?;
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 struct Collector<'a> {
     options: ArchiveDiffOptions<'a>,
     totals: Counts,
@@ -148,17 +164,9 @@ impl Collector<'_> {
             };
             let before = mask(delta.before)?;
             let after = mask(delta.after)?;
-            let difference = |left: &super::Inventory, right: &super::Inventory| {
-                let other: std::collections::BTreeSet<_> = right.names().into_iter().collect();
-                left.names()
-                    .into_iter()
-                    .filter(|name| !other.contains(name))
-                    .map(str::to_owned)
-                    .collect()
-            };
             self.table_inventory = Some(TableChange {
-                added: difference(&after, &before),
-                removed: difference(&before, &after),
+                added: inventory_difference(&after, &before, cx)?,
+                removed: inventory_difference(&before, &after, cx)?,
             });
             return Ok(());
         }
@@ -300,4 +308,54 @@ fn collect_diff(
         comparison,
         opening_work,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::archive2027::Inventory;
+    use bimv_core::adapter::{Clock, NeverCancelled, OperationLimits};
+    use std::{collections::BTreeSet, time::Duration};
+
+    struct ZeroClock;
+    impl Clock for ZeroClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn inventory_summary_charges_staging_for_fixed_and_document_tables() {
+        let before = Inventory {
+            mask: bit("meta").unwrap(),
+            slots: BTreeSet::from(["document/unchanged".into()]),
+        };
+        let after = Inventory {
+            mask: before.mask | bit("geometry_cache").unwrap(),
+            slots: BTreeSet::from(["document/added".into(), "document/unchanged".into()]),
+        };
+        let limit =
+            2 * std::mem::size_of::<String>() + "geometry_cache".len() + "document/added".len();
+        let context = |max_staging_bytes| {
+            OperationContext::new(
+                OperationLimits {
+                    max_staging_bytes,
+                    ..OperationLimits::default()
+                },
+                &ZeroClock,
+                &NeverCancelled,
+            )
+            .unwrap()
+        };
+        let mut exact = context(limit);
+        assert_eq!(
+            inventory_difference(&after, &before, &mut exact).unwrap(),
+            ["geometry_cache", "document/added"]
+        );
+        assert_eq!(exact.work().staging_bytes, limit);
+        assert!(matches!(
+            inventory_difference(&after, &before, &mut context(limit - 1)),
+            Err(Error::Core(bimv_core::Error::Limit(_)))
+        ));
+    }
 }
