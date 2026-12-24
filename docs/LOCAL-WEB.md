@@ -142,8 +142,12 @@ an unattributed local comment on the whole project or an exact revision from
 the proposal. A revision-anchored event can open the retained model or file. The write route requires the per-run bearer
 token, an exact same-origin header, JSON content and a bounded request body;
 the core checks the exact review head and transaction ID. Reusing the same
-request after a lost reply is idempotent; keep the same text and anchor
-when retrying. A Chrome WebGL2 check on Casa saved a revision-anchored
+request after a lost reply is idempotent. The browser keeps the pending
+request, including its original text, anchor and transaction, when another
+proposal is opened in the same tab. Return to the original proposal to
+retry it. On Casa, a Chrome check discarded an already accepted response,
+opened another proposal, then returned and retried the same request.
+The discussion retained one comment with its original anchor. A Chrome WebGL2 check on Casa saved a revision-anchored
 comment, opened its exact revision, and returned to the same discussion. Branches, model history and review
 proposals remain read-only in the browser. The home page has a branch selector
 above a single model entry. It reads the exact head's message without

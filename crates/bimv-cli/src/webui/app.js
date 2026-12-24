@@ -27,7 +27,7 @@
   let nextReviewEvent = null;
   let nextReviewAfter = null;
   let selectedReviewHead = null;
-  let pendingComment = null;
+  const pendingComments = new Map();
   let projectId = null;
   let canWriteComments = false;
   let activePanel = "contents";
@@ -933,8 +933,7 @@
 
   async function openReview(review) {
     if (selectedReview !== review.review) {
-      pendingComment = null;
-      document.querySelector("#comment-text").value = "";
+      document.querySelector("#comment-text").value = pendingComments.get(review.review)?.text ?? "";
       document.querySelector("#comment-anchor").value = "";
     }
     selectedReview = review.review;
@@ -1046,6 +1045,8 @@
         statusPill.className = `status-pill status-${page.status}`;
         renderReviewProposal(page);
         setCommentAnchors(page.proposal);
+        const pending = pendingComments.get(reviewId);
+        if (pending) document.querySelector("#comment-anchor").value = pending.anchor.revision ?? "";
         document.querySelector("#comment-form").hidden = !canWriteComments || page.status !== "open";
       }
       for (const item of page.events) {
@@ -1095,7 +1096,8 @@
     const select = document.querySelector("#comment-anchor");
     const text = textField.value;
     const revision = select.value;
-    if (!canWriteComments || !selectedReview || !selectedReviewHead || !text.trim()) return;
+    if (!canWriteComments || !selectedReview || !selectedReviewHead || !text.trim() || submit.disabled) return;
+    let pendingComment = pendingComments.get(selectedReview);
     if (pendingComment && (pendingComment.text !== text || (pendingComment.anchor.revision ?? "") !== revision)) {
       status.textContent = "Retry with the same comment and anchor after an uncertain reply.";
       status.classList.add("error");
@@ -1110,6 +1112,7 @@
           anchor: revision ? { kind: "revision", revision } : { kind: "project" },
           text,
         };
+        pendingComments.set(selectedReview, pendingComment);
       } catch {
         status.textContent = "Secure random IDs are unavailable; this browser cannot add a comment.";
         status.classList.add("error");
@@ -1123,15 +1126,15 @@
         method: "POST",
         body: JSON.stringify(request),
       });
-      if (request !== pendingComment) return;
-      pendingComment = null;
+      pendingComments.delete(request.review);
+      if (selectedReview !== request.review) return;
       textField.value = "";
       status.textContent = "Comment added to the local review without verified user attribution.";
       status.classList.remove("error");
       await loadReviewEvents(null, true);
     } catch (error) {
-      if (request !== pendingComment) return;
-      if (error.status && error.status < 500) pendingComment = null;
+      if (error.status && error.status < 500) pendingComments.delete(request.review);
+      if (selectedReview !== request.review) return;
       status.textContent = `Unable to add local comment: ${error.message}`;
       status.classList.add("error");
     } finally {
