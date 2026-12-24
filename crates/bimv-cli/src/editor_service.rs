@@ -1221,6 +1221,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);
     ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());

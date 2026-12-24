@@ -22,6 +22,8 @@ mod credential_store;
 mod credential_verification;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod dag_upgrade;
+mod delta_offer;
+pub use delta_offer::{DeltaBaseOffer, MAX_DELTA_BASE_CANDIDATES};
 pub mod draft;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod draft_profile;
@@ -178,9 +180,8 @@ pub use verification::{MaintenanceLimits, VerificationReport};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_delta::{
-    DELTA_HEADER_BYTES, DeltaBase, DeltaBaseOffer, DeltaExport, DeltaExportRequest, DeltaFrame,
-    DeltaImport, DeltaSelection, MAX_DELTA_BASE_CANDIDATES, ReadOnlyDeltaRequest,
-    inspect_local_delta, inspect_local_delta_header,
+    DELTA_HEADER_BYTES, DeltaBase, DeltaExport, DeltaExportRequest, DeltaFrame, DeltaImport,
+    DeltaSelection, ReadOnlyDeltaRequest, inspect_local_delta, inspect_local_delta_header,
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_intake::{IncomingRef, IntakeReport};

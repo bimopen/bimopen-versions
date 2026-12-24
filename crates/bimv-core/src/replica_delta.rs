@@ -3,8 +3,8 @@
 //! Portable delta of one native LocalDraft revision closure against a verified base.
 
 use crate::{
-    ContentId, Error, MaintenanceLimits, ModelTransferScope, ProjectId, Repository, Result,
-    RevisionEnvelope, VerificationReport, codec,
+    ContentId, DeltaBaseOffer, Error, MAX_DELTA_BASE_CANDIDATES, MaintenanceLimits,
+    ModelTransferScope, ProjectId, Repository, Result, RevisionEnvelope, VerificationReport, codec,
     merge_store::{NativeGraph, project},
     native_write::NativeWrite,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
@@ -13,7 +13,7 @@ use crate::{
     verification::{IntegrityTables, verify_selected_tables_then},
 };
 use redb::{Durability, ReadTransaction, ReadableTable};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -39,19 +39,6 @@ pub struct DeltaSelection {
 /// still requires the complete artifact and the recipient's base.
 pub fn inspect_local_delta_header(header: &[u8; DELTA_HEADER_BYTES]) -> Result<DeltaSelection> {
     Wire::new(MaintenanceLimits::default()).read_selection(&mut header.as_slice())
-}
-
-pub const MAX_DELTA_BASE_CANDIDATES: usize = 256;
-
-/// A recipient's revision hints. This is neither proof of possession nor
-/// authorization to transmit data. The importer still verifies native closure.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaBaseOffer {
-    pub version: u8,
-    pub project: ProjectId,
-    pub dag: bool,
-    pub candidates: Vec<ContentId>,
 }
 
 impl DeltaBaseOffer {

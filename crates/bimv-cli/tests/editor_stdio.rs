@@ -2510,6 +2510,9 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     )
     .unwrap();
     assert!(client.delta_intake());
+    let typed_offer = client.offer_delta_bases(&["main", &alias], 16).unwrap();
+    assert_eq!(json!(typed_offer), offer["offer"]);
+
     let job = client.start_cached_delta_page(None, 1).unwrap();
     let started = std::time::Instant::now();
     let completed = loop {

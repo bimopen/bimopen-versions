@@ -4,13 +4,15 @@
 //! process. The host owns the child, its private pipes and the exact batch it
 //! must retain for recovery. Use the client from a background worker.
 
+pub use bimv_core::DeltaBaseOffer;
 use bimv_core::{
-    ContentId, ElementId, NodeId, ProjectId, TransactionId,
+    ContentId, ElementId, MAX_DELTA_BASE_CANDIDATES, NodeId, ProjectId, TransactionId,
     adapter::{AdapterDeclaration, OperationContext, RecordBatch, codec},
     draft::blob_id,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
 use std::{
+    collections::BTreeSet,
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddrV4},
 };
@@ -416,6 +418,7 @@ pub struct EditorClient<R, W> {
     comparison_limits: Option<ComparisonLimits>,
     comparison: Option<ActiveComparison>,
     background_cached_delta_pages: bool,
+    delta_offers: bool,
     delta_intake: bool,
     revision_declarations: bool,
     scene_file_bytes: Option<usize>,
@@ -542,6 +545,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             comparison_limits,
             comparison: None,
             background_cached_delta_pages: greeting.background_cached_delta_pages,
+            delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             revision_declarations: greeting.revision_declarations,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
@@ -1026,6 +1030,36 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply.status)
     }
 
+    /// Select retained revision hints for an incremental model download.
+    /// The result can be serialized directly as an SSH offer file.
+    pub fn offer_delta_bases(&mut self, branches: &[&str], limit: usize) -> Result<DeltaBaseOffer> {
+        if !self.delta_offers {
+            return Err(Error::Input("editor delta offers are unavailable"));
+        }
+        if !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&branches.len())
+            || !(1..=MAX_DELTA_BASE_CANDIDATES).contains(&limit)
+            || branches
+                .iter()
+                .any(|name| name.is_empty() || name.len() > 128)
+        {
+            return Err(Error::Input("invalid delta offer selection"));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            offer: DeltaBaseOffer,
+        }
+        let Reply { offer } = self.request(Request::OfferDelta { branches, limit })?;
+        if offer.project != self.target.project
+            || offer.version != 1
+            || offer.candidates.is_empty()
+            || offer.candidates.len() > limit
+            || offer.candidates.iter().collect::<BTreeSet<_>>().len() != offer.candidates.len()
+        {
+            return self.protocol_error("invalid delta base offer");
+        }
+        Ok(offer)
+    }
+
     pub fn delta_intake(&self) -> bool {
         self.delta_intake
     }
@@ -1483,6 +1517,8 @@ struct Greeting {
     #[serde(default)]
     background_cached_delta_pages: bool,
     #[serde(default)]
+    delta_offers: bool,
+    #[serde(default)]
     delta_intake: bool,
     #[serde(default)]
     revision_declarations: bool,
@@ -1656,6 +1692,10 @@ enum Request<'a> {
         expected_index: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         include_spatial: Option<bool>,
+    },
+    OfferDelta {
+        branches: &'a [&'a str],
+        limit: usize,
     },
     ImportDelta {
         transfer: ContentId,

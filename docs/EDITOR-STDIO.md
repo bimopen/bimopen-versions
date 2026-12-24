@@ -419,7 +419,9 @@ later by the transfer process. The greeting advertises `delta_intake` and
    history. A previously received reference can be included alongside the
    working branch to offer a newer common base. At most 256 candidates and
    256 branch names are allowed. An offer contains hints and cannot prove
-   that a revision is available or grant access to the project.
+   that a revision is available or grant access to the project. Rust hosts
+   can call `EditorClient::offer_delta_bases` when `delta_offers` is
+   advertised and serialize the returned offer directly.
 2. Run the following command as a separate process against the configured
    SSH subsystem. It reads the offer file and writes cache chunks while the
    editor continues to own and use the repository.
