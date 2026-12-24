@@ -372,6 +372,45 @@
     }
   }
 
+  const historyDistanceButton = document.querySelector("#compare-history");
+  const historyDistanceStatus = document.querySelector("#compare-distance");
+  let historyDistanceRequest = 0;
+  let historyDistancePending = false;
+
+  function clearHistoryDistance() {
+    historyDistanceRequest += 1;
+    historyDistancePending = false;
+    historyDistanceStatus.hidden = true;
+    updateComparisonButton();
+  }
+
+  async function showHistoryDistance() {
+    const beforeBranch = compareBefore.value;
+    const afterBranch = compareAfter.value;
+    const before = branchHeads.get(beforeBranch);
+    const after = branchHeads.get(afterBranch);
+    if (historyDistanceButton.disabled || !before || !after) return;
+    const request = ++historyDistanceRequest;
+    historyDistancePending = true;
+    historyDistanceStatus.textContent = "Reading branch histories…";
+    historyDistanceStatus.hidden = false;
+    updateComparisonButton();
+    try {
+      const pair = new URLSearchParams({ before, after });
+      const response = await api(`/api/history-distance?${pair}`);
+      if (request !== historyDistanceRequest) return;
+      const { left_only, right_only, shared } = response.distance;
+      historyDistanceStatus.textContent = `${beforeBranch}: ${left_only} unique · ${afterBranch}: ${right_only} unique · ${shared} shared`;
+    } catch (error) {
+      if (request === historyDistanceRequest) historyDistanceStatus.textContent = error.message;
+    } finally {
+      if (request === historyDistanceRequest) {
+        historyDistancePending = false;
+        updateComparisonButton();
+      }
+    }
+  }
+
   function refreshComparisonChoices() {
     const choices = [...branchHeads].filter(([, head]) => head !== null);
     const previousBefore = compareBefore.value;
@@ -402,7 +441,7 @@
       ? previousAfter
       : choices.find(([name]) => name !== compareBefore.value)?.[0];
     fill(compareAfter, preferredAfter);
-    updateComparisonButton();
+    clearHistoryDistance();
   }
 
   function updateComparisonButton() {
@@ -412,6 +451,7 @@
       !branchHeads.get(compareBefore.value) ||
       !branchHeads.get(compareAfter.value);
     compareButton.disabled = unavailable;
+    historyDistanceButton.disabled = unavailable || historyDistancePending;
     compareRecordsButton.disabled = unavailable || comparisonPending;
   }
 
@@ -840,8 +880,9 @@
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
   document.querySelector("#comment-form").addEventListener("submit", addLocalComment);
   branchFilter.addEventListener("input", applyBranchFilter);
-  compareBefore.addEventListener("change", updateComparisonButton);
-  compareAfter.addEventListener("change", updateComparisonButton);
+  compareBefore.addEventListener("change", clearHistoryDistance);
+  compareAfter.addEventListener("change", clearHistoryDistance);
+  historyDistanceButton.addEventListener("click", showHistoryDistance);
   compareButton.addEventListener("click", () => selectedComparison(documentFile ? compareText : openVisualComparison));
   compareRecordsButton.addEventListener("click", () => selectedComparison(compareRevisions));
   document.querySelector("#model-diff-records").addEventListener("click", () => {

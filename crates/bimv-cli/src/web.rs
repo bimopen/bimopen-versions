@@ -534,6 +534,9 @@ impl WebService {
                 self.review_history(&request.target)
             }
             _ if request.target.starts_with("/api/compare?") => self.compare(&request.target),
+            _ if request.target.starts_with("/api/history-distance?") => {
+                self.history_distance(&request.target)
+            }
             _ if request.target.starts_with("/api/history?") => self.history(&request.target),
             _ => return Response::text(404, "Not found"),
         };
@@ -611,6 +614,18 @@ impl WebService {
     fn compare(&self, target: &str) -> Result<Vec<u8>, String> {
         let (before, after) = comparison_query(target)?;
         crate::editor_service::compare_for_web(&self.repo, before, after)
+    }
+
+    fn history_distance(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (before, after) = comparison_query(target)?;
+        let result = self
+            .repo
+            .revision_distance(before, after, GraphLimits::default())
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(
+            &serde_json::json!({"before":before,"after":after,"distance":result.value}),
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn history(&mut self, target: &str) -> Result<Vec<u8>, String> {
@@ -2311,6 +2326,19 @@ mod tests {
             ..request
         };
         assert_eq!(service.respond(&malformed).status, 400);
+        let history = Request {
+            target: format!("/api/history-distance?before={base}&after={changed}"),
+            ..malformed
+        };
+        let response = service.respond(&history);
+        assert_eq!(response.status, 200);
+        let report: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(report["before"], base.to_string());
+        assert_eq!(report["after"], changed.to_string());
+        assert_eq!(
+            report["distance"],
+            serde_json::json!({"left_only":0,"right_only":1,"shared":1})
+        );
         assert_eq!(service.repo.head("main").unwrap(), before_main);
         assert_eq!(service.repo.head("feature").unwrap(), before_feature);
         assert_eq!(std::fs::read(witness).unwrap(), before_witness);
