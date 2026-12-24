@@ -272,6 +272,79 @@ fn save_batches(
     })
 }
 
+#[derive(Serialize)]
+struct SelectionSample {
+    records: usize,
+    comparison_seconds: f64,
+    read_seconds: f64,
+}
+
+fn sample_selection(
+    client: &mut Client,
+    initial: ContentId,
+    edited: &Edited,
+    count: usize,
+) -> Result<Vec<SelectionSample>> {
+    let clock = MeasureClock(Instant::now());
+    let mut cx = OperationContext::new(limits(count), &clock, &NeverCancelled)?;
+    let modified = *edited
+        .modified
+        .first()
+        .ok_or("no modified fixture record")?;
+    let key = modified.to_be_bytes();
+    let changed = codec::record_id(row(&key, &key).address, &mut cx)?;
+    let before = codec::encode_record(row(&key, &key), &mut cx)?;
+    let after = codec::encode_record(row(&key, &(modified ^ 1).to_be_bytes()), &mut cx)?;
+    let mut samples = Vec::new();
+    let mut ordinal = 0_u64;
+    for round in 0..ROUNDS {
+        for size in [[32, 256], [256, 32]][round % 2] {
+            let mut selected = vec![modified];
+            while selected.len() < size {
+                let index = ordinal * 104_729 % count as u64;
+                ordinal += 1;
+                if !edited.modified.contains(&index) {
+                    selected.push(index);
+                }
+            }
+            let ids = selected
+                .iter()
+                .map(|index| codec::record_id(row(&index.to_be_bytes(), &[]).address, &mut cx))
+                .collect::<bimv_core::Result<Vec<_>>>()?;
+            let start = Instant::now();
+            let changes = client.compare_overlay_selection(
+                initial,
+                edited.last_revision,
+                edited.first_batch.declaration,
+                &ids,
+            )?;
+            let comparison_seconds = start.elapsed().as_secs_f64();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].element, changed);
+            assert_eq!(changes[0].before, Some(Repository::blob_id(&before)));
+            assert_eq!(changes[0].after, Some(Repository::blob_id(&after)));
+
+            let start = Instant::now();
+            let page = client.read_values(edited.last_revision, &ids)?;
+            let read_seconds = start.elapsed().as_secs_f64();
+            assert_eq!(page.next_index, None);
+            assert_eq!(page.values.len(), size);
+            for (record, index) in page.values.iter().zip(selected) {
+                let key = index.to_be_bytes();
+                let value = if index == modified { index ^ 1 } else { index };
+                let expected = codec::encode_record(row(&key, &value.to_be_bytes()), &mut cx)?;
+                assert_eq!(record.value.as_deref(), Some(expected.as_slice()));
+            }
+            samples.push(SelectionSample {
+                records: size,
+                comparison_seconds,
+                read_seconds,
+            });
+        }
+    }
+    Ok(samples)
+}
+
 struct ExactRows<'a> {
     count: usize,
     modified: &'a BTreeSet<u64>,
@@ -321,7 +394,7 @@ fn main() -> Result<()> {
     let (edited, connect_seconds) = use_editor(binary, &path, &target, count, |client| {
         save_batches(client, &target, count, initial)
     })?;
-    let (recovery_seconds, reconnect_seconds) =
+    let ((recovery_seconds, selection_samples), reconnect_seconds) =
         use_editor(binary, &path, &target, count, |client| {
             let start = Instant::now();
             let recovered = client.recover_edit(&edited.first_batch)?;
@@ -330,7 +403,8 @@ fn main() -> Result<()> {
             assert!(receipt.replayed && !recovered.semantically_validated);
             assert_eq!(receipt.revision, edited.first_revision);
             assert_eq!(client.head()?, Some(edited.last_revision));
-            Ok(seconds)
+            let selection = sample_selection(client, initial, &edited, count)?;
+            Ok((seconds, selection))
         })?;
     eprintln!("phase=verify_exact_rows records={count}");
     let start = Instant::now();
@@ -361,6 +435,7 @@ fn main() -> Result<()> {
             "connect_seconds": connect_seconds,
             "open_edit_seconds": edited.open_seconds,
             "samples": edited.samples,
+            "selection_samples": selection_samples,
             "reconnect_seconds": reconnect_seconds,
             "recover_first_receipt_seconds": recovery_seconds,
             "verification_seconds": verification_seconds,

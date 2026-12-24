@@ -3121,6 +3121,38 @@ The observed ranges were 0.08–0.30 ms and 0.08–0.40 ms. This small
 isolated software-renderer run does not establish a frame latency
 improvement or a capacity limit on hardware GPUs.
 
+## Editor selection and save at ten million records
+
+The extended `editor_save_scale` example ran against the real supervised
+CLI on Linux x86-64, ext4 and Rust 1.99.0 release builds, using engine
+commit `ad7a2fa`. Each run started from eight-byte opaque values, saved
+36 batches, reconnected, recovered the exact first receipt and verified
+every final projected record. The test changed exactly 13,212 distinct
+records at each model size.
+
+| Model records | Initial import | Open edit session | Exact final verification | Save 1 record | Save 100 records | Save 1,000 records |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 2.67 s | 0.63 s | 0.65 s | 11.49 ms | 50.04 ms | 257.05 ms |
+| 10,000,000 | 408.21 s | 109.62 s | 93.97 s | 9.57 ms | 82.09 ms | 604.51 ms |
+
+After reconnecting, each selection included one known changed element
+and otherwise selected unchanged elements. The test verified the exact
+before and after commitments and then checked every returned payload.
+
+| Model records | Selection | Compare | Read values |
+| ---: | ---: | ---: | ---: |
+| 100,000 | 32 | 2.58 ms | 1.67 ms |
+| 100,000 | 256 | 18.49 ms | 9.12 ms |
+| 10,000,000 | 32 | 4.26 ms | 1.91 ms |
+| 10,000,000 | 256 | 32.15 ms | 14.53 ms |
+
+Save, comparison and read times are medians of 12 observations each and
+include the local editor pipe round trip. Import, session opening and
+final verification are single observations. The selected comparison
+reports commitments; its timer excludes the separate payload request.
+These synthetic timings do not qualify real ten-million-object geometry,
+network collaboration or the BIMopen plugin.
+
 ## Pinned revision value pages
 
 Independent Linux x86-64 release builds at `f2ebe05` and `eadaaf3`
