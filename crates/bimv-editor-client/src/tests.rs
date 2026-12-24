@@ -411,3 +411,63 @@ fn history_pins_the_tip_and_rejects_an_inconsistent_cursor() {
     ));
     assert!(matches!(client.head(), Err(Error::Closed)));
 }
+
+#[test]
+fn guarded_comparison_pages_and_releases_the_worker() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["guarded_overlay_comparison"] = json!(true);
+    ready["limits"]["compare_job_page_rows"] = json!(8);
+    ready["limits"]["compare_job_changes"] = json!(64);
+    let before = ContentId::hash(b"before");
+    let after = ContentId::hash(b"after");
+    let declaration = ContentId::hash(b"adapter");
+    let element = ElementId::from_bytes([4; 16]);
+    let response = |id, mut result: Value| {
+        result["job"] = json!(1);
+        result["before"] = json!(before);
+        result["after"] = json!(after);
+        json!({"version":1,"id":id,"ok":true,"result":result})
+    };
+    let started = response(1, json!({"state":"running"}));
+    let pending = response(2, json!({"state":"running"}));
+    let completed = response(
+        3,
+        json!({"state":"ready","page":{
+            "total_changes":1,"offset":0,"next_offset":null,
+            "changes":[{"element":element,"before":null,"after":blob_id(b"new")}]
+        }}),
+    );
+    let discarded = json!({"version":1,"id":4,"ok":true,"result":{}});
+    let mut output = Vec::new();
+    let mut client = EditorClient::connect(
+        frames(&[ready, started, pending, completed, discarded]),
+        &mut output,
+        target,
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .start_comparison(before, after, Some(declaration))
+            .unwrap()
+            .job,
+        1
+    );
+    assert_eq!(
+        client.poll_comparison(0, 8).unwrap().state,
+        ComparisonState::Running
+    );
+    let page = client.poll_comparison(0, 8).unwrap().page.unwrap();
+    assert_eq!(page.changes[0].element, element);
+    assert_eq!(page.next_offset, None);
+    client.discard_comparison().unwrap();
+    assert!(matches!(client.poll_comparison(0, 8), Err(Error::Input(_))));
+    let mut output = Cursor::new(output);
+    let request: Value = read_frame(&mut output, MAX_FRAME_BYTES).unwrap();
+    assert_eq!(
+        request["request"],
+        json!({
+            "op":"compare_overlay_start","before":before,"after":after,"declaration_id":declaration
+        })
+    );
+}

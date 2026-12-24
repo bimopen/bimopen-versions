@@ -18,6 +18,8 @@ const MAX_FRAME_BYTES: usize = 8 << 20;
 const MAX_VALUE_PAGE_ROWS: usize = 256;
 const MAX_BRANCH_PAGE_ROWS: u16 = 128;
 const MAX_HISTORY_PAGE_ROWS: u16 = 128;
+const MAX_COMPARE_PAGE_ROWS: u16 = 1024;
+const MAX_COMPARE_CHANGES: usize = 100_000;
 const MAX_VALUE_PAGE_BYTES: usize = 1 << 20;
 
 #[cfg(test)]
@@ -194,6 +196,55 @@ struct OverlaySelection {
     changes: Vec<OverlayChange>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonState {
+    Running,
+    Cancelling,
+    Cancelled,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ComparisonFailure {
+    pub code: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ComparisonPage {
+    pub total_changes: usize,
+    pub offset: usize,
+    #[serde(deserialize_with = "present_option")]
+    pub next_offset: Option<usize>,
+    pub changes: Vec<OverlayChange>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ComparisonStatus {
+    pub job: u64,
+    pub before: ContentId,
+    pub after: ContentId,
+    pub state: ComparisonState,
+    pub page: Option<ComparisonPage>,
+    pub failure: Option<ComparisonFailure>,
+}
+
+#[derive(Clone, Copy)]
+struct ComparisonLimits {
+    page_rows: u16,
+    changes: usize,
+    guarded: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveComparison {
+    id: u64,
+    before: ContentId,
+    after: ContentId,
+}
+
 /// Availability of a verified archived scene for one retained revision.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SceneStatus {
@@ -255,6 +306,8 @@ pub struct EditorClient<R, W> {
     history_page_rows: u16,
     value_page_limits: Option<ValuePageLimits>,
     overlay_selection_rows: Option<usize>,
+    comparison_limits: Option<ComparisonLimits>,
+    comparison: Option<ActiveComparison>,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
@@ -334,6 +387,27 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if !(1..=MAX_HISTORY_PAGE_ROWS).contains(&history_page_rows) {
             return Err(Error::Protocol("invalid editor history page limit"));
         }
+        let comparison_limits = match (
+            greeting.limits.compare_job_page_rows,
+            greeting.limits.compare_job_changes,
+        ) {
+            (None, None) => None,
+            (Some(page_rows), Some(changes))
+                if (1..=MAX_COMPARE_PAGE_ROWS).contains(&page_rows)
+                    && (1..=MAX_COMPARE_CHANGES).contains(&changes) =>
+            {
+                Some(ComparisonLimits {
+                    page_rows,
+                    changes,
+                    guarded: greeting.guarded_overlay_comparison,
+                })
+            }
+            _ => {
+                return Err(Error::Protocol(
+                    "invalid editor background comparison limits",
+                ));
+            }
+        };
         Ok(Self {
             input,
             output,
@@ -347,6 +421,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             },
             value_page_limits,
             overlay_selection_rows,
+            comparison_limits,
+            comparison: None,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
@@ -519,6 +595,126 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             }
         }
         Ok(page)
+    }
+
+    /// Start a background comparison. Supply the exact expected declaration
+    /// for an overlay. Omitting it requests a raw stored-record comparison.
+    pub fn start_comparison(
+        &mut self,
+        before: ContentId,
+        after: ContentId,
+        declaration_id: Option<ContentId>,
+    ) -> Result<ComparisonStatus> {
+        let limits = self
+            .comparison_limits
+            .ok_or(Error::Input("editor background comparison is unavailable"))?;
+        if self.comparison.is_some() {
+            return Err(Error::Input("discard the current editor comparison first"));
+        }
+        let request = match declaration_id {
+            Some(declaration_id) if limits.guarded => Request::CompareOverlayStart {
+                before,
+                after,
+                declaration_id,
+            },
+            Some(_) => return Err(Error::Input("editor guarded comparison is unavailable")),
+            None => Request::CompareStart { before, after },
+        };
+        let status: ComparisonStatus = self.request(request)?;
+        let job = ActiveComparison {
+            id: self.last_id,
+            before,
+            after,
+        };
+        if status.state != ComparisonState::Running {
+            return self.protocol_error("editor comparison did not start in the running state");
+        }
+        self.validate_comparison(&status, job, None)?;
+        self.comparison = Some(job);
+        Ok(status)
+    }
+
+    /// Poll the active comparison and retrieve an ordered page when ready.
+    pub fn poll_comparison(&mut self, offset: usize, limit: u16) -> Result<ComparisonStatus> {
+        let job = self
+            .comparison
+            .ok_or(Error::Input("no active editor comparison"))?;
+        let limits = self
+            .comparison_limits
+            .expect("active comparison has negotiated limits");
+        if !(1..=limits.page_rows).contains(&limit) || offset > limits.changes {
+            return Err(Error::Input("invalid editor comparison page bounds"));
+        }
+        let status: ComparisonStatus = self.request(Request::ComparePoll {
+            job: job.id,
+            offset,
+            limit,
+        })?;
+        self.validate_comparison(&status, job, Some((offset, limit)))?;
+        Ok(status)
+    }
+
+    /// Request cancellation and poll until the worker reaches a terminal state.
+    pub fn cancel_comparison(&mut self) -> Result<ComparisonStatus> {
+        let job = self
+            .comparison
+            .ok_or(Error::Input("no active editor comparison"))?;
+        let status: ComparisonStatus = self.request(Request::CompareCancel { job: job.id })?;
+        if status.state == ComparisonState::Running {
+            return self.protocol_error("editor did not acknowledge comparison cancellation");
+        }
+        self.validate_comparison(&status, job, None)?;
+        Ok(status)
+    }
+
+    /// Release a completed, failed or cancelled comparison.
+    pub fn discard_comparison(&mut self) -> Result<()> {
+        let job = self
+            .comparison
+            .ok_or(Error::Input("no active editor comparison"))?;
+        let _: Done = self.request(Request::CompareDiscard { job: job.id })?;
+        self.comparison = None;
+        Ok(())
+    }
+
+    fn validate_comparison(
+        &mut self,
+        status: &ComparisonStatus,
+        job: ActiveComparison,
+        poll: Option<(usize, u16)>,
+    ) -> Result<()> {
+        if status.job != job.id
+            || status.before != job.before
+            || status.after != job.after
+            || status.failure.is_some() != (status.state == ComparisonState::Failed)
+            || status.page.is_some() != (status.state == ComparisonState::Ready && poll.is_some())
+        {
+            return self.protocol_error("invalid editor comparison scope or state");
+        }
+        if let (Some(page), Some((offset, limit))) = (&status.page, poll) {
+            let maximum = self
+                .comparison_limits
+                .expect("comparison has negotiated limits")
+                .changes;
+            let end = offset
+                .saturating_add(usize::from(limit))
+                .min(page.total_changes);
+            if page.offset != offset
+                || offset > page.total_changes
+                || page.total_changes > maximum
+                || page.changes.len() != end.saturating_sub(offset)
+                || page.next_offset != (end < page.total_changes).then_some(end)
+                || page
+                    .changes
+                    .windows(2)
+                    .any(|pair| pair[0].element >= pair[1].element)
+                || page.changes.iter().any(|row| row.before == row.after)
+                || (job.before == job.after && page.total_changes != 0)
+            {
+                return self.protocol_error("invalid editor comparison page");
+            }
+        }
+        Ok(())
     }
 
     /// Compare selected record commitments using the exact adapter declaration
@@ -905,6 +1101,8 @@ struct GreetingLimits {
     frame_bytes: usize,
     branch_page_rows: Option<u16>,
     history_page_rows: Option<u16>,
+    compare_job_page_rows: Option<u16>,
+    compare_job_changes: Option<usize>,
     value_page_rows: Option<usize>,
     value_page_bytes: Option<usize>,
     overlay_selection_rows: Option<usize>,
@@ -957,6 +1155,26 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    CompareStart {
+        before: ContentId,
+        after: ContentId,
+    },
+    CompareOverlayStart {
+        before: ContentId,
+        after: ContentId,
+        declaration_id: ContentId,
+    },
+    ComparePoll {
+        job: u64,
+        offset: usize,
+        limit: u16,
+    },
+    CompareCancel {
+        job: u64,
+    },
+    CompareDiscard {
+        job: u64,
+    },
     History {
         tip: ContentId,
         offset: usize,

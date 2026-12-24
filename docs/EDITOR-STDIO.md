@@ -191,6 +191,10 @@ node reads, 128 MiB of encoded node data, four million work units,
 and 30 seconds or the lower configured native duration. An exhausted
 budget returns failure with no partial page. Results remain local
 read-only observations for the selected revisions.
+The Rust client exposes this lifecycle through `start_comparison`,
+`poll_comparison`, `cancel_comparison` and `discard_comparison`. It keeps
+the job on its originating connection and checks that every page corresponds
+to the exact selected revisions and requested offset.
 
 ### Check adapter identity before comparing records
 
