@@ -277,7 +277,9 @@ fn list_cache_scope(
             return Err(invalid("discovery cached chunk hash"));
         }
         chunks.insert(id, len);
-        actual.insert(format!("chunks/{name}"), (len, hash));
+        if pending.is_some() {
+            actual.insert(format!("chunks/{name}"), (len, hash));
+        }
     }
     let dirs = names(&root.join("transfers"), t.max_transfers, check)?;
     let mut rows = Vec::new();
@@ -350,7 +352,9 @@ fn list_cache_scope(
         {
             return Err(invalid("discovery manifest identity"));
         }
-        actual.insert(format!("transfers/{name}/manifest.bin"), (len, id));
+        if pending.is_some() {
+            actual.insert(format!("transfers/{name}/manifest.bin"), (len, id));
+        }
         let mut retained = 0usize;
         for chunk in &manifest.chunks {
             check()?;
@@ -366,10 +370,17 @@ fn list_cache_scope(
             let path = dir.join("assembled.bundle");
             let len =
                 cache::regular(&path)?.ok_or_else(|| invalid("missing discovery assembly"))?;
-            scan.file(len.checked_mul(2).ok_or_else(limit)?, l)?;
+            let verification_bytes = if pending.is_some() {
+                len.checked_mul(2).ok_or_else(limit)?
+            } else {
+                len
+            };
+            scan.file(verification_bytes, l)?;
             assembled(&path, &manifest, check)?;
-            let hash = file_hash(&path, len, check)?;
-            actual.insert(format!("transfers/{name}/assembled.bundle"), (len, hash));
+            if pending.is_some() {
+                let hash = file_hash(&path, len, check)?;
+                actual.insert(format!("transfers/{name}/assembled.bundle"), (len, hash));
+            }
         }
         rows.push(CacheTransfer {
             id,
@@ -878,6 +889,79 @@ mod tests {
         assert!(maintenance_status(&root, exact_transfer, exact).is_ok());
         assert!(list_cache(&root, exact_transfer, exact, None).is_ok());
         assert_eq!(snapshot(&root), before);
+    }
+
+    #[test]
+    fn complete_assembly_uses_one_read_except_with_a_pending_file_guard() {
+        let directory = private_directory();
+        let root = directory.path().join("cache");
+        let fixture = manifest();
+        let limits = Limits::default();
+        let mut receiver = Receiver::open(&root, fixture.clone(), limits).unwrap();
+        let id = receiver.id();
+        receiver.receive_chunk(0, &[1; 16]).unwrap();
+        receiver.receive_chunk(1, &[2; 64]).unwrap();
+        receiver.reconstruct().unwrap();
+        drop(receiver);
+        let assembly = root
+            .join("transfers")
+            .join(id.to_string())
+            .join("assembled.bundle");
+        let manifest_bytes = fs::metadata(
+            root.join("transfers")
+                .join(id.to_string())
+                .join("manifest.bin"),
+        )
+        .unwrap()
+        .len();
+        let one_pass = DiscoveryLimits {
+            max_hash_bytes: manifest_bytes + 2 * fixture.total_bytes,
+            ..DiscoveryLimits::default()
+        };
+        let report = list_cache(&root, limits, one_pass, None).unwrap();
+        assert!(report.transfers[0].assembly_verified);
+        let below = DiscoveryLimits {
+            max_hash_bytes: one_pass.max_hash_bytes - 1,
+            ..one_pass
+        };
+        assert!(matches!(
+            list_cache(&root, limits, below, None),
+            Err(Error::Limit(_))
+        ));
+
+        let d = Deadline::new(limits.max_duration);
+        let owner = quiescent_cache(|| CacheOwner::maintenance_open(&root, limits, d)).unwrap();
+        let plan = prepare(
+            &owner.root,
+            &request(),
+            limits,
+            MaintenanceLimits::default(),
+            d,
+        )
+        .unwrap();
+        let checkpoint = Checkpoint {
+            id: plan_id(&plan, d).unwrap(),
+            plan,
+            done: 0,
+        };
+        save(&owner.root, &checkpoint, MaintenanceLimits::default(), d).unwrap();
+        drop(owner);
+        assert!(matches!(
+            list_cache(&root, limits, one_pass, None),
+            Err(Error::Limit(_))
+        ));
+        let two_pass = DiscoveryLimits {
+            max_hash_bytes: one_pass.max_hash_bytes + fixture.total_bytes,
+            ..one_pass
+        };
+        let report = list_cache(&root, limits, two_pass, None).unwrap();
+        assert!(report.pending_maintenance && report.transfers[0].assembly_verified);
+
+        fs::remove_file(root.join(MARKER)).unwrap();
+        let mut bad = fs::read(&assembly).unwrap();
+        bad[0] ^= 1;
+        fs::write(&assembly, bad).unwrap();
+        assert!(list_cache(&root, limits, one_pass, None).is_err());
     }
 
     #[test]

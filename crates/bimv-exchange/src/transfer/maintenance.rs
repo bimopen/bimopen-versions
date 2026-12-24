@@ -298,6 +298,10 @@ fn assembled(path: &Path, m: &Manifest, check: impl Fn() -> Result<()>) -> Resul
             return Err(invalid("maintenance assembly hash"));
         }
     }
+    check()?;
+    if f.read(&mut b[..1])? != 0 {
+        return Err(invalid("maintenance assembly grew"));
+    }
     Ok(())
 }
 struct Work {

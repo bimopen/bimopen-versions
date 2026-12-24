@@ -600,23 +600,15 @@ fn exact_content_scan_and_descriptor_budgets_accept_one_below_refuses() {
     let root = cache(f.directory.path(), "exact-work");
     retain(&root, &f.bundle, &f.manifest);
     let before = files(&root);
-    // Independent physical inventory: each content file is scanned once;
-    // assemblies have one per-chunk pass and one whole-file guard hash pass.
-    // Control and lock files are outside the content verification ledger.
+    // Independent physical inventory of the ordinary cache: charge each
+    // present content file's length once. Control and lock files are excluded.
     let content = before
         .iter()
         .filter(|(p, _)| p.starts_with("chunks") || p.starts_with("transfers"))
         .collect::<Vec<_>>();
     let bytes = content
         .iter()
-        .map(|(p, b)| {
-            u64::try_from(b.len()).unwrap()
-                * if p.file_name().unwrap() == "assembled.bundle" {
-                    2
-                } else {
-                    1
-                }
-        })
+        .map(|(_, bytes)| u64::try_from(bytes.len()).unwrap())
         .sum();
     let exact = bimv_exchange::transfer::DiscoveryLimits {
         max_scanned_files: content.len(),
