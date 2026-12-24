@@ -449,8 +449,6 @@ fn cli_replay_run_stops_for_choices_resumes_and_keeps_publish_separate() {
         "workflow",
         "replay-run",
         p(&fixture.path),
-        "--genesis",
-        genesis,
         "--checkpoint",
         resolved["checkpoint"].as_str().unwrap(),
         "--model-transaction",

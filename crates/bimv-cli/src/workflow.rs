@@ -92,9 +92,9 @@ impl WorkflowLimits {
 #[derive(Args)]
 pub(crate) struct WorkspaceArgs {
     path: PathBuf,
-    /// Immutable workflow genesis revision.
+    /// Optional immutable workflow genesis, to skip checkpoint discovery.
     #[arg(long)]
-    genesis: ContentId,
+    genesis: Option<ContentId>,
     /// Immutable selected revision. Retain the original value for a retry.
     #[arg(long)]
     checkpoint: ContentId,
@@ -102,10 +102,39 @@ pub(crate) struct WorkspaceArgs {
     limits: WorkflowLimits,
 }
 impl WorkspaceArgs {
-    fn at(&self) -> WorkspaceAt {
-        WorkspaceAt {
-            genesis: self.genesis,
-            checkpoint: self.checkpoint,
+    fn describe(
+        &self,
+        repo: &Repository,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> bimv_core::Result<WorkflowWorkspaceDescription> {
+        match self.genesis {
+            Some(genesis) => repo.describe_workflow_workspace(
+                WorkspaceAt {
+                    genesis,
+                    checkpoint: self.checkpoint,
+                },
+                limits,
+                cx,
+            ),
+            None => repo
+                .describe_workflow_checkpoint(self.checkpoint, limits, cx)?
+                .ok_or_else(|| invalid("checkpoint does not identify a W-01 workspace")),
+        }
+    }
+
+    fn at(
+        &self,
+        repo: &Repository,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> bimv_core::Result<WorkspaceAt> {
+        match self.genesis {
+            Some(genesis) => Ok(WorkspaceAt {
+                genesis,
+                checkpoint: self.checkpoint,
+            }),
+            None => Ok(self.describe(repo, limits, cx)?.inspection.at),
         }
     }
 }
@@ -819,11 +848,11 @@ pub(crate) fn preview(
 
 fn resolve_cli(
     repo: &Repository,
-    at: WorkspaceAt,
+    workspace: &WorkspaceArgs,
     resolution: Resolution,
     limits: MaintenanceLimits,
     cx: &mut OperationContext<'_>,
-) -> Result<Receipt> {
+) -> Result<(WorkspaceAt, Receipt)> {
     let namespace = from_hex(&resolution.namespace_hex, cx.limits().max_namespace_bytes)?;
     let key = from_hex(&resolution.key_hex, cx.limits().max_key_bytes)?;
     let edited = resolution
@@ -836,8 +865,8 @@ fn resolve_cli(
         (None, Some(value)) => Selection::Edited(value),
         _ => return Err(invalid("select one workflow resolution").into()),
     };
-    let description = repo.describe_workflow_workspace(at, limits, cx)?;
-    Ok(resolve(
+    let description = workspace.describe(repo, limits, cx)?;
+    let receipt = resolve(
         repo,
         &description,
         RecordAddressRef {
@@ -848,7 +877,8 @@ fn resolve_cli(
         resolution.transaction,
         limits,
         cx,
-    )?)
+    )?;
+    Ok((description.inspection.at, receipt))
 }
 
 pub(crate) fn resolve(
@@ -1106,7 +1136,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             limit,
         } => {
             let repo = Repository::open(&workspace.path)?;
-            let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
+            let description = workspace.describe(&repo, limits, &mut cx)?;
             conflicts(&repo, description, limit, offset, limits, &mut cx)?
         }
         WorkflowCommand::Preview {
@@ -1115,7 +1145,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             limit,
         } => {
             let repo = Repository::open(&workspace.path)?;
-            let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
+            let description = workspace.describe(&repo, limits, &mut cx)?;
             preview(&repo, description, offset, limit, limits, &mut cx)?
         }
         WorkflowCommand::Resolve {
@@ -1123,8 +1153,8 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             resolution,
         } => {
             let repo = Repository::open(&workspace.path)?;
-            let receipt = resolve_cli(&repo, workspace.at(), resolution, limits, &mut cx)?;
-            json!({"genesis": workspace.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
+            let (at, receipt) = resolve_cli(&repo, &workspace, resolution, limits, &mut cx)?;
+            json!({"genesis": at.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
         WorkflowCommand::Finish {
             workspace,
@@ -1134,7 +1164,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             allow_unvalidated,
         } => {
             let repo = Repository::open(&workspace.path)?;
-            let description = repo.describe_workflow_workspace(workspace.at(), limits, &mut cx)?;
+            let description = workspace.describe(&repo, limits, &mut cx)?;
             finish(
                 &mut ModelCache::new(&repo),
                 &description,
@@ -1161,9 +1191,10 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
                 .zip(workspace_transaction)
                 .collect();
             let repo = Repository::open(&workspace.path)?;
+            let at = workspace.at(&repo, limits, &mut cx)?;
             replay_run(
                 &mut ModelCache::new(&repo),
-                workspace.at(),
+                at,
                 &transactions,
                 &message,
                 allow_unvalidated,
@@ -1178,15 +1209,16 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             allow_unvalidated,
         } => {
             let repo = Repository::open(&workspace.path)?;
+            let at = workspace.at(&repo, limits, &mut cx)?;
             let receipt = repo.publish_workflow_replay(
-                workspace.at(),
+                at,
                 event_transaction,
                 workspace_transaction,
                 allow_unvalidated,
                 limits,
                 &mut cx,
             )?;
-            json!({"genesis": workspace.genesis, "checkpoint": receipt.workspace.revision, "event": receipt.event,
+            json!({"genesis": at.genesis, "checkpoint": receipt.workspace.revision, "event": receipt.event,
                    "state": replay_state(receipt.state), "workspace_receipt": receipt.workspace})
         }
         WorkflowCommand::Cancel {
@@ -1194,8 +1226,9 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             transaction,
         } => {
             let repo = Repository::open(&workspace.path)?;
-            let receipt = repo.cancel_workflow(workspace.at(), transaction, limits, &mut cx)?;
-            json!({"genesis": workspace.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
+            let at = workspace.at(&repo, limits, &mut cx)?;
+            let receipt = repo.cancel_workflow(at, transaction, limits, &mut cx)?;
+            json!({"genesis": at.genesis, "checkpoint": receipt.revision, "workspace_receipt": receipt})
         }
     };
     Ok(report(result))

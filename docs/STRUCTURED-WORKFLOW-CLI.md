@@ -190,8 +190,12 @@ bimv workflow status project --workspace-branch "$ORIGINAL_WORKSPACE" \
 bimv workflow status project --genesis "$REPLAY_GENESIS" --checkpoint "$CHECKPOINT"
 ```
 
-A W-01 checkpoint alone is sufficient for status. The reader discovers its
-genesis through bounded parent traversal and then audits the typed history.
+A W-01 checkpoint alone is sufficient for status, conflict listing,
+preview, resolution, completion, replay, publication and cancellation.
+The reader discovers its genesis through bounded parent traversal and
+then audits the typed history. Write commands still check their exact
+preconditions. Supply the genesis explicitly to skip this discovery and
+avoid an additional audit on commands that repeat it before publishing.
 Native legacy replay also discovers its genesis from a checkpoint, using
 the same audit budget for discovery and history verification. An explicit
 genesis skips the discovery walk. For legacy integration, the checkpoint

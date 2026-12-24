@@ -479,6 +479,7 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     let edited = fixture.dir.path().join("empty-record");
     fs::write(&edited, []).unwrap();
     let mut resolve = selected(&fixture.path, "resolve", genesis, first_checkpoint);
+    resolve.drain(3..5);
     let second_tx = tx(12).to_string();
     resolve.extend([
         "--namespace-hex",
@@ -494,6 +495,16 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     let checkpoint = second["checkpoint"].as_str().unwrap();
     let predicted = success(&selected(&fixture.path, "preview", genesis, checkpoint));
     assert_eq!(
+        success(&[
+            "workflow",
+            "preview",
+            p(&fixture.path),
+            "--checkpoint",
+            checkpoint
+        ]),
+        predicted
+    );
+    assert_eq!(
         predicted["counts"],
         serde_json::json!({
             "added": 1, "modified": 2, "removed": 0, "unchanged": 1, "unresolved": 0,
@@ -508,6 +519,7 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     );
 
     let mut finish = selected(&fixture.path, "finish", genesis, checkpoint);
+    finish.drain(3..5);
     let model_tx = tx(20).to_string();
     let workspace_tx = tx(21).to_string();
     finish.extend([
@@ -848,6 +860,7 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
         .parse()
         .unwrap();
     let mut publish = selected(&fixture.path, "publish", genesis, &checkpoint);
+    publish.drain(3..5);
     let event_tx = tx(30).to_string();
     let workspace_tx = tx(31).to_string();
     publish.extend([
@@ -1364,6 +1377,7 @@ fn rejects_oversized_input_and_allows_exact_cancellation() {
     let started = fixture.start(&files);
     let genesis = started["genesis"].as_str().unwrap();
     let mut cancel = selected(&fixture.path, "cancel", genesis, genesis);
+    cancel.drain(3..5);
     let transaction = tx(29).to_string();
     cancel.extend(["--transaction", &transaction]);
     let receipt = success(&cancel);
