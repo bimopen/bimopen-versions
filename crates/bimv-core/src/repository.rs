@@ -785,7 +785,7 @@ impl Repository {
     /// Atomically save an unattributed local draft with idempotent retry.
     /// A transaction ID is project-scoped and cannot be reused for changed input.
     pub fn commit(&self, request: &CommitRequest) -> Result<Receipt> {
-        self.commit_for_profile(request, false, None, None, &[])
+        self.commit_for_profile(request, false, None, None, &[], None)
     }
 
     /// Preview the exact model-tree transition produced by a draft request.
@@ -888,7 +888,7 @@ impl Repository {
     /// read-only profile observation. Canonical request/revision bytes are the
     /// same as commit; this adds no attribution or shared admission.
     pub fn commit_in_local_draft_profile(&self, request: &CommitRequest) -> Result<Receipt> {
-        self.commit_for_profile(request, true, None, None, &[])
+        self.commit_for_profile(request, true, None, None, &[], None)
     }
     /// Guard a native session's observed local revision capability inside the
     /// writer, including exact retries. Old request/revision bytes are unchanged.
@@ -897,7 +897,7 @@ impl Repository {
         request: &CommitRequest,
         expected_merge_dag: bool,
     ) -> Result<Receipt> {
-        self.commit_for_profile(request, true, Some(expected_merge_dag), None, &[])
+        self.commit_for_profile(request, true, Some(expected_merge_dag), None, &[], None)
     }
     /// Guard every operational format capability in the writer, including exact
     /// retries. The expectation is not an ownership or model-validity proof.
@@ -906,18 +906,21 @@ impl Repository {
         request: &CommitRequest,
         expected: crate::LocalDraftCapabilities,
     ) -> Result<Receipt> {
-        self.commit_for_profile(request, true, None, Some(expected), &[])
+        self.commit_for_profile(request, true, None, Some(expected), &[], None)
     }
     /// Save a local draft only if each listed reference still has its exact
     /// expected head in the native writer transaction. The guards apply to
-    /// fresh writes. Exact retries return their retained receipt after heads
-    /// advance, with the original canonical request and revision identities.
+    /// fresh writes. An optional process-local epoch also guards observations
+    /// made before entering the writer. Exact retries return their retained
+    /// receipt after heads advance, with the original request and revision
+    /// identities.
     pub fn commit_in_local_draft_with_head_guards(
         &self,
         request: &CommitRequest,
         expected_heads: &[(&str, Option<ContentId>)],
+        expected_epoch: Option<&RepositoryCacheEpoch>,
     ) -> Result<Receipt> {
-        self.commit_for_profile(request, true, None, None, expected_heads)
+        self.commit_for_profile(request, true, None, None, expected_heads, expected_epoch)
     }
 
     fn commit_for_profile(
@@ -927,6 +930,7 @@ impl Repository {
         expected_merge_dag: Option<bool>,
         expected_capabilities: Option<crate::LocalDraftCapabilities>,
         expected_heads: &[(&str, Option<ContentId>)],
+        expected_epoch: Option<&RepositoryCacheEpoch>,
     ) -> Result<Receipt> {
         let fingerprint = self.fingerprint(request)?;
         let mut tx = self.db.begin_write()?;
@@ -938,13 +942,16 @@ impl Repository {
             expected_merge_dag,
             expected_capabilities,
         )?;
-        if !expected_heads.is_empty() {
+        if !expected_heads.is_empty() || expected_epoch.is_some() {
             let transactions = tx.open_table(TRANSACTIONS)?;
             let retained = transactions
                 .get(request.transaction.as_bytes().as_slice())?
                 .is_some();
             drop(transactions);
             if !retained {
+                if expected_epoch.is_some_and(|epoch| self.cache_epoch().as_ref() != Some(epoch)) {
+                    return Err(Error::HeadChanged);
+                }
                 let refs = tx.open_table(REFS)?;
                 for &(branch, expected_head) in expected_heads {
                     branch_name(branch)?;

@@ -406,7 +406,8 @@ head. Duplicate branch/origin pairs are rejected. The writer checks the
 expected model heads inside the same native writer transaction that stores
 the new observations in one durable catalog revision. The observations
 name immutable revisions, and model branches may advance independently
-after publication.
+after publication. A concurrent native write also invalidates the alias
+checks for a fresh publication and requires a new attempt.
 A fresh refusal leaves the whole catalog unchanged. A retry of the same
 transaction can return its historical receipt after verifying the exact
 retained transition. An input containing only already-known observations

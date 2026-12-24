@@ -1177,6 +1177,7 @@ pub fn publish_batch(
     }
     deadline(limits, start)?;
     let mut current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
+    let alias_epoch = repo.cache_epoch();
     aliases(repo, &current, remaining(limits, start)?)?;
     let verified_alias_epoch = cached_alias_epoch(repo, &current, limits);
     let alternate_base = if current.head == expected_catalog_head {
@@ -1300,7 +1301,11 @@ pub fn publish_batch(
             let before_epoch = repo.cache_epoch();
             let append_delta = preflight_append(repo, &current, &request, limits, start)?;
             deadline(limits, start)?;
-            let receipt = repo.commit_in_local_draft_with_head_guards(&request, &head_guards)?;
+            let receipt = repo.commit_in_local_draft_with_head_guards(
+                &request,
+                &head_guards,
+                Some(alias_epoch.as_ref().ok_or(Error::HeadChanged)?),
+            )?;
             if !receipt.replayed {
                 let additions = if same_base {
                     additions.clone()

@@ -380,14 +380,29 @@ fn guarded_writer_refuses_stale_heads_without_consuming_the_transaction() {
     };
     let original = f.evidence();
     assert!(matches!(
-        f.repository
-            .commit_in_local_draft_with_head_guards(&request, &[("main", Some(f.other))]),
+        f.repository.commit_in_local_draft_with_head_guards(
+            &request,
+            &[("main", Some(f.other))],
+            None
+        ),
         Err(Error::HeadChanged)
     ));
     assert_eq!(f.evidence(), original);
+    let observed_epoch = f.repository.cache_epoch().unwrap();
+    f.repository.create_branch("another-writer", None).unwrap();
+    let after_other_write = f.evidence();
+    assert!(matches!(
+        f.repository.commit_in_local_draft_with_head_guards(
+            &request,
+            &[("main", Some(f.main))],
+            Some(&observed_epoch),
+        ),
+        Err(Error::HeadChanged)
+    ));
+    assert_eq!(f.evidence(), after_other_write);
     let receipt = f
         .repository
-        .commit_in_local_draft_with_head_guards(&request, &[("main", Some(f.main))])
+        .commit_in_local_draft_with_head_guards(&request, &[("main", Some(f.main))], None)
         .unwrap();
     assert!(!receipt.replayed);
 }
