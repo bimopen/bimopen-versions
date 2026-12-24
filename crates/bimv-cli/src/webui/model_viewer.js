@@ -1245,7 +1245,7 @@
             onMesh: diff.target,
           }, signal);
           failedSide = "";
-          diff.finish();
+          await diff.finish(signal);
           counts = diff.counts;
           comparison = [
             { scene: source, label: "Base revision" },

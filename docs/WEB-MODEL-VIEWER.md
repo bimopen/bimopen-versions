@@ -240,6 +240,13 @@ Both meshes follow the same camera and section box. Picking and the change list
 use the target mesh for modified elements. Property-only changes keep a single
 mesh. Both revisions share the ordinary browser scene budget while loading.
 Only base meshes with changed geometry reach the GPU as an extra overlay.
+Grouped comparisons retain decoded meshes from both revisions within the
+shared input budget. The browser releases each element's decoded meshes
+once it has queued the result for rendering. Between elements it yields
+when a processing slice expires, so leaving the view can cancel the
+remaining comparison. One element with many parts can still take longer
+than a slice. Spatial streaming remains necessary to reduce the initial
+working set for large models.
 Multi-format identity
 mapping, large-model qualification, and progressive streaming remain open.
 

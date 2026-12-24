@@ -45,7 +45,7 @@ function triangleScene(revision, present = false, vertices = 3) {
   ];
 }
 
-function browser() {
+function browser({ clock = performance, defer = setTimeout } = {}) {
   const nodes = new Map();
   const requests = [];
   const pickedPixels = [];
@@ -109,7 +109,7 @@ function browser() {
   const window = {};
   let next = 0;
   vm.runInNewContext(source, {
-    AbortController, TextDecoder, window,
+    AbortController, TextDecoder, window, performance: clock, setTimeout: defer,
     document: { querySelector: node, createElement: (tag) => node(`${tag}-${next++}`), createTextNode: (text) => text },
     ResizeObserver: class { observe() {} },
     fetch: (url, { signal }) => new Promise((resolve) => requests.push({ signal, resolve, url })),
@@ -706,4 +706,28 @@ test("one element row and selection survive refinement with interleaved mesh par
   assert.equal(group.children[0].textContent, "Walls (2)");
   assert.equal(group.children[1].children.length, 2);
   assert.equal(node("#model-selection").textContent, "Selected: Detailed wall");
+});
+
+test("leaving a grouped comparison during its upload discards the candidate", async () => {
+  let now = 0;
+  const deferred = [];
+  const { viewer, requests, draws, released } = browser({
+    clock: { now: () => (now += 10) },
+    defer: (resume) => deferred.push(resume),
+  });
+  const scene = [[1, "Wall", 0, "3 m", "aa"], [2, "Wall", 1, "3 m", "aa"]];
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", scene, {}, 3));
+  await tick();
+  requests[1].resolve(comparisonScene("after", scene, {}, 3));
+  await tick();
+  assert.equal(deferred.length, 1);
+  assert.equal(draws(), 0);
+  viewer.setActive(false);
+  assert.equal(requests[1].signal.aborted, true);
+  deferred.shift()();
+  await tick();
+  assert.equal(draws(), 0);
+  assert.ok(released() > 0);
 });

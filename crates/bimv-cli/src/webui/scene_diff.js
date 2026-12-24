@@ -170,24 +170,42 @@
         complete = checkPair(before, after);
         return joinedBounds(before, after);
       },
-      finish() {
-        for (const [element, parts] of target) {
-          const before = base.get(element);
-          base.delete(element);
-          if (!before) {
-            output(parts, complete ? "added" : "unknown");
-            continue;
-          }
-          const { geometryChanged, presentationChanged } = compareElement(before, parts);
-          if (geometryChanged || presentationChanged) {
-            output(parts, "modified", before, geometryChanged ? before : undefined);
-          } else {
-            output(parts, "unchanged");
-          }
+      async finish(signal) {
+        const sliceMs = 8;
+        let deadline = performance.now() + sliceMs;
+        async function yieldToBrowser() {
+          await new Promise((resume) => setTimeout(resume, 0));
+          signal.throwIfAborted();
+          deadline = performance.now() + sliceMs;
         }
-        for (const parts of base.values()) output(parts, complete ? "removed" : "unknown");
-        target.clear();
-        base.clear();
+
+        signal.throwIfAborted();
+        try {
+          for (const [element, parts] of target) {
+            target.delete(element);
+            const before = base.get(element);
+            base.delete(element);
+            if (!before) {
+              output(parts, complete ? "added" : "unknown");
+            } else {
+              const { geometryChanged, presentationChanged } = compareElement(before, parts);
+              if (geometryChanged || presentationChanged) {
+                output(parts, "modified", before, geometryChanged ? before : undefined);
+              } else {
+                output(parts, "unchanged");
+              }
+            }
+            if (performance.now() >= deadline) await yieldToBrowser();
+          }
+          for (const [element, parts] of base) {
+            base.delete(element);
+            output(parts, complete ? "removed" : "unknown");
+            if (performance.now() >= deadline) await yieldToBrowser();
+          }
+        } finally {
+          target.clear();
+          base.clear();
+        }
       },
     };
   }
