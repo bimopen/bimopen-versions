@@ -12,6 +12,7 @@ use bimv_core::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+mod wire;
 
 /// Element metadata supplied by BIMopen's `elements` query.
 #[derive(Debug, Deserialize)]
@@ -174,6 +175,70 @@ mod tests {
         assert_eq!(parts[1].0.uid, parts[0].0.uid);
         assert_eq!(parts[1].1.color, [0.0, 0.0, 1.0, 0.5]);
         assert_eq!(scene.bounds().unwrap().max, [1.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn encodes_multipart_geometry_and_presentation_in_neutral_wire() {
+        use bimv_core::{
+            ContentId, ProjectId,
+            adapter::scene::{
+                GeometryCoverage, IdentityCoverage, SCENE_PROTOCOL_VERSION, SceneCoverageDetails,
+                SceneDescriptor, wire::verify_scene,
+            },
+        };
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &ClockFixture, &NeverCancelled)
+                .unwrap();
+        let limits = SceneLimits::default();
+        let scene = HostSceneInput::from_plugin_queries(ELEMENTS, PARTS, limits, &mut cx).unwrap();
+        let descriptor = SceneDescriptor {
+            protocol_version: SCENE_PROTOCOL_VERSION,
+            project: ProjectId::from_bytes([1; 16]),
+            revision: ContentId::hash(b"retained revision"),
+            adapter_declaration: ContentId::hash(b"adapter declaration"),
+            scene_id: ContentId::hash(b"scene"),
+            generator_id: "bimopen".into(),
+            generator_version: "2027".into(),
+            coordinate_system: "model".into(),
+            units: "m".into(),
+            geometry_scope: "Fixture 3D view".into(),
+            bounds: Bounds3 {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+            object_count: 0,
+            identity_coverage: IdentityCoverage::Permanent,
+            geometry_coverage: GeometryCoverage::Complete,
+        };
+        let mut bytes = Vec::new();
+        let (actual, report) = scene
+            .write_wire_scene(
+                descriptor,
+                SceneCoverageDetails::default(),
+                &mut bytes,
+                limits,
+                &mut cx,
+            )
+            .unwrap();
+        assert_eq!(
+            actual.identity_coverage,
+            IdentityCoverage::RepresentationOnly
+        );
+        assert_eq!(actual.bounds.max, [1.0, 1.0, 2.0]);
+        assert_eq!(report.scene.objects, 2);
+        assert_eq!(report.scene.vertices, 6);
+        assert_eq!(report.scene.indices, 6);
+        assert_eq!(
+            verify_scene(&bytes, limits, &mut cx).unwrap(),
+            (actual, report)
+        );
+        for text in [
+            b"Brick".as_slice(),
+            b"Glass".as_slice(),
+            b"01010101010101010101010101010101".as_slice(),
+        ] {
+            assert!(bytes.windows(text.len()).any(|window| window == text));
+        }
     }
 
     #[test]

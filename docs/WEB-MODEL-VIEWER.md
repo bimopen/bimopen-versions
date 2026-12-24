@@ -266,7 +266,11 @@ category, material and color. The plugin can join the two answers within
 one command invocation. The BIMopen adapter's
 `scene_input::HostSceneInput` reads these JSON responses, checks the
 element mapping and geometry limits, and keeps each host material part
-available for the scene encoder. Selection and 3D view scope must be recorded explicitly. If a
+available for the scene encoder.
+`HostSceneInput::write_wire_scene` writes version 2 frames for the
+caller-supplied revision and view scope. Multipart elements retain
+their UID in the inspector. Their mesh ordinals are presentation-only,
+so such scenes do not qualify for permanent-identity visual comparison. Selection and 3D view scope must be recorded explicitly. If a
 part cannot be mapped to an element, the provider must describe incomplete
 coverage or reject the export.
 
