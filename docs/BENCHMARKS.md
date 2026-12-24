@@ -3398,3 +3398,26 @@ database access, pagination, transport and rendering.
 | --- | --- |
 | Baseline | 194.635, 194.479, 179.578, 212.551, 192.829, 200.206, 209.813, 195.266, 207.466, 234.582 |
 | Updated | 144.197, 144.206, 151.899, 192.362, 137.036, 144.273, 153.238, 152.419, 159.934, 159.652 |
+
+### Divergence counts on the same revision graph (2026-12-25)
+
+The portable release-mode probe repeated the comparison for revision
+distance on the 48,383-revision fixture. Both implementations read the
+full graph once and returned 24,127 revisions exclusive to each branch
+and 129 common revisions. The baseline was `728fef9`. Ten measured pairs
+alternated implementation order after two warm-up pairs.
+
+| Revision distance | Min / median / max (ms) | Accounted work units |
+| --- | ---: | ---: |
+| Separate topological sort | 378.699 / 399.759 / 498.453 | 436,461 |
+| Reuse graph load order | 292.742 / 303.032 / 438.681 | 242,423 |
+
+The median fell by 24.2%. The ranges overlap and other processes could
+use the host during the run. The bounds still cover the complete graph,
+including histories that have no common ancestor. The timing excludes
+database access, transport and rendering.
+
+| Implementation | Raw samples in milliseconds, in pair order |
+| --- | --- |
+| Baseline | 397.787, 383.248, 418.022, 402.011, 498.453, 401.732, 406.341, 378.699, 385.331, 393.140 |
+| Updated | 297.035, 299.331, 317.215, 301.826, 366.495, 343.326, 438.681, 301.765, 292.742, 304.239 |

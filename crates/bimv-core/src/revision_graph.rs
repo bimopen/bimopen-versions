@@ -508,19 +508,21 @@ fn seed_flags(
     Ok(flags)
 }
 
-fn flags(
-    store: &impl RevisionStore,
-    graph: &Graph,
-    order: &[ContentId],
-    a: ContentId,
-    b: Option<ContentId>,
+fn reachable_flags(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tips: [ContentId; 2],
+    mark_both: bool,
     budget: &mut Budget,
 ) -> Result<BTreeMap<ContentId, u8>> {
-    let mut flags = seed_flags(graph, a, b, budget)?;
-    for id in order {
+    let mut postorder = Vec::new();
+    let graph = load_with_postorder(store, project, &tips, false, budget, Some(&mut postorder))?;
+    let mut flags = seed_flags(&graph, tips[0], mark_both.then_some(tips[1]), budget)?;
+    // The verified traversal finishes every parent before its children.
+    for id in postorder.into_iter().rev() {
         budget.step(store)?;
-        let bits = flags[id] & 3;
-        for parent in &graph[id].parents {
+        let bits = flags[&id];
+        for parent in &graph[&id].parents {
             budget.step(store)?;
             *flags.get_mut(parent).expect("loaded parent") |= bits;
         }
@@ -544,9 +546,7 @@ pub fn revision_distance(
     limits: GraphLimits,
 ) -> Result<GraphResult<RevisionDistance>> {
     let mut budget = Budget::new(limits);
-    let graph = load(store, project, &[left, right], false, &mut budget)?;
-    let order = topo(store, &graph, &mut budget)?;
-    let flags = flags(store, &graph, &order, left, Some(right), &mut budget)?;
+    let flags = reachable_flags(store, project, [left, right], true, &mut budget)?;
     let mut distance = RevisionDistance::default();
     for bits in flags.values() {
         budget.step(store)?;
@@ -578,9 +578,7 @@ pub fn is_ancestor(
     limits: GraphLimits,
 ) -> Result<GraphResult<bool>> {
     let mut budget = Budget::new(limits);
-    let graph = load(store, project, &[ancestor, descendant], false, &mut budget)?;
-    let order = topo(store, &graph, &mut budget)?;
-    let flags = flags(store, &graph, &order, descendant, None, &mut budget)?;
+    let flags = reachable_flags(store, project, [descendant, ancestor], false, &mut budget)?;
     budget.check(store)?;
     Ok(GraphResult {
         value: flags[&ancestor] & 1 != 0,
@@ -597,9 +595,7 @@ pub(crate) fn is_common_ancestor(
     limits: GraphLimits,
 ) -> Result<bool> {
     let mut budget = Budget::new(limits);
-    let graph = load(store, project, &tips, false, &mut budget)?;
-    let order = topo(store, &graph, &mut budget)?;
-    let flags = flags(store, &graph, &order, tips[0], Some(tips[1]), &mut budget)?;
+    let flags = reachable_flags(store, project, tips, true, &mut budget)?;
     budget.check(store)?;
     Ok(flags.get(&base).is_some_and(|bits| bits & 3 == 3))
 }
@@ -849,6 +845,57 @@ mod tests {
                     expected,
                 );
             }
+        }
+    }
+
+    #[test]
+    fn reachability_checks_both_histories_within_a_smaller_work_budget() {
+        let (mut store, [a, b, _, d, e]) = fixture();
+        let other = linear(&mut store, None, 6);
+        let mut baseline = Budget::new(GraphLimits::default());
+        let graph = load(&mut store, project(), &[d, e], false, &mut baseline).unwrap();
+        let order = topo(&store, &graph, &mut baseline).unwrap();
+        let mut flags = seed_flags(&graph, d, Some(e), &mut baseline).unwrap();
+        for id in order {
+            baseline.step(&store).unwrap();
+            let bits = flags[&id];
+            for parent in &graph[&id].parents {
+                baseline.step(&store).unwrap();
+                *flags.get_mut(parent).unwrap() |= bits;
+            }
+        }
+        let limits = GraphLimits {
+            max_work: baseline.report.work - 1,
+            ..GraphLimits::default()
+        };
+        let result = revision_distance(&mut store, project(), d, e, limits).unwrap();
+        assert_eq!(
+            result.value,
+            RevisionDistance {
+                left_only: 1,
+                right_only: 1,
+                shared: 3
+            }
+        );
+        assert!(
+            is_ancestor(&mut store, project(), b, e, limits)
+                .unwrap()
+                .value
+        );
+        assert!(
+            !is_ancestor(&mut store, project(), other, e, limits)
+                .unwrap()
+                .value
+        );
+        assert!(
+            is_ancestor(&mut store, project(), a, d, limits)
+                .unwrap()
+                .value
+        );
+        #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+        {
+            assert!(is_common_ancestor(&mut store, project(), b, [d, e], limits).unwrap());
+            assert!(!is_common_ancestor(&mut store, project(), d, [d, e], limits).unwrap());
         }
     }
 
