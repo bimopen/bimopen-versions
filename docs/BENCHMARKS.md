@@ -2330,6 +2330,19 @@ write latency, catalog bookkeeping and other work within each publication.
 To repeat it, run the ignored `catalog_scale` test in release with
 `--nocapture`.
 
+A Linux syscall profile of the same release test at `d62354d` passed
+with `strace -f -c -w -e trace=fsync,fdatasync,syncfs,msync`. Across the
+traced process there were **100,048 `fsync` calls** taking **51.563 s**
+and **20,031 `fdatasync` calls** taking **6.843 s**, with no errors.
+This is about 12 synchronization calls per publication when normalized
+by the fixture size, including setup and teardown in the totals.
+The traced run took 242.97 s (189.614 s publication, 51.849 s reopen and
+audit, 0.057 s pagination). Tracing materially increased the runtime.
+The 58.407 s of traced synchronization wall time must not be subtracted
+from the untraced run or interpreted as device-only I/O latency. This
+profile used the production durability barriers and made no change to
+storage behavior.
+
 Reproduce with a new destination directory:
 
 ```sh
