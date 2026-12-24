@@ -174,6 +174,95 @@ fn only_an_explicit_recovery_miss_keeps_the_connection_usable() {
 }
 
 #[test]
+fn edit_acknowledgements_are_bound_to_the_prepared_batch_and_its_first_receipt() {
+    let target = target();
+    let batch = batch(&target);
+    let revision = ContentId::hash(b"committed revision");
+    let prepared = json!({"version":1,"id":1,"ok":true,"result":{"token":1}});
+    let accepted = json!({"version":1,"id":2,"ok":true,"result":{
+        "receipt":{"revision":revision,"durability":"local-durable","attribution":"unattributed-draft","replayed":false},
+        "session":{"revision":revision,"declaration":batch.declaration,"records":1,"record_bytes":1024},
+        "semantically_validated":false
+    }});
+    for (fields, value) in [
+        (
+            "/result/session/declaration",
+            json!(ContentId::hash(b"other declaration")),
+        ),
+        ("/result/session/revision", json!(batch.base)),
+        ("/result/receipt/durability", json!("shared-confirmed")),
+        ("/result/receipt/attribution", json!("signed")),
+        ("/result/receipt/revision", json!(batch.base)),
+        ("/result/semantically_validated", json!(true)),
+    ] {
+        let mut rejected = accepted.clone();
+        *rejected.pointer_mut(fields).unwrap() = value;
+        let mut client = EditorClient::connect(
+            frames(&[
+                greeting(&target, MAX_FRAME_BYTES),
+                prepared.clone(),
+                rejected,
+            ]),
+            Vec::new(),
+            target.clone(),
+        )
+        .unwrap();
+        client.prepare_edit(&batch).unwrap();
+        assert!(matches!(client.commit_edit(), Err(Error::Protocol(_))));
+        assert!(matches!(client.head(), Err(Error::Closed)));
+    }
+    let mut replayed = accepted.clone();
+    replayed["id"] = json!(3);
+    replayed["result"]["receipt"]["replayed"] = json!(true);
+    let mut wrong_receipt = replayed.clone();
+    wrong_receipt["id"] = json!(4);
+    wrong_receipt["result"]["receipt"]["revision"] = json!(ContentId::hash(b"wrong replay"));
+    let mut client = EditorClient::connect(
+        frames(&[
+            greeting(&target, MAX_FRAME_BYTES),
+            prepared,
+            accepted,
+            replayed,
+            wrong_receipt,
+        ]),
+        Vec::new(),
+        target,
+    )
+    .unwrap();
+    client.prepare_edit(&batch).unwrap();
+    assert_eq!(client.commit_edit().unwrap().receipt.revision, revision);
+    assert!(client.commit_edit().unwrap().receipt.replayed);
+    assert!(matches!(client.commit_edit(), Err(Error::Protocol(_))));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}
+
+#[test]
+fn recovery_never_accepts_a_fresh_or_semantically_validated_receipt() {
+    let target = target();
+    let batch = batch(&target);
+    let receipt = json!({"revision":ContentId::hash(b"retained"),
+        "durability":"local-durable","attribution":"unattributed-draft","replayed":true});
+    for (replayed, validated) in [(true, false), (false, false), (true, true)] {
+        let mut reply = json!({"version":1,"id":1,"ok":true,"result":{
+            "receipt":receipt,"semantically_validated":validated}});
+        reply["result"]["receipt"]["replayed"] = json!(replayed);
+        let mut client = EditorClient::connect(
+            frames(&[greeting(&target, MAX_FRAME_BYTES), reply]),
+            Vec::new(),
+            target.clone(),
+        )
+        .unwrap();
+        let recovered = client.recover_edit(&batch);
+        if replayed && !validated {
+            assert!(recovered.unwrap().receipt.unwrap().replayed);
+        } else {
+            assert!(matches!(recovered, Err(Error::Protocol(_))));
+            assert!(matches!(client.head(), Err(Error::Closed)));
+        }
+    }
+}
+
+#[test]
 fn nonterminal_refusal_preserves_request_order_and_terminal_refusal_ends_it() {
     let target = target();
     let ready = greeting(&target, MAX_FRAME_BYTES);

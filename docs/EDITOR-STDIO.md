@@ -945,8 +945,13 @@ retained baseline and declaration. `prepare_edit` stores its token in the
 client. Call `commit_edit` and `discard_edit` on that same client. If a
 response is lost, the connection stops accepting requests. Reconnect to
 that replica, then call `recover_edit` with the original batch. A verified
-miss is represented by an explicit `null` receipt. Batch capture and applying
-revisions to the host document remain the host adapter's responsibility.
+miss is represented by an explicit `null` receipt. The client also checks
+that save and recovery receipts report local draft durability and no semantic
+validation. A fresh save must agree with the resulting session and the
+prepared declaration; a retry after an acknowledgement must return the same
+receipt revision. A response that violates these checks closes the client
+connection. Batch capture and applying revisions to the host document remain
+the host adapter's responsibility.
 
 1. Call `open_edit` with the current branch `revision`. The result contains
    `session` with `revision`, `declaration`, `records`, and `record_bytes`.

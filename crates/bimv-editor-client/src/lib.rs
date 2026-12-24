@@ -102,6 +102,14 @@ pub struct DraftReceipt {
     pub replayed: bool,
 }
 
+impl DraftReceipt {
+    fn is_local_draft_for(&self, base: ContentId) -> bool {
+        self.revision != base
+            && self.durability == "local-durable"
+            && self.attribution == "unattributed-draft"
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CommittedEdit {
     pub receipt: DraftReceipt,
@@ -439,6 +447,14 @@ pub struct ScenePublicationReceipt {
     pub total_bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+struct PendingEdit {
+    token: u64,
+    base: ContentId,
+    declaration: ContentId,
+    acknowledged: Option<ContentId>,
+}
+
 /// One ordered edit connection. Local input errors and nonterminal remote
 /// refusals leave it usable. An I/O error, a terminal refusal or an invalid
 /// response closes it to further requests. A missing commit reply leaves the
@@ -478,7 +494,7 @@ pub struct EditorClient<R, W> {
     web_preview_url: Option<String>,
     last_id: u64,
     local_revert: bool,
-    pending: Option<u64>,
+    pending: Option<PendingEdit>,
     closed: bool,
 }
 
@@ -1341,7 +1357,12 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if reply.token != self.last_id {
             return self.protocol_error("prepared token does not match its request");
         }
-        self.pending = Some(reply.token);
+        self.pending = Some(PendingEdit {
+            token: reply.token,
+            base: batch.base,
+            declaration: batch.declaration,
+            acknowledged: None,
+        });
         Ok(())
     }
 
@@ -1349,13 +1370,29 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     /// connection survives asks for the existing receipt. The host must
     /// handle an unknown outcome before sending any replacement edit.
     pub fn commit_edit(&mut self) -> Result<CommittedEdit> {
-        let token = self.pending_token()?;
-        self.request(Request::CommitEdit { token })
+        let mut pending = self.pending_edit()?;
+        let reply: CommittedEdit = self.request(Request::CommitEdit {
+            token: pending.token,
+        })?;
+        let receipt = &reply.receipt;
+        if reply.semantically_validated
+            || !receipt.is_local_draft_for(pending.base)
+            || reply.session.declaration != pending.declaration
+            || (!receipt.replayed && reply.session.revision != receipt.revision)
+            || pending
+                .acknowledged
+                .is_some_and(|revision| !receipt.replayed || revision != receipt.revision)
+        {
+            return self.protocol_error("invalid local edit acknowledgement");
+        }
+        pending.acknowledged = Some(receipt.revision);
+        self.pending = Some(pending);
+        Ok(reply)
     }
 
     /// Release the retained batch and token, including after a durable commit.
     pub fn discard_edit(&mut self) -> Result<()> {
-        let token = self.pending_token()?;
+        let token = self.pending_edit()?.token;
         let _: Done = self.request(Request::DiscardEdit { token })?;
         self.pending = None;
         Ok(())
@@ -1370,9 +1407,18 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     /// and any subsequent attempt to the host.
     pub fn recover_edit(&mut self, batch: &RecordBatch) -> Result<RecoveredEdit> {
         self.require_target(batch)?;
-        self.request(Request::RecoverEdit {
+        let reply: RecoveredEdit = self.request(Request::RecoverEdit {
             batch: batch.into(),
-        })
+        })?;
+        if reply.semantically_validated
+            || reply
+                .receipt
+                .as_ref()
+                .is_some_and(|receipt| !receipt.replayed || !receipt.is_local_draft_for(batch.base))
+        {
+            return self.protocol_error("invalid local edit recovery acknowledgement");
+        }
+        Ok(reply)
     }
 
     /// Private loopback URL advertised by a child launched with preview enabled.
@@ -1651,7 +1697,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(())
     }
 
-    fn pending_token(&self) -> Result<u64> {
+    fn pending_edit(&self) -> Result<PendingEdit> {
         self.ensure_open()?;
         self.pending.ok_or(Error::Input("no prepared editor batch"))
     }
