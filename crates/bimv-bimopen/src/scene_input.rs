@@ -583,6 +583,27 @@ mod tests {
             bound_descriptor.identity_coverage,
             IdentityCoverage::Permanent
         );
+        let decimal_mesh = br#"[{"id":7,"category":"Walls","material":"Brick",
+            "color":[1,0,0,1],"tris":[1.123456,0,0,2,0,0,1.123456,1,0]}]"#;
+        let decimal_scene =
+            HostSceneInput::from_plugin_queries(ELEMENTS, decimal_mesh, limits, &mut cx).unwrap();
+        let mut decimal_wire = Vec::new();
+        let (original, _) = decimal_scene
+            .write_wire_scene(
+                descriptor.clone(),
+                SceneCoverageDetails::default(),
+                &mut decimal_wire,
+                limits,
+                &mut cx,
+            )
+            .unwrap();
+        let (verified, _) = verify_scene(&decimal_wire, limits, &mut cx).unwrap();
+        assert_eq!(original.bounds.min[0], f64::from(1.123456_f32));
+        assert_eq!(
+            original.bounds.min[0].to_bits(),
+            verified.bounds.min[0].to_bits()
+        );
+
         let mut bytes = Vec::new();
         let (actual, report) = scene
             .write_wire_scene(
