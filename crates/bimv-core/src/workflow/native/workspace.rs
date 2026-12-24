@@ -199,7 +199,7 @@ impl Repository {
                 (Some((kind, operation)), Some(checkpoint)) => {
                     let description = discover_structured_workflow(
                         &store,
-                        name,
+                        Some(name),
                         Some((kind, operation)),
                         checkpoint,
                         cx,
@@ -212,7 +212,7 @@ impl Repository {
                 }
                 (None, Some(checkpoint)) if include_custom || reserved => {
                     if let Some(description) =
-                        discover_structured_workflow(&store, name, None, checkpoint, cx)?
+                        discover_structured_workflow(&store, Some(name), None, checkpoint, cx)?
                     {
                         if include_custom {
                             workspaces.push(description);
@@ -402,6 +402,35 @@ impl Repository {
         let budget = WriterBudget::new(limits, Instant::now())?;
         let description =
             self.audit_workspace(at, limits, cx, &budget, |_, audit, _| describe(audit))?;
+        budget.finish()?;
+        Ok(description)
+    }
+
+    /// Discover and audit the W-01 workspace owning an exact checkpoint.
+    /// No current workspace ref is required. A non-W-01 revision returns None.
+    pub fn describe_workflow_checkpoint(
+        &self,
+        checkpoint: ContentId,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Option<WorkflowWorkspaceDescription>> {
+        cx.check()?;
+        let budget = WriterBudget::new(limits, Instant::now())?;
+        let read = self.db.begin_read()?;
+        let profile = schema::read_profile(&read)?;
+        if profile.base() != Profile::Draft || !profile.has_dag() {
+            return Ok(None);
+        }
+        crate::merge_store::project(&read.open_table(META)?, self)?;
+        let store = Store {
+            read: &read,
+            objects: read.open_table(OBJECTS)?,
+            budget: &budget,
+            limits,
+            project: self.project(),
+            draft_limits: self.draft_limits(),
+        };
+        let description = discover_structured_workflow(&store, None, None, checkpoint, cx)?;
         budget.finish()?;
         Ok(description)
     }
@@ -762,16 +791,18 @@ fn is_canonical_workflow_namespace(name: &str) -> bool {
 
 fn discover_structured_workflow(
     store: &Store<'_>,
-    name: &str,
+    name: Option<&str>,
     canonical: Option<(Kind, crate::WorkflowOperationId)>,
     checkpoint: ContentId,
     cx: &mut OperationContext<'_>,
 ) -> Result<Option<WorkflowWorkspaceDescription>> {
+    let skip_unrecognized_ref = name.is_some() && canonical.is_none();
     store.budget.reserve(REVISION_SCRATCH)?;
     let mut revision = match store.revision(checkpoint) {
         Ok(revision) => revision,
         Err(Error::Integrity(message))
-            if canonical.is_none() && message == "unsupported object profile or kind" =>
+            if (skip_unrecognized_ref || name.is_none())
+                && message == "unsupported object profile or kind" =>
         {
             store.budget.release(REVISION_SCRATCH)?;
             return Ok(None);
@@ -793,7 +824,7 @@ fn discover_structured_workflow(
         cx.remaining_input_bytes().min(WORKFLOW_CONTEXT_BYTES),
     ) {
         Ok(value) => value,
-        Err(Error::Limit("workflow history object bytes")) if canonical.is_none() => {
+        Err(Error::Limit("workflow history object bytes")) if skip_unrecognized_ref => {
             drop(revision);
             store.budget.release(REVISION_SCRATCH)?;
             return Ok(None);
@@ -803,7 +834,7 @@ fn discover_structured_workflow(
     let decoded = decode(&context_value.value()[4..], cx);
     let record = match decoded {
         Ok(record) => record,
-        Err(Error::Invalid(_)) if canonical.is_none() => {
+        Err(Error::Invalid(_)) if skip_unrecognized_ref => {
             drop(context_value);
             drop(revision);
             store.budget.release(REVISION_SCRATCH)?;
@@ -813,7 +844,7 @@ fn discover_structured_workflow(
     };
     let context = match record {
         Record::Context(context) => context,
-        _ if canonical.is_none() => {
+        _ if skip_unrecognized_ref => {
             drop(context_value);
             drop(revision);
             store.budget.release(REVISION_SCRATCH)?;
@@ -832,7 +863,7 @@ fn discover_structured_workflow(
         Roles::Integration { workspace, .. } => (Kind::Integration, workspace),
         Roles::LinearReplay { workspace, .. } => (Kind::LinearReplay, workspace),
     };
-    if workspace != name {
+    if name.is_some_and(|name| workspace != name) {
         drop(context_value);
         drop(revision);
         store.budget.release(REVISION_SCRATCH)?;

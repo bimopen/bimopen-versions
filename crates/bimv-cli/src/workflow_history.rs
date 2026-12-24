@@ -54,6 +54,12 @@ impl StatusArgs {
     ) -> Result<Value> {
         let repo = Repository::open(&self.path)?;
         let Some(genesis) = self.genesis else {
+            if self.workspace_branch.is_none()
+                && let Some(description) =
+                    repo.describe_workflow_checkpoint(self.checkpoint, limits, cx)?
+            {
+                return Ok(report(status(description)));
+            }
             let limits = self.legacy.edited();
             let observation = match &self.workspace_branch {
                 Some(branch) => history::inspect_at(&repo, branch, self.checkpoint, limits)?,

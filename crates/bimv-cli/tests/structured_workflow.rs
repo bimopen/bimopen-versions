@@ -530,6 +530,22 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
         .unwrap();
     let workspace_tip = completed["checkpoint"].as_str().unwrap();
     let terminal = success(&selected(&fixture.path, "status", genesis, workspace_tip));
+    let by_checkpoint =
+        |path, checkpoint| success(&["workflow", "status", path, "--checkpoint", checkpoint]);
+    assert_eq!(by_checkpoint(p(&fixture.path), workspace_tip), terminal);
+    assert_eq!(by_checkpoint(p(&fixture.path), genesis), observed);
+    refusal(
+        &[
+            "workflow",
+            "status",
+            p(&fixture.path),
+            "--checkpoint",
+            workspace_tip,
+            "--max-rebase-workspace-revisions",
+            "1",
+        ],
+        "rebase audit workspace revisions",
+    );
     assert_eq!(terminal["state"]["phase"], "finalized");
     let repo = Repository::open(&fixture.path).unwrap();
     assert_eq!(
@@ -573,6 +589,7 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
         success(&selected(&restored, "status", genesis, workspace_tip)),
         terminal
     );
+    assert_eq!(by_checkpoint(p(&restored), workspace_tip), terminal);
     finish[2] = p(&restored);
     assert_eq!(success(&finish)["model_receipt"]["replayed"], true);
     start_command[2] = p(&restored);
@@ -842,6 +859,17 @@ fn replay_skips_applies_and_publishes_from_separate_commands() {
     ]);
     let published = success(&publish);
     assert_eq!(published["state"]["phase"], "published");
+    let published_tip = published["checkpoint"].as_str().unwrap();
+    assert_eq!(
+        success(&[
+            "workflow",
+            "status",
+            p(&fixture.path),
+            "--checkpoint",
+            published_tip
+        ]),
+        success(&selected(&fixture.path, "status", genesis, published_tip)),
+    );
     assert_eq!(success(&publish)["workspace_receipt"]["replayed"], true);
     let retry = success(&replay);
     assert_eq!(retry["genesis"], start["genesis"]);
