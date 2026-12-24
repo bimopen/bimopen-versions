@@ -10,8 +10,16 @@ use bimv_core::{
         scene::{Bounds3, SceneLimits},
     },
 };
-use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use serde::{
+    Deserialize,
+    de::{DeserializeOwned, SeqAccess, Visitor},
+};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::{self, BufReader, Read},
+};
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 mod inbox;
 mod partition;
@@ -67,16 +75,61 @@ impl HostSceneInput {
             return Err(Error::Limit("scene query input bytes"));
         }
         cx.charge_input(bytes)?;
-        let elements: Vec<HostElement> = serde_json::from_slice(elements_json)
-            .map_err(|_| Error::Invalid("invalid BIMopen elements query"))?;
-        let parts: Vec<HostPart> = serde_json::from_slice(parts_json)
-            .map_err(|_| Error::Invalid("invalid BIMopen parts query"))?;
-        if elements.len() > cx.limits().max_records || parts.len() > limits.max_objects {
-            return Err(Error::Limit("scene query row count"));
+        Self::decode_queries(
+            serde_json::Deserializer::from_slice(elements_json),
+            serde_json::Deserializer::from_slice(parts_json),
+            limits,
+            cx,
+        )
+    }
+
+    /// Decode host query arrays from streams without holding the JSON bodies.
+    /// Both readers share one input allowance, including trailing whitespace.
+    /// The checked geometry and metadata remain in memory for partitioning.
+    pub fn from_plugin_readers(
+        elements_json: impl Read,
+        parts_json: impl Read,
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        cx.check()?;
+        let limit = limits.max_scene_bytes.min(cx.remaining_input_bytes());
+        let remaining = Cell::new(limit);
+        let overflow = Cell::new(false);
+        let result = Self::decode_queries(
+            serde_json::Deserializer::from_reader(BufReader::new(QueryReader {
+                source: elements_json,
+                remaining: &remaining,
+                overflow: &overflow,
+            })),
+            serde_json::Deserializer::from_reader(BufReader::new(QueryReader {
+                source: parts_json,
+                remaining: &remaining,
+                overflow: &overflow,
+            })),
+            limits,
+            cx,
+        );
+        cx.charge_input(limit - remaining.get())?;
+        if overflow.get() {
+            return Err(Error::Limit("scene query input bytes"));
         }
+        result
+    }
+
+    fn decode_queries<'de>(
+        mut elements: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+        mut parts: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
         let mut elements_by_id = BTreeMap::new();
         let mut uids = BTreeSet::new();
-        for element in elements {
+        let malformed = "invalid BIMopen elements query";
+        read_rows(&mut elements, malformed, |element: HostElement| {
+            if elements_by_id.len() >= cx.limits().max_records {
+                return Err(Error::Limit("scene query row count"));
+            }
             cx.charge_work(1)?;
             if element.uid.as_bytes() == &[0; 16]
                 || !uids.insert(element.uid)
@@ -86,12 +139,20 @@ impl HostSceneInput {
                     "duplicate or missing BIMopen element identity",
                 ));
             }
-        }
+            Ok(())
+        })?;
+        elements.end().map_err(|_| Error::Invalid(malformed))?;
+        drop(uids);
 
         let mut bounds = None;
         let mut element_bounds = BTreeMap::new();
         let mut vertices = 0usize;
-        for part in &parts {
+        let mut host_parts = Vec::new();
+        let malformed = "invalid BIMopen parts query";
+        read_rows(&mut parts, malformed, |part: HostPart| {
+            if host_parts.len() >= limits.max_objects {
+                return Err(Error::Limit("scene query row count"));
+            }
             let count = part.tris.len() / 3;
             if !elements_by_id.contains_key(&part.id) {
                 return Err(Error::Invalid("BIMopen scene part has no element identity"));
@@ -134,10 +195,13 @@ impl HostSceneInput {
                     .and_modify(|b| extend_bounds(b, part_bounds))
                     .or_insert(part_bounds);
             }
-        }
+            host_parts.push(part);
+            Ok(())
+        })?;
+        parts.end().map_err(|_| Error::Invalid(malformed))?;
         Ok(Self {
             elements: elements_by_id,
-            parts,
+            parts: host_parts,
             bounds,
             element_bounds,
         })
@@ -152,6 +216,71 @@ impl HostSceneInput {
             .iter()
             .map(|part| (&self.elements[&part.id], part))
     }
+}
+
+struct QueryReader<'a, R> {
+    source: R,
+    remaining: &'a Cell<usize>,
+    overflow: &'a Cell<bool>,
+}
+
+impl<R: Read> Read for QueryReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.remaining.get();
+        if remaining == 0 && !buf.is_empty() {
+            if self.source.read(&mut [0])? == 0 {
+                return Ok(0);
+            }
+            self.overflow.set(true);
+            return Err(io::Error::other("scene input allowance exhausted"));
+        }
+        let length = buf.len().min(remaining);
+        let size = self.source.read(&mut buf[..length])?;
+        self.remaining.set(remaining - size);
+        Ok(size)
+    }
+}
+
+fn read_rows<'de, T: DeserializeOwned>(
+    deserializer: impl serde::Deserializer<'de>,
+    malformed: &'static str,
+    mut take: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    struct Rows<T, F>(F, std::marker::PhantomData<T>);
+    impl<'de, T, F> Visitor<'de> for Rows<T, F>
+    where
+        F: FnMut(T) -> std::result::Result<(), &'static str>,
+        T: DeserializeOwned,
+    {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an array of BIMopen query rows")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(
+            mut self,
+            mut rows: A,
+        ) -> std::result::Result<(), A::Error> {
+            while let Some(row) = rows.next_element::<T>()? {
+                (self.0)(row).map_err(serde::de::Error::custom)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut failure = None;
+    let decoded = deserializer.deserialize_seq(Rows(
+        |row| match take(row) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                failure = Some(error);
+                Err("invalid BIMopen scene row")
+            }
+        },
+        std::marker::PhantomData,
+    ));
+    failure.map_or_else(|| decoded.map_err(|_| Error::Invalid(malformed)), Err)
 }
 
 fn include_bounds(bounds: &mut Option<Bounds3>, other: Bounds3) {
@@ -390,6 +519,55 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"wrong bytes");
             assert_eq!(std::fs::read_dir(inbox.path()).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn streamed_queries_match_slice_input_and_enforce_shared_limits() {
+        let limits = SceneLimits {
+            max_scene_bytes: ELEMENTS.len() + PARTS.len(),
+            ..SceneLimits::default()
+        };
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &ClockFixture, &NeverCancelled)
+                .unwrap();
+        let buffered =
+            HostSceneInput::from_plugin_queries(ELEMENTS, PARTS, limits, &mut cx).unwrap();
+        let streamed =
+            HostSceneInput::from_plugin_readers(ELEMENTS, PARTS, limits, &mut cx).unwrap();
+        assert_eq!(streamed.bounds(), buffered.bounds());
+        assert_eq!(streamed.parts().len(), buffered.parts().len());
+        for ((element, part), (other, other_part)) in streamed.parts().zip(buffered.parts()) {
+            assert_eq!(element.uid, other.uid);
+            assert_eq!(part.tris, other_part.tris);
+            assert_eq!(part.material, other_part.material);
+        }
+        let trailing = [PARTS, b" "].concat();
+        assert!(matches!(
+            HostSceneInput::from_plugin_readers(ELEMENTS, trailing.as_slice(), limits, &mut cx),
+            Err(Error::Limit("scene query input bytes"))
+        ));
+        let trailing = [PARTS, b"[]"].concat();
+        assert!(matches!(
+            HostSceneInput::from_plugin_readers(
+                ELEMENTS,
+                trailing.as_slice(),
+                SceneLimits::default(),
+                &mut cx,
+            ),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            HostSceneInput::from_plugin_readers(
+                ELEMENTS,
+                PARTS,
+                SceneLimits {
+                    max_objects: 1,
+                    ..limits
+                },
+                &mut cx,
+            ),
+            Err(Error::Limit("scene query row count"))
+        ));
     }
 
     #[test]

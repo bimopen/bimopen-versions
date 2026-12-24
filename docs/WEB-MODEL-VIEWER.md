@@ -289,7 +289,11 @@ category, material and color. The plugin can join the two answers within
 one command invocation. The BIMopen adapter's
 `scene_input::HostSceneInput` reads these JSON responses, checks the
 element mapping and geometry limits, and keeps each host material part
-available for the scene encoder.
+available for the scene encoder. Query arrays can also be decoded with
+`HostSceneInput::from_plugin_readers`, using one shared byte allowance
+and validating rows as they are read. This avoids collecting complete
+JSON bodies in the adapter when the producer supplies streams. The
+validated geometry remains available for partitioning.
 `HostSceneInput::write_wire_scene` writes version 3 frames for the
 caller-supplied revision and view scope. The encoder converts BIMopen's
 right-handed Z-up coordinates to right-handed Y-up for the viewer. All
