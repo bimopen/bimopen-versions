@@ -281,6 +281,25 @@ revision requires the native host to establish that the exact document
 state was saved. Large-model qualification requires bounded host geometry
 queries and a streaming handoff.
 
+### Executed scene handoff check
+
+A local Linux qualification invoked BIMopen's command query implementation
+on the archived inputs for two building samples. It used the built-in host
+components available to the qualification process and declared partial
+coverage because it did not load runtime geometry plugins. An independent
+database comparison matched every native table and record against each
+retained archive before encoding the scene for its exact revision. The
+neutral wire reader then verified the descriptor, mesh counts and stream.
+
+| Sample | Mesh parts | Triangles | Scene bytes |
+| --- | ---: | ---: | ---: |
+| `casa.bpr` | 339 | 12,956 | 738,833 |
+| `villa-aurora.bpr` | 573 | 19,552 | 1,137,925 |
+
+This qualifies the host-to-wire handoff for these exports. Browser
+rendering, runtime plugin export, cross-revision identity for multipart
+elements and large-model latency remain separate checks.
+
 ## Next delivery steps
 
 1. Define the handoff for a headless BIMopen run that generates meshes from
