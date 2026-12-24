@@ -614,7 +614,18 @@ A recovery-only pass reports `cache_retired`. If the process exits
 after import and before writing a valid retirement plan, use the
 retained transfer ID with `--resume` to reverify it and retire it.
 A malformed control file or another maintenance operation requires
-explicit inspection. The [cache lifecycle
+explicit inspection. If model retirement finishes before delivery of a
+fixed scene package, a complete scene cache can be recovered independently
+with `unpack-scenes`, using its own manifest and index.
+
+A Linux check at `3b06b6b` resumed two fully cached Casa transfers with
+an unavailable SSH configuration and `--retire-completed`. The watcher
+retained the exact received model reference and removed its delta
+transfer from cache. The scene transfer remained complete, and the
+inbox package was byte-for-byte identical to the original packed
+directory.
+
+The [cache lifecycle
 limits](TRANSFER-CACHE-LIFECYCLE.md#resource-limits) govern each
 retirement separately from the synchronization pass.
 
