@@ -497,6 +497,28 @@ same revision. Open that revision in the local web viewer to inspect it.
 The producer remains responsible for ensuring the capture and revision
 describe the same document state.
 
+### Headless plugin smoke check
+
+On Linux, the BIMopen command loader instantiated the packaged WebAssembly
+component and invoked the export against live query results from two native
+2027 models. The host registered its built-in kinds and opened each file
+in memory. The command returned one save-file effect containing the exact
+element and geometry query arrays. A failing query returned an error and
+produced no file effect.
+
+| Model | Capture bytes | Archived scene payload bytes | Mesh parts |
+| --- | ---: | ---: | ---: |
+| Casa | 1,203,623 | 750,320 | 339 |
+| Villa Aurora | 1,827,552 | 1,170,074 | 573 |
+
+The CLI imported each model archive, attached the capture to its exact
+revision, accepted an identical retry and exported the archived scene.
+Both exports declared partial geometry and representation-only identities.
+The original file checksums matched after the run. The harness exercised
+the host loader and command-query bridge with built-in kinds. Desktop save
+dialogs, runtime geometry plugins and automatic version binding are
+outside this check.
+
 ## Next delivery steps
 
 1. Define the handoff for a headless BIMopen run that generates meshes from
