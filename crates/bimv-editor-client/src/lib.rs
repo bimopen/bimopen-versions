@@ -141,6 +141,7 @@ struct BranchCapabilities {
     rows: u16,
     received: bool,
     create: bool,
+    delete: bool,
 }
 
 /// Metadata for a retained revision in child-before-parent order.
@@ -559,6 +560,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 rows: branch_rows,
                 received: greeting.received_branch_pages,
                 create: greeting.branch_create,
+                delete: greeting.branch_delete,
             },
             value_page_limits,
             overlay_selection_rows,
@@ -663,6 +665,38 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 .protocol_error("editor branch creation returned an unexpected name or revision");
         }
         Ok(reply.branch)
+    }
+
+    /// Whether this connection permits deleting ordinary local branches.
+    pub fn branch_deletion_available(&self) -> bool {
+        self.branches.delete
+    }
+
+    /// Remove an ordinary local branch reference while preserving its history.
+    /// Pass the observed head, or `None` only for an observed empty branch.
+    /// After an uncertain response, list branches before repeating the request.
+    pub fn delete_branch(&mut self, name: &str, expected_head: Option<ContentId>) -> Result<()> {
+        if !self.branch_deletion_available() {
+            return Err(Error::Input("editor branch deletion is unavailable"));
+        }
+        #[derive(Deserialize)]
+        struct DeletedBranch {
+            name: String,
+            deleted: bool,
+            history_retained: bool,
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            branch: DeletedBranch,
+        }
+        let Reply { branch } = self.request(Request::DeleteBranch {
+            name,
+            expected_head,
+        })?;
+        if branch.name != name || !branch.deleted || !branch.history_retained {
+            return self.protocol_error("invalid editor branch deletion acknowledgement");
+        }
+        Ok(())
     }
 
     /// Browse an immutable history. Pass the same tip and the returned
@@ -1561,6 +1595,8 @@ struct Greeting {
     received_branch_pages: bool,
     #[serde(default)]
     branch_create: bool,
+    #[serde(default)]
+    branch_delete: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -1689,6 +1725,10 @@ enum Request<'a> {
     CreateBranch {
         name: &'a str,
         from: ContentId,
+    },
+    DeleteBranch {
+        name: &'a str,
+        expected_head: Option<ContentId>,
     },
     CompareOverlaySelection {
         before: ContentId,

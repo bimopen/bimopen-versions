@@ -385,6 +385,49 @@ fn branches_page_and_fork_at_an_exact_head() {
 }
 
 #[test]
+fn branch_deletion_requires_permission_and_an_exact_acknowledgement() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    let mut legacy =
+        EditorClient::connect(frames(&[ready.clone()]), Vec::new(), target.clone()).unwrap();
+    assert!(!legacy.branch_deletion_available());
+    assert!(matches!(
+        legacy.delete_branch("draft", None),
+        Err(Error::Input(_))
+    ));
+    assert!(legacy.output.is_empty());
+
+    ready["branch_delete"] = json!(true);
+    let removed = json!({"version":1,"id":1,"ok":true,"result":{
+        "branch":{"name":"draft","deleted":true,"history_retained":true}
+    }});
+    let bad = json!({"version":1,"id":2,"ok":true,"result":{
+        "branch":{"name":"empty","deleted":true,"history_retained":false}
+    }});
+    let mut client =
+        EditorClient::connect(frames(&[ready, removed, bad]), Vec::new(), target).unwrap();
+    let head = ContentId::hash(b"head");
+    assert!(client.branch_deletion_available());
+    client.delete_branch("draft", Some(head)).unwrap();
+    assert!(matches!(
+        client.delete_branch("empty", None),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+
+    let mut output = Cursor::new(client.output);
+    for expected in [json!(head), Value::Null] {
+        let mut length = [0; 4];
+        std::io::Read::read_exact(&mut output, &mut length).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(length) as usize];
+        std::io::Read::read_exact(&mut output, &mut body).unwrap();
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["request"]["op"], "delete_branch");
+        assert_eq!(request["request"].get("expected_head"), Some(&expected));
+    }
+}
+
+#[test]
 fn history_pins_the_tip_and_rejects_an_inconsistent_cursor() {
     let target = target();
     let mut ready = greeting(&target, MAX_FRAME_BYTES);

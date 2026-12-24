@@ -345,7 +345,10 @@ remain available. This operation is limited to LocalDraft ordinary branch
 names; managed namespaces and protected profiles refuse it. A stale head
 returns `head_changed` without changing repository state. If a response is
 lost, list branches to determine whether deletion completed before retrying;
-an absent branch is reported as `branch_missing`.
+an absent branch is reported as `branch_missing`. Rust hosts can query
+`EditorClient::branch_deletion_available` and call
+`EditorClient::delete_branch`. The client checks the returned name and
+requires both deletion and history retention in the acknowledgement.
 
 This operation is an additive request and greeting capability in protocol
 version 1. Clients must wait for `branch_delete: true` before sending it;
