@@ -217,6 +217,10 @@ Before matching projected record IDs as the same objects in an overlay,
 check that both revisions use a compatible projection, identity scheme
 and lineage according to the host adapter. Requiring equal non-null
 declaration IDs is a conservative way to require identical declarations.
+The Rust client exposes this lookup as `EditorClient::revision_declaration`.
+It verifies the requested revision, project and canonical declaration
+commitment using the caller's adapter operation context. A positive result
+can supply the declaration ID for a guarded comparison.
 
 ### Start a guarded overlay comparison
 

@@ -5,7 +5,9 @@
 //! must retain for recovery. Use the client from a background worker.
 
 use bimv_core::{
-    ContentId, ElementId, NodeId, ProjectId, TransactionId, adapter::RecordBatch, draft::blob_id,
+    ContentId, ElementId, NodeId, ProjectId, TransactionId,
+    adapter::{AdapterDeclaration, OperationContext, RecordBatch, codec},
+    draft::blob_id,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
 use std::{
@@ -31,6 +33,8 @@ pub enum Error {
     Input(&'static str),
     #[error("invalid editor protocol: {0}")]
     Protocol(&'static str),
+    #[error("could not verify editor declaration: {0}")]
+    DeclarationVerification(#[source] bimv_core::Error),
     #[error("editor connection is closed")]
     Closed,
     #[error("editor transport: {0}")]
@@ -245,6 +249,13 @@ struct ActiveComparison {
     after: ContentId,
 }
 
+/// A declaration whose canonical commitment and project were checked locally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisionDeclaration {
+    pub id: ContentId,
+    pub declaration: AdapterDeclaration,
+}
+
 /// Availability of a verified archived scene for one retained revision.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SceneStatus {
@@ -308,6 +319,7 @@ pub struct EditorClient<R, W> {
     overlay_selection_rows: Option<usize>,
     comparison_limits: Option<ComparisonLimits>,
     comparison: Option<ActiveComparison>,
+    revision_declarations: bool,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
@@ -423,6 +435,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             overlay_selection_rows,
             comparison_limits,
             comparison: None,
+            revision_declarations: greeting.revision_declarations,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
@@ -595,6 +608,42 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             }
         }
         Ok(page)
+    }
+
+    /// Read and verify the declaration at one retained revision. A returned
+    /// absence means the owner found no generic adapter declaration.
+    pub fn revision_declaration(
+        &mut self,
+        revision: ContentId,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Option<RevisionDeclaration>> {
+        if !self.revision_declarations {
+            return Err(Error::Input("editor revision declarations are unavailable"));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            revision: ContentId,
+            #[serde(deserialize_with = "present_option")]
+            declaration_id: Option<ContentId>,
+            #[serde(deserialize_with = "present_option")]
+            declaration: Option<AdapterDeclaration>,
+        }
+        let reply: Reply = self.request(Request::RevisionDeclaration { revision })?;
+        if reply.revision != revision {
+            return self.protocol_error("editor declaration returned an unexpected revision");
+        }
+        match (reply.declaration_id, reply.declaration) {
+            (None, None) => Ok(None),
+            (Some(id), Some(declaration)) if declaration.project == self.target.project => {
+                let canonical = codec::encode_declaration(&declaration, cx)
+                    .map_err(Error::DeclarationVerification)?;
+                if ContentId::hash(&canonical) != id {
+                    return self.protocol_error("editor declaration commitment mismatch");
+                }
+                Ok(Some(RevisionDeclaration { id, declaration }))
+            }
+            _ => self.protocol_error("invalid editor declaration fields or project"),
+        }
     }
 
     /// Start a background comparison. Supply the exact expected declaration
@@ -1068,6 +1117,8 @@ struct Greeting {
     #[serde(default)]
     guarded_overlay_comparison: bool,
     #[serde(default)]
+    revision_declarations: bool,
+    #[serde(default)]
     received_branch_pages: bool,
     #[serde(default)]
     branch_create: bool,
@@ -1155,6 +1206,9 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    RevisionDeclaration {
+        revision: ContentId,
+    },
     CompareStart {
         before: ContentId,
         after: ContentId,

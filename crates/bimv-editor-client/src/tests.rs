@@ -471,3 +471,74 @@ fn guarded_comparison_pages_and_releases_the_worker() {
         })
     );
 }
+
+#[test]
+fn revision_declarations_are_checked_against_their_canonical_commitment() {
+    use bimv_core::adapter::{
+        AdapterDescriptor, Clock, IdentityKind, NeverCancelled, OperationLimits,
+        ReconstructionKind, ReferenceCoverage,
+    };
+    struct TestClock;
+    impl Clock for TestClock {
+        fn now(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+    }
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["revision_declarations"] = json!(true);
+    let revision = ContentId::hash(b"version");
+    let declaration = AdapterDeclaration {
+        project: target.project,
+        lineage: b"project".to_vec(),
+        descriptor: AdapterDescriptor {
+            adapter_id: "example".into(),
+            implementation_version: "1".into(),
+            contract_version: 1,
+            projection_version: 1,
+            payload_read_version: 1,
+            payload_write_version: 1,
+            identity: IdentityKind::PermanentBirth,
+            identity_scheme: "example-element".into(),
+            identity_version: 1,
+            reconstruction: ReconstructionKind::ExactRecords,
+            reference_schema: None,
+            references: ReferenceCoverage::NotInspected,
+            descriptions: false,
+            incremental: true,
+            candidate_validation: false,
+            incremental_validation: false,
+            field_merge_proposals: false,
+        },
+    };
+    let mut cx =
+        OperationContext::new(OperationLimits::default(), &TestClock, &NeverCancelled).unwrap();
+    let id = ContentId::hash(&codec::encode_declaration(&declaration, &mut cx).unwrap());
+    let reply = |request_id, declaration_id| {
+        json!({"version":1,"id":request_id,"ok":true,"result":{
+            "revision":revision,"declaration_id":declaration_id,"declaration":declaration
+        }})
+    };
+    let missing = json!({"version":1,"id":1,"ok":true,"result":{
+        "revision":revision,"declaration_id":null,"declaration":null
+    }});
+    let mut client = EditorClient::connect(
+        frames(&[ready, missing, reply(2, id), reply(3, revision)]),
+        Vec::new(),
+        target,
+    )
+    .unwrap();
+    assert_eq!(
+        client.revision_declaration(revision, &mut cx).unwrap(),
+        None
+    );
+    assert_eq!(
+        client.revision_declaration(revision, &mut cx).unwrap(),
+        Some(RevisionDeclaration { id, declaration })
+    );
+    assert!(matches!(
+        client.revision_declaration(revision, &mut cx),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}
