@@ -445,6 +445,47 @@ fn flags(
     }
     Ok(flags)
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionDistance {
+    pub left_only: usize,
+    pub right_only: usize,
+    pub shared: usize,
+}
+
+/// Count the exact all-parent history reachable only from each tip and from both.
+/// Budgets apply to their combined graph and no partial count is returned.
+pub fn revision_distance(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    left: ContentId,
+    right: ContentId,
+    limits: GraphLimits,
+) -> Result<GraphResult<RevisionDistance>> {
+    let mut budget = Budget::new(limits);
+    let graph = load(store, project, &[left, right], false, &mut budget)?;
+    let order = topo(store, &graph, &mut budget)?;
+    let flags = flags(store, &graph, &order, left, Some(right), &mut budget)?;
+    let mut distance = RevisionDistance::default();
+    for bits in flags.values() {
+        budget.step(store)?;
+        match bits {
+            1 => distance.left_only += 1,
+            2 => distance.right_only += 1,
+            3 => distance.shared += 1,
+            _ => {
+                return Err(Error::Integrity(
+                    "unreachable revision in combined history".into(),
+                ));
+            }
+        }
+    }
+    budget.check(store)?;
+    Ok(GraphResult {
+        value: distance,
+        report: budget.report,
+    })
+}
+
 /// Reflexive all-parent ancestry. False is returned only after complete bounded
 /// graph inspection; missing/corrupt/foreign inputs and exhausted budgets fail.
 pub fn is_ancestor(

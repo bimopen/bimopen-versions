@@ -184,6 +184,23 @@ impl Repository {
         };
         revision_graph::is_ancestor(&mut store, self.project, ancestor, descendant, limits)
     }
+    /// Count all-parent history differences between two exact saved tips.
+    pub fn revision_distance(
+        &self,
+        left: ContentId,
+        right: ContentId,
+        limits: revision_graph::GraphLimits,
+    ) -> Result<revision_graph::GraphResult<revision_graph::RevisionDistance>> {
+        let tx = self.db.begin_read()?;
+        let profile = crate::schema::read_profile(&tx)?;
+        project(&tx.open_table(META)?, self)?;
+        let mut store = NativeGraph {
+            table: tx.open_table(OBJECTS)?,
+            dag: profile.has_dag(),
+            started: Instant::now(),
+        };
+        revision_graph::revision_distance(&mut store, self.project, left, right, limits)
+    }
     pub fn topological_log(
         &self,
         tips: &[ContentId],

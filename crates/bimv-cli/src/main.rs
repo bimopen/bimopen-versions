@@ -278,6 +278,12 @@ enum Command {
         #[arg(long)]
         dag: bool,
     },
+    /// Count revisions unique to either of two saved tips and common to both.
+    HistoryDistance {
+        path: PathBuf,
+        left: ContentId,
+        right: ContentId,
+    },
     /// Read exact object bytes at a historical revision.
     Get {
         path: PathBuf,
@@ -816,6 +822,11 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             } else {
                 serde_json::to_value(repository.revision(revision)?)?
             }
+        }
+        Command::HistoryDistance { path, left, right } => {
+            let repo = Repository::open(path)?;
+            let result = repo.revision_distance(left, right, Default::default())?;
+            json!({"left":left,"right":right,"distance":result.value,"graph_report":result.report})
         }
         Command::Get {
             path,

@@ -292,6 +292,13 @@ fn branch_delete_uses_exact_head_and_keeps_history_readable() {
     ]));
     assert_eq!(guarded["result"]["merged_into"]["branch"], "main");
     assert_eq!(guarded["result"]["merged_into"]["head"], revision);
+    let distance = result(&call(&["history-distance", path, &revision, &revision]));
+    assert_eq!(distance["result"]["left"], revision);
+    assert_eq!(distance["result"]["right"], revision);
+    assert_eq!(
+        distance["result"]["distance"],
+        json!({"left_only":0,"right_only":0,"shared":1})
+    );
     assert_eq!(result(&call(&["head", path]))["result"]["head"], revision);
 }
 #[test]

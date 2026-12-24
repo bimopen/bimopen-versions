@@ -195,6 +195,30 @@ fn generated_dags_match_independent_all_pair_closure_and_all_maximal_bases() {
                 "first-parent seed {seed}, vertex {a}"
             );
             for b in 0..VERTICES {
+                let left = fixture.closure[a];
+                let right = fixture.closure[b];
+                let distance = revision_graph::revision_distance(
+                    &mut fixture.store,
+                    project(),
+                    fixture.ids[a],
+                    fixture.ids[b],
+                    limits,
+                )
+                .unwrap();
+                assert_eq!(
+                    distance.value.left_only,
+                    (left & !right).count_ones() as usize
+                );
+                assert_eq!(
+                    distance.value.right_only,
+                    (right & !left).count_ones() as usize
+                );
+                assert_eq!(distance.value.shared, (left & right).count_ones() as usize);
+                assert_eq!(
+                    distance.report.revisions,
+                    (left | right).count_ones() as usize
+                );
+
                 let expected_ancestor = fixture.closure[b] & (1 << a) != 0;
                 let expected_bases = reference_bases(&fixture, a, b);
                 assert_eq!(

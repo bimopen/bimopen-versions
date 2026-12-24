@@ -157,6 +157,21 @@ explicitly. The source branch keeps its own history. If either branch
 advances, inspect or cancel the old workspace and start a new one with
 the updated heads.
 
+## Compare two branch histories
+
+Resolve each branch with `bimv head`, then compare the exact saved tips:
+
+```sh
+bimv history-distance repository "$LEFT" "$RIGHT"
+```
+
+The result counts revisions reachable only from the left tip, only from
+the right tip, and from both. The walk follows every merge parent. A zero
+left-only count means the right history already includes the left tip.
+Counts are based on retained revisions. A rebase can still leave unique
+revision IDs even when the file contents agree. The command performs a
+bounded read and returns no partial counts on refusal.
+
 ## Close a local branch
 
 Remove an ordinary LocalDraft branch name only after confirming its exact
