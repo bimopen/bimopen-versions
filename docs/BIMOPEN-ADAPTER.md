@@ -34,7 +34,9 @@ bimv bimopen archive export project.bimv "$REVISION" restored.bpr
 
 The first import requires an empty branch. Each update uses the exact
 predecessor and writes only changed projected records. An exact retry
-returns the original receipt. An unchanged input creates no receipt.
+returns the original receipt after checking the declaration and comparing
+every retained record with the staged projection in one pinned traversal.
+An unchanged input creates no receipt.
 Source files open read-only. BIMopen Versions stages the complete projection on private
 scratch storage in the repository directory. To limit payload scratch on an
 update, pass `--max-spool-bytes BYTES` with `--expected-head`. This path stages

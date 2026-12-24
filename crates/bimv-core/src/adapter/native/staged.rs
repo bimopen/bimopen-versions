@@ -1128,8 +1128,11 @@ impl StagedRecordSave {
         cx: &mut OperationContext<'_>,
         outstanding_rows: &mut usize,
     ) -> Result<()> {
-        let actual = NativeRecordSnapshot::open(repository, revision, cx)?;
-        if &actual.declaration != declaration || actual.summary.records != self.index.len() {
+        repository.check_storage_health()?;
+        let capabilities = repository.local_draft_capabilities()?;
+        let (declaration_id, actual) = read_revision_declaration(repository, revision, cx)?
+            .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+        if &actual != declaration {
             return Err(Error::Integrity("staged replay projection mismatch".into()));
         }
         let index_reader = self.index.reader()?;
@@ -1145,28 +1148,41 @@ impl StagedRecordSave {
         let mut staged_row = next_index(cx, outstanding_rows)?;
         self.spool
             .with_buffer(cx, |spool, buffer, cx| {
-                actual.visit_encoded(cx, |id, blob, record, bytes, cx| {
-                    cx.charge_work(bytes.len())?;
-                    let Some((staged_id, incoming, charge)) = staged_row.take() else {
-                        return Err(Error::Integrity("staged replay record missing".into()));
-                    };
-                    let matches = staged_id == id
-                        && incoming.address.as_ref() == record.address
-                        && incoming.matches(source, spool, buffer, (record, bytes, blob), cx)?;
-                    DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
-                    if !matches {
-                        return Err(Error::Integrity("staged replay record mismatch".into()));
-                    }
-                    staged_row = next_index(cx, outstanding_rows)?;
-                    Ok(())
-                })
+                visit_declared_records(
+                    repository,
+                    revision,
+                    declaration_id,
+                    cx,
+                    |id, blob, record, bytes, cx| {
+                        cx.charge_work(bytes.len())?;
+                        let Some((staged_id, incoming, charge)) = staged_row.take() else {
+                            return Err(Error::Integrity("staged replay record missing".into()));
+                        };
+                        let matches = staged_id == id
+                            && incoming.address.as_ref() == record.address
+                            && incoming.matches(
+                                source,
+                                spool,
+                                buffer,
+                                (record, bytes, blob),
+                                cx,
+                            )?;
+                        DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                        if !matches {
+                            return Err(Error::Integrity("staged replay record mismatch".into()));
+                        }
+                        staged_row = next_index(cx, outstanding_rows)?;
+                        Ok(())
+                    },
+                )
             })
             .and_then(|()| {
                 if staged_row.is_some() {
-                    Err(Error::Integrity("staged replay has extra records".into()))
-                } else {
-                    Ok(())
+                    return Err(Error::Integrity("staged replay has extra records".into()));
                 }
+                repository.check_local_draft_capabilities(capabilities)?;
+                repository.check_storage_health()?;
+                cx.check()
             })
     }
 }
@@ -1341,6 +1357,26 @@ mod tests {
         let retry = save(&mut cx);
         assert!(retry.replayed);
         assert_eq!(retry.revision, receipt.revision);
+
+        let mut replay = StagedRecordSave::new(&root, 128, 2, &cx).unwrap();
+        source
+            .visit(&mut SourceIndex(&mut replay), &mut cx)
+            .unwrap();
+        replay.index.finish(&mut cx).unwrap();
+        let before_replay = cx.work().records;
+        replay
+            .verify_replay(
+                &repository,
+                receipt.revision,
+                &declaration,
+                Some(&source),
+                &mut cx,
+            )
+            .unwrap();
+        // One verification visit per retained record. The declaration is
+        // charged separately.
+        assert_eq!(cx.work().records - before_replay, 2);
+        replay.discard(&mut cx).unwrap();
     }
 
     #[test]
