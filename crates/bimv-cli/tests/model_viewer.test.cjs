@@ -45,7 +45,7 @@ function triangleScene(revision, present = false, vertices = 3) {
   ];
 }
 
-function browser({ clock = performance, defer = setTimeout } = {}) {
+function browser({ clock = performance, defer = setTimeout, cancel = clearTimeout } = {}) {
   const nodes = new Map();
   const requests = [];
   const pickedPixels = [];
@@ -109,7 +109,7 @@ function browser({ clock = performance, defer = setTimeout } = {}) {
   const window = {};
   let next = 0;
   vm.runInNewContext(source, {
-    AbortController, TextDecoder, window, performance: clock, setTimeout: defer,
+    AbortController, TextDecoder, window, performance: clock, setTimeout: defer, clearTimeout: cancel,
     document: { querySelector: node, createElement: (tag) => node(`${tag}-${next++}`), createTextNode: (text) => text },
     ResizeObserver: class { observe() {} },
     fetch: (url, { signal }) => new Promise((resolve) => requests.push({ signal, resolve, url })),
@@ -800,4 +800,59 @@ test("adjacent regions share one copy of each mesh and reject inconsistent overl
       assert.match(node("#model-scene-description").textContent, /^3 visible elements/);
     }
   }
+});
+
+test("camera following loads visible regions without clearing or moving the current view", async () => {
+  const timers = new Map();
+  let nextTimer = 0;
+  const { viewer, requests, node, camera } = browser({
+    defer: (callback) => {
+      timers.set(++nextTimer, callback);
+      return nextTimer;
+    },
+    cancel: (id) => timers.delete(id),
+  });
+  const flushTimer = () => {
+    const [id, callback] = timers.entries().next().value;
+    timers.delete(id);
+    callback();
+  };
+  const left = "a".repeat(64), right = "b".repeat(64);
+  const a = { min: [0, 0, 0], max: [1, 1, 0] };
+  const b = { min: [4, 0, 0], max: [5, 1, 0] };
+  const block = (key, name, x, bounds) => comparisonScene("saved", [[key, name, x, "3 m", "0" + key]],
+    { bounds, geometry_coverage: "partial" }, 3);
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  node("#model-regions").fire("click");
+  requests[1].resolve({ ok: true, json: async () => ({
+    version: 1, project: "project", revision: "saved",
+    tiles: { [left]: { bounds: a, mesh_count: 1 }, [right]: { bounds: b, mesh_count: 1 } },
+  }) });
+  await tick();
+  node("#model-region").value = left;
+  node("#model-region").fire("change");
+  requests[2].resolve(block(1, "Left wall", 0, a));
+  await tick();
+  const follow = node("#model-region-follow");
+  follow.checked = true;
+  follow.fire("change");
+  flushTimer();
+  assert.match(requests[3].url, new RegExp(`tile=${left}$`));
+  requests[3].resolve(block(1, "Left wall", 0, a));
+  await tick();
+  assert.match(requests[4].url, new RegExp(`tile=${right}$`));
+
+  const canvas = node("#model-canvas");
+  const event = { pointerId: 1, isPrimary: true, button: 1, shiftKey: false, preventDefault() {} };
+  canvas.fire("pointerdown", { ...event, clientX: 50, clientY: 80 });
+  canvas.fire("pointerup", { ...event, clientX: 70, clientY: 80 });
+  assert.equal(node("#model-scene-status").textContent, "Region view");
+  assert.deepEqual(camera.get("panOffset"), [0.1, 0]);
+  requests[4].resolve(block(2, "Right wall", 4, b));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Region view · 2 blocks");
+  assert.deepEqual(camera.get("panOffset"), [0.1, 0]);
+  flushTimer();
+  assert.equal(requests.length, 5);
 });

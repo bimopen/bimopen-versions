@@ -1075,6 +1075,8 @@
     const regionStatus = document.querySelector("#model-region-status");
     const nearby = document.querySelector("#model-region-nearby");
     const nearbyControl = document.querySelector("#model-region-nearby-control");
+    const follow = document.querySelector("#model-region-follow");
+    const followControl = document.querySelector("#model-region-follow-control");
     const search = document.querySelector("#model-object-search");
     const results = document.querySelector("#model-object-results");
     const description = document.querySelector("#model-scene-description");
@@ -1105,6 +1107,8 @@
     let project = null;
     let pending = null;
     let indexRequest = null;
+    let followRequest = null;
+    let followTimer = null;
     let regions = new Map();
     let region = null;
     let renderer = null;
@@ -1190,7 +1194,7 @@
         });
         regionSelect.value = region ?? "";
         regionSelect.hidden = false;
-        nearbyControl.hidden = !region || regions.size < 2;
+        nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
         browseRegions.hidden = true;
         regionStatus.textContent = "";
       } catch (error) {
@@ -1227,6 +1231,10 @@
       return { ...scene, level, bytes: reader.budget.bytes };
     }
 
+    function spatialFrame() {
+      return [...regions.values()].map(({ bounds }) => bounds).reduce(unionBounds);
+    }
+
     function regionBatch(selected) {
       const first = regions.get(selected);
       const batch = [[selected, first]];
@@ -1241,8 +1249,8 @@
       return batch;
     }
 
-    async function readRegions(projectId, revisionId, batch, budget, prepare, meshSink, signal) {
-      const bounds = batch.map(([, entry]) => entry.bounds).reduce(unionBounds);
+    async function readRegions(projectId, revisionId, batch, budget, prepare, meshSink, signal, frame = null) {
+      const bounds = frame ?? batch.map(([, entry]) => entry.bounds).reduce(unionBounds);
       const meshes = new Map();
       const omissions = new Set();
       let first;
@@ -1278,7 +1286,8 @@
         first ??= scene;
         for (const reason of sceneOmissions(scene)) omissions.add(reason);
       }
-      return { ...first, coverage: { omissions: [...omissions] }, regionCount: batch.length };
+      return { ...first, coverage: { omissions: [...omissions] },
+        regionCount: batch.length, tileKeys: batch.map(([key]) => key).sort().join(",") };
     }
 
     function sceneOmissions(scene) {
@@ -1299,6 +1308,7 @@
       } else {
         currentOrientation = "home";
       }
+      next.tileKeys = loaded.tileKeys;
       next.verifiedBytes = loaded.level === "detail" ? loaded.bytes : null;
       renderer = next;
       objects = next.objects;
@@ -1355,7 +1365,7 @@
         let comparison = [];
         if (region) {
           loaded = await readRegions(currentProject, current, regionBatch(region), budget,
-            prepare, (mesh) => candidate.add(mesh), signal);
+            prepare, (mesh) => candidate.add(mesh), signal, follow.checked ? spatialFrame() : null);
         } else if (base === current) {
           loaded = await readRevision(currentProject, current, {
             budget,
@@ -1440,7 +1450,88 @@
       }
     }
 
+    function visibleRegions(state) {
+      const width = canvas.clientWidth, height = canvas.clientHeight;
+      if (!width || !height) return [];
+      const margin = 30;
+      const candidates = [];
+      for (const [digest, entry] of regions) {
+        const { bounds } = entry;
+        if (state.section && !intersectBounds(state.section, bounds)) continue;
+        const corners = Array.from({ length: 8 }, (_, mask) =>
+          projectPoint(state, bounds.min.map((value, axis) => mask & (1 << axis)
+            ? bounds.max[axis] : value), width, height));
+        const x = corners.map((point) => point[0]);
+        const y = corners.map((point) => point[1]);
+        const left = Math.min(...x), right = Math.max(...x);
+        const top = Math.min(...y), bottom = Math.max(...y);
+        if (left > width + margin || right < -margin || top > height + margin || bottom < -margin) continue;
+        const dx = Math.max(left - width / 2, width / 2 - right, 0);
+        const dy = Math.max(top - height / 2, height / 2 - bottom, 0);
+        candidates.push({ digest, entry, distance: Math.hypot(dx, dy) });
+      }
+      candidates.sort((a, b) => a.distance - b.distance || a.digest.localeCompare(b.digest));
+      return candidates.slice(0, 8).map(({ digest, entry }) => [digest, entry]);
+    }
+
+    function stopFollowing() {
+      if (followTimer !== null) clearTimeout(followTimer);
+      followTimer = null;
+      followRequest?.abort();
+      followRequest = null;
+    }
+
+    function scheduleFollow() {
+      if (!follow.checked || !region || !renderer?.tileKeys || followTimer !== null) return;
+      followTimer = setTimeout(() => {
+        followTimer = null;
+        refreshVisibleRegions();
+      }, 120);
+    }
+
+    async function refreshVisibleRegions() {
+      if (!active || !follow.checked || !region || !renderer?.tileKeys || pending) return;
+      const batch = visibleRegions(renderer);
+      const keys = batch.map(([key]) => key).sort().join(",");
+      if (followRequest?.keys === keys) return;
+      followRequest?.abort();
+      followRequest = null;
+      if (!keys || renderer.tileKeys === keys) {
+        regionStatus.textContent = keys ? "" : "No archived regions in this view.";
+        return;
+      }
+      const request = new AbortController();
+      request.keys = keys;
+      followRequest = request;
+      const { signal } = request;
+      const budget = { bytes: 0, objects: 0, vertices: 0, indices: 0, presentation: 0 };
+      const frame = renderer.descriptor.bounds;
+      let next;
+      regionStatus.textContent = "Loading regions in view…";
+      try {
+        const loaded = await readRegions(project, revision, batch, budget, (descriptor) => {
+          next = createRenderer(canvas);
+          next.descriptor = descriptor;
+        }, (mesh) => next.add(mesh), signal, frame);
+        signal.throwIfAborted();
+        if (visibleRegions(renderer).map(([key]) => key).sort().join(",") !== keys) {
+          scheduleFollow();
+          return;
+        }
+        next.finish();
+        showScene(next, loaded, null);
+        next = null;
+        regionStatus.textContent = "";
+      } catch (error) {
+        if (!signal.aborted) regionStatus.textContent = error.message;
+      } finally {
+        next?.dispose();
+        if (followRequest === request) followRequest = null;
+      }
+    }
+
     function reset() {
+      stopFollowing();
       pending?.abort();
       pending = null;
       indexRequest?.abort();
@@ -1451,13 +1542,15 @@
       browseRegions.disabled = !revision;
       regionSelect.hidden = true;
       nearby.checked = false;
-      nearbyControl.hidden = true;
+      follow.checked = false;
+      nearbyControl.hidden = followControl.hidden = true;
       regionSelect.replaceChildren();
       regionStatus.textContent = "";
       clear("Choose a revision to view", "The viewer displays geometry supplied by the format adapter for that exact saved revision.", "Waiting");
     }
 
     function reloadRegion() {
+      stopFollowing();
       pending?.abort();
       pending = null;
       clear("Loading region…", "Reading the selected geometry.");
@@ -1469,11 +1562,24 @@
       const tile = regionSelect.value || null;
       if (!active || baseRevision || tile === region || (tile && !regions.has(tile))) return;
       region = tile;
-      nearbyControl.hidden = !region || regions.size < 2;
+      nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
       reloadRegion();
     });
     nearby.addEventListener("change", () => {
       if (active && region && !baseRevision) reloadRegion();
+    });
+
+    follow.addEventListener("change", () => {
+      if (follow.checked && renderer?.tileKeys) {
+        renderer.descriptor = {
+          ...renderer.descriptor,
+          bounds: spatialFrame(),
+        };
+        orient("home");
+      } else if (!follow.checked) {
+        stopFollowing();
+        regionStatus.textContent = "";
+      }
     });
 
     function renderMatches() {
@@ -1699,6 +1805,7 @@
     function drawViewport() {
       if (!active || !renderer) return;
       draw(renderer, canvas);
+      scheduleFollow();
       if (!renderer.section) return;
       const { min, max } = renderer.section;
       const width = canvas.clientWidth;

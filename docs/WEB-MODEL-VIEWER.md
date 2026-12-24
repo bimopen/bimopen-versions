@@ -342,8 +342,14 @@ optional **Include adjacent regions** control loads up to eight
 blocks whose geometry bounds intersect the selected block. The browser
 fits their combined bounds and uploads shared mesh keys once. A repeated
 key with different geometry or presentation invalidates the combined view.
-Automatic camera-based loading and inclusion in scene packages and backups
-remain pending.
+**Follow camera** frames the indexed scene and requests up to eight blocks
+whose projected bounds overlap the viewport, with priority near the screen
+center. The section box excludes blocks entirely outside its bounds. The
+previous view stays interactive while replacement geometry is verified.
+Later swaps preserve camera and section state. This mode currently
+rebuilds the selected batch and can re-fetch overlapping blocks when
+the batch changes. Inclusion in scene packages and backups remains
+pending.
 
 A two-region Casa run verified that Chrome can open either region
 without an archived full-detail scene. Each selection made one geometry
