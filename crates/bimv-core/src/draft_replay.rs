@@ -35,6 +35,8 @@ struct NativeObjects<T> {
 pub(crate) struct RevisionValues {
     root: Option<ContentId>,
     store: NativeObjects<redb::ReadOnlyTable<&'static [u8], &'static [u8]>>,
+    // The pinned read is the lifetime of these verified decoded nodes.
+    nodes: Vec<Option<(ContentId, tree::Node)>>,
 }
 
 impl RevisionValues {
@@ -44,7 +46,23 @@ impl RevisionValues {
     }
 
     pub(crate) fn blob(&mut self, element: ElementId) -> Result<Option<ContentId>> {
-        tree::get(&mut self.store, self.root, element)
+        if self.nodes.is_empty() {
+            return tree::get(&mut self.store, self.root, element);
+        }
+        tree::get_with(self.root, element, |id| {
+            let prefix = u32::from_be_bytes(id.as_bytes()[..4].try_into().expect("fixed prefix"));
+            let index = prefix as usize % self.nodes.len();
+            let slot = &mut self.nodes[index];
+            if let Some((cached_id, node)) = slot
+                && *cached_id == id
+            {
+                self.store.charge_read()?;
+                return Ok(node.clone());
+            }
+            let node = tree::Node::decode(&self.store.get(id)?)?;
+            *slot = Some((id, node.clone()));
+            Ok(node)
+        })
     }
 }
 pub(crate) fn read_bounded_blob(
@@ -69,9 +87,8 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> NativeObjects<T> {
     fn value(&self, id: ContentId, limit: usize) -> Result<Vec<u8>> {
         read_bounded_blob(&self.table, id, limit)
     }
-}
-impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T> {
-    fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+
+    fn charge_read(&mut self) -> Result<()> {
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -79,6 +96,12 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T
         if let Some((budget, _)) = &self.bounds {
             budget.fetch(0)?;
         }
+        Ok(())
+    }
+}
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T> {
+    fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        self.charge_read()?;
         let guard = self
             .table
             .get(id.as_bytes().as_slice())?
@@ -385,9 +408,18 @@ impl Repository {
             bounds: None,
         };
         let revision = revision_envelope(&mut store, revision_id, self, profile.has_dag())?;
+        let mut nodes = Vec::new();
+        if points > 1 {
+            let slots = points.min(32) * 4;
+            nodes
+                .try_reserve_exact(slots)
+                .map_err(|_| Error::Limit("revision point cache allocation"))?;
+            nodes.resize_with(slots, || None);
+        }
         Ok(RevisionValues {
             root: revision.root(),
             store,
+            nodes,
         })
     }
     /// Verify that a retained draft revision is the exact result of this

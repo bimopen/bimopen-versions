@@ -279,7 +279,10 @@ the page. The Rust client exposes this operation as
 `EditorClient::read_values` and reports the advertised bounds through
 `value_page_limits`. It checks that a successful page is an ordered prefix of
 the requested IDs at the exact revision and verifies each returned blob ID
-against its bytes before handing the page to the host.
+against its bytes before handing the page to the host. Within a pinned
+multi-record read, up to 128 decoded tree nodes can be reused. Cache hits
+still count toward the node-read limit, and the cache is discarded with
+the read. Value bytes and BLOB commitments are still checked separately.
 
 The reply echoes `revision` and returns `values` in request order. Each row
 has `element`, `blob`, and `value`. An absent ID has a null BLOB and value.
