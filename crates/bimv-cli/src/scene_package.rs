@@ -314,7 +314,7 @@ fn decode_index(index: &[u8], max_bytes: u64, expected: Option<ContentId>) -> Re
 }
 
 fn package_entries(input: &Path, set: &SceneSet, deadline: Instant) -> Result<SceneEntries> {
-    let entries = archive_entries(&input.join(SCENES), deadline, true)?;
+    let entries = archive_entries(&input.join(SCENES), deadline, true, false)?;
     check_entry_revisions(
         set,
         entries.len(),

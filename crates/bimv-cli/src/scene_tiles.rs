@@ -4,7 +4,8 @@
 
 use super::{
     MAX_PREVIEW_BYTES, SceneLevel, check_directory, check_scene_time, create_archive_directory,
-    private_archive_stage, publish_file, read_export, sync_archive_directory, verified_descriptor,
+    ensure_archive, private_archive_stage, publish_file, read_export, sync_archive_directory,
+    verified_descriptor,
 };
 use bimv_core::{
     ContentId, Error, ProjectId, Repository, Result,
@@ -21,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const SPATIAL: &str = "spatial";
 const MAX_INDEX_BYTES: usize = 512 * 1024;
 const MAX_TILES: usize = 1024;
 const MAX_SET_BYTES: usize = 512 * 1024 * 1024;
@@ -62,20 +64,21 @@ pub(super) fn attach(
         return Err(Error::Limit("scene tile count"));
     }
     repo.revision(revision)?;
-    let parent = root.join("scene-tiles");
+    if tile_directory(root, revision)?.is_some() {
+        return Err(Error::Invalid(
+            "this revision already has a spatial scene set".into(),
+        ));
+    }
+    let scenes = ensure_archive(root)?;
+    let parent = scenes.join(SPATIAL);
     match create_archive_directory(&parent) {
-        Ok(()) => sync_archive_directory(root)?,
+        Ok(()) => sync_archive_directory(&scenes)?,
         Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
     check_directory(&parent)?
         .ok_or_else(|| Error::Invalid("scene tile directory disappeared".into()))?;
     let destination = parent.join(revision.to_string());
-    if check_directory(&destination)?.is_some() {
-        return Err(Error::Invalid(
-            "this revision already has a spatial scene set".into(),
-        ));
-    }
     let stage = private_archive_stage(&parent, ".tile-stage-")?;
     let deadline = Instant::now() + SET_DURATION;
     let mut tiles = BTreeMap::new();
@@ -146,17 +149,34 @@ pub(super) fn attach(
     Ok(set)
 }
 
-pub(super) fn read(
-    repo: &Repository,
-    root: &Path,
-    revision: ContentId,
-    tile: Option<ContentId>,
-) -> Result<Option<Vec<u8>>> {
-    let parent = root.join("scene-tiles");
-    let directory = parent.join(revision.to_string());
-    if check_directory(&parent)?.is_none() || check_directory(&directory)?.is_none() {
-        return Ok(None);
+fn tile_roots(root: &Path) -> Result<[Option<PathBuf>; 2]> {
+    let scenes = root.join("scenes");
+    let primary = scenes.join(SPATIAL);
+    let canonical = if check_directory(&scenes)?.is_some() {
+        check_directory(&primary)?.map(|()| primary)
+    } else {
+        None
+    };
+    let legacy = root.join("scene-tiles");
+    Ok([canonical, check_directory(&legacy)?.map(|()| legacy)])
+}
+
+fn tile_directory(root: &Path, revision: ContentId) -> Result<Option<PathBuf>> {
+    let mut found = None;
+    for archive in tile_roots(root)?.into_iter().flatten() {
+        let directory = archive.join(revision.to_string());
+        if check_directory(&directory)?.is_some() && found.replace(directory).is_some() {
+            return Err(Error::Invalid("duplicate spatial scene set".into()));
+        }
     }
+    Ok(found)
+}
+
+fn read_index(
+    repo: &Repository,
+    directory: &Path,
+    revision: ContentId,
+) -> Result<(TileSet, Vec<u8>)> {
     repo.revision(revision)?;
     let index = read_export(&directory.join("tiles.json"), MAX_INDEX_BYTES)?;
     let set: TileSet = serde_json::from_slice(&index)
@@ -186,17 +206,22 @@ pub(super) fn read(
             return Err(Error::Limit("scene tile set bytes"));
         }
     }
-    let Some(digest) = tile else {
-        return Ok(Some(index));
-    };
-    let Some(entry) = set.tiles.get(&digest) else {
-        return Ok(None);
-    };
+    Ok((set, index))
+}
+
+fn read_tile(
+    repo: &Repository,
+    directory: &Path,
+    revision: ContentId,
+    digest: ContentId,
+    entry: &Tile,
+    time_left: Duration,
+) -> Result<Vec<u8>> {
     let bytes = read_export(&directory.join(format!("{digest}.gbsc")), entry.bytes)?;
     if bytes.len() != entry.bytes || ContentId::hash(&bytes) != digest {
         return Err(Error::Invalid("saved scene tile checksum differs".into()));
     }
-    let descriptor = verified_descriptor(repo, &bytes, SceneLevel::Preview, SET_DURATION)?;
+    let descriptor = verified_descriptor(repo, &bytes, SceneLevel::Preview, time_left)?;
     if descriptor.revision != revision
         || descriptor.object_count != entry.mesh_count
         || descriptor.bounds != entry.bounds
@@ -207,5 +232,112 @@ pub(super) fn read(
             "saved scene tile does not match its index".into(),
         ));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+pub(super) fn read(
+    repo: &Repository,
+    root: &Path,
+    revision: ContentId,
+    tile: Option<ContentId>,
+) -> Result<Option<Vec<u8>>> {
+    let Some(directory) = tile_directory(root, revision)? else {
+        return Ok(None);
+    };
+    let (set, index) = read_index(repo, &directory, revision)?;
+    let Some(digest) = tile else {
+        return Ok(Some(index));
+    };
+    set.tiles
+        .get(&digest)
+        .map(|entry| read_tile(repo, &directory, revision, digest, entry, SET_DURATION))
+        .transpose()
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpatialArchiveReport {
+    pub(crate) bytes: u64,
+    sets: usize,
+    tiles: usize,
+    digest: ContentId,
+}
+
+pub(crate) fn copy_spatial(
+    repo: &Repository,
+    root: &Path,
+    destination: &Path,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<Option<SpatialArchiveReport>> {
+    let mut sources = BTreeMap::new();
+    for archive in tile_roots(root)?.into_iter().flatten() {
+        for entry in fs::read_dir(archive)? {
+            check_scene_time(deadline)?;
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name
+                .to_str()
+                .ok_or_else(|| Error::Invalid("invalid spatial archive name".into()))?;
+            if name.starts_with(".tile-stage-") && entry.file_type()?.is_dir() {
+                continue;
+            }
+            if sources.len() == 4096 {
+                return Err(Error::Limit("spatial archive revision count"));
+            }
+            let revision: ContentId = name.parse()?;
+            if name != revision.to_string() || sources.insert(revision, entry.path()).is_some() {
+                return Err(Error::Invalid(
+                    "noncanonical or duplicate spatial archive revision".into(),
+                ));
+            }
+        }
+    }
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    create_archive_directory(destination)?;
+    let mut bytes = 0u64;
+    let mut tiles = 0usize;
+    let mut fingerprint = b"bimv-spatial-scene-backup-v1".to_vec();
+    for (revision, source) in &sources {
+        check_scene_time(deadline)?;
+        check_directory(source)?
+            .ok_or_else(|| Error::Invalid("spatial scene directory disappeared".into()))?;
+        let (set, index) = read_index(repo, source, *revision)?;
+        bytes += index.len() as u64;
+        tiles += set.tiles.len();
+        if tiles > 16384 {
+            return Err(Error::Limit("spatial archive tile count"));
+        }
+        let output = destination.join(revision.to_string());
+        create_archive_directory(&output)?;
+        for (digest, tile) in &set.tiles {
+            check_scene_time(deadline)?;
+            bytes += tile.bytes as u64;
+            if bytes > max_bytes {
+                return Err(Error::Limit("spatial archive bytes"));
+            }
+            let payload = read_tile(
+                repo,
+                source,
+                *revision,
+                *digest,
+                tile,
+                deadline.saturating_duration_since(Instant::now()),
+            )?;
+            publish_file(&output, &output.join(format!("{digest}.gbsc")), &payload)?;
+        }
+        publish_file(&output, &output.join("tiles.json"), &index)?;
+        fingerprint.extend_from_slice(revision.as_bytes());
+        fingerprint.extend_from_slice(ContentId::hash(&index).as_bytes());
+    }
+    sync_archive_directory(destination)?;
+    check_scene_time(deadline)?;
+    Ok(Some(SpatialArchiveReport {
+        bytes,
+        sets: sources.len(),
+        tiles,
+        digest: ContentId::hash(&fingerprint),
+    }))
 }

@@ -91,17 +91,18 @@ bimv restore ./portable-project ./restored.bimv \
 ```
 
 Copy the entire output directory. It contains the ordinary history backup,
-the archived preview and detail scenes, and a versioned scene index. The
+the archived preview and detail scenes, any spatial sets, and a versioned scene index. The
 backup report gives the history `snapshot` and the separate `scene_index`
 digest. Retain the expected digests independently when verifying a received
 copy. The ordinary `bytes` field counts history. `scenes.bytes` counts all
-archived scene files including their checksums.
+archived preview and detail scene files including their checksums. When
+present, `spatial.bytes` counts raw tiles and their indexes.
 
 The byte budget covers history, scenes, and index together. The deadline is
 shared. A package can contain up to 4,096 scene files. Restore verifies
 checksums, exact revision and adapter bindings, and the complete scene set in
 private staging before publishing the destination. The restored repository
-can serve both levels immediately. For a replica that already has the desired
+can serve the archived scenes and spatial tiles immediately. For a replica that already has the desired
 history, send a [scene selection package](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
 instead of a full backup.
 

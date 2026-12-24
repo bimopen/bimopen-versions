@@ -26,6 +26,8 @@ use std::{
 mod package;
 #[path = "scene_tiles.rs"]
 mod tiles;
+pub(crate) use tiles::{SpatialArchiveReport, copy_spatial};
+pub(crate) const SPATIAL: &str = tiles::SPATIAL;
 pub(crate) use package::{UnpackedScenes, transport};
 
 const MAX_FILE_COUNT: usize = 16;
@@ -536,8 +538,9 @@ pub(crate) fn copy_archive(
     max_bytes: u64,
     deadline: Instant,
     required: bool,
+    allow_spatial: bool,
 ) -> Result<SceneArchiveReport> {
-    let entries = archive_entries(source, deadline, required)?;
+    let entries = archive_entries(source, deadline, required, allow_spatial)?;
     copy_entries(repository, &entries, destination, max_bytes, deadline)
 }
 
@@ -548,20 +551,28 @@ fn check_scene_time(deadline: Instant) -> Result<()> {
     Ok(())
 }
 
-fn archive_entries(source: &Path, deadline: Instant, required: bool) -> Result<SceneEntries> {
+fn archive_entries(
+    source: &Path,
+    deadline: Instant,
+    required: bool,
+    allow_spatial: bool,
+) -> Result<SceneEntries> {
     check_scene_time(deadline)?;
     let mut entries = BTreeMap::new();
     if check_directory(source)?.is_some() {
         for entry in fs::read_dir(source)? {
             check_scene_time(deadline)?;
-            if entries.len() == MAX_BACKUP_SCENES {
-                return Err(Error::Limit("scene archive count"));
-            }
             let entry = entry?;
             let name = entry.file_name();
             let name = name
                 .to_str()
                 .ok_or_else(|| Error::Invalid("invalid scene archive file name".into()))?;
+            if allow_spatial && name == SPATIAL && check_directory(&entry.path())?.is_some() {
+                continue;
+            }
+            if entries.len() == MAX_BACKUP_SCENES {
+                return Err(Error::Limit("scene archive count"));
+            }
             let (id, level) = if let Some(id) = name.strip_suffix(".preview.gbsc") {
                 (id, SceneLevel::Preview)
             } else if let Some(id) = name.strip_suffix(".gbsc") {

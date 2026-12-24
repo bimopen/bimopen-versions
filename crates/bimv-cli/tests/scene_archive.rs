@@ -524,6 +524,82 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             .success()
     );
 
+    let tile = directory.path().join("region.gbsc");
+    let mut tile_bytes = Vec::new();
+    let host = bimv_bimopen::scene_input::HostSceneInput::from_plugin_queries(
+        br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"}]"#,
+        br#"[{"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]}]"#,
+        SceneLimits::default(),
+        &mut cx,
+    ).unwrap();
+    host.write_wire_region(
+        scene.0.clone(),
+        Default::default(),
+        bimv_core::adapter::scene::Bounds3 {
+            min: [0.; 3],
+            max: [1.; 3],
+        },
+        &mut tile_bytes,
+        SceneLimits::default(),
+        &mut cx,
+    )
+    .unwrap();
+    fs::write(&tile, &tile_bytes).unwrap();
+    run(&[
+        "scene",
+        "attach-tiles",
+        replica_path,
+        &rev,
+        "--tile",
+        tile.to_str().unwrap(),
+    ]);
+    fs::rename(replica.join("scenes/spatial"), replica.join("scene-tiles")).unwrap();
+
+    let spatial_package = directory.path().join("spatial-backup");
+    let spatial_package_text = spatial_package.to_str().unwrap();
+    let spatial_report = run(&[
+        "backup",
+        replica_path,
+        spatial_package_text,
+        "--include-scenes",
+    ]);
+    assert_eq!(spatial_report["snapshot"], report["snapshot"]);
+    assert_eq!(spatial_report["spatial"]["sets"], 1);
+    assert_eq!(spatial_report["spatial"]["tiles"], 1);
+    let spatial_restore = directory.path().join("spatial-restore");
+    assert_eq!(
+        run(&[
+            "restore",
+            spatial_package_text,
+            spatial_restore.to_str().unwrap(),
+            "--expected-scene-index",
+            spatial_report["scene_index"].as_str().unwrap()
+        ]),
+        spatial_report
+    );
+    let tile_name = format!("{}.gbsc", ContentId::hash(&tile_bytes));
+    let spatial_path = std::path::Path::new("scenes/spatial").join(&rev);
+    assert_eq!(
+        fs::read(spatial_restore.join(&spatial_path).join(&tile_name)).unwrap(),
+        tile_bytes
+    );
+    fs::write(
+        spatial_package.join(&spatial_path).join(&tile_name),
+        b"corrupt",
+    )
+    .unwrap();
+    let rejected_spatial = directory.path().join("rejected-spatial-restore");
+    assert!(
+        !call(&[
+            "restore",
+            spatial_package_text,
+            rejected_spatial.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    assert!(!rejected_spatial.exists());
+
     let rejected_path = directory.path().join("incomplete-restore");
     let rejected_text = rejected_path.to_str().unwrap();
     assert!(

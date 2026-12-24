@@ -1618,7 +1618,8 @@ mod tests {
         assert_eq!(service.respond(&request).status, 404);
         std::fs::write(
             repo_path
-                .join("scene-tiles")
+                .join("scenes")
+                .join("spatial")
                 .join(revision.to_string())
                 .join(format!("{digest}.gbsc")),
             b"corrupt",

@@ -95,6 +95,14 @@ SHA-256 digest. The index's byte count includes the 32-byte wrapper on every
 archived file. The result reports the digest of the complete index file so
 that callers can pin it independently.
 
+A backup with spatial sets uses index version 2. Its additional
+`spatial` commitment hashes the ASCII domain string
+`bimv-spatial-scene-backup-v1` followed by each 32-byte revision and
+32-byte SHA-256 digest of its complete tile index in ascending revision
+order. Each tile index binds the raw GBSC files by digest and length.
+Restore verifies all referenced files before publishing the repository.
+Version-1 backups remain readable.
+
 Plain backup files and incremental exchange carry the model history. A
 [scene selection package](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
 can accompany a delta. It reuses the scene set commitment with a version-1
@@ -327,7 +335,8 @@ member and a versioned `tiles.json` index containing each tile's bounds,
 mesh count and byte length. A rejected input leaves the revision with no
 published set.
 
-Spatial sets live in the separate local `scene-tiles` cache. The
+Spatial sets live under `scenes/spatial`. The legacy local `scene-tiles`
+layout remains readable. The
 read-only loopback API serves the bounded JSON index at
 `GET /api/scene-tiles?revision=<revision>`. Add `&tile=<digest>` to
 retrieve one member as a GBSC file. Both requests require the existing
@@ -350,8 +359,10 @@ Later swaps preserve camera and section state. The browser rebuilds the
 displayed batch using a cache of fully verified blocks from the selected
 revision. The cache keeps up to 16 blocks and 16 MiB of equivalent wire
 data, evicting least recently used blocks first. Both network and cached
-data count toward the same scene budget. Inclusion in scene packages and
-backups remains pending.
+data count toward the same scene budget. Backups created with
+`--include-scenes` include spatial sets and restore them with the history.
+The backup index binds the verified tile indexes and through them each
+block's digest. Scene packages still carry preview and detail scenes.
 
 A two-region Casa run verified that Chrome can open either region
 without an archived full-detail scene. Each selection made one geometry

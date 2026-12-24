@@ -3,8 +3,8 @@
 //! Optional packaging of the canonical history backup and derived scenes.
 
 use crate::scenes::{
-    SceneArchiveReport, copy_archive, create_archive_directory, private_archive_stage,
-    sync_archive_directory,
+    SPATIAL, SceneArchiveReport, SpatialArchiveReport, copy_archive, copy_spatial,
+    create_archive_directory, private_archive_stage, sync_archive_directory,
 };
 use bimv_core::{BackupReport, ContentId, Error, MaintenanceLimits, ProjectId, Repository, Result};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ const SCENES: &str = "scenes";
 const INDEX: &str = "scene-index.json";
 const MAX_INDEX_BYTES: usize = 4096;
 const VERSION: u8 = 1;
+const SPATIAL_VERSION: u8 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +29,8 @@ struct SceneIndex {
     project: ProjectId,
     snapshot: ContentId,
     scenes: SceneArchiveReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spatial: Option<SpatialArchiveReport>,
 }
 
 #[derive(Serialize)]
@@ -35,6 +38,8 @@ pub(crate) struct BackupWithScenes {
     #[serde(flatten)]
     history: BackupReport,
     scenes: SceneArchiveReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spatial: Option<SpatialArchiveReport>,
     scene_index: ContentId,
 }
 
@@ -70,17 +75,32 @@ pub(crate) fn export(
         max_scene_bytes,
         deadline,
         false,
+        true,
     )?;
+    let max_spatial_bytes = remaining_bytes(max_scene_bytes, scenes.bytes)?;
+    let spatial = copy_spatial(
+        &repo,
+        source,
+        &staging.path().join(SCENES).join(SPATIAL),
+        max_spatial_bytes,
+        deadline,
+    )?;
+    let spatial_bytes = spatial.as_ref().map_or(0, |report| report.bytes);
     let index = SceneIndex {
-        version: VERSION,
+        version: if spatial.is_some() {
+            SPATIAL_VERSION
+        } else {
+            VERSION
+        },
         project: history.project,
         snapshot: history.snapshot,
         scenes,
+        spatial,
     };
     let bytes = serde_json::to_vec(&index)
         .map_err(|error| Error::Invalid(format!("could not encode scene index: {error}")))?;
     remaining_bytes(
-        remaining_bytes(max_scene_bytes, index.scenes.bytes)?,
+        remaining_bytes(max_spatial_bytes, spatial_bytes)?,
         bytes.len() as u64,
     )?;
     let digest = ContentId::hash(&bytes);
@@ -109,6 +129,7 @@ pub(crate) fn export(
     Ok(BackupWithScenes {
         history,
         scenes: index.scenes,
+        spatial: index.spatial,
         scene_index: digest,
     })
 }
@@ -135,11 +156,18 @@ pub(crate) fn restore(
     }
     let index: SceneIndex =
         serde_json::from_slice(&bytes).map_err(|_| Error::Invalid("invalid scene index".into()))?;
-    if index.version != VERSION {
+    if !matches!(
+        (index.version, index.spatial.is_some()),
+        (VERSION, false) | (SPATIAL_VERSION, true)
+    ) {
         return Err(Error::Invalid("unsupported scene index version".into()));
     }
     let remaining = remaining_bytes(limits.max_bytes, bytes.len() as u64)?;
-    let model_limit = remaining_bytes(remaining, index.scenes.bytes)?;
+    let pending_spatial = index.spatial.as_ref().map_or(0, |report| report.bytes);
+    let model_limit = remaining_bytes(
+        remaining_bytes(remaining, index.scenes.bytes)?,
+        pending_spatial,
+    )?;
     let history_path = source.join(HISTORY);
     if !fs::symlink_metadata(&history_path)?.is_file() {
         return Err(Error::Invalid(
@@ -177,11 +205,26 @@ pub(crate) fn restore(
                 index.scenes.bytes,
                 deadline,
                 true,
+                index.spatial.is_some(),
             )?;
             if scenes != index.scenes {
                 return Err(Error::Integrity(
                     "saved scenes do not match the backup index".into(),
                 ));
+            }
+            if let Some(expected) = &index.spatial {
+                let spatial = copy_spatial(
+                    repository,
+                    source,
+                    &staged_scenes.join(SPATIAL),
+                    expected.bytes,
+                    deadline,
+                )?;
+                if spatial.as_ref() != Some(expected) {
+                    return Err(Error::Integrity(
+                        "spatial scenes do not match the backup index".into(),
+                    ));
+                }
             }
             Ok(scenes)
         },
@@ -189,6 +232,7 @@ pub(crate) fn restore(
     Ok(BackupWithScenes {
         history,
         scenes,
+        spatial: index.spatial,
         scene_index: digest,
     })
 }
