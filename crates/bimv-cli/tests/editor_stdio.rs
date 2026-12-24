@@ -2702,7 +2702,7 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
     let start = || {
         fixture
             .command(target.project)
-            .args(["--edit-branch", &target.branch])
+            .args(["--edit-branch", &target.branch, "--allow-branch-create"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -2797,6 +2797,23 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
         ..first.clone()
     };
     client.prepare_edit(&second).unwrap();
+    assert!(
+        client
+            .received_branches(None, 1)
+            .unwrap()
+            .branches
+            .is_empty()
+    );
+    let fork = client
+        .create_branch("comparison", first_receipt.revision)
+        .unwrap();
+    assert!(fork.created);
+    let next = client.branches(None, 1).unwrap();
+    assert_eq!(next.branches[0].head, Some(first_receipt.revision));
+    assert_eq!(next.next_after.as_deref(), Some("comparison"));
+    let working = client.branches(next.next_after.as_deref(), 1).unwrap();
+    assert_eq!(working.branches[0].name, "main");
+    assert_eq!(working.next_after, None);
     let committed = client.commit_edit().unwrap();
     assert!(!committed.semantically_validated && !committed.receipt.replayed);
     assert_eq!(committed.session.revision, committed.receipt.revision);
@@ -2804,6 +2821,31 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
     let replayed = client.commit_edit().unwrap();
     assert!(replayed.receipt.replayed);
     assert_eq!(replayed.receipt.revision, committed.receipt.revision);
+    let empty_id = codec::record_id(address(b"empty"), &mut context()).unwrap();
+    let changes = client
+        .compare_overlay_selection(
+            first_receipt.revision,
+            committed.receipt.revision,
+            session.declaration,
+            &[empty_id],
+        )
+        .unwrap();
+    let removed = encode(b"empty", b"");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].element, empty_id);
+    assert_eq!(changes[0].before, Some(Repository::blob_id(&removed)));
+    assert_eq!(changes[0].after, None);
+    let original = client
+        .read_values(first_receipt.revision, &[empty_id])
+        .unwrap();
+    assert_eq!(
+        original.values[0].value.as_deref(),
+        Some(removed.as_slice())
+    );
+    let final_page = client
+        .read_values(committed.receipt.revision, &[empty_id])
+        .unwrap();
+    assert_eq!(final_page.values[0].value, None);
     client.discard_edit().unwrap();
     client.close_edit().unwrap();
     client.shutdown().unwrap();
