@@ -2257,6 +2257,41 @@ development-build observations using local files. They cover interrupted
 transport and exact intake, with integration and network latency outside
 the measured operation.
 
+## Local assembly of a Garden checkpoint (2026-12-24)
+
+A complete backup of the imported 2027 Garden sample measured 47,518,183
+bytes (45.32 MiB) in 46 transport blocks. The benchmark compared
+`e22fe1d` and `c6cd04e` with release builds on Linux 7.0.0-48-generic,
+ext4, Intel Core i9-9880H and Rust 1.99.0. Both used the same populated
+cache and restored the same bytes. Backup creation and manifest
+inspection used explicit 128 MiB object, resource and descriptor limits
+because the default backup inspection refused a large object in the sample.
+The transport ceiling was 256 MiB with a 120-second owner deadline.
+
+| Assembly state | Baseline min / median / max (ms) | Updated min / median / max (ms) |
+|---|---:|---:|
+| Fresh assembly and publication | 425.476 / 460.514 / 541.076 | 237.453 / 250.158 / 331.873 |
+| Verified reuse of existing assembly | 198.633 / 213.323 / 217.758 | 193.520 / 210.810 / 220.800 |
+
+Median fresh assembly time decreased by 45.7%. The reuse ranges overlap.
+One warm-up pair preceded nine measured pairs with alternating implementation
+order. Each pair deleted the assembly before each implementation's fresh
+run and immediately followed that run with verified reuse in a new process.
+The timer covers `Receiver::reconstruct` including file synchronization.
+It excludes backup creation, chunk receipt, cache opening, SHA-256 comparison
+with the checkpoint after each run, native import and network transfer.
+Operating-system caches were left warm. Every output matched checkpoint SHA-256
+`773b809be3572cda72167abc7d9c9887a235d15abe596c781274e998ad5264f9`.
+
+Raw samples in milliseconds, in pair order:
+
+| Assembly state | Implementation | Samples |
+|---|---|---|
+| Fresh | Baseline | 467.957, 431.045, 455.238, 468.942, 460.514, 425.476, 461.275, 453.391, 541.076 |
+| Fresh | Updated | 252.838, 237.453, 242.879, 257.256, 248.559, 250.064, 255.964, 250.158, 331.873 |
+| Existing | Baseline | 217.758, 198.633, 209.300, 206.853, 217.463, 213.323, 213.840, 216.567, 203.666 |
+| Existing | Updated | 203.195, 212.863, 212.181, 212.986, 210.810, 220.800, 193.520, 196.828, 201.170 |
+
 ## Complete-history offline exchange
 
 Source: [offline-exchange JSON](benchmarks/offline-exchange-2026-10-23.json), matching implementation `c047d29`. A fresh local-draft model contains 100,000 records with distinct eight-byte values. Two complete replicas make independent edits and explicitly publish one branch observation each. Two A-to-B/B-to-A rounds retain both histories, preserve owned model heads and converge on two stable advertisements. Export/import timers include complete verification, private restored staging and durable publication/atomic union.
