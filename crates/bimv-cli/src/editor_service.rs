@@ -82,6 +82,12 @@ pub(crate) struct ServiceArgs {
     /// Enable scene attachment from this private producer directory.
     #[arg(long)]
     scene_inbox: Option<PathBuf>,
+    /// Maximum total GBSC bytes in one spatial attachment from the scene inbox.
+    #[arg(long, requires = "scene_inbox")]
+    scene_attachment_bytes: Option<usize>,
+    /// Cooperative duration for validating a spatial attachment from the scene inbox.
+    #[arg(long, requires = "scene_inbox")]
+    scene_attachment_seconds: Option<u64>,
     /// Enable explicit scene publication to a private prepared-transfer directory.
     #[arg(long)]
     scene_outbox: Option<PathBuf>,
@@ -427,6 +433,7 @@ struct Service<'repo> {
     allow_branch_delete: bool,
     intake: Option<Intake>,
     scene_inbox: Option<SceneInbox>,
+    scene_attachment_limits: crate::scenes::SceneAttachmentLimits,
     scene_outbox: Option<SceneOutbox>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
@@ -669,10 +676,14 @@ impl<'repo> Service<'repo> {
                 self.scene_inbox()?
                     .attach(self.repo, revision, digest, level)?,
             )),
-            Request::AttachSceneTiles { revision, digests } => Ok(Reply::SceneTiles(
-                self.scene_inbox()?
-                    .attach_tiles(self.repo, revision, &digests)?,
-            )),
+            Request::AttachSceneTiles { revision, digests } => {
+                Ok(Reply::SceneTiles(self.scene_inbox()?.attach_tiles(
+                    self.repo,
+                    revision,
+                    &digests,
+                    self.scene_attachment_limits,
+                )?))
+            }
             Request::PublishSceneTransfer {
                 revision,
                 include_spatial,
@@ -1129,6 +1140,10 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         None
     };
     let delta_intake = intake.is_some();
+    let scene_attachment_limits = crate::scenes::SceneAttachmentLimits::new(
+        args.scene_attachment_bytes,
+        args.scene_attachment_seconds,
+    )?;
     let scene_inbox = args
         .scene_inbox
         .as_deref()
@@ -1179,6 +1194,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());
     ready["spatial_scene_attachment"] = json!(scene_inbox.is_some());
+    ready["scene_attachment_limits"] = json!(scene_inbox.as_ref().map(|_| scene_attachment_limits));
     ready["scene_package_limits"] = json!(scene_inbox.as_ref().map(|_| json!({
         "max_bytes": EDITOR_SCENE_PACKAGE_BYTES,
         "max_seconds": EDITOR_SCENE_PACKAGE_SECONDS,
@@ -1192,6 +1208,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             allow_branch_delete: args.allow_branch_delete,
             intake,
             scene_inbox,
+            scene_attachment_limits,
             scene_outbox,
             maintenance: native.maintenance,
             baseline_limits,

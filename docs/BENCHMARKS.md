@@ -71,7 +71,12 @@ input UID appeared exactly once across the set.
 
 The largest block was 1,372,090 bytes. The sets at 500,000 and 1,000,000
 elements exceeded the editor inbox's 128 MiB total wire budget even
-though each block met its individual limit. Peak RSS includes constructing
+though each block met its individual limit. The editor now permits a
+higher local attachment budget when explicitly configured. The benchmark
+above did not exercise attachment.
+[Editor attachment limits](EDITOR-STDIO.md#attach-a-host-generated-spatial-scene)
+
+Peak RSS includes constructing
 the JSON arrays and verifying output. The benchmark excludes BIMopen
 geometry generation, disk staging, network transfer and browser
 rendering. The input triangles are much simpler than building elements.

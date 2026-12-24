@@ -172,7 +172,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(outbox.path(), fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let launch = |with_inbox: bool| {
+    let launch = |with_inbox: bool, attachment: Option<(usize, u64)>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bimv"));
         command
             .args([
@@ -191,6 +191,14 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
                 .arg("--scene-outbox")
                 .arg(outbox.path());
         }
+        if let Some((bytes, seconds)) = attachment {
+            command.args([
+                "--scene-attachment-bytes",
+                &bytes.to_string(),
+                "--scene-attachment-seconds",
+                &seconds.to_string(),
+            ]);
+        }
         let mut child = command.spawn().unwrap();
         let client = EditorClient::connect(
             child.stdout.take().unwrap(),
@@ -200,7 +208,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         .unwrap();
         (child, client)
     };
-    let (mut child, mut client) = launch(false);
+    let (mut child, mut client) = launch(false, None);
     assert_eq!(client.scene_file_limit(), None);
     assert!(!client.scene_publication());
     assert!(matches!(
@@ -215,7 +223,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
 
-    let (mut child, mut client) = launch(true);
+    let (mut child, mut client) = launch(true, None);
     assert_eq!(client.scene_file_limit(), Some(32 << 20));
     assert_eq!(client.preview_scene_file_limit(), Some(2 << 20));
     assert!(!client.preview_scene_status(revision).unwrap().available);
@@ -567,8 +575,34 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
                 .len() as usize
         })
         .sum::<usize>();
+    let (mut child, mut client) = launch(true, Some((total_tile_bytes - 1, 120)));
+    assert_eq!(
+        client.scene_attachment_limits().unwrap().max_bytes,
+        (total_tile_bytes - 1) as u64
+    );
+    assert_eq!(client.scene_attachment_limits().unwrap().max_seconds, 120);
+    assert!(matches!(
+        client.attach_scene_tiles(revision, &tile_digests),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
+    assert_eq!(client.head().unwrap(), Some(other));
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(!replica.join("scenes/spatial").join(&rev).exists());
+
     fs::write(&tile, b"wrong bytes").unwrap();
-    let (mut child, mut client) = launch(true);
+    let (mut child, mut client) = launch(true, Some((512 * 1024 * 1024, 120)));
+    assert_eq!(
+        client.scene_attachment_limits().unwrap().max_bytes,
+        512 * 1024 * 1024
+    );
+    assert_eq!(
+        client.scene_package_limits().unwrap().max_bytes,
+        128 * 1024 * 1024
+    );
     assert!(client.spatial_scene_attachment());
     assert!(matches!(
         client.attach_scene_tiles(revision, &tile_digests),
@@ -860,7 +894,7 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         .success()
     );
     assert!(!rejected.exists());
-    let (mut child, mut client) = launch(true);
+    let (mut child, mut client) = launch(true, None);
     assert!(matches!(
         client.scene_status(revision),
         Err(ClientError::Remote {

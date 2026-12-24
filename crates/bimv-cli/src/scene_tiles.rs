@@ -26,7 +26,7 @@ pub(super) const SPATIAL: &str = "spatial";
 pub(super) const MAX_INDEX_BYTES: usize = 512 * 1024;
 const MAX_TILES: usize = 1024;
 pub(super) const MAX_ARCHIVE_TILES: usize = 16_384;
-const MAX_SET_BYTES: usize = 512 * 1024 * 1024;
+pub(super) const MAX_SET_BYTES: usize = 512 * 1024 * 1024;
 const SET_DURATION: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize, Serialize)]
@@ -60,6 +60,7 @@ pub(super) fn attach_digests(
     inbox: &Path,
     revision: ContentId,
     digests: &[ContentId],
+    limits: super::SceneAttachmentLimits,
 ) -> Result<SceneTileReceipt> {
     let (set, scene_index) = attach_checked(
         repo,
@@ -68,8 +69,8 @@ pub(super) fn attach_digests(
         digests
             .iter()
             .map(|&digest| (inbox.join(format!("{digest}.gbsc")), Some(digest))),
-        super::EDITOR_SCENE_PACKAGE_BYTES as usize,
-        Duration::from_secs(super::EDITOR_SCENE_PACKAGE_SECONDS),
+        limits.max_bytes,
+        Duration::from_secs(limits.max_seconds),
     )?;
     Ok(SceneTileReceipt {
         revision,

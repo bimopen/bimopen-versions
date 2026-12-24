@@ -119,6 +119,29 @@ pub(crate) enum SceneCommand {
     },
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct SceneAttachmentLimits {
+    max_bytes: usize,
+    max_seconds: u64,
+}
+
+impl SceneAttachmentLimits {
+    pub(crate) fn new(max_bytes: Option<usize>, max_seconds: Option<u64>) -> Result<Self> {
+        let max_bytes = max_bytes.unwrap_or(EDITOR_SCENE_PACKAGE_BYTES as usize);
+        let max_seconds = max_seconds.unwrap_or(EDITOR_SCENE_PACKAGE_SECONDS);
+        if !(1..=tiles::MAX_SET_BYTES).contains(&max_bytes) {
+            return Err(Error::Limit("editor spatial attachment bytes"));
+        }
+        if !(1..=120).contains(&max_seconds) {
+            return Err(Error::Limit("editor spatial attachment duration"));
+        }
+        Ok(Self {
+            max_bytes,
+            max_seconds,
+        })
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct ScenePackageLimits {
     /// Maximum total package bytes, including scene checksums and index.
@@ -288,9 +311,17 @@ impl SceneInbox {
         repo: &Repository,
         revision: ContentId,
         digests: &[ContentId],
+        limits: SceneAttachmentLimits,
     ) -> Result<SceneTileReceipt> {
         check_inbox(&self.directory)?;
-        tiles::attach_digests(repo, &self.repository, &self.directory, revision, digests)
+        tiles::attach_digests(
+            repo,
+            &self.repository,
+            &self.directory,
+            revision,
+            digests,
+            limits,
+        )
     }
 
     pub(crate) fn import_package(

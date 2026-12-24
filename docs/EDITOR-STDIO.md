@@ -716,8 +716,12 @@ Publish each finished v3 regional GBSC file to the private inbox under
 
 The service checks the digests and verifies that all blocks describe one
 retained revision and view pipeline before publishing the set. It accepts
-up to 1,024 blocks of up to 2 MiB each, subject to a shared 128 MiB wire
-budget and 30-second cooperative deadline. The receipt contains
+up to 1,024 blocks of up to 2 MiB each. The greeting reports
+`scene_attachment_limits` with `max_bytes` and `max_seconds`.
+Defaults are 128 MiB of raw GBSC data and 30 seconds. A native host may
+launch the service with `--scene-attachment-bytes` (up to 512 MiB) and
+`--scene-attachment-seconds` (up to 120 seconds). The independent package
+intake and transfer budgets still apply to those operations. The receipt contains
 `revision`, `tile_count`, `tile_bytes` and `scene_index`. Keep the inbox
 files until acknowledgment. An exact retry returns the verified set
 again. A different set at the same revision is refused. The request makes
@@ -732,8 +736,8 @@ syncs it and publishes it under its digest without clobbering. It accepts
 an existing exact file and returns the digest to pass to
 `EditorClient::attach_scene_tiles`. The caller supplies the retained
 revision, declaration, view scope and checked host query data. To prepare the automatic partition,
-use `HostSceneInput::stage_wire_tiles` with the negotiated total wire-byte
-limit. It finishes all blocks in private scratch storage before offering
+use `HostSceneInput::stage_wire_tiles` with the wire-byte limit from
+`EditorClient::scene_attachment_limits()`. It finishes all blocks in private scratch storage before offering
 their digest-named files. Send the returned digest list in one attachment
 request. If a failure occurs during publication, files already offered
 remain available for an exact retry.

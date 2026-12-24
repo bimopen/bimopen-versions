@@ -273,6 +273,13 @@ pub struct ScenePackageLimits {
     pub max_revisions: usize,
 }
 
+/// Independent resource limits for one local spatial scene attachment.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct SceneAttachmentLimits {
+    pub max_bytes: u64,
+    pub max_seconds: u64,
+}
+
 /// Commitment and size of the selected verified scene files.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ScenePackageSummary {
@@ -346,6 +353,7 @@ pub struct EditorClient<R, W> {
     scene_publication: bool,
     spatial_scene_packages: bool,
     spatial_scene_attachment: bool,
+    scene_attachment_limits: Option<SceneAttachmentLimits>,
     web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
@@ -383,6 +391,11 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             limits.max_bytes == 0 || limits.max_seconds == 0 || limits.max_revisions == 0
         }) {
             return Err(Error::Protocol("invalid editor scene package limits"));
+        }
+        if greeting.scene_attachment_limits.is_some_and(|limits| {
+            !greeting.spatial_scene_attachment || limits.max_bytes == 0 || limits.max_seconds == 0
+        }) {
+            return Err(Error::Protocol("invalid editor scene attachment limits"));
         }
         let value_page_limits = match (
             greeting.limits.value_page_rows,
@@ -464,6 +477,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             scene_publication: greeting.scene_publication,
             spatial_scene_packages: greeting.spatial_scene_packages,
             spatial_scene_attachment: greeting.spatial_scene_attachment,
+            scene_attachment_limits: greeting.scene_attachment_limits,
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
@@ -992,6 +1006,20 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         self.spatial_scene_attachment
     }
 
+    /// Limits negotiated for local scene tiles. Older services reuse package limits.
+    pub fn scene_attachment_limits(&self) -> Option<SceneAttachmentLimits> {
+        if !self.spatial_scene_attachment {
+            return None;
+        }
+        self.scene_attachment_limits.or_else(|| {
+            self.scene_package_limits
+                .map(|limits| SceneAttachmentLimits {
+                    max_bytes: limits.max_bytes,
+                    max_seconds: limits.max_seconds,
+                })
+        })
+    }
+
     /// Archive a complete region set from digest-named GBSC files in the inbox.
     pub fn attach_scene_tiles(
         &mut self,
@@ -999,12 +1027,9 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         digests: &[ContentId],
     ) -> Result<SceneTileReceipt> {
         self.ensure_open()?;
-        let limits = self
-            .scene_package_limits
-            .filter(|_| self.spatial_scene_attachment)
-            .ok_or(Error::Input(
-                "editor spatial scene attachment is unavailable",
-            ))?;
+        let limits = self.scene_attachment_limits().ok_or(Error::Input(
+            "editor spatial scene attachment is unavailable",
+        ))?;
         if !(1..=1024).contains(&digests.len())
             || digests
                 .iter()
@@ -1297,6 +1322,7 @@ struct Greeting {
     spatial_scene_packages: bool,
     #[serde(default)]
     spatial_scene_attachment: bool,
+    scene_attachment_limits: Option<SceneAttachmentLimits>,
     web_preview_url: Option<String>,
 }
 
