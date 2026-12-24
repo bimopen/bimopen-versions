@@ -961,7 +961,10 @@ the host adapter's responsibility.
 1. Call `open_edit` with the current branch `revision`. The result contains
    `session` with `revision`, `declaration`, `records`, and `record_bytes`.
    The baseline must use the generic adapter projection with exact-record
-   reconstruction and declared incremental batch support. The parent is
+   reconstruction and declared incremental batch support. The opening
+   verifies every structural node and record in a pinned read. Native
+   node decoding borrows the checked bytes, and the walk reuses the parent
+   rank when checking child placement. The parent is
    responsible for obtaining the batch from the matching host adapter.
 2. Call `prepare_edit` with a `batch` object containing `base`,
    `declaration`, `transaction`, `message`, and `changes`. Each change

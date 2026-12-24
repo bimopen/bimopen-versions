@@ -154,7 +154,12 @@ mod native {
         pub(crate) max_value_bytes: usize,
     }
     impl<T: ReadableTable<&'static [u8], &'static [u8]>> ReadObjects<T> {
-        fn get_checked(&mut self, id: ContentId, expected_kind: Option<u8>) -> Result<Vec<u8>> {
+        fn with_checked<V>(
+            &self,
+            id: ContentId,
+            expected_kind: Option<u8>,
+            consume: impl FnOnce(&[u8]) -> Result<V>,
+        ) -> Result<V> {
             let guard = self
                 .table
                 .get(id.as_bytes().as_slice())?
@@ -185,12 +190,12 @@ mod native {
             if ContentId::hash(bytes) != id {
                 return Err(Error::Integrity(format!("content hash mismatch: {id}")));
             }
-            Ok(bytes.to_vec())
+            consume(bytes)
         }
     }
     impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for ReadObjects<T> {
         fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
-            self.get_checked(id, None)
+            self.with_checked(id, None, |bytes| Ok(bytes.to_vec()))
         }
         fn put(&mut self, _: &[u8]) -> Result<ContentId> {
             Err(Error::Invalid("read-only record enumeration".into()))
@@ -201,22 +206,20 @@ mod native {
         inner: ReadObjects<T>,
         visitor: F,
     }
-    impl<T, F> Objects for PreflightObjects<T, F>
+    impl<T, F> PreflightObjects<T, F>
     where
         T: ReadableTable<&'static [u8], &'static [u8]>,
         F: for<'a> FnMut(RecordReadEvent<'a>, Option<ContentId>) -> Result<()>,
     {
-        fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        fn load_node(&mut self, id: ContentId) -> Result<tree::Node> {
             (self.visitor)(
                 RecordReadEvent::BeforeStructureHash {
                     max_encoded_bytes: MAX_NODE_BYTES,
                 },
                 None,
             )?;
-            self.inner.get_checked(id, Some(codec::NODE))
-        }
-        fn put(&mut self, _: &[u8]) -> Result<ContentId> {
-            Err(Error::Invalid("read-only record enumeration".into()))
+            self.inner
+                .with_checked(id, Some(codec::NODE), tree::Node::decode)
         }
     }
 
@@ -429,10 +432,11 @@ mod native {
                 return Err(Error::Integrity("foreign project revision".into()));
             }
             let mut report = RecordReadReport::default();
-            let tree_report = tree::visit_in_order_report(
+            let tree_report = tree::visit_in_order_report_with(
                 &mut store,
                 revision.root(),
                 limits.max_records,
+                PreflightObjects::load_node,
                 |store, element, id| {
                     let guard = store
                         .inner

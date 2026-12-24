@@ -559,36 +559,52 @@ pub fn visit_in_order_report<O: Objects>(
     store: &mut O,
     root: Option<ContentId>,
     max_records: usize,
+    visitor: impl FnMut(&mut O, ElementId, ContentId) -> Result<()>,
+) -> Result<TreeReadReport> {
+    visit_in_order_report_with(store, root, max_records, Node::load, visitor)
+}
+
+pub(crate) fn visit_in_order_report_with<O>(
+    store: &mut O,
+    root: Option<ContentId>,
+    max_records: usize,
+    load: impl FnMut(&mut O, ContentId) -> Result<Node>,
     mut visitor: impl FnMut(&mut O, ElementId, ContentId) -> Result<()>,
 ) -> Result<TreeReadReport> {
-    struct Walk<'a, O, F> {
+    struct Walk<'a, O, L, F> {
         store: &'a mut O,
+        load: L,
         visitor: &'a mut F,
         max_records: usize,
         count: usize,
         max_depth: Option<usize>,
         previous: Option<ElementId>,
     }
-    impl<O: Objects, F: FnMut(&mut O, ElementId, ContentId) -> Result<()>> Walk<'_, O, F> {
+    impl<O, L, F> Walk<'_, O, L, F>
+    where
+        L: FnMut(&mut O, ContentId) -> Result<Node>,
+        F: FnMut(&mut O, ElementId, ContentId) -> Result<()>,
+    {
         fn visit(
             &mut self,
             root: Option<ContentId>,
             lower: Option<ElementId>,
             upper: Option<ElementId>,
-            parent: Option<ElementId>,
+            parent: Option<([u8; 32], ElementId)>,
             depth: usize,
         ) -> Result<()> {
             let Some(id) = root else { return Ok(()) };
             bounded(depth)?;
-            let node = Node::load(self.store, id)?;
+            let node = (self.load)(self.store, id)?;
+            let rank = (priority(node.key), node.key);
             if lower.is_some_and(|key| node.key <= key)
                 || upper.is_some_and(|key| node.key >= key)
-                || parent.is_some_and(|key| !above(key, node.key))
+                || parent.is_some_and(|parent_rank| parent_rank >= rank)
             {
                 return Err(Error::Integrity("invalid persistent tree order".into()));
             }
             self.max_depth = Some(self.max_depth.map_or(depth, |maximum| maximum.max(depth)));
-            self.visit(node.left, lower, Some(node.key), Some(node.key), depth + 1)?;
+            self.visit(node.left, lower, Some(node.key), Some(rank), depth + 1)?;
             if self.previous.is_some_and(|key| node.key <= key) {
                 return Err(Error::Integrity("duplicate or unordered tree key".into()));
             }
@@ -598,11 +614,12 @@ pub fn visit_in_order_report<O: Objects>(
             (self.visitor)(self.store, node.key, node.value)?;
             self.count += 1;
             self.previous = Some(node.key);
-            self.visit(node.right, Some(node.key), upper, Some(node.key), depth + 1)
+            self.visit(node.right, Some(node.key), upper, Some(rank), depth + 1)
         }
     }
     let mut walk = Walk {
         store,
+        load,
         visitor: &mut visitor,
         max_records,
         count: 0,
