@@ -299,3 +299,51 @@ fn malformed_value_pages_close_the_connection() {
         assert!(matches!(client.head(), Err(Error::Closed)));
     }
 }
+
+#[test]
+fn overlay_selection_checks_order_and_repeated_changes() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["guarded_overlay_comparison"] = json!(true);
+    ready["limits"]["overlay_selection_rows"] = json!(3);
+    let before = ContentId::hash(b"before");
+    let after = ContentId::hash(b"after");
+    let declaration = ContentId::hash(b"adapter declaration");
+    let changed = ElementId::from_bytes([4; 16]);
+    let unchanged = ElementId::from_bytes([5; 16]);
+    let selection = [changed, unchanged, changed];
+    let row = json!({"element":changed,"before":null,"after":blob_id(b"")});
+    let result = json!({"before":before,"after":after,"changes":[row.clone(),row.clone()]});
+    let good = json!({"version":1,"id":1,"ok":true,"result":result});
+    let bad = json!({"version":1,"id":2,"ok":true,"result":{
+        "before":before,"after":after,"changes":[row]
+    }});
+    let mut client =
+        EditorClient::connect(frames(&[ready, good, bad]), Vec::new(), target).unwrap();
+    let result = client
+        .compare_overlay_selection(before, after, declaration, &selection)
+        .unwrap();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0], result[1]);
+    assert!(matches!(
+        client.compare_overlay_selection(before, after, declaration, &selection),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}
+
+#[test]
+fn older_guarded_comparison_server_can_still_serve_other_requests() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["guarded_overlay_comparison"] = json!(true);
+    let head = json!({"version":1,"id":1,"ok":true,"result":{"head":null}});
+    let mut client = EditorClient::connect(frames(&[ready, head]), Vec::new(), target).unwrap();
+    let id = ContentId::hash(b"revision");
+    let selection = [ElementId::from_bytes([4; 16])];
+    assert!(matches!(
+        client.compare_overlay_selection(id, id, id, &selection),
+        Err(Error::Input(_))
+    ));
+    assert_eq!(client.head().unwrap(), None);
+}

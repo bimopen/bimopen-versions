@@ -252,6 +252,9 @@ The host chooses the IDs relevant to its viewport or selection. Use the
 union of IDs from both revisions to include removals and additions. Use
 the full background comparison to discover IDs when that set is unknown.
 Fetch payloads for the rows the host will display with `read_values`.
+The Rust host client exposes the guarded selection as
+`EditorClient::compare_overlay_selection`. It checks the echoed revisions and
+the order and consistency of returned changes, including repeated IDs.
 
 ### Read selected records for an overlay
 

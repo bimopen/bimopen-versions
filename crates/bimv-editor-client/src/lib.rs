@@ -106,6 +106,23 @@ pub struct ValuePageLimits {
     pub bytes: usize,
 }
 
+/// A selected record whose stored value differs between two revisions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct OverlayChange {
+    pub element: ElementId,
+    #[serde(deserialize_with = "present_option")]
+    pub before: Option<ContentId>,
+    #[serde(deserialize_with = "present_option")]
+    pub after: Option<ContentId>,
+}
+
+#[derive(Deserialize)]
+struct OverlaySelection {
+    before: ContentId,
+    after: ContentId,
+    changes: Vec<OverlayChange>,
+}
+
 /// Availability of a verified archived scene for one retained revision.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SceneStatus {
@@ -164,6 +181,7 @@ pub struct EditorClient<R, W> {
     target: EditTarget,
     maximum_frame: usize,
     value_page_limits: Option<ValuePageLimits>,
+    overlay_selection_rows: Option<usize>,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
@@ -219,12 +237,23 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             }
             _ => return Err(Error::Protocol("invalid editor value page limits")),
         };
+        let overlay_selection_rows = match (
+            greeting.guarded_overlay_comparison,
+            greeting.limits.overlay_selection_rows,
+        ) {
+            (true, Some(rows)) if (1..=MAX_VALUE_PAGE_ROWS).contains(&rows) => Some(rows),
+            (true, Some(_)) => {
+                return Err(Error::Protocol("invalid editor overlay selection limit"));
+            }
+            _ => None,
+        };
         Ok(Self {
             input,
             output,
             target,
             maximum_frame,
             value_page_limits,
+            overlay_selection_rows,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
@@ -283,6 +312,55 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             }
         }
         Ok(page)
+    }
+
+    /// Compare selected record commitments using the exact adapter declaration
+    /// at both revisions. The host can fetch changed values with `read_values`.
+    pub fn compare_overlay_selection(
+        &mut self,
+        before: ContentId,
+        after: ContentId,
+        declaration_id: ContentId,
+        elements: &[ElementId],
+    ) -> Result<Vec<OverlayChange>> {
+        let limit = self
+            .overlay_selection_rows
+            .ok_or(Error::Input("editor overlay selection is unavailable"))?;
+        if elements.is_empty() || elements.len() > limit {
+            return Err(Error::Input("invalid editor overlay selection length"));
+        }
+        let reply: OverlaySelection = self.request(Request::CompareOverlaySelection {
+            before,
+            after,
+            declaration_id,
+            elements,
+        })?;
+        if reply.before != before || reply.after != after || reply.changes.len() > elements.len() {
+            return self.protocol_error("invalid editor overlay selection scope");
+        }
+        let mut by_element = std::collections::BTreeMap::new();
+        for row in &reply.changes {
+            let pair = (row.before, row.after);
+            if row.before == row.after
+                || by_element
+                    .insert(row.element, pair)
+                    .is_some_and(|old| old != pair)
+            {
+                return self.protocol_error("inconsistent editor overlay change");
+            }
+        }
+        if !elements
+            .iter()
+            .filter(|element| by_element.contains_key(element))
+            .copied()
+            .eq(reply.changes.iter().map(|row| row.element))
+        {
+            return self.protocol_error("editor overlay changes do not match selection order");
+        }
+        if before == after && !reply.changes.is_empty() {
+            return self.protocol_error("editor reported changes within one revision");
+        }
+        Ok(reply.changes)
     }
 
     pub fn open_edit(&mut self, revision: ContentId) -> Result<EditSession> {
@@ -584,6 +662,8 @@ struct Greeting {
     replica: NodeId,
     edit_branch: Option<String>,
     shared_admission: bool,
+    #[serde(default)]
+    guarded_overlay_comparison: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -614,6 +694,7 @@ struct GreetingLimits {
     frame_bytes: usize,
     value_page_rows: Option<usize>,
     value_page_bytes: Option<usize>,
+    overlay_selection_rows: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -663,6 +744,12 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    CompareOverlaySelection {
+        before: ContentId,
+        after: ContentId,
+        declaration_id: ContentId,
+        elements: &'a [ElementId],
+    },
     ReadValues {
         revision: ContentId,
         elements: &'a [ElementId],
