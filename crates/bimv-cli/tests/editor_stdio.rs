@@ -3070,6 +3070,17 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     )
     .unwrap();
     assert!(client.delta_intake());
+    assert!(client.cached_delta_pages_available());
+    let synchronous = client.cached_deltas(None, 1).unwrap();
+    assert_eq!(synchronous.transfers.len(), 1);
+    let transfer = &synchronous.transfers[0];
+    assert_eq!(json!(transfer.id), id);
+    assert_eq!(json!(transfer.checksum), checksum);
+    assert_eq!(transfer.delta_head, remote);
+    assert!(transfer.transport_complete);
+    assert!(synchronous.next.is_none());
+    let after_last = client.cached_deltas(Some(transfer.id), 1).unwrap();
+    assert!(after_last.transfers.is_empty() && after_last.next.is_none());
     let typed_offer = client.offer_delta_bases(&["main", &alias], 16).unwrap();
     assert_eq!(json!(typed_offer), offer["offer"]);
 
@@ -3105,12 +3116,14 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     };
     let observed = client.cached_delta_page(job, None, 1).unwrap();
     assert_eq!(observed, completed);
+    assert_eq!(observed, synchronous);
     let after_last = client
         .cached_delta_page(job, Some(observed.transfers[0].id), 1)
         .unwrap();
     assert!(after_last.transfers.is_empty() && after_last.next.is_none());
-    let delta = client.import_cached_delta(&completed.transfers[0]).unwrap();
+    let delta = client.import_cached_delta(transfer).unwrap();
     assert_eq!(delta.head, remote);
+    assert_eq!(delta.base, fixture.base);
     assert!(!delta.ref_created);
     assert_eq!(delta.objects_inserted, 0);
     assert_eq!(json!(client.head().unwrap()), local_revision);
