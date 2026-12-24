@@ -322,6 +322,7 @@
 
     const elements = new Map();
     state.elementCount = 0;
+    state.changedElements = [];
     state.add = (mesh, change, previousDetails, previousMesh) => {
       const { positions, color, indices, label, details } = mesh;
       const firstIndex = state.indexCount + (state.batch?.indicesUsed ?? 0);
@@ -344,6 +345,7 @@
       if (primary === index) {
         if (elementKey) elements.set(elementKey, index);
         state.elementCount += 1;
+        if (change && !context) state.changedElements.push(index);
       } else {
         const first = state.objects[primary];
         first.parts ??= [{ firstIndex: first.firstIndex, indexCount: first.indexCount }];
@@ -1142,7 +1144,9 @@
     let baseRevision = null;
     let comparisonRegion = null;
     let comparisonRegions = new Map();
+    const changePageSize = 30;
     let changePage = 0;
+    let changeMatches = [];
     let project = null;
     let pending = null;
     let indexRequest = null;
@@ -1172,7 +1176,9 @@
       diffLegend.hidden = true;
       diffPagination.hidden = true;
       diffSearch.disabled = true;
+      diffSearch.value = "";
       changePage = 0;
+      changeMatches = [];
       selection.hidden = true;
       selection.textContent = "";
       navigation.hidden = true;
@@ -1877,23 +1883,32 @@
       }
       coverageMessage.hidden = coverage.length === 0;
       coverageMessage.textContent = coverage.join(" · ");
-      diffSearch.disabled = counts.added + counts.modified + counts.removed === 0;
-      diffSearch.value = "";
+      diffSearch.disabled = renderer.changedElements.length === 0;
+      filterChanges();
+    }
+
+    function filterChanges() {
+      const query = diffSearch.value.trim().toLocaleLowerCase();
+      const styles = window.BimvSceneDiff.styles;
+      const changed = renderer?.changedElements ?? [];
+      changeMatches = query ? changed.filter((index) => {
+        const object = objects[index];
+        return object.searchText.includes(query) || styles[object.change].label.toLowerCase().includes(query);
+      }) : changed;
+      const lastPage = Math.max(0, Math.ceil(changeMatches.length / changePageSize) - 1);
+      changePage = Math.min(changePage, lastPage);
       renderChangeList();
     }
 
     function renderChangeList() {
-      const query = diffSearch.value.trim().toLocaleLowerCase();
       const styles = window.BimvSceneDiff.styles;
-      const pageSize = 30;
-      let matched = 0;
+      const first = changePage * changePageSize;
+      const end = Math.min(first + changePageSize, changeMatches.length);
       diffResults.replaceChildren();
-      for (const [index, object] of objects.entries()) {
-        if (object.context) continue;
+      for (let row = first; row < end; row += 1) {
+        const index = changeMatches[row];
+        const object = objects[index];
         const { label } = styles[object.change];
-        if (query && !object.searchText.includes(query) && !label.toLowerCase().includes(query)) continue;
-        const row = matched++ - changePage * pageSize;
-        if (row < 0 || row >= pageSize) continue;
         const button = document.createElement("button");
         button.type = "button";
         button.className = `model-diff-row ${object.change}`;
@@ -1912,17 +1927,19 @@
         });
         diffResults.append(button);
       }
-      if (matched === 0) diffResults.textContent = query ? "No matching changes." : "No confirmed visible changes.";
-      const pages = Math.ceil(matched / pageSize);
+      if (changeMatches.length === 0) {
+        diffResults.textContent = diffSearch.value.trim() ? "No matching changes." : "No confirmed visible changes.";
+      }
+      const pages = Math.ceil(changeMatches.length / changePageSize);
       diffPagination.hidden = pages <= 1;
       diffPrevious.disabled = changePage === 0;
       diffNext.disabled = changePage + 1 >= pages;
-      document.querySelector("#model-diff-page").textContent = `${changePage + 1} / ${pages}`;
+      document.querySelector("#model-diff-page").textContent = pages ? `${changePage + 1} / ${pages}` : "";
     }
 
     diffSearch.addEventListener("input", () => {
       changePage = 0;
-      renderChangeList();
+      filterChanges();
     });
     diffPrevious.addEventListener("click", () => {
       changePage -= 1;
