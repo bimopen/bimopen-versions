@@ -1282,7 +1282,9 @@ fn comparison_values_are_read_in_bounded_pages_from_each_exact_revision() {
 
 #[test]
 fn rust_editor_client_previews_applies_and_retries_revert() {
-    use bimv_editor_client::{EditTarget, EditorClient, RevertSelection, RevertStatus};
+    use bimv_editor_client::{
+        EditTarget, EditorClient, RecordHistoryChange, RevertSelection, RevertStatus,
+    };
 
     let fixture = Fixture::new(true);
     let repo = Repository::open(&fixture.path).unwrap();
@@ -1340,6 +1342,27 @@ fn rust_editor_client_previews_applies_and_retries_revert() {
     assert!(replay.receipt.replayed);
     assert_eq!(replay.receipt.revision, first.receipt.revision);
     assert_eq!(client.head().unwrap(), Some(first.receipt.revision));
+    let tip = first.receipt.revision;
+    let element = codec::record_id(address(b"new"), &mut context()).unwrap();
+    let removed = client.record_history(tip, element, 0, 1, 1).unwrap();
+    assert_eq!(
+        removed.scan.rows[0].edges[0].change,
+        RecordHistoryChange::Removed
+    );
+    let added = client
+        .record_history(tip, element, removed.next_offset.unwrap(), 1, 1)
+        .unwrap();
+    assert_eq!(added.scan.rows[0].revision, revision);
+    assert_eq!(
+        added.scan.rows[0].edges[0].change,
+        RecordHistoryChange::Added
+    );
+    let root = client
+        .record_history(tip, element, added.next_offset.unwrap(), 1, 1)
+        .unwrap();
+    assert_eq!(root.scan.scanned, 1);
+    assert!(root.scan.rows.is_empty());
+    assert_eq!(root.next_offset, None);
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
 }

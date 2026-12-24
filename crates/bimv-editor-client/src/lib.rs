@@ -28,6 +28,11 @@ pub use integration::{
 mod revert;
 pub use bimv_core::{RevertPlan, RevertRecord, RevertSelection, RevertStatus};
 pub use revert::AppliedRevert;
+mod record_history;
+pub use bimv_core::record_history_data::{
+    RecordHistoryChange, RecordHistoryEdge, RecordHistoryPage, RecordHistoryRow, RecordHistoryScan,
+};
+pub use record_history::RecordHistoryLimits;
 mod replay;
 pub use replay::{
     AdvancedReplay, PublishedReplay, ReplayChoice, ReplayOutcome, ReplayPhase, ReplayPreview,
@@ -432,6 +437,7 @@ pub struct EditorClient<R, W> {
     maximum_frame: usize,
     branches: BranchCapabilities,
     history_page_rows: u16,
+    record_history_limits: Option<RecordHistoryLimits>,
     value_page_limits: Option<ValuePageLimits>,
     overlay_selection_rows: Option<usize>,
     comparison_limits: Option<ComparisonLimits>,
@@ -533,6 +539,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if !(1..=MAX_HISTORY_PAGE_ROWS).contains(&history_page_rows) {
             return Err(Error::Protocol("invalid editor history page limit"));
         }
+        let record_history_limits = RecordHistoryLimits::from_greeting(&greeting.limits)?;
         let comparison_limits = match (
             greeting.limits.compare_job_page_rows,
             greeting.limits.compare_job_changes,
@@ -560,6 +567,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             target,
             maximum_frame,
             history_page_rows,
+            record_history_limits,
             branches: BranchCapabilities {
                 rows: branch_rows,
                 received: greeting.received_branch_pages,
@@ -1639,6 +1647,8 @@ struct GreetingLimits {
     frame_bytes: usize,
     branch_page_rows: Option<u16>,
     history_page_rows: Option<u16>,
+    record_history_page_rows: Option<u16>,
+    record_history_scan_revisions: Option<u16>,
     compare_job_page_rows: Option<u16>,
     compare_job_changes: Option<usize>,
     value_page_rows: Option<usize>,
@@ -1736,6 +1746,13 @@ enum Request<'a> {
     DeleteBranch {
         name: &'a str,
         expected_head: Option<ContentId>,
+    },
+    RecordHistory {
+        tip: ContentId,
+        element: ElementId,
+        offset: usize,
+        scan_limit: u16,
+        limit: u16,
     },
     RevertPreview {
         selection: RevertSelection,

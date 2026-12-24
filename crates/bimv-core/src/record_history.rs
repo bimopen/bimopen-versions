@@ -8,48 +8,17 @@ use crate::{
     tree::{self, Node},
 };
 use redb::ReadOnlyTable;
-use serde::Serialize;
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
 
-pub const MAX_RECORD_HISTORY_SCAN: u16 = 1024;
-pub const MAX_RECORD_HISTORY_ROWS: u16 = 128;
+pub use crate::record_history_data::{
+    MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryChange, RecordHistoryEdge,
+    RecordHistoryRow, RecordHistoryScan,
+};
 const NODE_CACHE_SLOTS: usize = 4096;
 const MAX_TREE_STEPS: usize = 1_000_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecordHistoryChange {
-    Added,
-    Modified,
-    Removed,
-    Unchanged,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RecordHistoryEdge {
-    pub parent: Option<ContentId>,
-    pub before: Option<ContentId>,
-    pub change: RecordHistoryChange,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RecordHistoryRow {
-    pub revision: ContentId,
-    pub value: Option<ContentId>,
-    pub edges: Vec<RecordHistoryEdge>,
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct RecordHistoryScan {
-    pub rows: Vec<RecordHistoryRow>,
-    pub scanned: usize,
-    pub revision_reads: usize,
-    pub node_reads: usize,
-    pub tree_steps: usize,
-}
 
 struct RevisionRecord {
     value: Option<ContentId>,
@@ -136,12 +105,7 @@ impl Scanner {
             Some(id) => self.revision(id)?.value,
             None => None,
         };
-        let change = match (before, value) {
-            (None, Some(_)) => RecordHistoryChange::Added,
-            (Some(_), None) => RecordHistoryChange::Removed,
-            (Some(left), Some(right)) if left != right => RecordHistoryChange::Modified,
-            _ => RecordHistoryChange::Unchanged,
-        };
+        let change = RecordHistoryChange::between(before, value);
         Ok(RecordHistoryEdge {
             parent,
             before,

@@ -456,6 +456,35 @@ fn history_pins_the_tip_and_rejects_an_inconsistent_cursor() {
 }
 
 #[test]
+fn record_history_accepts_empty_progress_and_rejects_a_false_edge() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["limits"]["record_history_page_rows"] = json!(2);
+    ready["limits"]["record_history_scan_revisions"] = json!(4);
+    let tip = ContentId::hash(b"head");
+    let element = ElementId::from_bytes([7; 16]);
+    let first = json!({"version":1,"id":1,"ok":true,"result":{"record_history":{
+        "tip":tip,"element":element,"offset":0,"next_offset":1,"total_revisions":2,
+        "rows":[],"scanned":1,"revision_reads":2,"node_reads":2,"tree_steps":2
+    }}});
+    let bad = json!({"version":1,"id":2,"ok":true,"result":{"record_history":{
+        "tip":tip,"element":element,"offset":1,"next_offset":null,"total_revisions":2,
+        "rows":[{"revision":ContentId::hash(b"root"),"value":ContentId::hash(b"value"),
+            "edges":[{"parent":null,"before":null,"change":"modified"}]}],
+        "scanned":1,"revision_reads":1,"node_reads":1,"tree_steps":1
+    }}});
+    let mut client =
+        EditorClient::connect(frames(&[ready, first, bad]), Vec::new(), target).unwrap();
+    let page = client.record_history(tip, element, 0, 1, 1).unwrap();
+    assert!(page.scan.rows.is_empty());
+    assert!(matches!(
+        client.record_history(tip, element, page.next_offset.unwrap(), 1, 1),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}
+
+#[test]
 fn guarded_comparison_pages_and_releases_the_worker() {
     let target = target();
     let mut ready = greeting(&target, MAX_FRAME_BYTES);

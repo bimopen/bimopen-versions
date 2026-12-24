@@ -157,6 +157,7 @@ pub use realization_data::BranchBinding;
 pub use realization_store::{RealizationContext, RealizationReceipt, SignedEditRequest};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub mod record_history;
+pub mod record_history_data;
 pub use record_read::{RecordReadLimits, RecordReadReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use repository::{

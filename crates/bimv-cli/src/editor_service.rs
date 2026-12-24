@@ -38,7 +38,7 @@ use bimv_core::{
         },
         session::SessionPendingLimits,
     },
-    record_history::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN},
+    record_history_data::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryPage},
     revision_graph::GraphLimits,
     workflow::MAX_EDITOR_WORKSPACE_PAGE_REFS,
 };
@@ -355,7 +355,7 @@ enum Reply {
         history: history::Page,
     },
     RecordHistory {
-        record_history: history::RecordPage,
+        record_history: RecordHistoryPage,
     },
     Value {
         value: Option<Vec<u8>>,

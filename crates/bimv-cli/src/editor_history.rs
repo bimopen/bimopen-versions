@@ -3,7 +3,7 @@
 //! Bounded metadata pages of one exact, verified revision graph.
 use bimv_core::{
     ContentId, ElementId, Error, Repository, Result, TransactionId,
-    record_history::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryScan},
+    record_history_data::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryPage},
     revision_graph::{GraphLimits, GraphReport, GraphResult},
 };
 use serde::Serialize;
@@ -29,17 +29,6 @@ pub(super) struct Page {
     total_revisions: usize,
     graph_report: GraphReport,
     revisions: Vec<Row>,
-}
-
-#[derive(Serialize)]
-pub(super) struct RecordPage {
-    tip: ContentId,
-    element: ElementId,
-    offset: usize,
-    next_offset: Option<usize>,
-    total_revisions: usize,
-    #[serde(flatten)]
-    scan: RecordHistoryScan,
 }
 
 #[derive(Serialize)]
@@ -129,7 +118,7 @@ impl History {
         offset: usize,
         scan_limit: u16,
         limit: u16,
-    ) -> Result<RecordPage> {
+    ) -> Result<RecordHistoryPage> {
         if !(1..=MAX_RECORD_HISTORY_SCAN).contains(&scan_limit)
             || !(1..=MAX_RECORD_HISTORY_ROWS).contains(&limit)
         {
@@ -144,7 +133,7 @@ impl History {
             GraphLimits::default().max_duration,
         )?;
         let end = offset + scan.scanned;
-        Ok(RecordPage {
+        Ok(RecordHistoryPage {
             tip,
             element,
             offset,

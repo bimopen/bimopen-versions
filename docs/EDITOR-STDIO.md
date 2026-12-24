@@ -405,6 +405,9 @@ and reuses up to 4,096 checked nodes within the page. It reports
 `scanned`, `revision_reads`, `node_reads` and `tree_steps`. A page allows
 up to one million tree steps and 30 seconds of cooperative scan time.
 To see the actual bytes, call `read_value` with the revision and element.
+Rust hosts can call `EditorClient::record_history_limits` and
+`EditorClient::record_history`. The client checks the selected tip and
+record, cursor progress and the classification of every returned edge.
 These observations follow exact projected IDs and BLOB identities.
 Property-level lineage across adapter or identity changes remains a
 separate contract.
