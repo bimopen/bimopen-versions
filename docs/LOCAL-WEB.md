@@ -62,6 +62,10 @@ a missing final newline. It is bounded to 4,096 lines per file, with a
 separate budget for unmatched lines. This view does not add a shared
 project file tree.
 
+A headless Chrome check exercised both comparison paths and verified line
+numbers, the missing final newline indicator and literal display of script
+markup.
+
 Attach scenes exported by the model host with
 `--scene-file original.gbsc --scene-file updated.gbsc`. Each scene is bound
 to one retained revision. The local service verifies the complete wire data
