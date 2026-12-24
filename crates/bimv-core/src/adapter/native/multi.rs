@@ -275,17 +275,32 @@ impl Scan<'_, '_> {
         Ok(Some(summary))
     }
 
-    fn revision(&mut self, revision: ContentId, has_dag: bool) -> Result<SnapshotSummary> {
+    fn revision(
+        &mut self,
+        revision: ContentId,
+        has_dag: bool,
+        checked_roots: &[Option<(ContentId, Totals)>],
+    ) -> Result<(ContentId, Totals)> {
         self.cx.charge_work(MAX_MERGE_REVISION_BYTES + 1)?;
         let revision = merge_store::envelope(&self.objects, revision, has_dag)?;
         if revision.project() != self.project {
             return Err(Error::Integrity("foreign project revision".into()));
         }
-        self.subtree(revision.root(), Placement::default())?
+        let root = revision
+            .root()
+            .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+        // A root verified in this read has the same declaration and placement.
+        // Each endpoint still consumes its full logical input and record budgets.
+        if let Some((_, totals)) = checked_roots.iter().flatten().find(|(id, _)| *id == root) {
+            self.cx.charge_work(1)?;
+            totals.charge(self.cx)?;
+            return Ok((root, *totals));
+        }
+        let tree = self
+            .subtree(Some(root), Placement::default())?
             .filter(|tree| tree.manifest)
-            .ok_or_else(|| invalid("missing generic adapter declaration"))?
-            .totals
-            .snapshot()
+            .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+        Ok((root, tree.totals))
     }
 }
 
@@ -335,8 +350,12 @@ pub(super) fn open<'repo, const N: usize>(
             value_cap,
         };
         let mut summaries = [SnapshotSummary::default(); N];
-        for (summary, revision) in summaries.iter_mut().zip(revisions) {
-            *summary = scan.revision(revision, profile.has_dag())?;
+        let mut checked_roots = [None; N];
+        for (index, revision) in revisions.into_iter().enumerate() {
+            let (root, totals) =
+                scan.revision(revision, profile.has_dag(), &checked_roots[..index])?;
+            summaries[index] = totals.snapshot()?;
+            checked_roots[index] = Some((root, totals));
         }
         let declaration = scan
             .declaration

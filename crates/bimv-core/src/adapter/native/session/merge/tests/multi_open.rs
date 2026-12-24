@@ -177,6 +177,42 @@ fn shared_open_preserves_summaries_and_logical_limits_with_less_verification_wor
 }
 
 #[test]
+fn repeated_root_reuses_verification_even_without_subtree_cache() {
+    let fixture = Fixture::new();
+    let revision = wide(&fixture).base;
+    let repo = &fixture.repository;
+    let limits = OperationLimits {
+        max_staging_bytes: 4096,
+        ..OperationLimits::default()
+    };
+    let (summary, separate) = context(limits, |cx| {
+        let first = NativeRecordSnapshot::open(repo, revision, cx).unwrap();
+        NativeRecordSnapshot::open(repo, revision, cx).unwrap();
+        (first.summary(), cx.work())
+    });
+    context(limits, |cx| {
+        let pair = NativeRecordSnapshot::open_pair(repo, revision, revision, cx).unwrap();
+        assert_eq!(pair.map(|snapshot| snapshot.summary()), [summary; 2]);
+        assert_eq!(logical(cx.work()), logical(separate));
+        assert!(cx.work().work < separate.work);
+        assert_eq!(cx.work().staging_bytes, 0);
+    });
+    context(
+        OperationLimits {
+            max_records: separate.records - 1,
+            ..limits
+        },
+        |cx| {
+            assert!(matches!(
+                NativeRecordSnapshot::open_pair(repo, revision, revision, cx),
+                Err(Error::Limit(_))
+            ));
+            assert_eq!(cx.work().staging_bytes, 0);
+        },
+    );
+}
+
+#[test]
 fn each_open_checks_unchanged_payloads_in_its_own_pinned_read() {
     let fixture = Fixture::new();
     let repo = &fixture.repository;
