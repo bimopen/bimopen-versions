@@ -587,3 +587,22 @@ reports, images, quantity takeoffs and project documentation, is recorded in
 [project artifacts and format viewers](PROJECT-ARTIFACTS.md). The current scene
 API covers model geometry only; it is not yet a multi-file project browser or
 a general document-viewer contract.
+
+### Executed offline transfer of a visual comparison pair
+
+At source commit `d9590e8`, a fresh Linux replica received the two
+archived Casa revisions from the sofa comparison through a local model
+pull. The two retained scenes then travelled in a separate
+1,511,393-byte carrier. The transfer stopped after its first block and
+resumed with just the remaining block. After removing the source
+carrier and manifest, the destination unpacked the two scenes from the
+verified cache and installed them for their exact retained revisions.
+Retrying the installation reused both existing files.
+
+Both scenes exported from the destination matched the corresponding
+sender scene byte for byte. The original source database and scene
+files retained their checksums. Scene installation left the
+destination's model references and storage witness unchanged. This
+covers transport and exact installation of the comparison pair. The
+original browser rendering and partial-geometry coverage are described
+above.
