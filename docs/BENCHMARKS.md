@@ -123,6 +123,13 @@ effectively unchanged. The retained geometry and partition allocations
 still overlap after decoding, even when the JSON buffers are absent.
 The test did not attribute those allocations by type. The producer's
 input interface still needs a host capable of supplying streams.
+
+A follow-up release run replaced the partition's per-element allocations
+with one contiguous part index and a compact entry per element. The
+full-run peak fell from the 951.4 MiB streamed baseline to 660.8 MiB
+(31% lower). Partition and encoding took 6.73 seconds versus the 7.94
+second baseline median. It produced the same ordered digest of verified
+blocks. The follow-up is one run and its timings are indicative.
 [Raw measurements](benchmarks/spatial-stream-readers-2026-12-24.json)
 
 ## Reopening a retained view (2026-12-03)

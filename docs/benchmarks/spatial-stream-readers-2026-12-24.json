@@ -82,5 +82,23 @@
       "ordered_block_digest": "d78d49a64d06c75de037643391620dd1c66b75d7a95951fa23bcd1544a3014b8",
       "peak_rss_kib": 974424
     }
+  },
+  "compact_partition": {
+    "source_commit": "d0bafa1",
+    "method": "Single follow-up run using the same streamed input, build settings and block verification.",
+    "run": {
+      "mode": "streamed",
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 2687.12,
+      "tiles_ms": 6733.35,
+      "verify_ms": 1556.42,
+      "tiles": 256,
+      "wire_bytes": 351187040,
+      "max_tile_bytes": 1372090,
+      "max_tile_parts": 3907,
+      "ordered_block_digest": "d78d49a64d06c75de037643391620dd1c66b75d7a95951fa23bcd1544a3014b8",
+      "peak_rss_kib": 676628
+    }
   }
 }
