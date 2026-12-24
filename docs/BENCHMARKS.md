@@ -82,6 +82,30 @@ geometry generation, disk staging, network transfer and browser
 rendering. The input triangles are much simpler than building elements.
 [Raw measurements](benchmarks/spatial-partition-scale-2026-12-24.json)
 
+## Editor attachment of one million spatial elements (2026-12-24)
+
+The synthetic triangle grid was staged as 256 blocks totaling 351,187,040
+bytes. This used a retained fixture revision for exercising the archive.
+The geometry represented the synthetic grid. The editor verified and
+published an index listing exactly one million mesh parts. The exact
+retry returned the same receipt and index digest.
+
+| Operation | Elapsed | Peak process RSS |
+| --- | ---: | ---: |
+| Producer JSON decode | 1.94 s | 950.5 MiB across the producer run |
+| Producer partition, encode and inbox staging | 11.01 s | Included above |
+| Editor default budget, refused with no published set | 1.58 s | 16.9 MiB |
+| Editor with 512 MiB / 120 s budget, first attachment | 4.91 s | 16.7 MiB across both requests |
+| Editor exact retry | 8.61 s | Included above |
+
+The editor reads and validates bounded blocks. The current retry stages
+the supplied files and verifies the already published set, which requires
+more I/O than the first attachment. The producer still materializes the
+host JSON, which dominates this workload's peak process memory. The run
+does not measure BIMopen regeneration, browser performance or real dense
+models.
+[Raw measurements](benchmarks/spatial-editor-attachment-2026-12-24.json)
+
 ## Reopening a retained view (2026-12-03)
 
 The viewer can retain one verified small model when returning to the project.

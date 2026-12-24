@@ -1,0 +1,82 @@
+{
+  "SPDX-FileCopyrightText": "2026 Antonio Sanna <atsanna@antoniosanna.dev>",
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "date": "2026-12-24",
+  "source_commit": "527e264",
+  "environment": "Linux 7.0.0-48-generic, Intel Core i9-9880H, rustc 1.99.0, release builds with LTO disabled, local filesystem",
+  "method": [
+    "Generate one triangle per synthetic element and bind the scene descriptor to a retained fixture revision solely to exercise the editor archive.",
+    "Decode and partition the synthetic host query output, then stage all tiles in a private inbox.",
+    "Send the same digest list through supervised editor stdin with the default budget, then with the expanded budget. Retry the successful request on the same connection.",
+    "Verify the default refusal published no set, and verify the successful index digest, equality of both receipts and the aggregate mesh count. Record elapsed request time and GNU time process peak RSS."
+  ],
+  "run": {
+    "objects": 1000000,
+    "tiles": 256,
+    "producer": {
+      "objects": 1000000,
+      "input_bytes": 201123803,
+      "parse_ms": 1937.02,
+      "stage_ms": 11012.55,
+      "wire_bytes": 351187040
+    },
+    "producer_peak_rss_kib": 973312,
+    "default": {
+      "limits": {
+        "max_bytes": 134217728,
+        "max_seconds": 30
+      },
+      "trials": [
+        {
+          "elapsed_ms": 1576.05,
+          "reply": {
+            "code": "limit",
+            "error": "configured limit exceeded: local scene file bytes",
+            "id": 1,
+            "ok": false,
+            "terminal": false,
+            "version": 1
+          }
+        }
+      ],
+      "peak_rss_kib": 17320
+    },
+    "expanded": {
+      "limits": {
+        "max_bytes": 536870912,
+        "max_seconds": 120
+      },
+      "trials": [
+        {
+          "elapsed_ms": 4910.04,
+          "reply": {
+            "version": 1,
+            "id": 1,
+            "ok": true,
+            "result": {
+              "revision": "0126ec557943dc7b6acf91594c3bbc66cc938c3a9a7a704d1b75eb6ffe1cadfe",
+              "tile_count": 256,
+              "tile_bytes": 351187040,
+              "scene_index": "5b13912f31c53d6fd6b4454a5cf0c2c9aa6cbfdc0a0e5c2a872f05f438e64ba6"
+            }
+          }
+        },
+        {
+          "elapsed_ms": 8611.15,
+          "reply": {
+            "version": 1,
+            "id": 2,
+            "ok": true,
+            "result": {
+              "revision": "0126ec557943dc7b6acf91594c3bbc66cc938c3a9a7a704d1b75eb6ffe1cadfe",
+              "tile_count": 256,
+              "tile_bytes": 351187040,
+              "scene_index": "5b13912f31c53d6fd6b4454a5cf0c2c9aa6cbfdc0a0e5c2a872f05f438e64ba6"
+            }
+          }
+        }
+      ],
+      "peak_rss_kib": 17056
+    }
+  }
+}
