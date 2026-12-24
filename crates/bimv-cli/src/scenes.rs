@@ -451,6 +451,18 @@ impl LocalScenes {
         Ok(self)
     }
 
+    pub(crate) fn spatial(
+        &self,
+        repo: &Repository,
+        revision: ContentId,
+        tile: Option<ContentId>,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(root) = self.archive.as_deref().and_then(Path::parent) else {
+            return Ok(None);
+        };
+        tiles::read(repo, root, revision, tile)
+    }
+
     pub(crate) fn get(
         &self,
         repository: &Repository,

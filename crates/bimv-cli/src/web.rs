@@ -9,7 +9,7 @@ use bimv_core::{
         Clock, NeverCancelled, OperationContext, OperationLimits,
         scene::{
             SceneLimits, SceneProvider,
-            wire::{SCENE_WIRE_PRESENTATION_VERSION, write_scene},
+            wire::{SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_PRESENTATION_VERSION, write_scene},
         },
     },
     review::Anchor,
@@ -397,6 +397,20 @@ impl WebService {
         }
         if let Some(asset) = shared_asset(&request.target) {
             return asset;
+        }
+        if request.target.starts_with("/api/scene-tiles?") {
+            let (revision, tile) = match scene_tile_query(&request.target) {
+                Ok(query) => query,
+                Err(message) => return Response::text(400, message),
+            };
+            return match self.scene_files.spatial(&self.repo, revision, tile) {
+                Ok(Some(bytes)) if tile.is_some() => Response::scene_file(Arc::new(bytes)),
+                Ok(Some(bytes)) => Response::json(200, bytes),
+                Ok(None) => Response::text(404, "No saved spatial scene at this address."),
+                Err(error) => {
+                    Response::text(500, &format!("Cannot read the spatial scene: {error}"))
+                }
+            };
         }
         if request.target.starts_with("/api/scene?") {
             let (revision, level) = match revision_and_scene_level(&request.target, true) {
@@ -852,6 +866,25 @@ enum SceneRequest {
     Auto,
 }
 
+fn scene_tile_query(target: &str) -> Result<(ContentId, Option<ContentId>), &'static str> {
+    let (_, query) = target.split_once('?').ok_or("revision is missing")?;
+    let mut revision = None;
+    let mut tile = None;
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid spatial scene query")?;
+        match name {
+            "revision" if revision.is_none() => {
+                revision = Some(value.parse().map_err(|_| "invalid revision identifier")?);
+            }
+            "tile" if tile.is_none() => {
+                tile = Some(value.parse().map_err(|_| "invalid tile identifier")?);
+            }
+            _ => return Err("unknown or duplicate spatial scene query field"),
+        }
+    }
+    Ok((revision.ok_or("revision is missing")?, tile))
+}
+
 fn revision_query(target: &str) -> Result<ContentId, String> {
     revision_and_scene_level(target, false).map(|(revision, _)| revision)
 }
@@ -1111,12 +1144,14 @@ impl Response {
         }
     }
     fn scene_file(bytes: Arc<Vec<u8>>) -> Self {
-        let content_type =
-            if bytes.get(4..6) == Some(&SCENE_WIRE_PRESENTATION_VERSION.to_be_bytes()) {
-                "application/vnd.bimv.scene; version=2"
-            } else {
-                "application/vnd.bimv.scene; version=1"
-            };
+        let version = bytes.get(4..6);
+        let content_type = if version == Some(&SCENE_WIRE_GROUPED_VERSION.to_be_bytes()) {
+            "application/vnd.bimv.scene; version=3"
+        } else if version == Some(&SCENE_WIRE_PRESENTATION_VERSION.to_be_bytes()) {
+            "application/vnd.bimv.scene; version=2"
+        } else {
+            "application/vnd.bimv.scene; version=1"
+        };
         let mut response = Self::asset(200, content_type, "");
         response.scene_file = Some(bytes);
         response
@@ -1499,6 +1534,44 @@ mod tests {
             level: SceneLevel::Preview,
         })
         .unwrap();
+        let tile = directory.path().join("region.gbsc");
+        let tile_bytes = {
+            use bimv_bimopen::scene_input::HostSceneInput;
+            let source = HostSceneInput::from_plugin_queries(
+                br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"}]"#,
+                br#"[{"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]}]"#,
+                SceneLimits::default(),
+                &mut cx,
+            ).unwrap();
+            let descriptor = OneTriangleScene {
+                fail_during_stream: false,
+                adapter_declaration: Some(commitment),
+            }
+            .describe_scene(project, revision, &mut cx)
+            .unwrap();
+            let mut bytes = Vec::new();
+            source
+                .write_wire_region(
+                    descriptor,
+                    Default::default(),
+                    Bounds3 {
+                        min: [0.; 3],
+                        max: [1.; 3],
+                    },
+                    &mut bytes,
+                    SceneLimits::default(),
+                    &mut cx,
+                )
+                .unwrap();
+            std::fs::write(&tile, &bytes).unwrap();
+            bytes
+        };
+        crate::scenes::run(crate::scenes::SceneCommand::AttachTiles {
+            path: repo_path.clone(),
+            revision,
+            tile: vec![tile],
+        })
+        .unwrap();
         let repo = Repository::open(&repo_path).unwrap();
         let scene_files = LocalScenes::load(&repo, &[])
             .unwrap()
@@ -1522,7 +1595,38 @@ mod tests {
         .ok()
         .unwrap();
         assert_eq!(service.respond(&request).status, 403);
+        request.target = format!("/api/scene-tiles?revision={revision}");
+        assert_eq!(service.respond(&request).status, 403);
         request.authorization = Some(format!("Bearer {}", hex::encode([8; 32])));
+        assert_eq!(service.respond(&request).status, 200);
+        let digest = ContentId::hash(&tile_bytes);
+        let tile_route = format!("/api/scene-tiles?revision={revision}&tile={digest}");
+        request.target = tile_route.clone();
+        let mut tile_response = Vec::new();
+        write_response(&mut tile_response, service.respond(&request)).unwrap();
+        assert!(tile_response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(
+            tile_response
+                .windows(b"Content-Type: application/vnd.bimv.scene; version=3".len())
+                .any(|value| value == b"Content-Type: application/vnd.bimv.scene; version=3")
+        );
+        assert!(tile_response.ends_with(&tile_bytes));
+        request.target = format!(
+            "/api/scene-tiles?revision={revision}&tile={}",
+            ContentId::hash(b"missing tile")
+        );
+        assert_eq!(service.respond(&request).status, 404);
+        std::fs::write(
+            repo_path
+                .join("scene-tiles")
+                .join(revision.to_string())
+                .join(format!("{digest}.gbsc")),
+            b"corrupt",
+        )
+        .unwrap();
+        request.target = tile_route;
+        assert_eq!(service.respond(&request).status, 500);
+        request.target = format!("/api/scene?revision={revision}");
         let mut response = Vec::new();
         write_response(&mut response, service.respond(&request)).unwrap();
         assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));

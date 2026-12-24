@@ -327,9 +327,15 @@ member and a versioned `tiles.json` index containing each tile's bounds,
 mesh count and byte length. A rejected input leaves the revision with no
 published set.
 
-Spatial sets currently live in the separate local `scene-tiles` cache.
-Browser requests, automatic merging of overlapping tiles, and inclusion
-in scene packages and backups remain pending.
+Spatial sets live in the separate local `scene-tiles` cache. The
+read-only loopback API serves the bounded JSON index at
+`GET /api/scene-tiles?revision=<revision>`. Add `&tile=<digest>` to
+retrieve one member as a GBSC file. Both requests require the existing
+viewer session token. The service checks that the tile is indexed, checks
+the digest, verifies the retained adapter declaration, and compares the
+stream bounds and mesh count with the index. Missing sets or members
+return 404. Loading and combining these requests in the viewer, and
+including spatial sets in scene packages and backups, remain pending.
 
 ### Executed scene handoff check
 

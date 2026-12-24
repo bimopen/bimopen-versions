@@ -13,7 +13,7 @@ use bimv_core::{
         wire::{SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_MAGIC},
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -21,11 +21,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MAX_INDEX_BYTES: usize = 512 * 1024;
 const MAX_TILES: usize = 1024;
 const MAX_SET_BYTES: usize = 512 * 1024 * 1024;
 const SET_DURATION: Duration = Duration::from_secs(120);
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct TileSet {
     version: u8,
     project: ProjectId,
@@ -33,7 +35,8 @@ pub(super) struct TileSet {
     tiles: BTreeMap<ContentId, Tile>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Tile {
     bounds: Bounds3,
     mesh_count: usize,
@@ -131,6 +134,9 @@ pub(super) fn attach(
     };
     let index = serde_json::to_vec(&set)
         .map_err(|error| Error::Invalid(format!("could not encode scene tile index: {error}")))?;
+    if index.len() > MAX_INDEX_BYTES {
+        return Err(Error::Limit("scene tile index bytes"));
+    }
     publish_file(stage.path(), &stage.path().join("tiles.json"), &index)?;
     check_scene_time(deadline)?;
     // A competing publication also has a nonempty directory. Renaming a
@@ -138,4 +144,68 @@ pub(super) fn attach(
     fs::rename(stage.path(), destination)?;
     sync_archive_directory(&parent)?;
     Ok(set)
+}
+
+pub(super) fn read(
+    repo: &Repository,
+    root: &Path,
+    revision: ContentId,
+    tile: Option<ContentId>,
+) -> Result<Option<Vec<u8>>> {
+    let parent = root.join("scene-tiles");
+    let directory = parent.join(revision.to_string());
+    if check_directory(&parent)?.is_none() || check_directory(&directory)?.is_none() {
+        return Ok(None);
+    }
+    repo.revision(revision)?;
+    let index = read_export(&directory.join("tiles.json"), MAX_INDEX_BYTES)?;
+    let set: TileSet = serde_json::from_slice(&index)
+        .map_err(|error| Error::Invalid(format!("invalid scene tile index: {error}")))?;
+    if set.version != 1
+        || set.project != repo.project()
+        || set.revision != revision
+        || set.tiles.is_empty()
+        || set.tiles.len() > MAX_TILES
+    {
+        return Err(Error::Invalid(
+            "scene tile index does not match the retained revision".into(),
+        ));
+    }
+    let mut total = 0;
+    for entry in set.tiles.values() {
+        entry.bounds.validate()?;
+        if entry.bytes == 0
+            || entry.bytes > MAX_PREVIEW_BYTES
+            || entry.mesh_count == 0
+            || entry.mesh_count > super::MAX_PREVIEW_OBJECTS
+        {
+            return Err(Error::Limit("scene tile index entry"));
+        }
+        total += entry.bytes;
+        if total > MAX_SET_BYTES {
+            return Err(Error::Limit("scene tile set bytes"));
+        }
+    }
+    let Some(digest) = tile else {
+        return Ok(Some(index));
+    };
+    let Some(entry) = set.tiles.get(&digest) else {
+        return Ok(None);
+    };
+    let bytes = read_export(&directory.join(format!("{digest}.gbsc")), entry.bytes)?;
+    if bytes.len() != entry.bytes || ContentId::hash(&bytes) != digest {
+        return Err(Error::Invalid("saved scene tile checksum differs".into()));
+    }
+    let descriptor = verified_descriptor(repo, &bytes, SceneLevel::Preview, SET_DURATION)?;
+    if descriptor.revision != revision
+        || descriptor.object_count != entry.mesh_count
+        || descriptor.bounds != entry.bounds
+        || descriptor.geometry_coverage != GeometryCoverage::Partial
+        || bytes.get(4..6) != Some(&SCENE_WIRE_GROUPED_VERSION.to_be_bytes())
+    {
+        return Err(Error::Invalid(
+            "saved scene tile does not match its index".into(),
+        ));
+    }
+    Ok(Some(bytes))
 }
