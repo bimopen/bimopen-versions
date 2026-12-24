@@ -637,13 +637,53 @@ test("a failed target does not display a partial comparison", async () => {
   viewer.setActive(true);
   requests[0].resolve(comparisonScene("before", [[1, "Shared", 0, "3 m"]]));
   await tick();
-  requests[1].resolve({ ok: false, status: 503, text: async () => "No saved scene." });
+  requests[1].resolve({ ok: false, status: 500, text: async () => "No saved scene." });
   await tick();
   assert.equal(node("p").textContent, "Target revision: No saved scene.");
   assert.equal(node("#model-diff-legend").hidden, true);
   assert.equal(draws(), 0);
 });
 
+
+test("spatial comparison matches permanent elements without inferring additions or removals", async () => {
+  const { viewer, requests, node } = browser();
+  const baseTile = "a".repeat(64), targetTile = "b".repeat(64), distantTile = "c".repeat(64);
+  const local = { min: [0, 0, 0], max: [10, 5, 5] };
+  const distant = { min: [50, 0, 0], max: [60, 5, 5] };
+  const block = (bounds) => ({ bounds, geometry_coverage: "partial" });
+  const replyIndex = (revision, tiles) => ({
+    ok: true, json: async () => ({ version: 1, project: "project", revision, tiles }),
+  });
+  const missing = { ok: false, status: 503 };
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(missing);
+  await tick();
+  requests[1].resolve(replyIndex("before", { [baseTile]: { bounds: local, mesh_count: 2 } }));
+  await tick();
+  assert.ok(requests[2].url.endsWith("tile=" + baseTile));
+  requests[2].resolve(comparisonScene("before", [
+    [1, "Moved wall", 0, "3 m", "aa"], [2, "Base only", 3, "3 m", "bb"],
+  ], block(local), 3));
+  await tick();
+  requests[3].resolve(missing);
+  await tick();
+  requests[4].resolve(replyIndex("after", {
+    [distantTile]: { bounds: distant, mesh_count: 1 },
+    [targetTile]: { bounds: local, mesh_count: 2 },
+  }));
+  await tick();
+  assert.ok(requests[5].url.endsWith("tile=" + targetTile));
+  requests[5].resolve(comparisonScene("after", [
+    [1, "Moved wall", 1, "3 m", "aa"], [3, "Target only", 4, "3 m", "cc"],
+  ], block(local), 3));
+  await tick();
+  assert.equal(requests.length, 6);
+  assert.equal(node("#model-scene-status").textContent, "Partial comparison");
+  assert.deepEqual(node("#model-diff-legend").children.map((item) => item.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2", "Previous geometry"]);
+  assert.match(node("#model-coverage").textContent, /addition or removal cannot be confirmed/);
+});
 
 test("moved geometry draws the previous mesh with a dashed outline and respects section clipping", async () => {
   const { viewer, requests, node, passes } = browser();

@@ -1155,9 +1155,9 @@
       return digest ? `${address}&tile=${encodeURIComponent(digest)}` : address;
     }
 
-    function installRegionIndex(index, includeWholeModel = true) {
+    function readRegionIndex(index, expectedProject, expectedRevision) {
       const entries = Object.entries(index.tiles ?? {});
-      if (index.version !== 1 || index.revision !== revision || index.project !== project ||
+      if (index.version !== 1 || index.revision !== expectedRevision || index.project !== expectedProject ||
           !entries.length || entries.length > 1024 ||
           !entries.every(([digest, entry]) => /^[0-9a-f]{64}$/.test(digest) &&
             Number.isSafeInteger(entry?.mesh_count) && entry.mesh_count > 0 &&
@@ -1167,6 +1167,11 @@
       }
       entries.sort(([, a], [, b]) => a.bounds.min[0] - b.bounds.min[0] ||
         a.bounds.min[1] - b.bounds.min[1] || a.bounds.min[2] - b.bounds.min[2]);
+      return entries;
+    }
+
+    function installRegionIndex(index, includeWholeModel = true) {
+      const entries = readRegionIndex(index, project, revision);
       regions = new Map(entries);
       regionSelect.replaceChildren();
       const addOption = (value, label) => {
@@ -1215,7 +1220,35 @@
       }
     }
 
-    async function readRevision(projectId, revisionId, reader, signal, auto = false, tile = null) {
+    async function readComparisonRevision(projectId, revisionId, reader, signal, focus = null) {
+      const detail = await readRevision(projectId, revisionId, reader, signal, false, null, true);
+      if (detail) return detail;
+      const response = await fetch(sceneTileUrl(revisionId), {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: "omit", cache: "no-store", signal,
+      });
+      signal.throwIfAborted();
+      if (response.status === 404) throw new Error("No saved scene or regions for this revision.");
+      if (!response.ok) throw new Error("Saved regions could not be read.");
+      const index = await response.json();
+      signal.throwIfAborted();
+      const entries = readRegionIndex(index, projectId, revisionId);
+      const frame = focus ?? entries.map(([, entry]) => entry.bounds).reduce(unionBounds);
+      const selected = closestRegion(entries, frame);
+      const overlap = focus ? entries.filter(([, entry]) => intersectBounds(focus, entry.bounds)) : [];
+      const batch = overlap.length ? overlap.slice(0, 8) : [selected];
+      return readRegions(projectId, revisionId, batch, reader.budget,
+        (descriptor) => reader.onDescriptor(descriptor, 3), reader.onMesh, signal);
+    }
+
+    function closestRegion(entries, frame) {
+      const distance = ({ bounds }) => Math.hypot(...bounds.min.map((min, axis) =>
+        min / 2 + bounds.max[axis] / 2 - frame.min[axis] / 2 - frame.max[axis] / 2));
+      return entries.reduce((best, entry) =>
+        distance(entry[1]) < distance(best[1]) ? entry : best);
+    }
+
+    async function readRevision(projectId, revisionId, reader, signal, auto = false, tile = null, allowMissing = false) {
       const mode = auto ? "level=auto&" : "";
       const url = tile ? sceneTileUrl(revisionId, tile)
         : `${apiPrefix}/api/scene?${mode}revision=${encodeURIComponent(revisionId)}`;
@@ -1224,6 +1257,7 @@
         credentials: "omit", cache: "no-store", signal,
       });
       signal.throwIfAborted();
+      if (allowMissing && response.status === 503) return null;
       if (!response.ok) {
         const detail = await response.text();
         throw new Error(detail || `Scene request failed (${response.status}).`);
@@ -1345,7 +1379,7 @@
         first ??= scene;
         for (const reason of sceneOmissions(scene)) omissions.add(reason);
       }
-      return { ...first, coverage: { omissions: [...omissions] },
+      return { ...first, descriptor: { ...first.descriptor, bounds }, coverage: { omissions: [...omissions] },
         regionCount: batch.length, tileKeys: batch.map(([key]) => key).sort().join(",") };
     }
 
@@ -1426,7 +1460,7 @@
           loaded = await readRegions(currentProject, current, regionBatch(region), budget,
             prepare, (mesh) => candidate.add(mesh), signal, follow.checked ? spatialFrame() : null);
         } else if (base === current) {
-          loaded = await readRevision(currentProject, current, {
+          loaded = await readComparisonRevision(currentProject, current, {
             budget,
             onDescriptor: (descriptor) => prepare(descriptor),
             onMesh: (mesh) => candidate.add(mesh, "unchanged"),
@@ -1436,7 +1470,7 @@
         } else if (base) {
           let diff;
           failedSide = "Base revision: ";
-          const source = await readRevision(currentProject, base, {
+          const source = await readComparisonRevision(currentProject, base, {
             budget,
             onDescriptor(_, version) {
               const { createDiff, createGroupedDiff } = window.BimvSceneDiff;
@@ -1447,7 +1481,7 @@
             onMesh: (mesh) => diff.base(mesh),
           }, signal);
           failedSide = "Target revision: ";
-          loaded = await readRevision(currentProject, current, {
+          loaded = await readComparisonRevision(currentProject, current, {
             budget,
             onDescriptor(target, wireVersion) {
               failedSide = "";
@@ -1458,7 +1492,7 @@
               failedSide = "Target revision: ";
             },
             onMesh: diff.target,
-          }, signal);
+          }, signal, source.descriptor.bounds);
           failedSide = "";
           await diff.finish(signal);
           counts = diff.counts;
@@ -1475,10 +1509,7 @@
           if (loaded.level === "spatial") {
             installRegionIndex(loaded.index, false);
             const frame = spatialFrame();
-            const distance = ({ bounds }) => Math.hypot(...bounds.min.map((min, axis) =>
-              min / 2 + bounds.max[axis] / 2 - frame.min[axis] / 2 - frame.max[axis] / 2));
-            const nearest = [...regions].reduce((best, entry) =>
-              distance(entry[1]) < distance(best[1]) ? entry : best);
+            const nearest = closestRegion([...regions], frame);
             region = regionSelect.value = nearest[0];
             follow.checked = true;
             nearbyControl.hidden = followControl.hidden = regions.size < 2;
