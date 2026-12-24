@@ -1665,3 +1665,12 @@ workspace run with Rust 1.99.0 and the default test-thread stack passed
 across all targets with warnings denied and the formatting check passed.
 This supersedes the earlier Linux workspace run that required an
 explicitly increased stack.
+
+At source commit `444d548`, the locked offline Linux x86-64 workspace
+suite passed **1,802 tests**, with **22 ignored** and no failures across
+119 test groups. Strict workspace Clippy across all targets and Rust
+formatting passed. All five WebUI JavaScript files passed syntax checks.
+The SPDX headers of the 17 changed source and documentation files since
+`d9dd3b0` were checked directly. The standalone REUSE checker was
+unavailable. The local browser qualification for the changed comparison
+paths is recorded in [the viewer guide](WEB-MODEL-VIEWER.md).
