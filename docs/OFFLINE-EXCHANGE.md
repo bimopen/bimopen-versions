@@ -397,6 +397,21 @@ Local CLI tests cover two replicas forwarding observations across repeated excha
 The later [retained-event foundation](RETAINED-REFERENCE-EVENTS.md) defines an additional exchange capability, activated by the later [controlled local rebase lifecycle](CONTROLLED-REBASE.md). `BundleReport.ref_event_audit` accounts for cumulative internal typed verification work; `BundleReport.verification` remains the final complete snapshot observation. Existing profiles without event capability report zero typed event work.
 
 
+### Publish several local branch observations together
+
+The native Rust API `publish_batch` accepts a nonempty slice of
+`BranchObservation` values, one expected catalog head and one transaction
+ID. Each observation carries a branch name, origin and expected model
+head. Duplicate branch/origin pairs are rejected. The writer checks the
+expected model heads before a fresh write and stores the new observations
+in one durable catalog revision. Model branches are observations of
+immutable revisions and may advance independently after the checks.
+A fresh refusal leaves the whole catalog unchanged. A retry of the same
+transaction can return its historical receipt after verifying the exact
+retained transition. An input containing only already-known observations
+returns a no-change result when the expected heads still match.
+The existing single-observation API and CLI keep their existing behavior.
+
 ## Resumable local artifacts and native inventory
 
 The [resumable transfer interface](RESUMABLE-TRANSFER.md) adds explicit manifest preparation, private chunk retention, bounded missing-chunk observations and guarded publication. Reopening can reuse verified unchanged chunks from earlier bundle snapshots. This preserves existing bundle bytes and complete-history verification; it does not provide a network connection, sparse native admission or authenticated synchronization.

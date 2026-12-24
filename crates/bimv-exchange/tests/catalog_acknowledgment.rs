@@ -7,8 +7,8 @@ use bimv_core::{
     TransactionId,
 };
 use bimv_exchange::{
-    Advertisement, CATALOG_BRANCH, ExchangeLimits, PublishRequest, branch_identity, catalog_status,
-    initialize, list, publish, tracking_ref,
+    Advertisement, BranchObservation, CATALOG_BRANCH, ExchangeLimits, PublishRequest,
+    branch_identity, catalog_status, initialize, list, publish, publish_batch, tracking_ref,
 };
 use std::{fs, path::PathBuf};
 const PROJECT: ProjectId = ProjectId::from_bytes([220; 16]);
@@ -301,4 +301,60 @@ fn fresh_nochange_and_historical_acknowledgments_keep_distinct_receipt_and_catal
             .items,
         expected
     );
+}
+
+#[test]
+fn batch_publication_is_atomic_replayable_and_visible_after_reopen() {
+    let mut f = Fixture::new();
+    let limits = ExchangeLimits::default();
+    let origin = NodeId::from_bytes([32; 16]);
+    let mut observations = [
+        BranchObservation {
+            branch: "main".into(),
+            origin,
+            expected_head: Some(f.main),
+        },
+        BranchObservation {
+            branch: "other".into(),
+            origin,
+            expected_head: Some(f.main),
+        },
+    ];
+    let original = f.evidence();
+    assert!(matches!(
+        publish_batch(&mut f.repository, &observations, f.catalog, tx(40), limits),
+        Err(Error::HeadChanged)
+    ));
+    assert_eq!(f.evidence(), original);
+
+    observations[1].expected_head = Some(f.other);
+    let first = publish_batch(&mut f.repository, &observations, f.catalog, tx(40), limits).unwrap();
+    let receipt = first.receipt.unwrap();
+    assert!(!receipt.replayed);
+    assert_eq!(first.catalog.advertisements, 2);
+    assert_eq!(first.advertisements.len(), 2);
+    assert_eq!(
+        f.repository
+            .bounded_revision(receipt.revision)
+            .unwrap()
+            .parent,
+        Some(f.catalog)
+    );
+    let retained = f.evidence();
+    let retry = publish_batch(&mut f.repository, &observations, f.catalog, tx(40), limits).unwrap();
+    assert!(retry.receipt.unwrap().replayed);
+    assert_eq!(retry.advertisements, first.advertisements);
+    assert_eq!(f.evidence(), retained);
+
+    drop(f.repository);
+    let repo = Repository::open(&f.path).unwrap();
+    let page = list(&repo, None, 1, limits).unwrap();
+    let next = list(&repo, page.next, 1, limits).unwrap();
+    assert_eq!(next.next, None);
+    assert_eq!(page.catalog.head, receipt.revision);
+    let mut actual = [page.items[0].id(), next.items[0].id()];
+    actual.sort_unstable();
+    let mut expected = [first.advertisements[0].id(), first.advertisements[1].id()];
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
 }

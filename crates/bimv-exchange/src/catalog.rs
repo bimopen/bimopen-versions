@@ -36,6 +36,21 @@ pub struct PublishRequest {
     pub expected_catalog_head: ContentId,
     pub transaction: TransactionId,
 }
+/// A named local branch and the exact head expected when it is observed.
+#[derive(Clone, Debug)]
+pub struct BranchObservation {
+    pub branch: String,
+    pub origin: NodeId,
+    pub expected_head: Option<ContentId>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PublishBatchReport {
+    pub advertisements: Vec<Advertisement>,
+    pub receipt: Option<Receipt>,
+    pub catalog: CatalogStatus,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PublishReport {
     pub advertisement: Advertisement,
@@ -1110,66 +1125,129 @@ pub fn publish(
     input: &PublishRequest,
     limits: ExchangeLimits,
 ) -> Result<PublishReport> {
+    let batch = publish_batch(
+        repo,
+        &[BranchObservation {
+            branch: input.branch.clone(),
+            origin: input.origin,
+            expected_head: input.expected_head,
+        }],
+        input.expected_catalog_head,
+        input.transaction,
+        limits,
+    )?;
+    Ok(PublishReport {
+        advertisement: batch
+            .advertisements
+            .into_iter()
+            .next()
+            .expect("one observation"),
+        receipt: batch.receipt,
+        catalog: batch.catalog,
+    })
+}
+
+fn check_observed_heads(repo: &Repository, observations: &[BranchObservation]) -> Result<()> {
+    for observation in observations {
+        if repo.head(&observation.branch)? != observation.expected_head {
+            return Err(Error::HeadChanged);
+        }
+    }
+    Ok(())
+}
+
+/// Publish a bounded set of branch observations in one durable catalog
+/// transaction. Branch heads are checked before a fresh commit; observations
+/// name immutable revisions and do not promise future branch freshness.
+pub fn publish_batch(
+    repo: &mut Repository,
+    observations: &[BranchObservation],
+    expected_catalog_head: ContentId,
+    transaction: TransactionId,
+    limits: ExchangeLimits,
+) -> Result<PublishBatchReport> {
     let start = Instant::now();
+    if observations.is_empty() {
+        return Err(Error::Invalid("empty catalog publication batch".into()));
+    }
+    if observations.len() > limits.catalog.max_advertisements {
+        return Err(Error::Limit("catalog advertisements"));
+    }
     deadline(limits, start)?;
     let mut current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     aliases(repo, &current, remaining(limits, start)?)?;
     let verified_alias_epoch = cached_alias_epoch(repo, &current, limits);
-    let alternate_base = if current.head == input.expected_catalog_head {
+    let alternate_base = if current.head == expected_catalog_head {
         None
     } else {
         Some(load(
             repo,
-            input.expected_catalog_head,
+            expected_catalog_head,
             staging_remaining(remaining(limits, start)?, current.staging_bytes)?,
         )?)
     };
     let base = alternate_base.as_ref().unwrap_or(&current);
     let base_staging_bytes = base.staging_bytes;
-    let ad = Advertisement {
-        project: repo.project(),
-        origin: input.origin,
-        branch: branch_identity(repo.project(), input.origin, &input.branch),
-        name: input.branch.clone(),
-        head: input.expected_head,
-    };
-    ad.validate()?;
-    if let Some(head) = ad.head {
-        repo.bounded_revision_envelope(head)?;
+    let mut advertisements = Vec::new();
+    let mut observed = BTreeSet::new();
+    for observation in observations {
+        deadline(limits, start)?;
+        if !observed.insert((observation.origin, observation.branch.as_str())) {
+            return Err(Error::Invalid(
+                "duplicate branch observation in catalog batch".into(),
+            ));
+        }
+        let ad = Advertisement {
+            project: repo.project(),
+            origin: observation.origin,
+            branch: branch_identity(repo.project(), observation.origin, &observation.branch),
+            name: observation.branch.clone(),
+            head: observation.expected_head,
+        };
+        ad.validate()?;
+        if let Some(head) = ad.head {
+            repo.bounded_revision_envelope(head)?;
+        }
+        advertisements.push(ad);
     }
     let same_base = alternate_base.is_none();
-    let additions = if same_base {
-        match current.ads.get(&ad.id()) {
-            Some(existing) if existing == &ad => Vec::new(),
-            Some(_) => return Err(Error::Integrity("advertisement identity collision".into())),
-            None => vec![ad.clone()],
+    let mut additions = Vec::new();
+    if same_base {
+        for ad in &advertisements {
+            match current.ads.get(&ad.id()) {
+                Some(existing) if existing == ad => {}
+                Some(_) => return Err(Error::Integrity("advertisement identity collision".into())),
+                None => additions.push(ad.clone()),
+            }
         }
-    } else {
-        Vec::new()
-    };
+    }
     let all = if same_base {
         None
     } else {
-        Some(merged(base, std::slice::from_ref(&ad), limits)?)
+        Some(merged(base, &advertisements, limits)?)
     };
     let changes = if same_base {
         if !additions.is_empty() {
             let before_alias_check = repo.cache_epoch();
             if verified_alias_epoch.is_some() && before_alias_check == verified_alias_epoch {
-                advertisement_alias(repo, ad.id(), &ad, limits, start)?;
+                for ad in &additions {
+                    advertisement_alias(repo, ad.id(), ad, limits, start)?;
+                }
                 if repo.cache_epoch() != verified_alias_epoch {
                     return Err(Error::HeadChanged);
                 }
             } else {
                 let mut candidate = current.ads.clone();
-                candidate.insert(ad.id(), ad.clone());
+                for ad in &additions {
+                    candidate.insert(ad.id(), ad.clone());
+                }
                 advertisement_aliases(repo, &candidate, remaining(limits, start)?)?;
             }
         }
         request_additions(
             base,
             &additions,
-            input.transaction,
+            transaction,
             "Publish offline branch observation v1",
             limits,
         )?
@@ -1179,7 +1257,7 @@ pub fn publish(
         request(
             base,
             all,
-            input.transaction,
+            transaction,
             "Publish offline branch observation v1",
             limits,
         )?
@@ -1209,9 +1287,7 @@ pub fn publish(
         if let Some(receipt) = retained {
             Some(receipt)
         } else {
-            if repo.head(&input.branch)? != input.expected_head {
-                return Err(Error::HeadChanged);
-            }
+            check_observed_heads(repo, observations)?;
             let before_epoch = repo.cache_epoch();
             let append_delta = preflight_append(repo, &current, &request, limits, start)?;
             deadline(limits, start)?;
@@ -1278,11 +1354,10 @@ pub fn publish(
             Some(receipt)
         }
     } else {
-        if current.head != input.expected_catalog_head
-            || repo.head(&input.branch)? != input.expected_head
-        {
+        if current.head != expected_catalog_head {
             return Err(Error::HeadChanged);
         }
+        check_observed_heads(repo, observations)?;
         None
     };
     let catalog = match &receipt {
@@ -1293,8 +1368,8 @@ pub fn publish(
         },
         _ => observed_catalog,
     };
-    Ok(PublishReport {
-        advertisement: ad,
+    Ok(PublishBatchReport {
+        advertisements,
         receipt,
         catalog,
     })

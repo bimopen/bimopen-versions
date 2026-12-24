@@ -18,8 +18,9 @@ pub mod transfer;
 pub use bundle::{BundleReport, StagedBundle, stage_bundle, write_bundle};
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub use catalog::{
-    AdvertisementPage, CatalogStatus, ImportReport, ImportRequest, PublishReport, PublishRequest,
-    catalog_status, export, import, initialize, list, publish,
+    AdvertisementPage, BranchObservation, CatalogStatus, ImportReport, ImportRequest,
+    PublishBatchReport, PublishReport, PublishRequest, catalog_status, export, import, initialize,
+    list, publish, publish_batch,
 };
 
 pub const CATALOG_BRANCH: &str = "exchange/catalog";
