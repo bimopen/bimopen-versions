@@ -201,6 +201,15 @@ index. The initial request still walks the complete bounded graph, up to the
 core default of 100,000 revisions, and this limit is not a process-memory or
 latency guarantee.
 
+A proposal can open a comparison from its recorded merge base to its
+recorded source. If a candidate was retained, a separate comparison uses
+the proposal's recorded destination and candidate. These actions use the
+recorded revision IDs even after the working branches move. Return from the
+3D viewer with **Review** to continue reading the same proposal. On the
+archived Casa pair, a Chrome WebGL2 check opened both actions from one
+local proposal, showed the modified sofa and returned to the same
+proposal before opening the recorded candidate.
+
 Review event pages use the core's bounded immutable review-history reader.
 The selected review ID and optional exact event cursor are parsed strictly;
 each response contains at most 64 events. The browser renders stored text as

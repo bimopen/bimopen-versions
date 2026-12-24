@@ -254,6 +254,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .proposal-card { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); align-items: baseline; gap: 8px 14px; padding: 16px; margin: 16px 0 28px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .proposal-card .eyebrow { grid-column: 1 / -1; margin: 0 0 4px; }
 .proposal-branches { grid-column: 1 / -1; margin: 0 0 8px; font-weight: 650; }
+.proposal-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .proposal-card .full-id { color: var(--text); }
 .review-events { border-left: 2px solid var(--border); margin-left: 8px; }
 .review-event { position: relative; padding: 12px 16px; margin: 0 0 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }

@@ -203,7 +203,7 @@
   }
 
   function setViewerBack(button, panel) {
-    const labels = { contents: "Project files", code: "History", changes: "Compare revisions" };
+    const labels = { contents: "Project files", code: "History", changes: "Compare revisions", reviews: "Review" };
     button.dataset.openPanel = panel;
     button.textContent = `← ${labels[panel]}`;
   }
@@ -510,7 +510,7 @@
     document.querySelector("#changes-panel").hidden = panel !== "changes";
     document.querySelector("#code-panel").hidden = panel !== "code";
     document.querySelector("#reviews-panel").hidden = panel !== "reviews";
-    if (panel === "reviews") loadReviews();
+    if (panel === "reviews" && document.querySelector("#review-detail").hidden) loadReviews();
     const head = branchHeads.get(selectedBranch);
     if (panel === "code" && previousPanel !== "code" && head && head !== loadedHistoryHead) loadHistory(0, true);
     modelViewer.setActive(panel === "model");
@@ -947,7 +947,10 @@
     const statusPill = document.querySelector("#review-status");
     statusPill.textContent = review.status;
     statusPill.className = `status-pill status-${review.status}`;
+    document.querySelector("#review-proposal").replaceChildren();
     document.querySelector("#review-events").replaceChildren();
+    document.querySelector("#comment-form").hidden = true;
+    document.querySelector("#review-older").hidden = true;
     await loadReviewEvents(null, true);
   }
 
@@ -956,6 +959,23 @@
     proposal.replaceChildren();
     proposal.append(el("p", "eyebrow", "PROPOSED CHANGE"));
     proposal.append(el("p", "proposal-branches", `${page.proposal.source_branch} → ${page.proposal.destination_branch}`));
+    const actions = el("div", "proposal-actions");
+    const format = pngFile ? "images" : documentFile ? "text" : "3D";
+    const addComparison = (title, before, after, beforeLabel, afterLabel) => {
+      const button = el("button", "inline-action", `${title} · ${format}`);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (pngFile) compareImages(before, after, beforeLabel, afterLabel);
+        else if (documentFile) compareText(before, after, beforeLabel, afterLabel);
+        else openVisualComparison(before, after, beforeLabel, afterLabel, "reviews");
+      });
+      actions.append(button);
+    };
+    addComparison("Compare proposed changes", page.proposal.base, page.proposal.source, "Merge base", "Proposed source");
+    if (page.proposal.candidate) {
+      addComparison("Compare recorded candidate", page.proposal.destination, page.proposal.candidate, "Proposed destination", "Recorded candidate");
+    }
+    proposal.append(actions);
     const fields = [
       ["Proposed source revision", page.proposal.source],
       ["Proposed destination revision", page.proposal.destination],
