@@ -314,8 +314,16 @@ validated geometry remains available for partitioning.
 `HostSceneInput::write_wire_scene` writes version 3 frames for the
 caller-supplied revision and view scope. The encoder converts BIMopen's
 right-handed Z-up coordinates to right-handed Y-up for the viewer. All
-parts of an element share its host UID. A host that establishes permanent
-identity coverage can use these UIDs in cross-revision comparison. Selection
+parts of an element share its scene identity. The current query UID is
+derived from the project UID and local element number. It identifies an
+element inside the scene and cannot distinguish independent births in
+disconnected copies. Query output alone supports representation-only
+identity. A producer can supply a complete permanent host mapping from
+the same document state via `HostSceneInput::with_permanent_element_ids`.
+The encoder checks completeness and uniqueness within the result. Stable
+identity across revisions remains the host's responsibility. Earlier
+Casa comparisons used the UID of an existing edited element as fixture
+evidence for the overlay only. Selection
 and 3D view scope must be recorded explicitly. If a
 part cannot be mapped to an element, the provider must describe incomplete
 coverage or reject the export.

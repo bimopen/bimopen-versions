@@ -1561,12 +1561,13 @@ mod tests {
                 SceneLimits::default(),
                 &mut cx,
             ).unwrap();
-            let descriptor = OneTriangleScene {
+            let mut descriptor = OneTriangleScene {
                 fail_during_stream: false,
                 adapter_declaration: Some(commitment),
             }
             .describe_scene(project, revision, &mut cx)
             .unwrap();
+            descriptor.identity_coverage = IdentityCoverage::RepresentationOnly;
             let mut bytes = Vec::new();
             source
                 .write_wire_region(

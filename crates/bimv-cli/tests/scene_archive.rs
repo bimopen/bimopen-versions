@@ -548,10 +548,13 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         max_objects: 1,
         ..SceneLimits::default()
     };
+    let mut tile_descriptor = scene.0.clone();
+    tile_descriptor.identity_coverage =
+        bimv_core::adapter::scene::IdentityCoverage::RepresentationOnly;
     let before = fs::read_dir(inbox.path()).unwrap().count();
     let mut stage = |max_bytes| {
         host.stage_wire_tiles(
-            scene.0.clone(),
+            tile_descriptor.clone(),
             Default::default(),
             inbox.path(),
             tile_limits,

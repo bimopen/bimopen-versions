@@ -31,8 +31,8 @@ struct WireScene<'a> {
 
 impl HostSceneInput {
     /// Write scene wire version 3 from checked host geometry. Mesh ordinals
-    /// identify parts within this scene. The host UID identifies the element
-    /// across revisions when the caller declares permanent identity coverage.
+    /// identify parts within this scene. Cross-revision identities require
+    /// a host mapping attached with `with_permanent_element_ids`.
     /// The caller supplies the exact retained revision and view scope and must
     /// discard partial output on failure.
     pub fn write_wire_scene(
@@ -71,6 +71,7 @@ impl HostSceneInput {
         limits: SceneLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<(SceneDescriptor, SceneWireReport)> {
+        self.check_identity_coverage(descriptor.identity_coverage)?;
         let mut selected = BTreeSet::new();
         let mut bounds = self.bounds;
         if let Some(region) = region {

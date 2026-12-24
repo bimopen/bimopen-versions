@@ -60,6 +60,7 @@ impl HostSceneInput {
         emit: impl FnMut(Vec<u8>, SceneWireReport) -> Result<()>,
         cx: &mut OperationContext<'_>,
     ) -> Result<usize> {
+        self.check_identity_coverage(descriptor.identity_coverage)?;
         limits.max_objects = limits.max_objects.min(10_000);
         limits.max_scene_bytes = limits.max_scene_bytes.min(2 * 1024 * 1024);
         descriptor.geometry_coverage = GeometryCoverage::Partial;

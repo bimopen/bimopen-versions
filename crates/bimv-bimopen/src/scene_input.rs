@@ -7,7 +7,7 @@ use bimv_core::{
     ElementId,
     adapter::{
         OperationContext,
-        scene::{Bounds3, SceneLimits},
+        scene::{Bounds3, IdentityCoverage, SceneLimits},
     },
 };
 use serde::{
@@ -55,6 +55,7 @@ pub struct HostSceneInput {
     parts: Vec<HostPart>,
     bounds: Option<Bounds3>,
     element_bounds: BTreeMap<u64, Bounds3>,
+    permanent_ids: bool,
 }
 
 impl HostSceneInput {
@@ -204,7 +205,53 @@ impl HostSceneInput {
             parts: host_parts,
             bounds,
             element_bounds,
+            permanent_ids: false,
         })
+    }
+
+    /// Bind the host's permanent element identities to the exact query result.
+    /// The caller attests that the mapping comes from the same document state
+    /// and distinguishes independent births across replicas. The adapter only
+    /// verifies completeness and uniqueness within the supplied result.
+    pub fn with_permanent_element_ids(
+        mut self,
+        ids: &BTreeMap<u64, ElementId>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        if ids.len() != self.elements.len() {
+            return Err(Error::Invalid(
+                "permanent scene identity mapping is incomplete",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for (local, element) in &mut self.elements {
+            cx.charge_work(1)?;
+            let id = ids.get(local).ok_or(Error::Invalid(
+                "permanent scene identity mapping is incomplete",
+            ))?;
+            if id.as_bytes() == &[0; 16] || !seen.insert(*id) {
+                return Err(Error::Invalid(
+                    "missing or duplicate permanent scene identity",
+                ));
+            }
+            element.uid = *id;
+        }
+        self.permanent_ids = true;
+        Ok(self)
+    }
+
+    fn check_identity_coverage(&self, coverage: IdentityCoverage) -> bimv_core::Result<()> {
+        if !self.permanent_ids
+            && matches!(
+                coverage,
+                IdentityCoverage::Permanent | IdentityCoverage::LineageScoped
+            )
+        {
+            return Err(bimv_core::Error::Invalid(
+                "scene identity coverage requires a host identity mapping".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn bounds(&self) -> Option<Bounds3> {
@@ -360,9 +407,69 @@ mod tests {
                 max: [0.0; 3],
             },
             object_count: 0,
-            identity_coverage: IdentityCoverage::Permanent,
+            identity_coverage: IdentityCoverage::RepresentationOnly,
             geometry_coverage: GeometryCoverage::Complete,
         };
+        let mut permanent = descriptor.clone();
+        permanent.identity_coverage = IdentityCoverage::Permanent;
+        let mut permanent_bytes = Vec::new();
+        assert!(
+            scene
+                .write_wire_scene(
+                    permanent.clone(),
+                    SceneCoverageDetails::default(),
+                    &mut permanent_bytes,
+                    limits,
+                    &mut cx,
+                )
+                .is_err()
+        );
+        assert!(permanent_bytes.is_empty());
+        assert!(
+            scene
+                .write_wire_tiles(
+                    permanent.clone(),
+                    SceneCoverageDetails::default(),
+                    limits,
+                    |_, _| panic!("unbound identities must not emit a tile"),
+                    &mut cx,
+                )
+                .is_err()
+        );
+        let build = |cx: &mut OperationContext<'_>| {
+            HostSceneInput::from_plugin_queries(ELEMENTS, PARTS, limits, cx).unwrap()
+        };
+        assert!(
+            build(&mut cx)
+                .with_permanent_element_ids(&BTreeMap::new(), &mut cx)
+                .is_err()
+        );
+        assert!(
+            build(&mut cx)
+                .with_permanent_element_ids(
+                    &BTreeMap::from([(7, ElementId::from_bytes([0; 16]))]),
+                    &mut cx,
+                )
+                .is_err()
+        );
+        let id = ElementId::from_bytes([9; 16]);
+        let bound = build(&mut cx)
+            .with_permanent_element_ids(&BTreeMap::from([(7, id)]), &mut cx)
+            .unwrap();
+        assert!(bound.parts().all(|(element, _)| element.uid == id));
+        let (bound_descriptor, _) = bound
+            .write_wire_scene(
+                permanent,
+                SceneCoverageDetails::default(),
+                &mut permanent_bytes,
+                limits,
+                &mut cx,
+            )
+            .unwrap();
+        assert_eq!(
+            bound_descriptor.identity_coverage,
+            IdentityCoverage::Permanent
+        );
         let mut bytes = Vec::new();
         let (actual, report) = scene
             .write_wire_scene(
@@ -373,7 +480,10 @@ mod tests {
                 &mut cx,
             )
             .unwrap();
-        assert_eq!(actual.identity_coverage, IdentityCoverage::Permanent);
+        assert_eq!(
+            actual.identity_coverage,
+            IdentityCoverage::RepresentationOnly
+        );
         assert_eq!(&bytes[..6], b"GBSC\x00\x03");
         let element_key = br#""element_key":"01010101010101010101010101010101""#;
         assert_eq!(
