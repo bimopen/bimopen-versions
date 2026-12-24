@@ -481,6 +481,14 @@ runtime geometry plugins. Runtime plugin export, visual additions and
 removals with complete host coverage, and large-model latency remain
 separate qualification tasks.
 
+With the navigation change in `56751a4`, the same retained pair was
+opened from the latest revision's **Compare with previous revision in
+3D** action in Chrome. The WebGL2 scene showed one modified sofa and
+58 unchanged elements. Selecting the sofa displayed its details, and
+returning to history preserved the expanded revision. This run exercised
+the single-parent history action on real retained scenes; the multi-parent
+chooser was verified separately with simulated responses.
+
 ## Manual export from the BIMopen command plugin
 
 The optional source in `integrations/bimopen-scene-export` targets the
