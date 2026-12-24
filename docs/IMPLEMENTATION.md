@@ -1658,3 +1658,10 @@ test-thread stack, all 71 CLI unit tests and the 15 exchange and
 resumable-exchange integration tests passed. Strict CLI Clippy and Rust
 formatting also passed. The full workspace run reported above predates
 this parser correction.
+
+At source commit `d9dd3b0`, the full locked offline Linux x86-64
+workspace run with Rust 1.99.0 and the default test-thread stack passed
+**1,800 tests**, with **22 ignored** and no failures. Workspace Clippy
+across all targets with warnings denied and the formatting check passed.
+This supersedes the earlier Linux workspace run that required an
+explicitly increased stack.
