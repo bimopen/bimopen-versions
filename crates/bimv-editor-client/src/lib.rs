@@ -646,6 +646,41 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         }
     }
 
+    /// Start an overlay between revisions with identical verified adapter
+    /// declarations. The host still interprets element identities and geometry.
+    pub fn start_checked_overlay(
+        &mut self,
+        before: ContentId,
+        after: ContentId,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<ComparisonStatus> {
+        if self.comparison.is_some() {
+            return Err(Error::Input("discard the current editor comparison first"));
+        }
+        let first = self
+            .revision_declaration(before, cx)?
+            .ok_or(Error::Input("before revision has no adapter declaration"))?;
+        let descriptor = &first.declaration.descriptor;
+        if descriptor.reconstruction != bimv_core::adapter::ReconstructionKind::ExactRecords
+            || descriptor.identity == bimv_core::adapter::IdentityKind::RepresentationOnly
+        {
+            return Err(Error::Input(
+                "adapter declaration does not support element overlays",
+            ));
+        }
+        if before != after {
+            let second = self
+                .revision_declaration(after, cx)?
+                .ok_or(Error::Input("after revision has no adapter declaration"))?;
+            if first != second {
+                return Err(Error::Input(
+                    "revisions have different adapter declarations",
+                ));
+            }
+        }
+        self.start_comparison(before, after, Some(first.id))
+    }
+
     /// Start a background comparison. Supply the exact expected declaration
     /// for an overlay. Omitting it requests a raw stored-record comparison.
     pub fn start_comparison(

@@ -195,6 +195,10 @@ The Rust client exposes this lifecycle through `start_comparison`,
 `poll_comparison`, `cancel_comparison` and `discard_comparison`. It keeps
 the job on its originating connection and checks that every page corresponds
 to the exact selected revisions and requested offset.
+For the standard overlay workflow, `start_checked_overlay` first reads and
+verifies the declarations of both revisions. It requires identical
+exact-record declarations with an element identity scheme, then asks the
+owner to start the guarded comparison.
 
 ### Check adapter identity before comparing records
 

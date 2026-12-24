@@ -2830,6 +2830,40 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
             &[empty_id],
         )
         .unwrap();
+    let history = client.history(committed.receipt.revision, 0, 1).unwrap();
+    assert_eq!(history.revisions[0].parents, [first_receipt.revision]);
+    let previous = client
+        .history(committed.receipt.revision, history.next_offset.unwrap(), 1)
+        .unwrap();
+    assert_eq!(previous.revisions[0].revision, first_receipt.revision);
+
+    let started = client
+        .start_checked_overlay(
+            first_receipt.revision,
+            committed.receipt.revision,
+            &mut context(),
+        )
+        .unwrap();
+    assert_eq!(started.state, bimv_editor_client::ComparisonState::Running);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let background = loop {
+        let status = client.poll_comparison(0, 1).unwrap();
+        match status.state {
+            bimv_editor_client::ComparisonState::Ready => break status.page.unwrap(),
+            bimv_editor_client::ComparisonState::Running => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "editor comparison timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            state => panic!("unexpected editor comparison state {state:?}"),
+        }
+    };
+    assert_eq!(background.total_changes, 1);
+    assert_eq!(background.next_offset, None);
+    assert_eq!(background.changes, changes);
+    client.discard_comparison().unwrap();
     let removed = encode(b"empty", b"");
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].element, empty_id);
