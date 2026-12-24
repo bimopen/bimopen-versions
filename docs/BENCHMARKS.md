@@ -3148,6 +3148,31 @@ Single-record reads do not allocate the node cache. These timings
 include native page verification and allocation. They exclude editor
 pipe I/O, host projection and browser rendering.
 
+### Selected comparison across two revision roots
+
+A separate Linux x86-64 release run compared `2919689` with
+`085d3b5` on local ext4 with Rust 1.99.0. Two revisions shared the
+same one-million-element seed and differed at one record. Each page
+queried that changed key and either 31 or 255 unchanged keys. The
+scattered and sorted variants used the same keys within each page,
+with the sorted variant ordering those keys by projected tree ID.
+Every page was checked before timing for the changed key and its
+exact before and after BLOB commitments. Seven process pairs were
+measured with alternating build order after a warm-up pair. Each
+process averaged 64 pages for size 32 or 16 pages for size 256.
+
+| Requested order | Records per page | Separate caches (ms), median (range) | Shared cache (ms), median (range) |
+| --- | ---: | ---: | ---: |
+| Scattered | 32 | 2.127 (1.965–2.546) | 1.566 (1.433–1.650) |
+| Scattered | 256 | 17.171 (16.243–21.728) | 12.404 (10.837–16.022) |
+| Sorted by tree ID | 32 | 3.565 (2.018–3.811) | 2.543 (1.718–2.988) |
+| Sorted by tree ID | 256 | 12.737 (12.616–16.429) | 9.429 (8.739–12.361) |
+
+The per-case medians fell by 26–29%. The sorted 32-record ranges
+overlap. These measurements cover selected commitment comparison
+through the native library on Linux. They exclude loading changed
+payloads, client transport and rendering.
+
 ## Retained editor cache observation paging
 
 A release build at source commit `71babc3` compared fetching eight
