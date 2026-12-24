@@ -34,6 +34,9 @@
   let documentFile = false;
   let markdownFile = false;
   let documentRequest = null;
+  let downloadRequest = null;
+  let fileOpenRequest = 0;
+  let latestRevisionDetails = null;
   let pngFile = false;
   let imageUrl = null;
   let imageComparison = null;
@@ -210,8 +213,39 @@
     imageUrl = null;
   }
 
-  async function openDocument(revision, branchLabel, returnPanel, source = !markdownFile) {
+  async function downloadFile(revision, filename, button, info) {
+    downloadRequest?.abort();
+    const request = new AbortController();
+    downloadRequest = request;
+    button.disabled = true;
+    try {
+      const response = await fetch(`${apiPrefix}/api/file-download?${new URLSearchParams({ revision })}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: "omit", cache: "no-store", signal: request.signal,
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const blob = await response.blob();
+      if (request.signal.aborted) return;
+      const link = el("a");
+      link.download = filename.replace(/[\\/:*?"<>|]/g, "_") || "saved-file";
+      const url = URL.createObjectURL(blob);
+      link.href = url;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!request.signal.aborted) info.textContent = error.message || "Saved file could not be downloaded.";
+    } finally {
+      if (downloadRequest === request) {
+        downloadRequest = null;
+        button.disabled = false;
+      }
+    }
+  }
+
+  async function openDocument(revision, branchLabel, returnPanel, source = !markdownFile, downloadOnly = false) {
     documentRequest?.abort();
+    downloadRequest?.abort();
+    downloadRequest = null;
     clearDocumentImage();
     const request = new AbortController();
     documentRequest = request;
@@ -224,7 +258,10 @@
     document.querySelector("#document-revision").textContent = `${branchLabel} · ${revision.slice(0, 12)}`;
     info.textContent = pngFile ? "Reading saved image…"
       : source ? "Reading saved text…" : "Formatting saved Markdown…";
-    mode.hidden = !markdownFile;
+    const download = document.querySelector("#document-download");
+    download.disabled = false;
+    download.onclick = () => downloadFile(revision, contentsModel.textContent, download, info);
+    mode.hidden = !markdownFile || downloadOnly;
     mode.textContent = source ? "View formatted Markdown" : "View source";
     mode.onclick = () => openDocument(revision, branchLabel, returnPanel, !source);
     setViewerBack(document.querySelector("#document-back"), returnPanel);
@@ -233,6 +270,11 @@
     markdown.replaceChildren();
     switchPanel("document");
     title.focus();
+    if (downloadOnly) {
+      documentRequest = null;
+      info.textContent = "Download this saved revision to open it.";
+      return;
+    }
     try {
       if (pngFile) {
         const blob = await savedPng(revision, request.signal);
@@ -273,10 +315,24 @@
     }
   }
 
-  function openModel(revision, message = "", branchLabel = branchDisplayName(selectedBranch), returnPanel = "contents") {
+  async function openModel(revision, message = "", branchLabel = branchDisplayName(selectedBranch), returnPanel = "contents") {
     if (!revision) return;
+    const request = ++fileOpenRequest;
     if (documentFile || pngFile) {
       openDocument(revision, branchLabel, returnPanel);
+      return;
+    }
+    try {
+      const details = latestRevisionDetails?.revision === revision
+        ? latestRevisionDetails
+        : await api(`/api/revision?${new URLSearchParams({ revision })}`);
+      if (request !== fileOpenRequest) return;
+      if (details.opaque_file) {
+        openDocument(revision, branchLabel, returnPanel, true, true);
+        return;
+      }
+    } catch (error) {
+      if (request === fileOpenRequest) showError(error);
       return;
     }
     visualComparison = null;
@@ -399,6 +455,7 @@
   }
 
   function switchPanel(panel) {
+    fileOpenRequest += 1;
     const previousPanel = activePanel;
     activePanel = panel;
     const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents")
@@ -406,6 +463,7 @@
     if (panel !== "changes") clearImageComparison();
     if (panel !== "document") {
       documentRequest?.abort();
+      downloadRequest?.abort();
       clearDocumentImage();
     }
     document.querySelector("#document-panel").hidden = panel !== "document";
@@ -445,6 +503,8 @@
   }
 
   function selectBranch(name) {
+    fileOpenRequest += 1;
+    latestRevisionDetails = null;
     selectedBranch = name;
     contentsBranch.value = name;
     const head = branchHeads.get(name);
@@ -473,6 +533,10 @@
     try {
       const latest = await api(`/api/revision?${new URLSearchParams({ revision })}`);
       if (!isCurrent()) return;
+      latestRevisionDetails = latest;
+      if (!documentFile && !pngFile) {
+        document.querySelector("#project-file-kind").textContent = latest.opaque_file ? "File" : "Model";
+      }
       latestMessage = latest.message;
       contentsLatest.textContent = latestMessage || "Saved revision";
     } catch (error) {

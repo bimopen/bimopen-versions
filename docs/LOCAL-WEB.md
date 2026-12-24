@@ -239,3 +239,12 @@ revision and reports the decoded dimensions. Both images independently
 use the same revision and PNG checks as the single preview. Opening a
 new comparison or leaving Changes cancels pending requests and releases
 the previous image URLs.
+
+### Download an opaque file revision
+
+Open a saved file from Project files or History and choose **Download
+saved file**. Files with no built-in viewer open in a download-only
+panel. The browser requests the selected immutable revision, verifies
+through the opaque adapter and saves the original bytes as a local
+attachment. The server requires the local session and limits this
+path to 4 MiB. Use `bimv opaque export` for larger files.

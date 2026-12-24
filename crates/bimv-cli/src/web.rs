@@ -6,7 +6,9 @@ use crate::scenes::{LocalScenes, SceneLevel};
 use bimv_core::{
     ContentId, Error, ProjectId, Repository, RevisionEnvelope, TransactionId,
     adapter::{
-        Clock, NeverCancelled, OperationContext, OperationLimits,
+        Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
+        native::read_revision_declaration,
+        opaque::OpaqueAdapter,
         scene::{
             SceneLimits, SceneProvider,
             wire::{SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_PRESENTATION_VERSION, write_scene},
@@ -400,6 +402,23 @@ impl WebService {
         if let Some(asset) = shared_asset(&request.target) {
             return asset;
         }
+        if request.target.starts_with("/api/file-download?") {
+            let revision = match revision_query(&request.target) {
+                Ok(revision) => revision,
+                Err(message) => return Response::text(400, &message),
+            };
+            return match crate::opaque::downloadable_bytes(&self.repo, revision) {
+                Ok(bytes) => Response::asset(200, "application/octet-stream", "")
+                    .header("Content-Disposition", "attachment")
+                    .with_body(bytes),
+                Err(Error::Limit(_)) => {
+                    Response::text(413, "File exceeds the browser download limits.")
+                }
+                Err(Error::Missing(_)) => Response::text(404, "Saved file revision was not found."),
+                Err(Error::Invalid(message)) => Response::text(400, &message),
+                Err(_) => Response::text(500, "Saved file could not be verified."),
+            };
+        }
         if request.target.starts_with("/api/file-png?") {
             let revision = match revision_query(&request.target) {
                 Ok(revision) => revision,
@@ -577,7 +596,34 @@ impl WebService {
             .map_err(|error| error.to_string())?
             .try_into()
             .map_err(|_| "expected one revision envelope")?;
-        serde_json::to_vec(&HistoryRow::new(revision, &envelope)).map_err(|error| error.to_string())
+        #[derive(Serialize)]
+        struct RevisionDetails {
+            #[serde(flatten)]
+            history: HistoryRow,
+            opaque_file: bool,
+        }
+
+        let clock = WebClock(Instant::now());
+        let mut context = OperationContext::new(
+            OperationLimits {
+                max_metadata_bytes: 64 << 10,
+                max_duration: Duration::from_secs(3),
+                ..OperationLimits::default()
+            },
+            &clock,
+            &NeverCancelled,
+        )
+        .map_err(|error| error.to_string())?;
+        let opaque_file = read_revision_declaration(&self.repo, revision, &mut context)
+            .map_err(|error| error.to_string())?
+            .is_some_and(|(_, declaration)| {
+                &declaration.descriptor == OpaqueAdapter::default().descriptor()
+            });
+        serde_json::to_vec(&RevisionDetails {
+            history: HistoryRow::new(revision, &envelope),
+            opaque_file,
+        })
+        .map_err(|error| error.to_string())
     }
 
     fn branches(&self, target: &str) -> Result<Vec<u8>, String> {
@@ -2096,6 +2142,20 @@ mod tests {
         assert_eq!(service.respond(&req).status, 413);
         req.target = format!("/api/file-text?revision={second}&path=README.md");
         assert_eq!(service.respond(&req).status, 400);
+        req.target = format!("/api/revision?revision={image}");
+        let details = service.respond(&req);
+        let details: serde_json::Value = serde_json::from_slice(&details.body).unwrap();
+        assert_eq!(details["opaque_file"], true);
+        req.target = format!("/api/file-download?revision={image}");
+        let downloaded = service.respond(&req);
+        assert_eq!(downloaded.status, 200);
+        assert_eq!(downloaded.content_type, "application/octet-stream");
+        assert!(
+            downloaded
+                .extra_headers
+                .contains(&("Content-Disposition", "attachment".into()))
+        );
+        assert_eq!(downloaded.body, png);
         req.target = format!("/api/file-png?revision={image}");
         let rendered = service.respond(&req);
         assert_eq!(rendered.status, 200);

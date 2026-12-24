@@ -262,6 +262,10 @@ fn validate_preview_png(bytes: &[u8]) -> CoreResult<()> {
     Err(Error::Limit("PNG preview chunks"))
 }
 
+pub(crate) fn downloadable_bytes(repo: &Repository, revision: ContentId) -> CoreResult<Vec<u8>> {
+    preview_bytes(repo, revision, 4 << 20)
+}
+
 fn preview_bytes(repo: &Repository, revision: ContentId, max_bytes: usize) -> CoreResult<Vec<u8>> {
     let clock = ProcessClock(Instant::now());
     let limits = OperationLimits {
