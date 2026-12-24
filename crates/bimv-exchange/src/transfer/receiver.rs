@@ -257,10 +257,13 @@ impl Receiver {
             .get(index)
             .ok_or_else(|| invalid("chunk index out of range"))?;
         let path = self.chunk_path(index)?;
-        if regular(&path)?.is_none() {
+        let Some(length) = regular(&path)? else {
             return Ok(false);
+        };
+        if length != chunk.length {
+            return Err(Error::Integrity("cached chunk length mismatch".into()));
         }
-        cache::hash_file(&path, chunk.length, chunk.hash, self.owner.deadline)?;
+        cache::hash_regular_chunk(&path, chunk.length, chunk.hash, self.owner.deadline)?;
         Ok(true)
     }
     pub fn missing(&self) -> Result<Vec<usize>> {

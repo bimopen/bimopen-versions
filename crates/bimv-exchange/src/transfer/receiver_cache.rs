@@ -165,16 +165,15 @@ pub(in crate::transfer) fn open_file(path: &Path, write: bool) -> Result<File> {
     private_metadata(&file.metadata()?, false)?;
     Ok(file)
 }
-pub(in crate::transfer) fn hash_file(
+/// Hash a cache chunk whose path has already passed `regular`. The open
+/// still refuses unsafe files and verifies the metadata on the actual handle.
+pub(in crate::transfer) fn hash_regular_chunk(
     path: &Path,
     expected_len: u64,
     expected_hash: ContentId,
     deadline: Deadline,
 ) -> Result<()> {
     deadline.check()?;
-    if regular(path)? != Some(expected_len) {
-        return Err(Error::Integrity("cached chunk length mismatch".into()));
-    }
     let mut file = open_file(path, false)?;
     let mut left = expected_len;
     let mut bytes = [0u8; BLOCK];
@@ -527,13 +526,13 @@ impl CacheOwner {
                 .to_str()
                 .ok_or_else(|| invalid("noncanonical cache chunk name"))?
                 .parse()?;
-            let length =
-                regular(&entry.path())?.ok_or_else(|| invalid("cache chunk disappeared"))?;
+            let path = entry.path();
+            let length = regular(&path)?.ok_or_else(|| invalid("cache chunk disappeared"))?;
             if length == 0 || length > self.limits.max_chunk_bytes as u64 {
                 return Err(Error::Limit("cache chunk bytes"));
             }
             self.reserve_chunk(length)?;
-            hash_file(&entry.path(), length, hash, self.deadline)?;
+            hash_regular_chunk(&path, length, hash, self.deadline)?;
         }
         for entry in fs::read_dir(self.root.join("transfers"))? {
             self.deadline.check()?;
