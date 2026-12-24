@@ -67,6 +67,22 @@ table layouts and different native format versions fail explicitly.
 External reference rows retain paths and metadata. Their target files
 must be managed separately.
 
+BIMopen can register document slots through its modules. The 2027 writer
+stores each registered slot in its own table with unsigned 64-bit keys and
+opaque byte values. A populated slot uses key zero, and a registered slot
+may have an empty table. The current archive inventory covers only the
+built-in table list, so an otherwise supported 2027 export can be rejected
+when a module creates a slot. The import identifies the first unsupported
+table and leaves the repository history untouched. The file remains read-only.
+
+Extending archive coverage requires retaining slot names, key types, table
+presence and exact values. BIMopen's slot registry is the source for that
+schema. A compatible inventory reader must continue to accept the original
+two-byte built-in mask. Compare and reconstruct must preserve empty slot
+tables, and qualification must include both empty and populated slots
+exported by the host. Archiving these bytes conveys no dependency coverage
+or authority to merge the contents of a slot.
+
 The archive declares representation-only identities and no reference
 coverage. Structured integration requires an adapter with qualified
 element identity, host-generated dependencies and placement rules.
