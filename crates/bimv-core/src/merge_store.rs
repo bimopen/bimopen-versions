@@ -247,6 +247,40 @@ impl Repository {
         };
         revision_graph::merge_bases(&mut store, self.project, a, b, limits)
     }
+    /// Page immutable merge bases in ID order. Each call checks the bounded graph.
+    pub fn merge_base_page(
+        &self,
+        left: ContentId,
+        right: ContentId,
+        after: Option<ContentId>,
+        limit: u16,
+        limits: revision_graph::GraphLimits,
+    ) -> Result<revision_graph::MergeBasePage> {
+        if !(1..=revision_graph::MAX_MERGE_BASE_PAGE).contains(&limit) {
+            return Err(Error::Limit("merge base page size"));
+        }
+        let result = self.merge_bases(left, right, limits)?;
+        let total_bases = result.value.len();
+        let start = after.map_or(0, |after| {
+            result.value.partition_point(|base| *base <= after)
+        });
+        let end = (start + usize::from(limit)).min(total_bases);
+        let bases = result.value[start..end].to_vec();
+        let next_after = if end < total_bases {
+            bases.last().copied()
+        } else {
+            None
+        };
+        Ok(revision_graph::MergeBasePage {
+            left,
+            right,
+            total_bases,
+            bases,
+            next_after,
+            graph_report: result.report,
+        })
+    }
+
     /// Validate complete selected parent/model closure once, under explicit graph
     /// and maintenance budgets in one pinned read. No unrelated branch is scanned.
     pub fn prepare_merge_parents(

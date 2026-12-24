@@ -52,6 +52,10 @@ branch tips before creating the workspace at
 workspace branch, genesis, checkpoint and receipt. Model branches
 keep their existing tips until an explicit finish updates the target.
 
+List the full candidate set in pages with
+`bimv merge-bases project "$OURS" "$THEIRS"`. Keep the same revisions
+and pass a returned `next_after` as `--after` to continue.
+
 Keep the original command arguments for an exact retry. The start
 receipt is retained after either branch moves and after backup and
 restore. Use `workflow conflicts` to inspect the conflicts before

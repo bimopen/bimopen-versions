@@ -881,3 +881,40 @@ fn explicit_integration_base_requires_capability_and_exact_reply() {
     ));
     assert!(matches!(client.head(), Err(Error::Closed)));
 }
+
+#[test]
+fn merge_bases_rejects_an_inconsistent_cursor() {
+    let target = target();
+    let mut hello = greeting(&target, MAX_FRAME_BYTES);
+    let left = ContentId::hash(b"left");
+    let right = ContentId::hash(b"right");
+    let base = ContentId::hash(b"base");
+    let mut old =
+        EditorClient::connect(frames(&[hello.clone()]), Vec::new(), target.clone()).unwrap();
+    assert!(!old.merge_bases_available());
+    assert!(matches!(
+        old.merge_bases(left, right, None, 1),
+        Err(Error::Input(_))
+    ));
+    assert!(old.output.is_empty());
+    hello["merge_bases"] = json!(true);
+    let make_reply = |id, cursor| {
+        json!({"version":1,"id":id,"ok":true,"result":{
+            "left":left,"right":right,"total_bases":2,"bases":[base],"next_after":cursor,
+            "graph_report":{"revisions":4,"edges":4,"revision_bytes":256,"work":12,"peak_pending_work":2,"scratch_bytes":512}
+        }})
+    };
+    let mut client = EditorClient::connect(
+        frames(&[hello, make_reply(1, base), make_reply(2, right)]),
+        Vec::new(),
+        target,
+    )
+    .unwrap();
+    let page = client.merge_bases(left, right, None, 1).unwrap();
+    assert_eq!(page.next_after, Some(base));
+    assert!(matches!(
+        client.merge_bases(left, right, page.next_after, 1),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}

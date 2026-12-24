@@ -284,6 +284,17 @@ enum Command {
         left: ContentId,
         right: ContentId,
     },
+    /// List maximal common ancestors for two exact revisions.
+    MergeBases {
+        path: PathBuf,
+        left: ContentId,
+        right: ContentId,
+        /// Exclusive candidate ID cursor.
+        #[arg(long)]
+        after: Option<ContentId>,
+        #[arg(long, default_value_t = bimv_core::revision_graph::MAX_MERGE_BASE_PAGE)]
+        limit: u16,
+    },
     /// Read exact object bytes at a historical revision.
     Get {
         path: PathBuf,
@@ -827,6 +838,22 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             let repo = Repository::open(path)?;
             let result = repo.revision_distance(left, right, Default::default())?;
             json!({"left":left,"right":right,"distance":result.value,"graph_report":result.report})
+        }
+        Command::MergeBases {
+            path,
+            left,
+            right,
+            after,
+            limit,
+        } => {
+            let repo = Repository::open(path)?;
+            serde_json::to_value(repo.merge_base_page(
+                left,
+                right,
+                after,
+                limit,
+                Default::default(),
+            )?)?
         }
         Command::Get {
             path,

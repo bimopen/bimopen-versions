@@ -561,6 +561,14 @@ with `IntegrationEndpoints`. Keep the selected base for exact retries.
 The service verifies shared ancestry and all three adapter declarations
 before writing a new workspace.
 
+To populate a picker without parsing errors, use `merge_bases` when the
+greeting advertises it. Supply the immutable `left` and `right` revision
+IDs, `limit` from 1 through 64 and optional exclusive `after`. The
+response returns those endpoints, `total_bases`, ordered `bases`,
+`next_after` and `graph_report`. Continue with the same endpoints and
+`next_after` until it is null. Each page verifies the bounded graph again.
+Rust hosts can call `EditorClient::merge_bases`.
+
 ### Integrate a received revision
 
 Use `start` with the selected received revision as `theirs`. The source is

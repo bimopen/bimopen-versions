@@ -1427,6 +1427,24 @@ fn explicit_integration_base_resolves_crossed_history_without_guessing() {
     let transaction = tx(6).to_string();
     let ours_id = ours.to_string();
     let theirs_id = theirs.to_string();
+    let mut expected = [left, right];
+    expected.sort_unstable();
+    let query = [
+        "merge-bases",
+        p(&fixture.path),
+        &ours_id,
+        &theirs_id,
+        "--limit",
+        "1",
+    ];
+    let first = success(&query);
+    assert_eq!(first["total_bases"], 2);
+    assert_eq!(first["bases"], serde_json::json!([expected[0]]));
+    assert_eq!(first["next_after"], serde_json::json!(expected[0]));
+    let after = expected[0].to_string();
+    let second = success(&[query.as_slice(), &["--after", &after]].concat());
+    assert_eq!(second["bases"], serde_json::json!([expected[1]]));
+    assert!(second["next_after"].is_null());
     let common = left.to_string();
     let command = [
         "workflow",

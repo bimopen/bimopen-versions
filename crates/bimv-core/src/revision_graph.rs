@@ -53,6 +53,19 @@ pub struct GraphResult<T> {
     pub value: T,
     pub report: GraphReport,
 }
+/// Maximum merge bases returned in one response.
+pub const MAX_MERGE_BASE_PAGE: u16 = 64;
+
+/// An ordered page of the maximal common ancestors of two exact revisions.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MergeBasePage {
+    pub left: ContentId,
+    pub right: ContentId,
+    pub total_bases: usize,
+    pub bases: Vec<ContentId>,
+    pub next_after: Option<ContentId>,
+    pub graph_report: GraphReport,
+}
 /// A consistent source, not a public verification certificate. Reject values
 /// exceeding max_bytes BEFORE allocating their returned copy. The graph layer
 /// independently checks exact hash, strict revision codec and project.

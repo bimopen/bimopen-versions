@@ -5,6 +5,7 @@
 //! must retain for recovery. Use the client from a background worker.
 
 pub use bimv_core::DeltaBaseOffer;
+pub use bimv_core::revision_graph::{MAX_MERGE_BASE_PAGE, MergeBasePage};
 use bimv_core::{
     ContentId, ElementId, MAX_DELTA_BASE_CANDIDATES, NodeId, ProjectId, TransactionId,
     adapter::{AdapterDeclaration, OperationContext, RecordBatch, codec},
@@ -467,6 +468,7 @@ pub struct EditorClient<R, W> {
     branches: BranchCapabilities,
     history_page_rows: u16,
     history_distance: bool,
+    merge_bases: bool,
     record_history_limits: Option<RecordHistoryLimits>,
     value_page_limits: Option<ValuePageLimits>,
     overlay_selection_rows: Option<usize>,
@@ -603,6 +605,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             maximum_frame,
             history_page_rows,
             history_distance: greeting.history_distance,
+            merge_bases: greeting.merge_bases,
             record_history_limits,
             branches: BranchCapabilities {
                 rows: branch_rows,
@@ -815,6 +818,57 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             || (distance.shared == 0 && (distance.left_only == 0 || distance.right_only == 0))
         {
             return self.protocol_error("invalid editor history distance");
+        }
+        Ok(reply)
+    }
+
+    /// Whether this owner can list maximal common ancestors.
+    pub fn merge_bases_available(&self) -> bool {
+        self.merge_bases
+    }
+
+    /// Page maximal common ancestors for the same two immutable tips.
+    pub fn merge_bases(
+        &mut self,
+        left: ContentId,
+        right: ContentId,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<MergeBasePage> {
+        if !self.merge_bases_available() || !(1..=MAX_MERGE_BASE_PAGE).contains(&limit) {
+            return Err(Error::Input(
+                "editor merge base query unavailable or invalid page size",
+            ));
+        }
+        let reply: MergeBasePage = self.request(Request::MergeBases {
+            left,
+            right,
+            after,
+            limit,
+        })?;
+        let count = reply.bases.len();
+        let limit = usize::from(limit);
+        if reply.left != left
+            || reply.right != right
+            || reply.graph_report.revisions == 0
+            || reply.total_bases > reply.graph_report.revisions
+            || count > limit.min(reply.total_bases)
+            || (after.is_none() && count != limit.min(reply.total_bases))
+            || reply
+                .bases
+                .first()
+                .is_some_and(|first| after.is_some_and(|after| *first <= after))
+            || reply.bases.windows(2).any(|pair| pair[0] >= pair[1])
+            || reply.next_after.is_some_and(|next| {
+                count != limit || count >= reply.total_bases || reply.bases.last() != Some(&next)
+            })
+            || (after.is_none() && (count < reply.total_bases) != reply.next_after.is_some())
+            || (left == right
+                && (reply.total_bases != 1
+                    || reply.bases.iter().any(|base| *base != left)
+                    || (after.is_none_or(|after| after < left) && count != 1)))
+        {
+            return self.protocol_error("invalid editor merge base page");
         }
         Ok(reply)
     }
@@ -1823,6 +1877,8 @@ struct Greeting {
     #[serde(default)]
     history_distance: bool,
     #[serde(default)]
+    merge_bases: bool,
+    #[serde(default)]
     guarded_overlay_comparison: bool,
     #[serde(default)]
     cached_delta_pages: bool,
@@ -2006,6 +2062,12 @@ enum Request<'a> {
     HistoryDistance {
         left: ContentId,
         right: ContentId,
+    },
+    MergeBases {
+        left: ContentId,
+        right: ContentId,
+        after: Option<ContentId>,
+        limit: u16,
     },
     RecordHistory {
         tip: ContentId,

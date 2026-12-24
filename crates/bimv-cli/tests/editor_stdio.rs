@@ -2428,6 +2428,18 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
     );
     let same = client.history_distance(ours, ours).unwrap().distance;
     assert_eq!((same.left_only, same.right_only, same.shared), (0, 0, 2));
+    assert!(client.merge_bases_available());
+    let bases = client.merge_bases(ours, theirs, None, 1).unwrap();
+    assert_eq!(bases.bases, [fixture.base]);
+    assert_eq!(bases.total_bases, 1);
+    assert!(bases.next_after.is_none());
+    assert!(
+        client
+            .merge_bases(ours, theirs, Some(fixture.base), 1)
+            .unwrap()
+            .bases
+            .is_empty()
+    );
     assert!(client.local_branch_integration_available());
     assert!(client.merged_branch_deletion_available());
     assert!(matches!(
