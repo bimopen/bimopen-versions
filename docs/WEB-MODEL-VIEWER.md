@@ -263,8 +263,10 @@ an output file through the host's save dialog. The `elements` query includes
 both numeric IDs and host UIDs. The `parts` query supplies host-generated
 triangles in model metres, grouped by numeric element ID and annotated with
 category, material and color. The plugin can join the two answers within
-one command invocation and pass the host UIDs and geometry to the scene
-encoder. Selection and 3D view scope must be recorded explicitly. If a
+one command invocation. The BIMopen adapter's
+`scene_input::HostSceneInput` reads these JSON responses, checks the
+element mapping and geometry limits, and keeps each host material part
+available for the scene encoder. Selection and 3D view scope must be recorded explicitly. If a
 part cannot be mapped to an element, the provider must describe incomplete
 coverage or reject the export.
 

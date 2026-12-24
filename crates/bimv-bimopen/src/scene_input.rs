@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Read-only scene input from the BIMopen command plugin queries.
+
+use crate::{Error, Result};
+use bimv_core::{
+    ElementId,
+    adapter::{
+        OperationContext,
+        scene::{Bounds3, SceneLimits},
+    },
+};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Element metadata supplied by BIMopen's `elements` query.
+#[derive(Debug, Deserialize)]
+pub struct HostElement {
+    pub id: u64,
+    pub uid: ElementId,
+    pub category: String,
+    #[serde(rename = "type")]
+    pub type_id: Option<u64>,
+    pub level: Option<u64>,
+    pub name: String,
+}
+
+/// One material part supplied by BIMopen's `parts` query.
+#[derive(Debug, Deserialize)]
+pub struct HostPart {
+    pub id: u64,
+    pub category: String,
+    pub material: String,
+    pub color: [f32; 4],
+    /// Packed XYZ coordinates in model metres, three vertices per triangle.
+    pub tris: Vec<f32>,
+}
+
+/// One checked pair of query results from the same host invocation.
+/// A scene producer still supplies the view scope and retained revision.
+pub struct HostSceneInput {
+    elements: BTreeMap<u64, HostElement>,
+    parts: Vec<HostPart>,
+    bounds: Option<Bounds3>,
+}
+
+impl HostSceneInput {
+    /// Decode and join the two bounded BIMopen query responses. This preserves
+    /// part order, material and coordinates. It does not interpret IFC or
+    /// BIMopen geometry or claim that a UID is permanent across revisions.
+    pub fn from_plugin_queries(
+        elements_json: &[u8],
+        parts_json: &[u8],
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        let bytes = elements_json
+            .len()
+            .checked_add(parts_json.len())
+            .ok_or(Error::Limit("scene query input bytes"))?;
+        if bytes > limits.max_scene_bytes {
+            return Err(Error::Limit("scene query input bytes"));
+        }
+        cx.charge_input(bytes)?;
+        let elements: Vec<HostElement> = serde_json::from_slice(elements_json)
+            .map_err(|_| Error::Invalid("invalid BIMopen elements query"))?;
+        let parts: Vec<HostPart> = serde_json::from_slice(parts_json)
+            .map_err(|_| Error::Invalid("invalid BIMopen parts query"))?;
+        if elements.len() > cx.limits().max_records || parts.len() > limits.max_objects {
+            return Err(Error::Limit("scene query row count"));
+        }
+        let mut elements_by_id = BTreeMap::new();
+        let mut uids = BTreeSet::new();
+        for element in elements {
+            cx.charge_work(1)?;
+            if element.uid.as_bytes() == &[0; 16]
+                || !uids.insert(element.uid)
+                || elements_by_id.insert(element.id, element).is_some()
+            {
+                return Err(Error::Invalid(
+                    "duplicate or missing BIMopen element identity",
+                ));
+            }
+        }
+
+        let mut bounds = None;
+        let mut vertices = 0usize;
+        for part in &parts {
+            let count = part.tris.len() / 3;
+            if !elements_by_id.contains_key(&part.id) {
+                return Err(Error::Invalid("BIMopen scene part has no element identity"));
+            }
+            if part.tris.is_empty()
+                || !part.tris.len().is_multiple_of(9)
+                || !part.color.iter().all(|value| (0.0..=1.0).contains(value))
+            {
+                return Err(Error::Invalid("invalid BIMopen triangle part"));
+            }
+            vertices = vertices
+                .checked_add(count)
+                .ok_or(Error::Limit("scene vertex count"))?;
+            if count > limits.max_vertices_per_object
+                || count > limits.max_indices_per_object
+                || vertices > limits.max_total_vertices
+                || vertices > limits.max_total_indices
+            {
+                return Err(Error::Limit("scene vertex or index count"));
+            }
+            cx.charge_work(count)?;
+            for &vertex in part.tris.as_chunks::<3>().0 {
+                let point = vertex.map(f64::from);
+                if !point.iter().all(|value| value.is_finite()) {
+                    return Err(Error::Invalid("non-finite BIMopen scene coordinate"));
+                }
+                let bounds = bounds.get_or_insert(Bounds3 {
+                    min: point,
+                    max: point,
+                });
+                for (axis, coordinate) in point.into_iter().enumerate() {
+                    bounds.min[axis] = bounds.min[axis].min(coordinate);
+                    bounds.max[axis] = bounds.max[axis].max(coordinate);
+                }
+            }
+        }
+        Ok(Self {
+            elements: elements_by_id,
+            parts,
+            bounds,
+        })
+    }
+
+    pub fn bounds(&self) -> Option<Bounds3> {
+        self.bounds
+    }
+
+    pub fn parts(&self) -> impl ExactSizeIterator<Item = (&HostElement, &HostPart)> {
+        self.parts
+            .iter()
+            .map(|part| (&self.elements[&part.id], part))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bimv_core::adapter::{Clock, NeverCancelled, OperationLimits};
+    use std::time::Duration;
+
+    struct ClockFixture;
+    impl Clock for ClockFixture {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    const ELEMENTS: &[u8] = br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","type":3,"level":null,"name":"Wall"}]"#;
+    const PARTS: &[u8] = br#"[
+        {"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]},
+        {"id":7,"category":"Walls","material":"Glass","color":[0,0,1,0.5],"tris":[0,0,2,1,0,2,0,1,2]}
+    ]"#;
+
+    #[test]
+    fn joins_host_uid_and_preserves_every_material_part() {
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &ClockFixture, &NeverCancelled)
+                .unwrap();
+        let scene =
+            HostSceneInput::from_plugin_queries(ELEMENTS, PARTS, SceneLimits::default(), &mut cx)
+                .unwrap();
+        let parts: Vec<_> = scene.parts().collect();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].0.uid, ElementId::from_bytes([1; 16]));
+        assert_eq!(parts[0].1.material, "Brick");
+        assert_eq!(parts[1].0.uid, parts[0].0.uid);
+        assert_eq!(parts[1].1.color, [0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(scene.bounds().unwrap().max, [1.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn refuses_unmapped_parts_and_aggregate_geometry_over_limit() {
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &ClockFixture, &NeverCancelled)
+                .unwrap();
+        assert!(matches!(
+            HostSceneInput::from_plugin_queries(b"[]", PARTS, SceneLimits::default(), &mut cx),
+            Err(Error::Invalid(_))
+        ));
+        let limits = SceneLimits {
+            max_total_vertices: 5,
+            ..SceneLimits::default()
+        };
+        assert!(matches!(
+            HostSceneInput::from_plugin_queries(ELEMENTS, PARTS, limits, &mut cx),
+            Err(Error::Limit(_))
+        ));
+    }
+}

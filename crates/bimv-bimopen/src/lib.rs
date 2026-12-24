@@ -26,6 +26,7 @@ mod rebase_edited_decision;
 pub mod reference_index;
 pub mod references;
 pub mod resolution;
+pub mod scene_input;
 mod validation;
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub mod workflow;
