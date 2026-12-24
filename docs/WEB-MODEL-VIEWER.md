@@ -419,6 +419,14 @@ key. [Transfer sizes and overlap](BENCHMARKS.md#spatial-region-transfers-on-casa
 
 ### Executed scene handoff check
 
+A separate Linux host query on the distribution sample `garden.bpr`
+returned 327 element entries and 302 mesh parts. The debug probe used
+built-in host components without runtime geometry plugins. It took 1.92 s
+and peaked at 279,896 KiB RSS, including reading and loading the native
+container and writing both query outputs. The source checksum matched
+before and after. These measurements cover host scene extraction only.
+
+
 A local Linux qualification invoked BIMopen's command query implementation
 on the archived inputs for two building samples. It used the built-in host
 components available to the qualification process and declared partial
