@@ -206,7 +206,8 @@ impl ArchiveSource {
         let mut mask = 0;
         for table in read.list_tables().map_err(storage)? {
             use redb::TableHandle;
-            mask |= bit(table.name()).ok_or(Error::Invalid("unknown native 2027 table"))?;
+            mask |= bit(table.name())
+                .ok_or_else(|| Error::UnsupportedArchiveTable(table.name().to_owned()))?;
         }
         if !valid_inventory(mask) {
             return Err(Error::Invalid("missing required native 2027 table"));

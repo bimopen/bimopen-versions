@@ -43,6 +43,8 @@ pub enum Error {
     Limit(&'static str),
     #[error("unsupported native format version: {0}")]
     UnsupportedVersion(u32),
+    #[error("unsupported native 2027 table: {0:?}")]
+    UnsupportedArchiveTable(String),
     #[error("native storage: {0}")]
     Storage(String),
     #[error(transparent)]

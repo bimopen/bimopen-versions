@@ -852,3 +852,48 @@ fn native_2027_replacement_replays_at_the_explicit_row_limit() {
     assert_eq!(retry["revision"], second["revision"]);
     assert_eq!(retry["receipt"]["replayed"], true);
 }
+
+#[test]
+fn archive_reports_unsupported_native_table_before_changing_history() {
+    use redb::{Database, TableDefinition};
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("model.bpr");
+    let db = Database::create(&source).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut meta = tx
+            .open_table(TableDefinition::<&str, &[u8]>::new("meta"))
+            .unwrap();
+        meta.insert("format", b"bimopen".as_slice()).unwrap();
+        meta.insert("format_version", 2027_u32.to_le_bytes().as_slice())
+            .unwrap();
+        meta.insert("header", b"opaque-header".as_slice()).unwrap();
+        for table in ["elements", "types", "views", "design_options"] {
+            tx.open_table(TableDefinition::<u64, &[u8]>::new(table))
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(db);
+
+    let original = std::fs::read(&source).unwrap();
+    ok(&["init", path(&repo), "--project", PROJECT]);
+    let witness = repo.join(".bimv-storage/witness.json");
+    let before = std::fs::read(&witness).unwrap();
+    fail(
+        &[
+            "bimopen",
+            "archive",
+            "import",
+            path(&repo),
+            path(&source),
+            "--transaction",
+            "11111111111111111111111111111111",
+        ],
+        "unsupported native 2027 table: \"design_options\"",
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(&witness).unwrap(), before);
+}
