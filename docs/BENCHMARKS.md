@@ -2701,3 +2701,22 @@ CLI process as measured by GNU time. These single observations describe
 archive behavior and development-build resource use on one machine.
 The garden's roughly 64 MiB container also illustrates why row count
 alone is insufficient to characterize the workload.
+
+### Distribution samples in release mode
+
+Three sequential release-build runs used a fresh repository and destination
+for each sample. The local filesystem cache was left in its normal state.
+Each round trip repeated the independent table and record comparison
+described above. Times and peak RSS are medians, with observed ranges
+in parentheses.
+
+| Sample | Import (s) | Export (s) | Import peak RSS (MiB) | Export peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `garden.bpr` | 1.49 (1.49–1.59) | 0.62 (0.61–0.64) | 133.9 (133.9–134.0) | 118.7 (118.4–118.9) |
+| `villa-aurora.bpr` | 0.24 (0.23–0.24) | 0.09 (0.09–0.11) | 39.4 (39.3–39.5) | 28.8 (28.6–29.0) |
+
+All six exports preserved the full table inventory, keys and values.
+Garden had 15 tables and 1,417 records, while Villa had 21 tables and
+1,904 records. These measurements cover local import and export of two
+distribution samples. Million-object throughput, repeated revision saves,
+and remote transfer latency require separate measurements.
