@@ -560,13 +560,27 @@
         open.type = "button";
         open.addEventListener("click", () => openModel(revision.revision, revision.message));
         actions.append(open);
-        if (revision.parents.length === 1) {
-          const compare = el("button", "inline-action", documentFile ? "Compare text with previous revision" : "Compare with previous revision in 3D");
+        if (revision.parents.length > 0) {
+          const multipleParents = revision.parents.length > 1;
+          const previousAction = documentFile ? "Compare text with previous revision" : "Compare with previous revision in 3D";
+          const parentAction = documentFile ? "Compare text with parent" : "Compare with parent in 3D";
+          const compare = el("button", "inline-action", multipleParents ? parentAction : previousAction);
+          const parentSelect = el("select");
+          if (multipleParents) {
+            parentSelect.setAttribute("aria-label", "Parent revision to compare");
+            revision.parents.forEach((parent, index) => {
+              const option = el("option", "", `Parent ${index + 1} · ${parent.slice(0, 12)}`);
+              option.value = String(index);
+              parentSelect.append(option);
+            });
+            actions.append(parentSelect);
+          }
           compare.type = "button";
           compare.addEventListener("click", () => {
+            const parentIndex = multipleParents ? Number(parentSelect.value) : 0;
             const compareRevision = documentFile ? compareText : openVisualComparison;
-            compareRevision(revision.parents[0], revision.revision,
-              "Previous revision", "Selected revision");
+            compareRevision(revision.parents[parentIndex], revision.revision,
+              multipleParents ? `Parent ${parentIndex + 1}` : "Previous revision", "Selected revision");
           });
           actions.append(compare);
         }
