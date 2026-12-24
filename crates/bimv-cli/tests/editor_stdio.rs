@@ -2487,6 +2487,49 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
         json!([local_revision, remote, fixture.base])
     );
     restarted.shutdown();
+
+    let target = {
+        let repo = Repository::open(&fixture.path).unwrap();
+        bimv_editor_client::EditTarget {
+            project: fixture.project,
+            replica: repo.physical_replica_id().unwrap(),
+            branch: "main".into(),
+        }
+    };
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main", "--receive-cache", cache])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = bimv_editor_client::EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    assert!(client.delta_intake());
+    let job = client.start_cached_delta_page(None, 1).unwrap();
+    let started = std::time::Instant::now();
+    let completed = loop {
+        use bimv_editor_client::CachedDeltaStatus;
+        match client.cached_delta_status(job).unwrap() {
+            CachedDeltaStatus::Ready { cache } => break cache,
+            CachedDeltaStatus::Running => {
+                assert!(started.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            status => panic!("cache scan did not complete: {status:?}"),
+        }
+    };
+    let delta = client.import_cached_delta(&completed.transfers[0]).unwrap();
+    assert_eq!(delta.head, remote);
+    assert!(!delta.ref_created);
+    assert_eq!(delta.objects_inserted, 0);
+    assert_eq!(json!(client.head().unwrap()), local_revision);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]

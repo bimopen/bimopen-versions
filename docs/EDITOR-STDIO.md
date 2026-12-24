@@ -464,6 +464,9 @@ while it runs. The repository stays available for independent requests.
 Shutdown waits for the bounded cache observation to finish. Rust hosts can use
 `EditorClient::start_cached_delta_page` and `EditorClient::cached_delta_status`.
 The client validates the job ID, project, chunk counts and page boundaries.
+Use `EditorClient::import_cached_delta` with a complete row to acquire the
+revision and validate its receipt. A lost reply can be reconciled by
+reconnecting and submitting the same artifact again.
 
 The import runs synchronously under the editor's native owner and uses
 its configured transfer and maintenance limits. These are listed under

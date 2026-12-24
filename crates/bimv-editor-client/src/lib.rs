@@ -259,6 +259,26 @@ pub struct CachedDelta {
     pub assembly_verified: bool,
 }
 
+/// A verified local draft received without advancing the working branch.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ImportedDelta {
+    pub project: ProjectId,
+    pub base: ContentId,
+    pub head: ContentId,
+    pub checksum: ContentId,
+    pub bundle_bytes: u64,
+    pub objects: u64,
+    pub objects_inserted: u64,
+    pub receipts_inserted: u64,
+    pub received_ref: String,
+    pub ref_created: bool,
+}
+
+#[derive(Deserialize)]
+struct ImportedDeltaReply {
+    delta: ImportedDelta,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CachedDeltaPage {
     pub transfers: Vec<CachedDelta>,
@@ -396,6 +416,7 @@ pub struct EditorClient<R, W> {
     comparison_limits: Option<ComparisonLimits>,
     comparison: Option<ActiveComparison>,
     background_cached_delta_pages: bool,
+    delta_intake: bool,
     revision_declarations: bool,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -521,6 +542,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             comparison_limits,
             comparison: None,
             background_cached_delta_pages: greeting.background_cached_delta_pages,
+            delta_intake: greeting.delta_intake,
             revision_declarations: greeting.revision_declarations,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
@@ -1004,6 +1026,42 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply.status)
     }
 
+    pub fn delta_intake(&self) -> bool {
+        self.delta_intake
+    }
+
+    /// Retain the selected cache artifact and reconcile an uncertain outcome
+    /// by repeating the same request. The server verifies the artifact again.
+    pub fn import_cached_delta(&mut self, cached: &CachedDelta) -> Result<ImportedDelta> {
+        if !self.delta_intake {
+            return Err(Error::Input("editor delta intake is unavailable"));
+        }
+        if cached.project != self.target.project
+            || !cached.transport_complete
+            || cached.missing_chunks != 0
+            || cached.total_chunks == 0
+            || cached.retained_chunks != cached.total_chunks
+        {
+            return Err(Error::Input(
+                "cached delta is incomplete or belongs to another project",
+            ));
+        }
+        let ImportedDeltaReply { delta } = self.request(Request::ImportDelta {
+            transfer: cached.id,
+            checksum: cached.checksum,
+        })?;
+        if delta.project != cached.project
+            || delta.head != cached.delta_head
+            || delta.checksum != cached.checksum
+            || delta.bundle_bytes != cached.total_bytes
+            || delta.objects_inserted > delta.objects
+            || delta.received_ref != format!("received/closure/{}", delta.head)
+        {
+            return self.protocol_error("invalid cached delta import receipt");
+        }
+        Ok(delta)
+    }
+
     pub fn open_edit(&mut self, revision: ContentId) -> Result<EditSession> {
         let reply: Opened = self.request(Request::OpenEdit { revision })?;
         if reply.session.revision != revision {
@@ -1425,6 +1483,8 @@ struct Greeting {
     #[serde(default)]
     background_cached_delta_pages: bool,
     #[serde(default)]
+    delta_intake: bool,
+    #[serde(default)]
     revision_declarations: bool,
     #[serde(default)]
     received_branch_pages: bool,
@@ -1596,6 +1656,10 @@ enum Request<'a> {
         expected_index: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         include_spatial: Option<bool>,
+    },
+    ImportDelta {
+        transfer: ContentId,
+        checksum: ContentId,
     },
     CachedDeltasStart {
         after: Option<ContentId>,
