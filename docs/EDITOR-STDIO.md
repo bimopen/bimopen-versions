@@ -726,6 +726,13 @@ no model or branch changes.
 Check `EditorClient::spatial_scene_attachment()` before calling
 `attach_scene_tiles()` from the worker supervising the host integration.
 
+For the native BIMopen worker, `HostSceneInput::stage_wire_region` writes
+one bounded v3 region to a temporary file in the existing private inbox,
+syncs it and publishes it under its digest without clobbering. It accepts
+an existing exact file and returns the digest to pass to
+`EditorClient::attach_scene_tiles`. The caller supplies the retained
+revision, declaration, view scope and checked host query data.
+
 ### Publish an archived scene during an edit
 
 Start the editor service with `--scene-outbox OUTBOX`, using an existing

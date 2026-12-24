@@ -44,6 +44,20 @@ routes retained native integration and replay checkpoints to their original
 readers. Continuing or migrating an active legacy workspace still requires
 its original writer or an explicitly qualified transition.
 
+## BIMopen host handoff for versioned scenes
+
+The public command-plugin interface can read geometry from the current
+document and queue host file effects. It exposes neither a successful-save
+callback nor the private supervised editor connection. Review with the
+BIMopen coordinator whether the host will dispatch a scene task after a
+successful Version save, and how the task will pin the exact document
+state until the native revision receipt and geometry agree. The task
+also needs the requested view identity and explicit coverage, including
+runtime plugin geometry. Keep the supervised pipes and the inbox under
+native host ownership. The native producer staging helper and the
+editor-side attachment call are implemented. Automatic invocation from
+BIMopen and bounded regional queries from the host remain open.
+
 ## Implemented local policy subset
 
 Independent host root confirmation and remembered policy checkpoints now have an experimental implementation in [host trust](HOST-TRUST.md). Exact public pending inputs and a protected redo witness cover the implemented two-store policy write/recovery subset of D-02/D-05. Invalid requested changes cannot erase valid observed policy, and pending recovery preserves newly observed competing policies while retaining its barrier. This does not close D-02/D-05, root rotation or C-04.

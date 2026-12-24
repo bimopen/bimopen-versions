@@ -12,6 +12,8 @@ use bimv_core::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
+mod inbox;
 mod wire;
 
 /// Element metadata supplied by BIMopen's `elements` query.
@@ -291,6 +293,39 @@ mod tests {
                 verify_scene(&chunk, limits, &mut cx).unwrap(),
                 (regional, report)
             );
+        }
+        #[cfg(all(feature = "native", not(target_family = "wasm")))]
+        {
+            let inbox = tempfile::tempdir().unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(inbox.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+            let region = Bounds3 {
+                min: [0.; 3],
+                max: [1.; 3],
+            };
+            let mut stage = || {
+                scene.stage_wire_region(
+                    descriptor.clone(),
+                    SceneCoverageDetails::default(),
+                    region,
+                    inbox.path(),
+                    limits,
+                    &mut cx,
+                )
+            };
+            let (digest, staged) = stage().unwrap();
+            assert_eq!(staged.scene.objects, 2);
+            let path = inbox.path().join(format!("{digest}.gbsc"));
+            assert_eq!(ContentId::hash(&std::fs::read(&path).unwrap()), digest);
+            assert_eq!(stage().unwrap(), (digest, staged));
+            std::fs::write(&path, b"wrong bytes").unwrap();
+            assert!(stage().is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"wrong bytes");
+            assert_eq!(std::fs::read_dir(inbox.path()).unwrap().count(), 1);
         }
     }
 
