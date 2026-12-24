@@ -434,6 +434,7 @@ mod tests {
             "id":8, "category":"Walls", "material":"Brick",
             "color":[1,0,0,1], "tris":[3,0,0,4,0,0,3,1,0]
         }));
+        parts.swap(1, 2);
         let divided = HostSceneInput::from_plugin_queries(
             &serde_json::to_vec(&elements).unwrap(),
             &serde_json::to_vec(&parts).unwrap(),
@@ -485,6 +486,20 @@ mod tests {
                 expected
             );
         }
+
+        let staging_before = cx.work().staging_bytes;
+        assert!(
+            divided
+                .write_wire_tiles(
+                    descriptor.clone(),
+                    SceneCoverageDetails::default(),
+                    tile_limits,
+                    |_, _| Err(bimv_core::Error::Invalid("producer interrupted".into())),
+                    &mut cx,
+                )
+                .is_err()
+        );
+        assert_eq!(cx.work().staging_bytes, staging_before);
 
         #[cfg(all(feature = "native", not(target_family = "wasm")))]
         {

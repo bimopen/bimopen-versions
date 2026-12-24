@@ -3,7 +3,7 @@
 //! Deterministic element ownership for bounded spatial output.
 
 use super::{
-    HostSceneInput, include_bounds,
+    HostElement, HostSceneInput, include_bounds,
     wire::{details, write_parts},
 };
 use bimv_core::{
@@ -16,7 +16,7 @@ use bimv_core::{
         },
     },
 };
-use std::collections::BTreeMap;
+use std::mem::size_of;
 
 const MAX_BLOCKS: usize = 1024;
 
@@ -41,10 +41,10 @@ impl Size {
     }
 }
 
-struct Entry {
-    id: u64,
-    bounds: Bounds3,
-    parts: Vec<usize>,
+struct Entry<'a> {
+    element: &'a HostElement,
+    bounds: &'a Bounds3,
+    start: usize,
     size: Size,
 }
 
@@ -57,7 +57,7 @@ impl HostSceneInput {
         mut descriptor: SceneDescriptor,
         mut coverage: SceneCoverageDetails,
         mut limits: SceneLimits,
-        mut emit: impl FnMut(Vec<u8>, SceneWireReport) -> Result<()>,
+        emit: impl FnMut(Vec<u8>, SceneWireReport) -> Result<()>,
         cx: &mut OperationContext<'_>,
     ) -> Result<usize> {
         limits.max_objects = limits.max_objects.min(10_000);
@@ -67,41 +67,88 @@ impl HostSceneInput {
         coverage
             .omissions
             .push("Elements assigned to other spatial blocks are omitted.".into());
+        let elements = self.element_bounds.len();
+        let staging = self
+            .parts
+            .len()
+            .checked_mul(size_of::<usize>())
+            .and_then(|bytes| bytes.checked_add(elements.checked_mul(size_of::<Entry<'_>>())?))
+            .and_then(|bytes| {
+                bytes.checked_add(elements.min(MAX_BLOCKS) * size_of::<Tile<'_, '_>>())
+            })
+            .ok_or(Error::Limit("scene partition staging bytes"))?;
+        cx.reserve_staging(staging)?;
+        let result = self.emit_tiles(descriptor, coverage, limits, emit, cx);
+        cx.release_staging(staging)?;
+        result
+    }
+
+    fn emit_tiles(
+        &self,
+        descriptor: SceneDescriptor,
+        coverage: SceneCoverageDetails,
+        limits: SceneLimits,
+        mut emit: impl FnMut(Vec<u8>, SceneWireReport) -> Result<()>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<usize> {
         let descriptor_bytes = json_len(&descriptor)?;
         // Reserve room for changed bounds, the part count and fixed framing.
         let overhead = descriptor_bytes
             .saturating_add(json_len(&coverage)?)
             .saturating_add(512);
-        let mut entries = BTreeMap::new();
-        for (index, (element, part)) in self.parts().enumerate() {
-            cx.charge_work(1)?;
-            let entry = entries.entry(part.id).or_insert_with(|| Entry {
-                id: part.id,
-                bounds: self.element_bounds[&part.id],
-                parts: Vec::new(),
-                size: Size::default(),
+        let mut order = Vec::new();
+        order
+            .try_reserve_exact(self.parts.len())
+            .map_err(|_| Error::Limit("scene part order allocation"))?;
+        order.extend(0..self.parts.len());
+        cx.charge_work(
+            order
+                .len()
+                .saturating_mul(order.len().checked_ilog2().unwrap_or(0) as usize + 1),
+        )?;
+        order.sort_unstable_by_key(|&index| (self.parts[index].id, index));
+
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(self.element_bounds.len())
+            .map_err(|_| Error::Limit("scene element partition allocation"))?;
+        let mut start = 0;
+        for indices in order.chunk_by(|&a, &b| self.parts[a].id == self.parts[b].id) {
+            let id = self.parts[indices[0]].id;
+            let element = &self.elements[&id];
+            let mut size = Size::default();
+            for &index in indices {
+                cx.charge_work(1)?;
+                let desc = details(element, &self.parts[index]);
+                let vertices = self.parts[index].tris.len() / 3;
+                size.add(&Size {
+                    parts: 1,
+                    vertices,
+                    // Two frame headers, mesh metadata and the fixed-length part key.
+                    bytes: 50 + desc.name.len() + json_len(&desc)? + vertices * 16,
+                });
+            }
+            entries.push(Entry {
+                element,
+                bounds: &self.element_bounds[&id],
+                start,
+                size,
             });
-            let desc = details(element, part);
-            let vertices = part.tris.len() / 3;
-            entry.size.add(&Size {
-                parts: 1,
-                vertices,
-                // Two frame headers, mesh metadata and the fixed-length part key.
-                bytes: 50 + desc.name.len() + json_len(&desc)? + vertices * 16,
-            });
-            entry.parts.push(index);
+            start += indices.len();
         }
-        let mut entries: Vec<_> = entries.into_values().collect();
+
         let mut tiles = Vec::new();
+        tiles
+            .try_reserve_exact(entries.len().min(MAX_BLOCKS))
+            .map_err(|_| Error::Limit("scene tile partition allocation"))?;
         if !entries.is_empty() {
             split(&mut entries, limits, overhead, &mut tiles, cx)?;
         }
         for (entries, bounds) in &tiles {
             let parts = entries.iter().flat_map(|entry| {
-                entry
-                    .parts
+                order[entry.start..entry.start + entry.size.parts]
                     .iter()
-                    .map(|&index| (&self.elements[&entry.id], &self.parts[index]))
+                    .map(|&index| (entry.element, &self.parts[index]))
             });
             let mut bytes = Vec::new();
             let (_, report) = write_parts(
@@ -125,11 +172,13 @@ fn json_len(value: &impl serde::Serialize) -> Result<usize> {
         .map_err(|error| Error::Invalid(format!("could not measure scene tile: {error}")))
 }
 
-fn split<'a>(
-    entries: &'a mut [Entry],
+type Tile<'a, 'scene> = (&'a [Entry<'scene>], Option<Bounds3>);
+
+fn split<'a, 'scene>(
+    entries: &'a mut [Entry<'scene>],
     limits: SceneLimits,
     overhead: usize,
-    tiles: &mut Vec<(&'a [Entry], Option<Bounds3>)>,
+    tiles: &mut Vec<Tile<'a, 'scene>>,
     cx: &mut OperationContext<'_>,
 ) -> Result<()> {
     cx.charge_work(entries.len())?;
@@ -138,7 +187,7 @@ fn split<'a>(
     let mut centers = None;
     for entry in &*entries {
         total.add(&entry.size);
-        include_bounds(&mut bounds, entry.bounds);
+        include_bounds(&mut bounds, *entry.bounds);
         let center = std::array::from_fn(|axis| midpoint(entry, axis));
         include_bounds(
             &mut centers,
@@ -170,13 +219,13 @@ fn split<'a>(
     entries.select_nth_unstable_by(middle, |a, b| {
         midpoint(a, axis)
             .total_cmp(&midpoint(b, axis))
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.element.id.cmp(&b.element.id))
     });
     let (left, right) = entries.split_at_mut(middle);
     split(left, limits, overhead, tiles, cx)?;
     split(right, limits, overhead, tiles, cx)
 }
 
-fn midpoint(entry: &Entry, axis: usize) -> f64 {
+fn midpoint(entry: &Entry<'_>, axis: usize) -> f64 {
     entry.bounds.min[axis] / 2.0 + entry.bounds.max[axis] / 2.0
 }
