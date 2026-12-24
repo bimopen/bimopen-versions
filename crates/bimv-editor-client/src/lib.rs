@@ -22,6 +22,7 @@ const MAX_BRANCH_PAGE_ROWS: u16 = 128;
 const MAX_HISTORY_PAGE_ROWS: u16 = 128;
 const MAX_COMPARE_PAGE_ROWS: u16 = 1024;
 const MAX_COMPARE_CHANGES: usize = 100_000;
+const MAX_CACHED_DELTA_ROWS: u16 = 100;
 const MAX_VALUE_PAGE_BYTES: usize = 1 << 20;
 
 #[cfg(test)]
@@ -235,6 +236,54 @@ pub struct ComparisonStatus {
     pub failure: Option<ComparisonFailure>,
 }
 
+/// A read-only cache scan. The editor connection owns the job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachedDeltaJob {
+    id: u64,
+    after: Option<ContentId>,
+    limit: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CachedDelta {
+    pub id: ContentId,
+    pub project: ProjectId,
+    pub checksum: ContentId,
+    pub delta_head: ContentId,
+    pub total_bytes: u64,
+    pub total_chunks: usize,
+    pub retained_chunks: usize,
+    pub missing_chunks: usize,
+    pub transport_complete: bool,
+    pub assembly_present: bool,
+    pub assembly_verified: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CachedDeltaPage {
+    pub transfers: Vec<CachedDelta>,
+    #[serde(deserialize_with = "present_option")]
+    pub next: Option<ContentId>,
+    #[serde(deserialize_with = "present_option")]
+    pub omitted_pending_transfer: Option<ContentId>,
+    pub pending_maintenance: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CachedDeltaStatus {
+    Running,
+    Ready { cache: CachedDeltaPage },
+    Failed { code: String, error: String },
+}
+
+#[derive(Deserialize)]
+struct CachedDeltaReply {
+    job: u64,
+    #[serde(flatten)]
+    status: CachedDeltaStatus,
+}
+
 #[derive(Clone, Copy)]
 struct ComparisonLimits {
     page_rows: u16,
@@ -346,6 +395,7 @@ pub struct EditorClient<R, W> {
     overlay_selection_rows: Option<usize>,
     comparison_limits: Option<ComparisonLimits>,
     comparison: Option<ActiveComparison>,
+    background_cached_delta_pages: bool,
     revision_declarations: bool,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -470,6 +520,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             overlay_selection_rows,
             comparison_limits,
             comparison: None,
+            background_cached_delta_pages: greeting.background_cached_delta_pages,
             revision_declarations: greeting.revision_declarations,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
@@ -886,6 +937,71 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("editor reported changes within one revision");
         }
         Ok(reply.changes)
+    }
+
+    pub fn background_cached_delta_pages(&self) -> bool {
+        self.background_cached_delta_pages
+    }
+
+    /// Begin a verified read-only scan of the configured transfer cache.
+    pub fn start_cached_delta_page(
+        &mut self,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<CachedDeltaJob> {
+        if !self.background_cached_delta_pages {
+            return Err(Error::Input(
+                "editor background cache discovery is unavailable",
+            ));
+        }
+        if !(1..=MAX_CACHED_DELTA_ROWS).contains(&limit) {
+            return Err(Error::Input("invalid cached delta page size"));
+        }
+        let reply: CachedDeltaReply = self.request(Request::CachedDeltasStart { after, limit })?;
+        if reply.job != self.last_id || reply.status != CachedDeltaStatus::Running {
+            return self.protocol_error("invalid cached delta job acknowledgement");
+        }
+        Ok(CachedDeltaJob {
+            id: reply.job,
+            after,
+            limit,
+        })
+    }
+
+    /// Read the current result. The host can issue other requests between polls.
+    pub fn cached_delta_status(&mut self, job: CachedDeltaJob) -> Result<CachedDeltaStatus> {
+        if !self.background_cached_delta_pages {
+            return Err(Error::Input(
+                "editor background cache discovery is unavailable",
+            ));
+        }
+        let reply: CachedDeltaReply = self.request(Request::CachedDeltasStatus { job: job.id })?;
+        if reply.job != job.id {
+            return self.protocol_error("unexpected cached delta job");
+        }
+        if let CachedDeltaStatus::Ready { cache } = &reply.status {
+            let mut previous = job.after;
+            for row in &cache.transfers {
+                if row.project != self.target.project
+                    || previous.is_some_and(|id| row.id <= id)
+                    || row.total_chunks == 0
+                    || row.retained_chunks.checked_add(row.missing_chunks) != Some(row.total_chunks)
+                    || row.transport_complete != (row.missing_chunks == 0)
+                    || (row.assembly_verified && !row.assembly_present)
+                {
+                    return self.protocol_error("invalid cached delta row");
+                }
+                previous = Some(row.id);
+            }
+            if cache.transfers.len() > usize::from(job.limit)
+                || cache.next.is_some_and(|next| {
+                    cache.transfers.len() != usize::from(job.limit) || Some(next) != previous
+                })
+            {
+                return self.protocol_error("invalid cached delta pagination");
+            }
+        }
+        Ok(reply.status)
     }
 
     pub fn open_edit(&mut self, revision: ContentId) -> Result<EditSession> {
@@ -1307,6 +1423,8 @@ struct Greeting {
     #[serde(default)]
     guarded_overlay_comparison: bool,
     #[serde(default)]
+    background_cached_delta_pages: bool,
+    #[serde(default)]
     revision_declarations: bool,
     #[serde(default)]
     received_branch_pages: bool,
@@ -1478,6 +1596,13 @@ enum Request<'a> {
         expected_index: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         include_spatial: Option<bool>,
+    },
+    CachedDeltasStart {
+        after: Option<ContentId>,
+        limit: u16,
+    },
+    CachedDeltasStatus {
+        job: u64,
     },
     OpenEdit {
         revision: ContentId,

@@ -542,3 +542,52 @@ fn revision_declarations_are_checked_against_their_canonical_commitment() {
     ));
     assert!(matches!(client.head(), Err(Error::Closed)));
 }
+
+#[test]
+fn cached_delta_job_checks_capability_and_project() {
+    let target = target();
+    let hello = greeting(&target, MAX_FRAME_BYTES);
+    let mut legacy = EditorClient::connect(
+        frames(std::slice::from_ref(&hello)),
+        Vec::new(),
+        target.clone(),
+    )
+    .unwrap();
+    assert!(!legacy.background_cached_delta_pages());
+    assert!(matches!(
+        legacy.start_cached_delta_page(None, 1),
+        Err(Error::Input(_))
+    ));
+    assert!(legacy.output.is_empty());
+
+    let mut hello = hello;
+    hello["background_cached_delta_pages"] = json!(true);
+    for project in [target.project, ProjectId::from_bytes([9; 16])] {
+        let delta = ContentId::hash(b"delta");
+        let reply = |id, result| json!({"version":1,"id":id,"ok":true,"result":result});
+        let mut client = EditorClient::connect(frames(&[
+            hello.clone(),
+            reply(1, json!({"job":1,"state":"running"})),
+            reply(2, json!({"job":1,"state":"ready","cache":{
+                "transfers":[{"id":delta,"project":project,"checksum":delta,"delta_head":delta,
+                "total_bytes":30,"total_chunks":3,"retained_chunks":1,"missing_chunks":2,
+                "transport_complete":false,"assembly_present":false,"assembly_verified":false}],
+                "next":delta,"omitted_pending_transfer":null,"pending_maintenance":false
+            }})),
+        ]), Vec::new(), target.clone()).unwrap();
+        let job = client.start_cached_delta_page(None, 1).unwrap();
+        if project == target.project {
+            let CachedDeltaStatus::Ready { cache } = client.cached_delta_status(job).unwrap()
+            else {
+                panic!("expected cache page");
+            };
+            assert_eq!(cache.next, Some(delta));
+            assert_eq!(cache.transfers[0].missing_chunks, 2);
+        } else {
+            assert!(matches!(
+                client.cached_delta_status(job),
+                Err(Error::Protocol(_))
+            ));
+        }
+    }
+}

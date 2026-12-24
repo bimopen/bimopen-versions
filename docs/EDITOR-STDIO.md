@@ -461,7 +461,9 @@ job replaces the previous completed result. The background job uses the
 same verified snapshot and holds the same nonblocking cache lock as the
 synchronous request. Other cache operations can receive `storage_busy`
 while it runs. The repository stays available for independent requests.
-Shutdown waits for the bounded cache observation to finish.
+Shutdown waits for the bounded cache observation to finish. Rust hosts can use
+`EditorClient::start_cached_delta_page` and `EditorClient::cached_delta_status`.
+The client validates the job ID, project, chunk counts and page boundaries.
 
 The import runs synchronously under the editor's native owner and uses
 its configured transfer and maintenance limits. These are listed under
