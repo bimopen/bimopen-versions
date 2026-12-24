@@ -117,7 +117,11 @@ viewport. The viewer opens the graphics context after receiving the descriptor
 for the selected revision. A comparison also checks that the two descriptors
 are compatible before initializing its renderer. Middle drag pans the model, while right drag or Shift with middle
 drag orbits it. Primary drag also orbits unless the Pan tool is active. The
-wheel zooms around the cursor. The orientation cube follows the camera and
+wheel zooms around the cursor. Camera and section updates retain every input
+delta and schedule at most one viewport redraw per animation frame.
+A Chrome WebGL 2 component check exercised bursts of 30 pointer events
+and 20 wheel events, then hid and reopened a retained scene with a section
+update pending. The orientation cube follows the camera and
 its faces choose one of six orthographic directions. Home resets rotation,
 zoom and pan. Click a visible surface or use the category search to select an
 element and inspect its adapter-supplied properties. The search covers all

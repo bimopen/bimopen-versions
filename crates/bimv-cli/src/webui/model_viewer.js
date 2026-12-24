@@ -1129,8 +1129,10 @@
     let drag = null;
     let panMode = false;
     let currentOrientation = "home";
+    let drawFrame = null;
 
     function clear(title, detail, state = "Unavailable") {
+      cancelDraw();
       renderer?.dispose();
       renderer = null;
       drag = null;
@@ -1450,7 +1452,7 @@
       search.disabled = objects.length === 0;
       if (previous?.selected >= 0) selectObject(renderer.selected);
       if (!counts) renderMatches();
-      drawCamera();
+      scheduleDraw();
     }
 
     async function load() {
@@ -1950,7 +1952,7 @@
     function selectObject(index) {
       if (!renderer) return;
       renderer.selected = index;
-      drawViewport();
+      scheduleDraw();
       selection.textContent = index >= 0 ? `Selected: ${objects[index].label}` : "No element selected.";
       selection.hidden = false;
       showProperties(objects[index]);
@@ -1958,15 +1960,6 @@
       for (const item of currentList.querySelectorAll("[data-object-index]")) {
         item.setAttribute("aria-pressed", String(Number(item.dataset.objectIndex) === index));
       }
-    }
-
-    function drawCamera() {
-      cube.style.transform = `rotateX(${renderer.pitch}rad) rotateY(${-renderer.yaw}rad)`;
-      orientation.value = currentOrientation;
-      for (const face of faces) {
-        face.setAttribute("aria-pressed", String(face.dataset.orientation === currentOrientation));
-      }
-      drawViewport();
     }
 
     function orient(name) {
@@ -1979,7 +1972,7 @@
         renderer.zoom = 1;
       }
       currentOrientation = name;
-      drawCamera();
+      scheduleDraw();
     }
 
     for (const face of faces) {
@@ -1993,8 +1986,25 @@
       viewport.classList.toggle("pan-mode", panMode);
     });
 
+    function scheduleDraw() {
+      if (!active || !renderer || drawFrame !== null) return;
+      drawFrame = requestAnimationFrame(() => {
+        drawFrame = null;
+        if (active && renderer) drawViewport();
+      });
+    }
+
+    function cancelDraw() {
+      if (drawFrame !== null) cancelAnimationFrame(drawFrame);
+      drawFrame = null;
+    }
+
     function drawViewport() {
-      if (!active || !renderer) return;
+      cube.style.transform = `rotateX(${renderer.pitch}rad) rotateY(${-renderer.yaw}rad)`;
+      orientation.value = currentOrientation;
+      for (const face of faces) {
+        face.setAttribute("aria-pressed", String(face.dataset.orientation === currentOrientation));
+      }
       draw(renderer, canvas);
       scheduleFollow();
       if (!renderer.section) return;
@@ -2022,7 +2032,7 @@
       const lower = side === "min" ? min[axis] - gap : box.min[axis] + gap;
       const upper = side === "max" ? max[axis] + gap : box.max[axis] - gap;
       box[side][axis] = Math.max(lower, Math.min(upper, box[side][axis] + distance));
-      drawViewport();
+      scheduleDraw();
     }
 
     for (const [axis, name] of ["X", "Y", "Z"].entries()) {
@@ -2078,7 +2088,7 @@
       sectionButton.setAttribute("aria-pressed", String(enabled));
       sectionHandles.hidden = !enabled;
       sectionDrag = null;
-      drawViewport();
+      scheduleDraw();
     });
 
     function moveCamera(event) {
@@ -2098,7 +2108,7 @@
       }
       drag.x = event.clientX;
       drag.y = event.clientY;
-      drawCamera();
+      scheduleDraw();
     }
 
     search.addEventListener("input", renderMatches);
@@ -2148,7 +2158,7 @@
       renderer.panX = anchorX + (renderer.panX - anchorX) * ratio;
       renderer.panY = anchorY + (renderer.panY - anchorY) * ratio;
       renderer.zoom = zoom;
-      drawViewport();
+      scheduleDraw();
     }, { passive: false });
     canvas.addEventListener("webglcontextlost", (event) => {
       event.preventDefault();
@@ -2159,7 +2169,7 @@
       contextLost = false;
       load();
     });
-    new ResizeObserver(drawViewport).observe(viewport);
+    new ResizeObserver(scheduleDraw).observe(viewport);
 
     return {
       selectRevision(projectId, revisionId, branchName) {
@@ -2192,11 +2202,12 @@
         if (active === visible) return;
         active = visible;
         if (active) {
-          if (renderer) drawCamera();
+          if (renderer) scheduleDraw();
           else load();
         } else if (pending || !canRetainScene(renderer)) {
           reset();
         } else {
+          cancelDraw();
           drag = null;
           sectionDrag = null;
         }
