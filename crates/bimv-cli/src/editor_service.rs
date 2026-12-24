@@ -1346,6 +1346,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["explicit_integration_base"] = json!(structured_integration);
     ready["replay_workspace_pages"] = json!(structured_replay);
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);

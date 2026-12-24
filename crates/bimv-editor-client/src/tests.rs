@@ -840,3 +840,44 @@ fn cached_delta_cancellation_negotiates_and_tracks_the_current_job() {
         CachedDeltaStatus::Cancelled
     );
 }
+
+#[test]
+fn explicit_integration_base_requires_capability_and_exact_reply() {
+    let target = target();
+    let mut hello = greeting(&target, MAX_FRAME_BYTES);
+    hello["structured_integration"] = json!(true);
+    hello["local_branch_integration"] = json!(true);
+    let operation = bimv_core::WorkflowOperationId::from_bytes([61; 16]);
+    let transaction = TransactionId::from_bytes([62; 16]);
+    let endpoints = IntegrationEndpoints {
+        base: ContentId::hash(b"agreed base"),
+        ours: ContentId::hash(b"working tip"),
+        theirs: ContentId::hash(b"other tip"),
+    };
+    let mut old = EditorClient::connect(
+        frames(std::slice::from_ref(&hello)),
+        Vec::new(),
+        target.clone(),
+    )
+    .unwrap();
+    assert!(!old.explicit_integration_base_available());
+    assert!(matches!(
+        old.start_local_integration_with_base("topic", operation, endpoints, transaction),
+        Err(Error::Input(_))
+    ));
+    assert!(old.output.is_empty());
+    hello["explicit_integration_base"] = json!(true);
+    let genesis = ContentId::hash(b"workspace genesis");
+    let reply = json!({"version":1,"id":1,"ok":true,"result":{
+        "integration":{"genesis":genesis,"checkpoint":genesis,
+                       "workspace_branch":format!("workflow/editor/{operation}"),"base":endpoints.ours},
+        "edit_session_closed":false
+    }});
+    let mut client = EditorClient::connect(frames(&[hello, reply]), Vec::new(), target).unwrap();
+    assert!(client.explicit_integration_base_available());
+    assert!(matches!(
+        client.start_local_integration_with_base("topic", operation, endpoints, transaction),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}

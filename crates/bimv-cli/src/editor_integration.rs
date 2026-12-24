@@ -21,6 +21,7 @@ pub(super) enum Request {
         operation: WorkflowOperationId,
         ours: ContentId,
         theirs: ContentId,
+        base: Option<ContentId>,
         transaction: TransactionId,
     },
     StartLocal {
@@ -28,6 +29,7 @@ pub(super) enum Request {
         operation: WorkflowOperationId,
         ours: ContentId,
         theirs: ContentId,
+        base: Option<ContentId>,
         transaction: TransactionId,
     },
     Status {
@@ -137,8 +139,8 @@ impl Integration<'_> {
         &self,
         source: &str,
         operation: WorkflowOperationId,
-        ours: ContentId,
-        theirs: ContentId,
+        [ours, theirs]: [ContentId; 2],
+        base: Option<ContentId>,
         transaction: TransactionId,
         cx: &mut OperationContext<'_>,
     ) -> Result<Value> {
@@ -149,7 +151,7 @@ impl Integration<'_> {
             workspace: &workspace,
             ours,
             theirs,
-            base: None,
+            base,
             operation,
             transaction,
         }
@@ -168,12 +170,13 @@ impl Integration<'_> {
                 operation,
                 ours,
                 theirs,
+                base,
                 transaction,
             } => self.start(
                 &format!("received/closure/{theirs}"),
                 operation,
-                ours,
-                theirs,
+                [ours, theirs],
+                base,
                 transaction,
                 cx,
             )?,
@@ -182,6 +185,7 @@ impl Integration<'_> {
                 operation,
                 ours,
                 theirs,
+                base,
                 transaction,
             } => {
                 if source_branch == self.branch || kind(&source_branch) != Kind::Working {
@@ -189,7 +193,14 @@ impl Integration<'_> {
                         "local integration requires a different working source branch".into(),
                     ));
                 }
-                self.start(&source_branch, operation, ours, theirs, transaction, cx)?
+                self.start(
+                    &source_branch,
+                    operation,
+                    [ours, theirs],
+                    base,
+                    transaction,
+                    cx,
+                )?
             }
             Request::Status { workspace } => commands::status(self.describe(workspace, cx)?),
             Request::Conflicts {

@@ -1783,10 +1783,13 @@ fn rust_client_resolves_and_finalizes_received_integration() {
     )
     .unwrap();
     let start = client
-        .start_received_integration(
+        .start_received_integration_with_base(
             WorkflowOperationId::from_bytes([1; 16]),
-            ours,
-            theirs,
+            bimv_editor_client::IntegrationEndpoints {
+                base: fixture.base,
+                ours,
+                theirs,
+            },
             TransactionId::from_bytes([10; 16]),
         )
         .unwrap();
@@ -2450,8 +2453,27 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
             .start_local_integration("topic", operation, ours, fixture.base, transaction)
             .is_err()
     );
+    assert!(client.explicit_integration_base_available());
+    let endpoints = bimv_editor_client::IntegrationEndpoints {
+        base: fixture.base,
+        ours,
+        theirs,
+    };
+    assert!(
+        client
+            .start_local_integration_with_base(
+                "topic",
+                operation,
+                bimv_editor_client::IntegrationEndpoints {
+                    base: ours,
+                    ..endpoints
+                },
+                transaction,
+            )
+            .is_err()
+    );
     let started = client
-        .start_local_integration("topic", operation, ours, theirs, transaction)
+        .start_local_integration_with_base("topic", operation, endpoints, transaction)
         .unwrap();
     assert_eq!(client.head().unwrap(), Some(ours));
     let preview = client

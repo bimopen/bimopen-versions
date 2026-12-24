@@ -315,6 +315,8 @@ pub(super) enum Command<'a> {
         operation: WorkflowOperationId,
         ours: ContentId,
         theirs: ContentId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        base: Option<ContentId>,
         transaction: TransactionId,
     },
     StartLocal {
@@ -322,6 +324,8 @@ pub(super) enum Command<'a> {
         operation: WorkflowOperationId,
         ours: ContentId,
         theirs: ContentId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        base: Option<ContentId>,
         transaction: TransactionId,
     },
     Status {
@@ -432,9 +436,11 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 operation,
                 ours,
                 theirs,
+                base: None,
                 transaction,
             },
             operation,
+            None,
         )
     }
 
@@ -464,9 +470,63 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 operation,
                 ours,
                 theirs,
+                base: None,
                 transaction,
             },
             operation,
+            None,
+        )
+    }
+
+    /// Whether the editor accepts an explicit common ancestor.
+    pub fn explicit_integration_base_available(&self) -> bool {
+        self.structured_integration && self.explicit_integration_base
+    }
+
+    /// Retain a received integration with the caller's exact common ancestor.
+    pub fn start_received_integration_with_base(
+        &mut self,
+        operation: WorkflowOperationId,
+        endpoints: IntegrationEndpoints,
+        transaction: TransactionId,
+    ) -> Result<StartedIntegration> {
+        self.start_integration(
+            Command::Start {
+                operation,
+                ours: endpoints.ours,
+                theirs: endpoints.theirs,
+                base: Some(endpoints.base),
+                transaction,
+            },
+            operation,
+            Some(endpoints.base),
+        )
+    }
+
+    /// Start a local integration with the caller's exact common ancestor.
+    pub fn start_local_integration_with_base(
+        &mut self,
+        source_branch: &str,
+        operation: WorkflowOperationId,
+        endpoints: IntegrationEndpoints,
+        transaction: TransactionId,
+    ) -> Result<StartedIntegration> {
+        if !self.local_branch_integration_available() {
+            return Err(Error::Input(
+                "editor local branch integration is unavailable",
+            ));
+        }
+        self.start_integration(
+            Command::StartLocal {
+                source_branch,
+                operation,
+                ours: endpoints.ours,
+                theirs: endpoints.theirs,
+                base: Some(endpoints.base),
+                transaction,
+            },
+            operation,
+            Some(endpoints.base),
         )
     }
 
@@ -474,12 +534,19 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         &mut self,
         command: Command<'_>,
         operation: WorkflowOperationId,
+        base: Option<ContentId>,
     ) -> Result<StartedIntegration> {
+        if base.is_some() && !self.explicit_integration_base_available() {
+            return Err(Error::Input(
+                "editor explicit integration base is unavailable",
+            ));
+        }
         let reply: Reply<StartedIntegration> = self.request(Request::Integration { command })?;
         let started = reply.integration;
         if reply.edit_session_closed
             || started.workspace.genesis != started.workspace.checkpoint
             || started.workspace_branch != format!("workflow/editor/{operation}")
+            || base.is_some_and(|expected| started.base != expected)
         {
             return self.protocol_error("invalid integration start receipt");
         }

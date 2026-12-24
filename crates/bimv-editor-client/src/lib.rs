@@ -480,6 +480,7 @@ pub struct EditorClient<R, W> {
     delta_intake: bool,
     structured_integration: bool,
     local_branch_integration: bool,
+    explicit_integration_base: bool,
     structured_replay: bool,
     replay_workspace_pages: bool,
     integration_workspace_pages: bool,
@@ -624,6 +625,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_intake: greeting.delta_intake,
             structured_integration: greeting.structured_integration,
             local_branch_integration: greeting.local_branch_integration,
+            explicit_integration_base: greeting.explicit_integration_base,
             structured_replay: greeting.structured_replay,
             replay_workspace_pages: greeting.replay_workspace_pages,
             integration_workspace_pages: greeting.integration_workspace_pages,
@@ -1838,6 +1840,8 @@ struct Greeting {
     structured_integration: bool,
     #[serde(default)]
     local_branch_integration: bool,
+    #[serde(default)]
+    explicit_integration_base: bool,
     #[serde(default)]
     structured_replay: bool,
     #[serde(default)]

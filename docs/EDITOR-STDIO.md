@@ -542,8 +542,8 @@ response contains `result.integration` and `result.edit_session_closed`.
 
 | `command.action` | Additional command fields | Effect |
 | --- | --- | --- |
-| `start` | `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact working and received revisions, and create the workspace under `workflow/editor/OPERATION`. |
-| `start_local` | `source_branch`, `operation`, `ours`, `theirs`, `transaction` | Select the unique common merge base, pin the exact tips of two local working branches, and create the same kind of workspace. |
+| `start` | `operation`, `ours`, `theirs`, `transaction`, optional `base` | Select the merge base, pin the exact working and received revisions, and create the workspace under `workflow/editor/OPERATION`. |
+| `start_local` | `source_branch`, `operation`, `ours`, `theirs`, `transaction`, optional `base` | Select the merge base, pin the exact tips of two local working branches, and create the same kind of workspace. |
 | `status` | `workspace` | Inspect the exact active or terminal checkpoint, its endpoints and choices. |
 | `conflicts` | `workspace`, `offset`, `limit` | Count conflicts and list up to 100 in projected record order using the verified affected records. |
 | `preview` | `workspace`, `offset`, `limit` | Count and page the predicted record effects, including automatic changes, retained choices and unresolved conflicts. |
@@ -552,8 +552,14 @@ response contains `result.integration` and `result.edit_session_closed`.
 | `cancel` | `workspace`, `transaction` | Close the workspace and retain the choices and both model branches. |
 
 `operation` is a fresh 32-digit lowercase hexadecimal workflow ID.
-A missing or ambiguous common base requires a separate explicit workflow
-decision.
+With no `base`, the editor requires a unique common merge base. For
+multiple candidates it reports their count and up to eight revision IDs.
+If the greeting advertises `explicit_integration_base`, pass the chosen
+common ancestor as `base`. Hosts using Rust can call
+`start_received_integration_with_base` or `start_local_integration_with_base`
+with `IntegrationEndpoints`. Keep the selected base for exact retries.
+The service verifies shared ancestry and all three adapter declarations
+before writing a new workspace.
 
 ### Integrate a received revision
 
