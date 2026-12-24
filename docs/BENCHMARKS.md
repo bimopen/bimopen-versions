@@ -3043,6 +3043,31 @@ for both operations. These measurements cover an exact retry and an
 unchanged update on two local source files. Updates with changed payloads
 and large-project throughput require separate measurements.
 
+### Sparse update of 500,000 native 2027 elements
+
+Independent Linux x86-64 release builds compared `5c0225a` with
+`ef2602a` using Rust 1.99.0 and local ext4 storage. The synthetic model
+had 500,000 element rows at 256 bytes each, three metadata rows and
+empty types and views tables. The update added, removed and modified
+one element each. Each timed command started from a fresh copy of the
+same seeded repository. Three sequential rounds rotated the order of
+the four variants. Copying, fixture preparation and export verification
+were outside the timer; durable acknowledgement was included.
+Filesystem caches and host load were uncontrolled.
+
+| Update path | Before (s), median (range) | After (s), median (range) |
+| --- | ---: | ---: |
+| Ordinary spool | 12.120 (11.542–12.497) | 9.430 (8.570–13.733) |
+| Indexed, 8 KiB spool cap | 12.279 (12.260–23.794) | 9.062 (8.898–12.164) |
+
+All twelve updates produced the same revision. An independent redb reader
+compared the exact table inventory and all 500,003 keys and values in
+one export for each variant. The observed median fell by 22% for the
+ordinary path and 26% for the indexed path. The ordinary ranges overlap
+and the indexed baseline contains a slow observation. These measurements
+cover a sparse edit on synthetic records; they do not establish a
+release threshold or predict the speed of live editor updates.
+
 ## Browser picking ID preparation
 
 A synthetic Chrome check used 100,000 mesh parts with 100 vertices
