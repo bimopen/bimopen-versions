@@ -2679,3 +2679,25 @@ Each cell is the median of 24 samples per batch size and build for the
 100,000-record fixture, or 12 for the 1,000,000-record fixture. The raw report
 includes the spread within each trial and separates preparation from durable
 commit. [Raw observations](benchmarks/editor-grouped-writer-2026-12-02.json)
+
+## Native 2027 document-slot round trips
+
+A single Linux development-build run imported each original model into a
+fresh repository and exported the retained revision to a new file.
+An independent read-only database comparison checked the entire table
+inventory, row counts, keys and exact value bytes. The source files'
+checksums matched before and after the operations.
+
+| BIMopen sample | Tables | Rows | Import (s) | Export (s) | Import peak RSS (MiB) | Export peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `casa.bpr` | 13 | 823 | 0.42 | 0.19 | 33.2 | 29.3 |
+| `roofs.bpr` | 18 | 814 | 0.28 | 0.18 | 33.4 | 30.0 |
+| `garden.bpr` | 15 | 1,417 | 19.71 | 8.77 | 147.6 | 132.7 |
+| `villa-aurora.bpr` | 21 | 1,904 | 2.94 | 1.36 | 53.0 | 42.9 |
+
+The records matched in every sample, including empty slot tables and the
+584-byte slot value in the villa sample. Peak RSS is for the individual
+CLI process as measured by GNU time. These single observations describe
+archive behavior and development-build resource use on one machine.
+The garden's roughly 64 MiB container also illustrates why row count
+alone is insufficient to characterize the workload.

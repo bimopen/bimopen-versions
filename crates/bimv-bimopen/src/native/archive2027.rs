@@ -16,7 +16,10 @@ use redb::{
     Database, ReadOnlyDatabase, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
     Table, TableDefinition, WriteTransaction,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 mod diff;
 pub use diff::{
@@ -56,16 +59,80 @@ fn valid_inventory(mask: u16) -> bool {
             .into_iter()
             .all(|name| mask & bit(name).expect("required native table") != 0)
 }
-fn decode_inventory(key: &[u8], bytes: &[u8]) -> Result<u16> {
-    let mask = u16::from_be_bytes(
+const SLOT_INVENTORY_V1: &[u8] = b"\0\x01";
+const MAX_SLOT_TABLES: usize = 256;
+const MAX_SLOT_NAME: usize = 64;
+
+fn slot_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_SLOT_NAME
+        && name.as_bytes() != INVENTORY
+        && bit(name).is_none()
+}
+
+#[derive(Default)]
+struct Inventory {
+    mask: u16,
+    slots: BTreeSet<String>,
+}
+impl Inventory {
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = self.mask.to_be_bytes().to_vec();
+        if !self.slots.is_empty() {
+            bytes.extend_from_slice(SLOT_INVENTORY_V1);
+        }
+        for name in &self.slots {
+            bytes.push(name.len() as u8);
+            bytes.extend_from_slice(name.as_bytes());
+        }
         bytes
-            .try_into()
-            .map_err(|_| Error::Invalid("native archive inventory encoding"))?,
-    );
+    }
+
+    fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = tables()
+            .filter(|name| bit(name).is_some_and(|bit| self.mask & bit != 0))
+            .collect();
+        names.extend(self.slots.iter().map(String::as_str));
+        names
+    }
+}
+fn decode_inventory(key: &[u8], bytes: &[u8]) -> Result<Inventory> {
+    let (mask, mut names) = bytes
+        .split_first_chunk::<2>()
+        .ok_or(Error::Invalid("native archive inventory encoding"))?;
+    let mask = u16::from_be_bytes(*mask);
     if !key.is_empty() || !valid_inventory(mask) {
         return Err(Error::Invalid("native archive inventory"));
     }
-    Ok(mask)
+    if !names.is_empty() {
+        names = names
+            .strip_prefix(SLOT_INVENTORY_V1)
+            .filter(|tail| !tail.is_empty())
+            .ok_or(Error::Invalid("native archive slot inventory version"))?;
+    }
+    let mut slots = BTreeSet::new();
+    while let Some((&length, tail)) = names.split_first() {
+        let (raw, remaining) = tail
+            .split_at_checked(usize::from(length))
+            .ok_or(Error::Invalid("native archive slot inventory encoding"))?;
+        let name =
+            std::str::from_utf8(raw).map_err(|_| Error::Invalid("native archive slot name"))?;
+        if !slot_name(name)
+            || slots
+                .last()
+                .is_some_and(|last: &String| last.as_str() >= name)
+        {
+            return Err(Error::Invalid(
+                "native archive slot inventory order or name",
+            ));
+        }
+        if slots.len() == MAX_SLOT_TABLES {
+            return Err(Error::Limit("native archive slot tables"));
+        }
+        slots.insert(name.to_owned());
+        names = remaining;
+    }
+    Ok(Inventory { mask, slots })
 }
 fn text(name: &str) -> TableDefinition<'_, &'static str, &'static [u8]> {
     TableDefinition::new(name)
@@ -171,10 +238,10 @@ fn emit(
 /// Pinned read of a quiescent native 2027 export. Values remain opaque frames.
 pub struct ArchiveSource {
     text_tables: BTreeMap<&'static str, ReadOnlyTable<&'static str, &'static [u8]>>,
-    numeric_tables: BTreeMap<&'static str, ReadOnlyTable<u64, &'static [u8]>>,
+    numeric_tables: BTreeMap<String, ReadOnlyTable<u64, &'static [u8]>>,
     blob_table: Option<ReadOnlyTable<&'static [u8], &'static [u8]>>,
     _read: ReadTransaction,
-    mask: u16,
+    inventory: Vec<u8>,
     limits: AdapterLimits,
     _database: ReadOnlyDatabase,
 }
@@ -203,25 +270,50 @@ impl ArchiveSource {
         {
             return Err(Error::Invalid("native archive contains multimap tables"));
         }
-        let mut mask = 0;
+        let mut inventory = Inventory::default();
+        let mut numeric_tables = BTreeMap::new();
         for table in read.list_tables().map_err(storage)? {
             use redb::TableHandle;
-            mask |= bit(table.name())
-                .ok_or_else(|| Error::UnsupportedArchiveTable(table.name().to_owned()))?;
+            let name = table.name();
+            if let Some(bit) = bit(name) {
+                inventory.mask |= bit;
+                if NUMERIC.contains(&name) {
+                    numeric_tables.insert(
+                        name.to_owned(),
+                        read.open_table(numeric(name)).map_err(storage)?,
+                    );
+                }
+            } else {
+                if !slot_name(name) {
+                    return Err(Error::UnsupportedArchiveTable(name.to_owned()));
+                }
+                if inventory.slots.len() == MAX_SLOT_TABLES {
+                    return Err(Error::Limit("native archive slot tables"));
+                }
+                let slot = read
+                    .open_table(numeric(name))
+                    .map_err(|error| match error {
+                        redb::TableError::TableTypeMismatch { .. } => {
+                            Error::UnsupportedArchiveTable(name.to_owned())
+                        }
+                        other => storage(other),
+                    })?;
+                let count = redb::ReadableTableMetadata::len(&slot).map_err(storage)?;
+                if count > 1 || (count == 1 && slot.get(0).map_err(storage)?.is_none()) {
+                    return Err(Error::UnsupportedArchiveTable(name.to_owned()));
+                }
+                inventory.slots.insert(name.to_owned());
+                numeric_tables.insert(name.to_owned(), slot);
+            }
         }
-        if !valid_inventory(mask) {
+        if !valid_inventory(inventory.mask) {
             return Err(Error::Invalid("missing required native 2027 table"));
         }
-        let present = |name| bit(name).is_some_and(|bit| mask & bit != 0);
+        let present = |name| bit(name).is_some_and(|bit| inventory.mask & bit != 0);
         let text_tables = TEXT
             .into_iter()
             .filter(|name| present(name))
             .map(|name| Ok((name, read.open_table(text(name))?)))
-            .collect::<CoreResult<_>>()?;
-        let numeric_tables = NUMERIC
-            .into_iter()
-            .filter(|name| present(name))
-            .map(|name| Ok((name, read.open_table(numeric(name))?)))
             .collect::<CoreResult<_>>()?;
         let blob_table = present(BLOBS)
             .then(|| read.open_table(blobs()))
@@ -232,7 +324,7 @@ impl ArchiveSource {
             numeric_tables,
             blob_table,
             _read: read,
-            mask,
+            inventory: inventory.encode(),
             limits,
             _database: database,
         })
@@ -253,7 +345,7 @@ impl RecordSource for ArchiveSource {
                 row(name, key.value().as_bytes(), value.value())?;
             }
         }
-        for (&name, table) in &self.numeric_tables {
+        for (name, table) in &self.numeric_tables {
             for entry in table.iter()? {
                 let (key, value) = entry?;
                 row(name, &key.value().to_be_bytes(), value.value())?;
@@ -265,7 +357,7 @@ impl RecordSource for ArchiveSource {
                 row(BLOBS, key.value(), value.value())?;
             }
         }
-        emit(INVENTORY, b"", &self.mask.to_be_bytes(), sink, cx)
+        emit(INVENTORY, b"", &self.inventory, sink, cx)
     }
 
     fn read(
@@ -277,7 +369,7 @@ impl RecordSource for ArchiveSource {
         cx.check_address(address)?;
         cx.charge_work(1)?;
         if address.namespace == INVENTORY && address.key.is_empty() {
-            emit(INVENTORY, b"", &self.mask.to_be_bytes(), sink, cx)?;
+            emit(INVENTORY, b"", &self.inventory, sink, cx)?;
             return Ok(true);
         }
         let Ok(name) = std::str::from_utf8(address.namespace) else {
@@ -316,8 +408,10 @@ struct Output<'a> {
     text: BTreeMap<&'static str, Table<'a, &'static str, &'static [u8]>>,
     numeric: BTreeMap<&'static str, Table<'a, u64, &'static [u8]>>,
     blobs: Table<'a, &'static [u8], &'static [u8]>,
-    inventory: Option<u16>,
+    tx: &'a WriteTransaction,
+    inventory: Option<Inventory>,
     populated: u16,
+    populated_slots: BTreeSet<String>,
     limits: AdapterLimits,
     budget: Budget,
 }
@@ -335,8 +429,10 @@ impl<'a> Output<'a> {
             text: text_tables,
             numeric: numeric_tables,
             blobs: tx.open_table(blobs()).map_err(storage)?,
+            tx,
             inventory: None,
             populated: 0,
+            populated_slots: BTreeSet::new(),
             limits,
             budget: Budget::default(),
         })
@@ -354,7 +450,25 @@ impl<'a> Output<'a> {
             .add(address.key.len(), value.len(), self.limits)?;
         let name = std::str::from_utf8(address.namespace)
             .map_err(|_| Error::Invalid("native archive table name"))?;
-        self.populated |= bit(name).ok_or(Error::Invalid("unknown native archive table"))?;
+        if let Some(bit) = bit(name) {
+            self.populated |= bit;
+        } else {
+            if !slot_name(name) || address.key != 0u64.to_be_bytes() {
+                return Err(Error::Invalid("native archive slot row"));
+            }
+            if self.populated_slots.len() == MAX_SLOT_TABLES {
+                return Err(Error::Limit("native archive slot tables"));
+            }
+            if !self.populated_slots.insert(name.to_owned()) {
+                return Err(Error::Invalid("duplicate native archive row"));
+            }
+            self.tx
+                .open_table(numeric(name))
+                .map_err(storage)?
+                .insert(0, value)
+                .map_err(storage)?;
+            return Ok(());
+        }
         let duplicate = if let Some(table) = self.text.get_mut(name) {
             let key = std::str::from_utf8(address.key)
                 .map_err(|_| Error::Invalid("native archive text key"))?;
@@ -380,13 +494,18 @@ impl<'a> Output<'a> {
     }
 
     fn finish(self, tx: &WriteTransaction) -> Result<usize> {
-        let mask = self
+        let inventory = self
             .inventory
+            .as_ref()
             .ok_or(Error::Invalid("missing native archive inventory"))?;
-        if self.populated & !mask != 0 {
+        let mask = inventory.mask;
+        if self.populated & !mask != 0 || !self.populated_slots.is_subset(&inventory.slots) {
             return Err(Error::Invalid("native archive row outside inventory"));
         }
         check_meta(&self.text["meta"])?;
+        for name in inventory.slots.difference(&self.populated_slots) {
+            tx.open_table(numeric(name)).map_err(storage)?;
+        }
         let records = self.budget.rows;
         drop(self);
         let absent = |name| mask & bit(name).expect("known native table") == 0;

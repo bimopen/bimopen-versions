@@ -2,11 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Read-only comparison at native table addresses.
 
-use super::{ArchiveAdapter, INVENTORY, NUMERIC, TEXT, bit, core, decode_inventory, tables};
+use super::{
+    ArchiveAdapter, BLOBS, INVENTORY, NUMERIC, TEXT, bit, core, decode_inventory, slot_name,
+};
 use crate::{Error, Result};
 use bimv_core::{
-    ContentId, Repository,
-    adapter::{ModelAdapter, OperationContext, RecordDeltaRef, native::NativeRecordSnapshot},
+    ContentId, Repository, Result as CoreResult,
+    adapter::{
+        ModelAdapter, OperationContext, RecordAddressRef, RecordDeltaRef, RecordRef, RecordSink,
+        RecordSource, native::NativeRecordSnapshot,
+    },
     tree::{ChangeLimits, ChangeReport},
 };
 use serde::Serialize;
@@ -53,7 +58,7 @@ pub enum Key {
 }
 #[derive(Debug, Serialize)]
 pub struct Row {
-    pub table: &'static str,
+    pub table: String,
     pub key: Key,
     pub change: Kind,
     pub before_bytes: Option<usize>,
@@ -63,13 +68,13 @@ pub struct Row {
 }
 #[derive(Debug, Serialize)]
 pub struct TableChange {
-    pub added: Vec<&'static str>,
-    pub removed: Vec<&'static str>,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct ArchiveDiffReport {
     pub totals: Counts,
-    pub by_table: BTreeMap<&'static str, Counts>,
+    pub by_table: BTreeMap<String, Counts>,
     pub selected_rows: usize,
     pub rows: Vec<Row>,
     pub truncated: bool,
@@ -88,7 +93,7 @@ impl<'a> NativeKey<'a> {
             Ok(Self::Text(
                 std::str::from_utf8(key).map_err(|_| Error::Invalid("native archive text key"))?,
             ))
-        } else if NUMERIC.contains(&table) {
+        } else if NUMERIC.contains(&table) || (table != BLOBS && slot_name(table)) {
             Ok(Self::Numeric(u64::from_be_bytes(key.try_into().map_err(
                 |_| Error::Invalid("native archive numeric key"),
             )?)))
@@ -127,7 +132,7 @@ impl<'a> NativeKey<'a> {
 struct Collector<'a> {
     options: ArchiveDiffOptions<'a>,
     totals: Counts,
-    by_table: BTreeMap<&'static str, Counts>,
+    by_table: BTreeMap<String, Counts>,
     selected_rows: usize,
     rows: Vec<Row>,
     table_inventory: Option<TableChange>,
@@ -143,21 +148,26 @@ impl Collector<'_> {
             };
             let before = mask(delta.before)?;
             let after = mask(delta.after)?;
-            let names = |mask| {
-                tables()
-                    .filter(|name| mask & bit(name).expect("known native table") != 0)
+            let difference = |left: &super::Inventory, right: &super::Inventory| {
+                let other: std::collections::BTreeSet<_> = right.names().into_iter().collect();
+                left.names()
+                    .into_iter()
+                    .filter(|name| !other.contains(name))
+                    .map(str::to_owned)
                     .collect()
             };
             self.table_inventory = Some(TableChange {
-                added: names(after & !before),
-                removed: names(before & !after),
+                added: difference(&after, &before),
+                removed: difference(&before, &after),
             });
             return Ok(());
         }
 
-        let table = tables()
-            .find(|name| name.as_bytes() == delta.address.namespace)
-            .ok_or(Error::Invalid("unknown native archive table"))?;
+        let table = std::str::from_utf8(delta.address.namespace)
+            .map_err(|_| Error::Invalid("native archive table name"))?;
+        if bit(table).is_none() && (!slot_name(table) || delta.address.key != 0u64.to_be_bytes()) {
+            return Err(Error::Invalid("native archive slot row"));
+        }
         let key = NativeKey::parse(table, delta.address.key)?;
         let change = match (delta.before, delta.after) {
             (None, Some(_)) => Kind::Added,
@@ -166,12 +176,23 @@ impl Collector<'_> {
             (None, None) => return Err(Error::Invalid("empty native archive delta")),
         };
         self.totals.add(change);
-        self.by_table.entry(table).or_default().add(change);
+        if let Some(counts) = self.by_table.get_mut(table) {
+            counts.add(change);
+        } else {
+            cx.reserve_staging(table.len() + std::mem::size_of::<(String, Counts)>())?;
+            self.by_table
+                .entry(table.to_owned())
+                .or_default()
+                .add(change);
+        }
         if self.options.table.is_none_or(|selected| selected == table) {
             self.selected_rows += 1;
             if self.rows.len() < self.options.max_samples {
                 self.rows.push(Row {
-                    table,
+                    table: {
+                        cx.reserve_staging(table.len())?;
+                        table.to_owned()
+                    },
                     key: key.display(cx)?,
                     change,
                     before_bytes: delta.before.map(<[u8]>::len),
@@ -195,9 +216,6 @@ pub fn diff(
     options: ArchiveDiffOptions<'_>,
     cx: &mut OperationContext<'_>,
 ) -> Result<ArchiveDiffReport> {
-    if options.table.is_some_and(|name| bit(name).is_none()) {
-        return Err(Error::Invalid("unknown native archive table filter"));
-    }
     if options.max_samples > 1_000 {
         return Err(Error::Limit("archive diff samples"));
     }
@@ -206,6 +224,37 @@ pub fn diff(
     let opening_work = cx.work().work - initial_work;
     if &before.declaration().descriptor != ArchiveAdapter::default().descriptor() {
         return Err(Error::Invalid("revisions are not native 2027 archives"));
+    }
+    if let Some(name) = options.table.filter(|name| bit(name).is_none()) {
+        struct FindSlot<'a> {
+            name: &'a str,
+            found: bool,
+        }
+        impl RecordSink for FindSlot<'_> {
+            fn record(
+                &mut self,
+                row: RecordRef<'_>,
+                _: &mut OperationContext<'_>,
+            ) -> CoreResult<()> {
+                self.found |= decode_inventory(row.address.key, row.value)
+                    .map_err(core)?
+                    .slots
+                    .contains(self.name);
+                Ok(())
+            }
+        }
+        let mut slot = FindSlot { name, found: false };
+        let address = RecordAddressRef {
+            namespace: INVENTORY,
+            key: b"",
+        };
+        before.read(address, &mut slot, cx)?;
+        if !slot.found {
+            after.read(address, &mut slot, cx)?;
+        }
+        if !slot.found {
+            return Err(Error::Invalid("unknown native archive table filter"));
+        }
     }
     let limits = options.comparison;
     let mut collector = Collector {

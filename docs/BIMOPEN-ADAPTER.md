@@ -67,21 +67,18 @@ table layouts and different native format versions fail explicitly.
 External reference rows retain paths and metadata. Their target files
 must be managed separately.
 
-BIMopen can register document slots through its modules. The 2027 writer
-stores each registered slot in its own table with unsigned 64-bit keys and
-opaque byte values. A populated slot uses key zero, and a registered slot
-may have an empty table. The current archive inventory covers only the
-built-in table list, so an otherwise supported 2027 export can be rejected
-when a module creates a slot. The import identifies the first unsupported
-table and leaves the repository history untouched. The file remains read-only.
+BIMopen modules can register document slots. The 2027 writer uses a
+table with unsigned 64-bit keys and opaque byte values for each slot.
+A populated slot uses key zero, and a registered slot may have an empty table.
+For additional tables, the archive verifies the physical key and value types
+and the slot's single-row layout. It retains the table name, presence and
+exact value. Other layouts are rejected with the table name.
 
-Extending archive coverage requires retaining slot names, key types, table
-presence and exact values. BIMopen's slot registry is the source for that
-schema. A compatible inventory reader must continue to accept the original
-two-byte built-in mask. Compare and reconstruct must preserve empty slot
-tables, and qualification must include both empty and populated slots
-exported by the host. Archiving these bytes conveys no dependency coverage
-or authority to merge the contents of a slot.
+Archives with only built-in tables retain their original two-byte inventory.
+An archive with slots appends a versioned, sorted list of slot table names.
+Comparison reports slot additions and removals, including empty tables.
+Slot payloads remain opaque. Archiving them provides no reference coverage
+or semantic merge rules.
 
 The archive declares representation-only identities and no reference
 coverage. Structured integration requires an adapter with qualified

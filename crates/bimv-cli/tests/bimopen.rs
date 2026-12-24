@@ -870,10 +870,12 @@ fn archive_reports_unsupported_native_table_before_changing_history() {
         meta.insert("format_version", 2027_u32.to_le_bytes().as_slice())
             .unwrap();
         meta.insert("header", b"opaque-header".as_slice()).unwrap();
-        for table in ["elements", "types", "views", "design_options"] {
+        for table in ["elements", "types", "views"] {
             tx.open_table(TableDefinition::<u64, &[u8]>::new(table))
                 .unwrap();
         }
+        tx.open_table(TableDefinition::<&str, &[u8]>::new("design_options"))
+            .unwrap();
     }
     tx.commit().unwrap();
     drop(db);
@@ -896,4 +898,114 @@ fn archive_reports_unsupported_native_table_before_changing_history() {
     );
     assert_eq!(std::fs::read(&source).unwrap(), original);
     assert_eq!(std::fs::read(&witness).unwrap(), before);
+}
+
+#[test]
+fn archive_preserves_empty_and_populated_document_slots_across_revisions() {
+    use redb::{
+        Database, ReadOnlyDatabase, ReadableDatabase, ReadableTableMetadata, TableDefinition,
+        TableHandle,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("source.bpr");
+    let restored = temp.path().join("restored.bpr");
+    let db = Database::create(&source).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut meta = tx
+            .open_table(TableDefinition::<&str, &[u8]>::new("meta"))
+            .unwrap();
+        meta.insert("format", b"bimopen".as_slice()).unwrap();
+        meta.insert("format_version", 2027_u32.to_le_bytes().as_slice())
+            .unwrap();
+        meta.insert("header", b"opaque-header".as_slice()).unwrap();
+        for table in ["elements", "types", "views"] {
+            tx.open_table(TableDefinition::<u64, &[u8]>::new(table))
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(db);
+    ok(&["init", path(&repo), "--project", PROJECT]);
+    let first = ok(&[
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&source),
+        "--transaction",
+        "11111111111111111111111111111111",
+    ]);
+    let first_id = first["revision"].as_str().unwrap();
+    let db = Database::open(&source).unwrap();
+    let tx = db.begin_write().unwrap();
+    const EMPTY: TableDefinition<u64, &[u8]> = TableDefinition::new("empty_document_slot");
+    const DATA: TableDefinition<u64, &[u8]> = TableDefinition::new("populated_document_slot");
+    let payload = b"\0slot bytes\xff";
+    tx.open_table(EMPTY).unwrap();
+    tx.open_table(DATA)
+        .unwrap()
+        .insert(0, payload.as_slice())
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    let next = ok(&[
+        "bimopen",
+        "archive",
+        "import",
+        path(&repo),
+        path(&source),
+        "--expected-head",
+        first_id,
+        "--transaction",
+        "22222222222222222222222222222222",
+    ]);
+    let next_id = next["revision"].as_str().unwrap();
+    let report = ok(&[
+        "bimopen",
+        "archive",
+        "diff",
+        path(&repo),
+        first_id,
+        next_id,
+        "--table",
+        "populated_document_slot",
+    ]);
+    assert_eq!(
+        report["diff"]["table_inventory"]["added"],
+        serde_json::json!(["empty_document_slot", "populated_document_slot"])
+    );
+    assert_eq!(report["diff"]["selected_rows"], 1);
+    assert_eq!(
+        report["diff"]["rows"][0]["key"],
+        serde_json::json!({"kind":"numeric","value":"0"})
+    );
+    ok(&[
+        "bimopen",
+        "archive",
+        "export",
+        path(&repo),
+        next_id,
+        path(&restored),
+    ]);
+    let output = ReadOnlyDatabase::open(restored).unwrap();
+    let tx = output.begin_read().unwrap();
+    assert_eq!(tx.open_table(EMPTY).unwrap().len().unwrap(), 0);
+    assert_eq!(
+        tx.open_table(DATA)
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .unwrap()
+            .value(),
+        payload
+    );
+    assert_eq!(
+        tx.list_tables()
+            .unwrap()
+            .filter(|table| table.name().ends_with("_document_slot"))
+            .count(),
+        2
+    );
 }
