@@ -19,8 +19,10 @@ use std::{
 
 mod integration;
 pub use integration::{
-    FinalizedIntegration, IntegrationCheckpoint, IntegrationChoice, IntegrationPreview,
-    IntegrationPreviewCounts, IntegrationPreviewRow, IntegrationWorkspace, StartedIntegration,
+    FinalizedIntegration, IntegrationCheckpoint, IntegrationChoice, IntegrationEndpoints,
+    IntegrationPhase, IntegrationPreview, IntegrationPreviewCounts, IntegrationPreviewRow,
+    IntegrationState, IntegrationWorkspace, IntegrationWorkspacePage, SavedIntegration,
+    StartedIntegration,
 };
 
 const VERSION: u8 = 1;
@@ -427,6 +429,7 @@ pub struct EditorClient<R, W> {
     delta_offers: bool,
     delta_intake: bool,
     structured_integration: bool,
+    integration_workspace_pages: bool,
     integration_preview: bool,
     revision_declarations: bool,
     scene_file_bytes: Option<usize>,
@@ -556,6 +559,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             structured_integration: greeting.structured_integration,
+            integration_workspace_pages: greeting.integration_workspace_pages,
             integration_preview: greeting.integration_preview,
             revision_declarations: greeting.revision_declarations,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
@@ -1533,6 +1537,8 @@ struct Greeting {
     #[serde(default)]
     structured_integration: bool,
     #[serde(default)]
+    integration_workspace_pages: bool,
+    #[serde(default)]
     integration_preview: bool,
     #[serde(default)]
     revision_declarations: bool,
@@ -1709,6 +1715,10 @@ enum Request<'a> {
     },
     Integration {
         command: integration::Command<'a>,
+    },
+    IntegrationWorkspaces {
+        after: Option<&'a str>,
+        limit: u16,
     },
     OfferDelta {
         branches: &'a [&'a str],

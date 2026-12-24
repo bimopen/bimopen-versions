@@ -522,7 +522,10 @@ choice, using the newly returned checkpoint for the next operation.
 absence of semantic validation. Keep the two transaction IDs, original
 checkpoint and message to retry after an uncertain response.
 `EditorClient::cancel_integration` closes the workspace and retains its
-recorded choices.
+recorded choices. After restarting, Rust hosts can page through
+`EditorClient::integration_workspaces` and inspect a saved checkpoint with
+`EditorClient::integration_status`. Continue even if a page contains no
+workspaces when it has a continuation cursor.
 
 ### Integrate another local branch
 

@@ -8,11 +8,72 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 const MAX_PREVIEW_ROWS: u16 = 100;
+const MAX_WORKSPACE_PAGE_ROWS: u16 = 16;
+const WORKSPACE_PREFIX: &str = "workflow/editor/";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct IntegrationWorkspace {
     pub genesis: ContentId,
     pub checkpoint: ContentId,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationPhase {
+    Active,
+    Finalized,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct IntegrationState {
+    pub phase: IntegrationPhase,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct IntegrationEndpoints {
+    pub base: ContentId,
+    pub ours: ContentId,
+    pub theirs: ContentId,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SavedIntegration {
+    #[serde(flatten)]
+    pub workspace: IntegrationWorkspace,
+    pub workspace_branch: String,
+    pub model_branch: String,
+    pub state: IntegrationState,
+    pub step: IntegrationEndpoints,
+    pub retained_choices: usize,
+    kind: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct IntegrationWorkspacePage {
+    pub workspaces: Vec<SavedIntegration>,
+    #[serde(deserialize_with = "present_option")]
+    pub next_after: Option<String>,
+}
+
+fn valid_workspace_cursor(name: &str) -> bool {
+    name.starts_with(WORKSPACE_PREFIX)
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-/.".contains(&byte))
+        && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+impl SavedIntegration {
+    fn matches_branch(&self, branch: &str) -> bool {
+        self.kind == "integration"
+            && self.model_branch == branch
+            && self
+                .workspace_branch
+                .strip_prefix(WORKSPACE_PREFIX)
+                .is_some_and(|id| id.parse::<WorkflowOperationId>().is_ok())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -124,6 +185,9 @@ pub(super) enum Command<'a> {
         theirs: ContentId,
         transaction: TransactionId,
     },
+    Status {
+        workspace: IntegrationWorkspace,
+    },
     Preview {
         workspace: IntegrationWorkspace,
         offset: usize,
@@ -150,6 +214,64 @@ pub(super) enum Command<'a> {
 }
 
 impl<R: Read, W: Write> EditorClient<R, W> {
+    /// Discover retained workspaces for this client's working branch.
+    /// Continue with the returned cursor even when the page contains no workspaces.
+    pub fn integration_workspaces(
+        &mut self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<IntegrationWorkspacePage> {
+        if !self.integration_workspace_pages
+            || !(1..=MAX_WORKSPACE_PAGE_ROWS).contains(&limit)
+            || after.is_some_and(|name| !valid_workspace_cursor(name))
+        {
+            return Err(Error::Input(
+                "editor workspace listing is unavailable or page request is invalid",
+            ));
+        }
+        let page: IntegrationWorkspacePage =
+            self.request(Request::IntegrationWorkspaces { after, limit })?;
+        let mut previous = after;
+        for row in &page.workspaces {
+            let name = row.workspace_branch.as_str();
+            if !row.matches_branch(&self.target.branch) || previous.is_some_and(|prev| name <= prev)
+            {
+                return self.protocol_error("invalid integration workspace row");
+            }
+            previous = Some(name);
+        }
+        if page.workspaces.len() > usize::from(limit)
+            || page.next_after.as_deref().is_some_and(|next| {
+                !valid_workspace_cursor(next)
+                    || after.is_some_and(|after| next <= after)
+                    || previous.is_some_and(|last| next < last)
+            })
+        {
+            return self.protocol_error("invalid integration workspace pagination");
+        }
+        Ok(page)
+    }
+
+    /// Check the exact saved checkpoint, including terminal workspaces.
+    pub fn integration_status(
+        &mut self,
+        workspace: IntegrationWorkspace,
+    ) -> Result<SavedIntegration> {
+        if !self.structured_integration {
+            return Err(Error::Input("editor structured integration is unavailable"));
+        }
+        let reply: Reply<SavedIntegration> = self.request(Request::Integration {
+            command: Command::Status { workspace },
+        })?;
+        if reply.edit_session_closed
+            || reply.integration.workspace != workspace
+            || !reply.integration.matches_branch(&self.target.branch)
+        {
+            return self.protocol_error("invalid integration workspace status");
+        }
+        Ok(reply.integration)
+    }
+
     /// Retain a plan for integrating the exact received revision into the working branch.
     pub fn start_received_integration(
         &mut self,

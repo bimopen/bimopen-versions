@@ -2371,6 +2371,59 @@ fn integration_workspace_pages_recover_retained_choices_and_scope_by_target() {
     reopened.refuse(list(Value::Null, 17), "limit");
     reopened.refuse(list(json!("topic"), 1), "invalid");
     reopened.shutdown();
+
+    let target = {
+        let repo = Repository::open(&fixture.path).unwrap();
+        bimv_editor_client::EditTarget {
+            project: fixture.project,
+            replica: repo.physical_replica_id().unwrap(),
+            branch: "main".into(),
+        }
+    };
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = bimv_editor_client::EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    let active = client.integration_workspaces(None, 1).unwrap();
+    let saved = &active.workspaces[0];
+    assert_eq!(
+        saved.state.phase,
+        bimv_editor_client::IntegrationPhase::Active
+    );
+    assert_eq!(saved.retained_choices, 1);
+    assert_eq!(client.integration_status(saved.workspace).unwrap(), *saved);
+    assert_eq!(
+        client
+            .integration_preview(saved.workspace, 0, 0)
+            .unwrap()
+            .counts
+            .unresolved,
+        1
+    );
+    let empty = client
+        .integration_workspaces(active.next_after.as_deref(), 1)
+        .unwrap();
+    assert!(empty.workspaces.is_empty());
+    assert!(empty.next_after.is_some());
+    let last = client
+        .integration_workspaces(empty.next_after.as_deref(), 1)
+        .unwrap();
+    assert_eq!(
+        last.workspaces[0].state.phase,
+        bimv_editor_client::IntegrationPhase::Cancelled
+    );
+    assert!(last.next_after.is_none());
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
