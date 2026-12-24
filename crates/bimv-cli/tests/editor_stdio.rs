@@ -1655,6 +1655,133 @@ fn conflicting_edit(repo: &Repository, branch: &str, base: ContentId, mark: u8) 
 }
 
 #[test]
+fn rust_client_resolves_and_finalizes_received_integration() {
+    use bimv_editor_client::{EditTarget, EditorClient, IntegrationChoice};
+    let fixture = Fixture::new(true);
+    let source = Fixture::new(true);
+    assert_eq!(source.base, fixture.base);
+    let remote = Repository::open(&source.path).unwrap();
+    let theirs = conflicting_edit(&remote, "main", source.base, 3);
+    let mut bytes = Vec::new();
+    let exported = remote
+        .export_local_delta("main", source.base, theirs, &mut bytes, Default::default())
+        .unwrap();
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    let ours = conflicting_edit(&repo, "main", fixture.base, 2);
+    repo.import_local_delta(
+        &mut bytes.as_slice(),
+        Some(exported.checksum),
+        Default::default(),
+    )
+    .unwrap();
+    let target = EditTarget {
+        project: fixture.project,
+        replica: repo.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repo);
+
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    let start = client
+        .start_received_integration(
+            WorkflowOperationId::from_bytes([1; 16]),
+            ours,
+            theirs,
+            TransactionId::from_bytes([10; 16]),
+        )
+        .unwrap();
+    let preview = client.integration_preview(start.workspace, 0, 100).unwrap();
+    let mut workspace = start.workspace;
+    for (index, row) in preview
+        .rows
+        .iter()
+        .filter(|row| row.conflict.is_some())
+        .enumerate()
+    {
+        let choice = if index == 0 {
+            IntegrationChoice::Theirs
+        } else {
+            IntegrationChoice::Edited { value: b"" }
+        };
+        workspace = client
+            .resolve_integration(
+                workspace,
+                row,
+                choice,
+                TransactionId::from_bytes([11 + index as u8; 16]),
+            )
+            .unwrap()
+            .workspace;
+    }
+    assert_eq!(
+        client
+            .integration_preview(workspace, 0, 0)
+            .unwrap()
+            .counts
+            .unresolved,
+        0
+    );
+    let model_transaction = TransactionId::from_bytes([20; 16]);
+    let workspace_transaction = TransactionId::from_bytes([21; 16]);
+    let message = "Integrate received records";
+    assert!(matches!(
+        client.finalize_integration(
+            workspace,
+            model_transaction,
+            workspace_transaction,
+            message,
+            false
+        ),
+        Err(bimv_editor_client::Error::Input(_))
+    ));
+    assert_eq!(client.head().unwrap(), Some(ours));
+    let finished = client
+        .finalize_integration(
+            workspace,
+            model_transaction,
+            workspace_transaction,
+            message,
+            true,
+        )
+        .unwrap();
+    assert!(!finished.model_receipt.replayed);
+    assert_eq!(
+        client.head().unwrap(),
+        Some(finished.model_receipt.revision)
+    );
+    let retried = client
+        .finalize_integration(
+            workspace,
+            model_transaction,
+            workspace_transaction,
+            message,
+            true,
+        )
+        .unwrap();
+    assert!(retried.model_receipt.replayed);
+    assert_eq!(
+        retried.model_receipt.revision,
+        finished.model_receipt.revision
+    );
+    assert_eq!(retried.workspace, finished.workspace);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session() {
     let fixture = Fixture::new(true);
     let source = Fixture::new(true);

@@ -19,8 +19,8 @@ use std::{
 
 mod integration;
 pub use integration::{
-    IntegrationPreview, IntegrationPreviewCounts, IntegrationPreviewRow, IntegrationWorkspace,
-    StartedIntegration,
+    FinalizedIntegration, IntegrationCheckpoint, IntegrationChoice, IntegrationPreview,
+    IntegrationPreviewCounts, IntegrationPreviewRow, IntegrationWorkspace, StartedIntegration,
 };
 
 const VERSION: u8 = 1;
@@ -1708,7 +1708,7 @@ enum Request<'a> {
         include_spatial: Option<bool>,
     },
     Integration {
-        command: integration::Command,
+        command: integration::Command<'a>,
     },
     OfferDelta {
         branches: &'a [&'a str],

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Plan and inspect an exact integration before applying model changes.
 
-use super::{EditorClient, Error, Request, Result, present_option};
+use super::{DraftReceipt, EditorClient, Error, Request, Result, present_option};
 use bimv_core::{ContentId, ElementId, TransactionId, WorkflowOperationId};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -57,6 +57,43 @@ pub struct IntegrationPreview {
     pub next_offset: Option<usize>,
 }
 
+/// A whole-record choice for a conflict displayed in the integration preview.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "take", rename_all = "snake_case")]
+pub enum IntegrationChoice<'a> {
+    Base,
+    Ours,
+    Theirs,
+    Delete,
+    Edited { value: &'a [u8] },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct IntegrationCheckpoint {
+    #[serde(flatten)]
+    pub workspace: IntegrationWorkspace,
+    pub workspace_receipt: DraftReceipt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalizedIntegration {
+    pub workspace: IntegrationWorkspace,
+    pub model_receipt: DraftReceipt,
+    pub workspace_receipt: DraftReceipt,
+    pub edit_session_closed: bool,
+}
+
+#[derive(Deserialize)]
+struct Finalized {
+    #[serde(flatten)]
+    checkpoint: IntegrationCheckpoint,
+    model_receipt: DraftReceipt,
+    outcome: String,
+    semantically_validated: bool,
+    verified_user_identity: bool,
+    shared_admission: bool,
+}
+
 #[derive(Deserialize)]
 struct Workflow {
     #[serde(flatten)]
@@ -80,7 +117,7 @@ struct Reply<T> {
 
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
-pub(super) enum Command {
+pub(super) enum Command<'a> {
     Start {
         operation: WorkflowOperationId,
         ours: ContentId,
@@ -91,6 +128,24 @@ pub(super) enum Command {
         workspace: IntegrationWorkspace,
         offset: usize,
         limit: u16,
+    },
+    Resolve {
+        workspace: IntegrationWorkspace,
+        namespace_hex: &'a str,
+        key_hex: &'a str,
+        choice: IntegrationChoice<'a>,
+        transaction: TransactionId,
+    },
+    Finish {
+        workspace: IntegrationWorkspace,
+        model_transaction: TransactionId,
+        workspace_transaction: TransactionId,
+        message: &'a str,
+        allow_unvalidated: bool,
+    },
+    Cancel {
+        workspace: IntegrationWorkspace,
+        transaction: TransactionId,
     },
 }
 
@@ -174,5 +229,116 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid integration preview page");
         }
         Ok(page)
+    }
+
+    /// Record one explicit choice and return the checkpoint to use next.
+    pub fn resolve_integration(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        row: &IntegrationPreviewRow,
+        choice: IntegrationChoice<'_>,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
+        if row.conflict.is_none() {
+            return Err(Error::Input("integration row does not describe a conflict"));
+        }
+        if matches!(choice, IntegrationChoice::Edited { value } if value.len() > 1 << 20) {
+            return Err(Error::Input("edited integration value exceeds one MiB"));
+        }
+        self.integration_checkpoint(
+            workspace,
+            Command::Resolve {
+                workspace,
+                namespace_hex: &row.namespace_hex,
+                key_hex: &row.key_hex,
+                choice,
+                transaction,
+            },
+        )
+    }
+
+    /// Retain the closed workspace and its choices without updating the model branch.
+    pub fn cancel_integration(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        transaction: TransactionId,
+    ) -> Result<IntegrationCheckpoint> {
+        self.integration_checkpoint(
+            workspace,
+            Command::Cancel {
+                workspace,
+                transaction,
+            },
+        )
+    }
+
+    fn integration_checkpoint(
+        &mut self,
+        previous: IntegrationWorkspace,
+        command: Command<'_>,
+    ) -> Result<IntegrationCheckpoint> {
+        if !self.structured_integration {
+            return Err(Error::Input("editor structured integration is unavailable"));
+        }
+        let reply: Reply<IntegrationCheckpoint> = self.request(Request::Integration { command })?;
+        let checkpoint = reply.integration;
+        if reply.edit_session_closed
+            || checkpoint.workspace.genesis != previous.genesis
+            || checkpoint.workspace.checkpoint != checkpoint.workspace_receipt.revision
+        {
+            return self.protocol_error("invalid integration checkpoint receipt");
+        }
+        Ok(checkpoint)
+    }
+
+    /// Apply the exact selected checkpoint. Retain the same parameters for retries.
+    pub fn finalize_integration(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        model_transaction: TransactionId,
+        workspace_transaction: TransactionId,
+        message: &str,
+        allow_unvalidated: bool,
+    ) -> Result<FinalizedIntegration> {
+        if !self.structured_integration {
+            return Err(Error::Input("editor structured integration is unavailable"));
+        }
+        if !allow_unvalidated {
+            return Err(Error::Input(
+                "integration requires explicit acceptance without semantic validation",
+            ));
+        }
+        if self.pending.is_some() {
+            return Err(Error::Input(
+                "discard the prepared edit before finalizing integration",
+            ));
+        }
+        let reply: Reply<Finalized> = self.request(Request::Integration {
+            command: Command::Finish {
+                workspace,
+                model_transaction,
+                workspace_transaction,
+                message,
+                allow_unvalidated,
+            },
+        })?;
+        let finished = reply.integration;
+        let checkpoint = finished.checkpoint;
+        if finished.outcome != "finalized"
+            || finished.semantically_validated
+            || finished.verified_user_identity
+            || finished.shared_admission
+            || checkpoint.workspace.genesis != workspace.genesis
+            || checkpoint.workspace.checkpoint != checkpoint.workspace_receipt.revision
+            || (reply.edit_session_closed && finished.model_receipt.replayed)
+        {
+            return self.protocol_error("invalid integration finalization receipt");
+        }
+        Ok(FinalizedIntegration {
+            workspace: checkpoint.workspace,
+            model_receipt: finished.model_receipt,
+            workspace_receipt: checkpoint.workspace_receipt,
+            edit_session_closed: reply.edit_session_closed,
+        })
     }
 }

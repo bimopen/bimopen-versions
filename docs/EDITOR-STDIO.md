@@ -515,7 +515,14 @@ decision.
 Use `start` with the selected received revision as `theirs`. The source is
 the exact `received/closure/THEIRS` reference. Rust hosts can call
 `EditorClient::start_received_integration` and inspect the resulting
-checkpoint using `EditorClient::integration_preview`.
+checkpoint using `EditorClient::integration_preview`. Use
+`EditorClient::resolve_integration` to retain each explicit whole-record
+choice, using the newly returned checkpoint for the next operation.
+`EditorClient::finalize_integration` requires explicit acceptance of the
+absence of semantic validation. Keep the two transaction IDs, original
+checkpoint and message to retry after an uncertain response.
+`EditorClient::cancel_integration` closes the workspace and retains its
+recorded choices.
 
 ### Integrate another local branch
 
