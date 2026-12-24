@@ -614,8 +614,11 @@ A recovery-only pass reports `cache_retired`. If the process exits
 after import and before writing a valid retirement plan, use the
 retained transfer ID with `--resume` to reverify it and retire it.
 A malformed control file or another maintenance operation requires
-explicit inspection. If model retirement finishes before delivery of a
-fixed scene package, a complete scene cache can be recovered independently
+explicit inspection. When the watcher receives the revision selected by
+a fixed scene package, it keeps the model transfer in cache until scene
+delivery succeeds. A partial scene delivery or a delivery error reports
+the model transfer ID in `resume`. Reuse it to continue the same
+delivery. A complete scene cache can also be recovered independently
 with `unpack-scenes`, using its own manifest and index.
 
 A Linux check at `3b06b6b` resumed two fully cached Casa transfers with
@@ -624,6 +627,11 @@ retained the exact received model reference and removed its delta
 transfer from cache. The scene transfer remained complete, and the
 inbox package was byte-for-byte identical to the original packed
 directory.
+
+A follow-up Linux run on the same pair supplied an incorrect scene index.
+The watcher kept the model transfer and reported its resume ID. A second
+offline run with the correct index delivered the byte-identical scene
+package and retired the model transfer only afterward.
 
 The [cache lifecycle
 limits](TRANSFER-CACHE-LIFECYCLE.md#resource-limits) govern each

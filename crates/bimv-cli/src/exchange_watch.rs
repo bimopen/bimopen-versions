@@ -234,22 +234,40 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                 return Ok(());
             }
             let sync = args.sync_once(&mut pending, &mut reuse)?;
-            if let Some(retirement) = retirement.as_mut() {
-                retirement.queue(&sync);
-            }
             let head = match &sync {
                 super::SyncPass::AlreadyRetained { head, .. } => Some(*head),
                 super::SyncPass::Received { transfer, .. } => Some(transfer.selection.head),
                 super::SyncPass::Partial { .. } => None,
             };
-            result = Some(serde_json::to_value(sync)?);
-            if let Some(retirement) = retirement.as_mut() {
+            result = Some(serde_json::to_value(&sync)?);
+            let mut can_retire = true;
+            if let Some(delivery) = scenes.as_mut() {
+                let resume_for_scene = match &sync {
+                    super::SyncPass::Received { transfer, .. }
+                        if transfer.selection.head == delivery.revision && !delivery.complete =>
+                    {
+                        Some(transfer.transfer.transfer_id)
+                    }
+                    _ => None,
+                };
+                if let Some(id) = resume_for_scene {
+                    pending.resume = Some(id);
+                }
+                scene = delivery.poll(args)?;
+                if resume_for_scene.is_some() {
+                    can_retire = delivery.complete;
+                    if can_retire {
+                        pending.resume = None;
+                    }
+                }
+            }
+            if can_retire && let Some(retirement) = retirement.as_mut() {
+                retirement.queue(&sync);
                 retired = retirement.run_pending(args)?;
             }
-            if let Some(delivery) = scenes.as_mut() {
-                scene = delivery.poll(args)?;
-            } else if let (Some(inbox), Some(head)) =
-                (watch.scenes.discover_scenes_inbox.as_deref(), head)
+            if scenes.is_none()
+                && let (Some(inbox), Some(head)) =
+                    (watch.scenes.discover_scenes_inbox.as_deref(), head)
                 && delivered_head != Some(head)
             {
                 let report = watch.scenes.discover(args, head, inbox)?;
@@ -295,6 +313,9 @@ pub(super) fn run(args: &DeltaSshArgs, watch: WatchArgs) -> Result<()> {
                 });
                 if let Some(result) = result {
                     event["result"] = result;
+                }
+                if let Some(delivery) = scene {
+                    event["scene_delivery"] = delivery;
                 }
                 if let Some(id) = retirement.as_ref().and_then(Retirement::pending_id) {
                     event["retirement_pending"] = json!(id);
