@@ -3078,6 +3078,12 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
             status => panic!("cache scan did not complete: {status:?}"),
         }
     };
+    let observed = client.cached_delta_page(job, None, 1).unwrap();
+    assert_eq!(observed, completed);
+    let after_last = client
+        .cached_delta_page(job, Some(observed.transfers[0].id), 1)
+        .unwrap();
+    assert!(after_last.transfers.is_empty() && after_last.next.is_none());
     let delta = client.import_cached_delta(&completed.transfers[0]).unwrap();
     assert_eq!(delta.head, remote);
     assert!(!delta.ref_created);

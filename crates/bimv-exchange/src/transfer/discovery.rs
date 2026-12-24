@@ -49,6 +49,50 @@ pub struct CacheListReport {
     pub omitted_pending_transfer: Option<ContentId>,
     pub pending_maintenance: bool,
 }
+/// Retained metadata from one complete verified cache scan.
+/// Paging this observation does not reopen the cache or authorize intake.
+pub struct CacheObservation {
+    rows: Vec<CacheTransfer>,
+    omitted_pending_transfer: Option<ContentId>,
+    pending_maintenance: bool,
+    limits: DiscoveryLimits,
+    duration: std::time::Duration,
+}
+
+impl CacheObservation {
+    /// Return a page from the same observation using an exclusive transfer ID.
+    pub fn page(&self, after: Option<ContentId>, limit: usize) -> Result<CacheListReport> {
+        self.page_with_deadline(after, limit, Deadline::new(self.duration))
+    }
+
+    fn page_with_deadline(
+        &self,
+        after: Option<ContentId>,
+        limit: usize,
+        deadline: Deadline,
+    ) -> Result<CacheListReport> {
+        if !(1..=self.limits.max_output_transfers).contains(&limit) {
+            return Err(Error::Limit("discovery output count"));
+        }
+        let start = after.map_or(0, |after| self.rows.partition_point(|row| row.id <= after));
+        let end = start.saturating_add(limit).min(self.rows.len());
+        let transfers = self.rows[start..end].to_vec();
+        let next = if end < self.rows.len() {
+            transfers.last().map(|row| row.id)
+        } else {
+            None
+        };
+        let report = CacheListReport {
+            transfers,
+            next,
+            omitted_pending_transfer: self.omitted_pending_transfer,
+            pending_maintenance: self.pending_maintenance,
+        };
+        output(&report, self.limits, deadline)?;
+        Ok(report)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MaintenancePhase {
@@ -223,6 +267,25 @@ pub fn list_cached_model_deltas_cancellable(
     list_cache_scope(root, t, l, after, Some(project), cancellation)
 }
 
+/// Capture all eligible model delta descriptors and release the cache lock.
+/// A later page describes this observation even if the cache has changed.
+pub fn observe_cached_model_deltas(
+    root: &Path,
+    project: ProjectId,
+    t: Limits,
+    l: DiscoveryLimits,
+    cancellation: &dyn Cancellation,
+) -> Result<CacheObservation> {
+    scan_cache_scope(
+        root,
+        t,
+        l,
+        Some(project),
+        cancellation,
+        Deadline::new(t.max_duration),
+    )
+}
+
 fn list_cache_scope(
     root: &Path,
     t: Limits,
@@ -231,10 +294,26 @@ fn list_cache_scope(
     delta_project: Option<ProjectId>,
     cancellation: &dyn Cancellation,
 ) -> Result<CacheListReport> {
+    let deadline = Deadline::new(t.max_duration);
+    let observation = scan_cache_scope(root, t, l, delta_project, cancellation, deadline)?;
+    let report = observation.page_with_deadline(after, l.max_output_transfers, deadline)?;
+    if cancellation.is_cancelled() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
+    Ok(report)
+}
+
+fn scan_cache_scope(
+    root: &Path,
+    t: Limits,
+    l: DiscoveryLimits,
+    delta_project: Option<ProjectId>,
+    cancellation: &dyn Cancellation,
+    d: Deadline,
+) -> Result<CacheObservation> {
     if l.max_output_transfers == 0 {
         return Err(Error::Limit("discovery output count"));
     }
-    let d = Deadline::new(t.max_duration);
     let check = || {
         if cancellation.is_cancelled() {
             return Err(io::Error::from(io::ErrorKind::Interrupted).into());
@@ -426,41 +505,22 @@ fn list_cache_scope(
             return Err(invalid("unplanned pending discovery content"));
         }
     }
-    rows.sort_by_key(|r| r.id);
-    let mut selected = Vec::new();
-    let mut more = false;
-    for row in rows {
-        check()?;
-        if after.is_some_and(|id| row.id <= id)
-            || delta_project
-                .is_some_and(|project| row.project != project || row.delta_head.is_none())
-        {
-            continue;
-        }
-        if selected.len() == l.max_output_transfers {
-            more = true;
-            break;
-        }
-        selected.push(row);
+    if let Some(project) = delta_project {
+        rows.retain(|row| row.project == project && row.delta_head.is_some());
     }
-    let next = if more {
-        selected.last().map(|r: &CacheTransfer| r.id)
-    } else {
-        None
-    };
-    let report = CacheListReport {
-        transfers: selected,
-        next,
+    rows.sort_by_key(|row| row.id);
+    check()?;
+    Ok(CacheObservation {
+        rows,
         omitted_pending_transfer: if delta_project.is_none() {
             omitted
         } else {
             None
         },
         pending_maintenance: pending.is_some(),
-    };
-    output(&report, l, d)?;
-    check()?;
-    Ok(report)
+        limits: l,
+        duration: t.max_duration,
+    })
 }
 
 #[cfg(test)]
@@ -609,6 +669,17 @@ mod tests {
             assert_eq!(transfer.id, id);
             assert_eq!(transfer.delta_head, Some(head));
         }
+        let observation = quiescent_cache(|| {
+            observe_cached_model_deltas(&root, project, limits, page_limits, &NeverCancelled)
+        })
+        .unwrap();
+        let first = observation.page(None, 1).unwrap();
+        drop(directory);
+        assert!(!root.exists());
+        let second = observation.page(first.next, 1).unwrap();
+        assert_eq!(second.transfers[0].id, expected[1].0);
+        assert_eq!(second.next, None);
+        assert!(observation.page(None, 2).is_err());
     }
     #[test]
     fn cancelled_cache_listing_releases_ownership_and_preserves_the_cache() {

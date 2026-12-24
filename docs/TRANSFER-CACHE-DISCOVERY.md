@@ -18,7 +18,12 @@ Each returned transfer descriptor includes its exact `id`, `project`, bundle `ch
 
 `transport_complete` means all described chunks were present and verified during this observation. It does not mean native staging, project validity, publication, integration, authenticated authorship or durability was proved. A present assembly is independently verified for its stated transport framing. Full native verification remains necessary before import.
 
-`next` is the last returned transfer ID when another page exists. Pass it as `after` to continue. A page cap limits descriptors and output, not input verification: every invocation still scans the complete bounded cache under one lock. Reports are captured observations; another process may change the cache after the owner closes. Pagination has no retained snapshot token across calls.
+`next` is the last returned transfer ID when another page exists. Pass it as `after` to continue. A page cap limits descriptors and output, not input verification: every invocation still scans the complete bounded cache under one lock. Reports are captured observations; another process may change the cache after the owner closes. Pagination has no retained snapshot token across calls. For model deltas,
+`observe_cached_model_deltas` can retain a bounded metadata observation
+for multiple calls to `CacheObservation::page`. No cache lock or payload
+files are kept open between pages. The [editor protocol](EDITOR-STDIO.md#receive-remote-history-during-an-edit)
+holds one such observation per connection; intake still verifies current
+cache contents.
 
 During a recognized pending retirement, listing compares present file hashes and required retained inventory with that exact plan. Planned removals may already be absent. If the selected transfer's manifest or directory is already removed, it is not fabricated as a valid row; `omitted_pending_transfer` identifies the pending plan's selected transfer separately. Unknown additions, unplanned missing retained content or changed guarded bytes are refused. This consistency check grants no permission to remove files and performs no continuation.
 

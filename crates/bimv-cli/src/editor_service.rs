@@ -44,7 +44,10 @@ use bimv_core::{
 };
 use bimv_exchange::{
     ExchangeLimits,
-    transfer::{CacheListReport, DiscoveryLimits, Limits, list_cached_model_deltas_cancellable},
+    transfer::{
+        CacheListReport, CacheObservation, DiscoveryLimits, Limits, list_cached_model_deltas,
+        observe_cached_model_deltas,
+    },
 };
 use clap::Args;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -247,6 +250,11 @@ enum Request {
     },
     CachedDeltasCancel {
         job: u64,
+    },
+    CachedDeltasPage {
+        job: u64,
+        after: Option<ContentId>,
+        limit: u16,
     },
     Integration {
         command: integration::Request,
@@ -472,6 +480,15 @@ struct Intake {
     native: ExchangeLimits,
     transfer: Limits,
 }
+const MAX_CACHE_PAGE_ROWS: u16 = 100;
+
+fn cache_discovery_error(error: Error) -> Error {
+    match error {
+        Error::Integrity(detail) => invalid(&format!("transfer cache integrity: {detail}")),
+        error => error,
+    }
+}
+
 impl Intake {
     fn check_cache_location(&self) -> Result<()> {
         let cache = self.cache.canonicalize()?;
@@ -486,26 +503,33 @@ impl Intake {
         project: ProjectId,
         after: Option<ContentId>,
         limit: u16,
-        cancellation: &dyn Cancellation,
     ) -> Result<CacheListReport> {
-        let mut discovery = DiscoveryLimits::default();
-        if !(1..=discovery.max_output_transfers).contains(&usize::from(limit)) {
+        if !(1..=MAX_CACHE_PAGE_ROWS).contains(&limit) {
             return Err(Error::Limit("cached delta page size"));
         }
-        discovery.max_output_transfers = usize::from(limit);
         self.check_cache_location()?;
-        list_cached_model_deltas_cancellable(
+        let discovery = DiscoveryLimits {
+            max_output_transfers: usize::from(limit),
+            ..DiscoveryLimits::default()
+        };
+        list_cached_model_deltas(&self.cache, project, self.transfer, discovery, after)
+            .map_err(cache_discovery_error)
+    }
+
+    fn observe(
+        &self,
+        project: ProjectId,
+        cancellation: &dyn Cancellation,
+    ) -> Result<CacheObservation> {
+        self.check_cache_location()?;
+        observe_cached_model_deltas(
             &self.cache,
             project,
             self.transfer,
-            discovery,
-            after,
+            DiscoveryLimits::default(),
             cancellation,
         )
-        .map_err(|error| match error {
-            Error::Integrity(detail) => invalid(&format!("transfer cache integrity: {detail}")),
-            error => error,
-        })
+        .map_err(cache_discovery_error)
     }
 
     fn import(
@@ -833,7 +857,7 @@ impl<'repo> Service<'repo> {
                     .intake
                     .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
                 Ok(Reply::CachedDeltas {
-                    cache: intake.list(self.repo.project(), after, limit, &NeverCancelled)?,
+                    cache: intake.list(self.repo.project(), after, limit)?,
                 })
             }
             Request::CachedDeltasStart { after, limit } => {
@@ -852,6 +876,15 @@ impl<'repo> Service<'repo> {
                     .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
                 Ok(Reply::CachedDeltasJob {
                     job: jobs.status(job)?,
+                })
+            }
+            Request::CachedDeltasPage { job, after, limit } => {
+                let jobs = self
+                    .cache_jobs
+                    .as_mut()
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                Ok(Reply::CachedDeltasJob {
+                    job: jobs.page(job, after, limit)?,
                 })
             }
             Request::CachedDeltasCancel { job } => {
@@ -1269,6 +1302,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);
     ready["cancel_cached_delta_pages"] = json!(delta_intake);
+    ready["cached_delta_observation_pages"] = json!(delta_intake);
     ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());
     ready["spatial_scene_attachment"] = json!(scene_inbox.is_some());

@@ -479,6 +479,13 @@ the editor also requests cancellation and waits for the worker to stop.
 Rust hosts can call `EditorClient::start_cached_delta_page`,
 `cached_delta_status` and, when available, `cancel_cached_delta_page`.
 The client validates the job ID, project, chunk counts and page boundaries.
+If `cached_delta_observation_pages` is advertised, continue paging the
+same completed scan with `cached_deltas_page` and fields `job`, `after`
+and `limit`, or `EditorClient::cached_delta_page`. The owner retains one
+verified observation and releases the cache lock before paging. The result
+describes the original scan. Start another scan to see changes made to the
+cache since then. A new job or connection discards the old observation.
+
 Use `EditorClient::import_cached_delta` with a complete row to acquire the
 revision and validate its receipt. A lost reply can be reconciled by
 reconnecting and submitting the same artifact again.

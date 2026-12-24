@@ -3,7 +3,7 @@
 //! One bounded, read-only transfer-cache observation per editor connection.
 use super::{Intake, error_code, invalid};
 use bimv_core::{ContentId, Error, ProjectId, Result, adapter::Cancellation};
-use bimv_exchange::transfer::CacheListReport;
+use bimv_exchange::transfer::{CacheListReport, CacheObservation};
 use serde::Serialize;
 use std::{
     io,
@@ -47,10 +47,21 @@ pub(super) struct Info {
     state: State,
 }
 
+struct Completed {
+    observation: CacheObservation,
+    first_page: CacheListReport,
+}
+
+struct Job {
+    info: Info,
+    cancel: Arc<Cancel>,
+    observation: Option<CacheObservation>,
+}
+
 pub(super) struct Jobs {
     send: SyncSender<Work>,
-    receive: Receiver<Result<CacheListReport>>,
-    current: Option<(Info, Arc<Cancel>)>,
+    receive: Receiver<Result<Completed>>,
+    current: Option<Job>,
 }
 
 impl Jobs {
@@ -70,10 +81,18 @@ impl Jobs {
                     cancel,
                 }) = requests.recv()
                 {
-                    if completed
-                        .send(intake.list(project, after, limit, &*cancel))
-                        .is_err()
-                    {
+                    let result = if (1..=super::MAX_CACHE_PAGE_ROWS).contains(&limit) {
+                        intake.observe(project, &*cancel).and_then(|observation| {
+                            let first_page = observation.page(after, usize::from(limit))?;
+                            Ok(Completed {
+                                observation,
+                                first_page,
+                            })
+                        })
+                    } else {
+                        Err(Error::Limit("cached delta page size"))
+                    };
+                    if completed.send(result).is_err() {
                         break;
                     }
                 }
@@ -86,21 +105,26 @@ impl Jobs {
     }
 
     fn refresh(&mut self) {
-        let Some((info, cancel)) = self
+        let Some(job) = self
             .current
             .as_mut()
-            .filter(|(info, _)| matches!(info.state, State::Running | State::Cancelling))
+            .filter(|job| matches!(job.info.state, State::Running | State::Cancelling))
         else {
             return;
         };
-        info.state = match self.receive.try_recv() {
-            Ok(Ok(_)) if cancel.is_cancelled() => State::Cancelled,
+        job.info.state = match self.receive.try_recv() {
+            Ok(Ok(_)) if job.cancel.is_cancelled() => State::Cancelled,
             Ok(Err(Error::Io(error)))
-                if cancel.is_cancelled() && error.kind() == io::ErrorKind::Interrupted =>
+                if job.cancel.is_cancelled() && error.kind() == io::ErrorKind::Interrupted =>
             {
                 State::Cancelled
             }
-            Ok(Ok(cache)) => State::Ready { cache },
+            Ok(Ok(completed)) => {
+                job.observation = Some(completed.observation);
+                State::Ready {
+                    cache: completed.first_page,
+                }
+            }
             Ok(Err(error)) => State::Failed {
                 code: error_code(&error),
                 error: error.to_string().chars().take(1024).collect(),
@@ -118,7 +142,7 @@ impl Jobs {
         if self
             .current
             .as_ref()
-            .is_some_and(|(info, _)| matches!(info.state, State::Running | State::Cancelling))
+            .is_some_and(|job| matches!(job.info.state, State::Running | State::Cancelling))
         {
             return Err(invalid("a cache observation is already running"));
         }
@@ -134,7 +158,11 @@ impl Jobs {
             job,
             state: State::Running,
         };
-        self.current = Some((info.clone(), cancel));
+        self.current = Some(Job {
+            info: info.clone(),
+            cancel,
+            observation: None,
+        });
         Ok(info)
     }
 
@@ -142,30 +170,45 @@ impl Jobs {
         self.refresh();
         self.current
             .as_ref()
-            .filter(|(info, _)| info.job == job)
-            .map(|(info, _)| info.clone())
+            .filter(|current| current.info.job == job)
+            .map(|current| current.info.clone())
             .ok_or_else(|| invalid("unknown cache observation"))
+    }
+
+    pub(super) fn page(&mut self, job: u64, after: Option<ContentId>, limit: u16) -> Result<Info> {
+        self.refresh();
+        let observation = self
+            .current
+            .as_ref()
+            .filter(|current| current.info.job == job)
+            .and_then(|current| current.observation.as_ref())
+            .ok_or_else(|| invalid("cache observation is not ready or no longer retained"))?;
+        let cache = observation.page(after, usize::from(limit))?;
+        Ok(Info {
+            job,
+            state: State::Ready { cache },
+        })
     }
 
     pub(super) fn cancel(&mut self, job: u64) -> Result<Info> {
         self.refresh();
-        let (info, cancel) = self
+        let current = self
             .current
             .as_mut()
-            .filter(|(info, _)| info.job == job)
+            .filter(|current| current.info.job == job)
             .ok_or_else(|| invalid("unknown cache observation"))?;
-        if matches!(info.state, State::Running) {
-            cancel.0.store(true, Ordering::Relaxed);
-            info.state = State::Cancelling;
+        if matches!(current.info.state, State::Running) {
+            current.cancel.0.store(true, Ordering::Relaxed);
+            current.info.state = State::Cancelling;
         }
-        Ok(info.clone())
+        Ok(current.info.clone())
     }
 }
 
 impl Drop for Jobs {
     fn drop(&mut self) {
-        if let Some((_, cancel)) = &self.current {
-            cancel.0.store(true, Ordering::Relaxed);
+        if let Some(current) = &self.current {
+            current.cancel.0.store(true, Ordering::Relaxed);
         }
     }
 }

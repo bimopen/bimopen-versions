@@ -446,6 +446,7 @@ pub struct EditorClient<R, W> {
     comparison: Option<ActiveComparison>,
     background_cached_delta_pages: bool,
     cancel_cached_delta_pages: bool,
+    cached_delta_observation_pages: bool,
     delta_offers: bool,
     delta_intake: bool,
     structured_integration: bool,
@@ -585,6 +586,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             background_cached_delta_pages: greeting.background_cached_delta_pages,
             cancel_cached_delta_pages: greeting.background_cached_delta_pages
                 && greeting.cancel_cached_delta_pages,
+            cached_delta_observation_pages: greeting.background_cached_delta_pages
+                && greeting.cached_delta_observation_pages,
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             structured_integration: greeting.structured_integration,
@@ -1098,6 +1101,45 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         }
         let reply = self.request(Request::CachedDeltasCancel { job: job.id })?;
         self.validate_cached_delta(job, reply)
+    }
+
+    /// Whether a completed background scan can be paged without rescanning.
+    pub fn cached_delta_observation_pages_available(&self) -> bool {
+        self.cached_delta_observation_pages
+    }
+
+    /// Retrieve another page of the completed job without rereading the cache.
+    /// The page is an observation of the original scan, and intake verifies current bytes.
+    pub fn cached_delta_page(
+        &mut self,
+        job: CachedDeltaJob,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<CachedDeltaPage> {
+        if !self.cached_delta_observation_pages_available() {
+            return Err(Error::Input(
+                "editor retained cache observation pages are unavailable",
+            ));
+        }
+        if !(1..=MAX_CACHED_DELTA_ROWS).contains(&limit) {
+            return Err(Error::Input("invalid cached delta page size"));
+        }
+        let reply = self.request(Request::CachedDeltasPage {
+            job: job.id,
+            after,
+            limit,
+        })?;
+        match self.validate_cached_delta(
+            CachedDeltaJob {
+                id: job.id,
+                after,
+                limit,
+            },
+            reply,
+        )? {
+            CachedDeltaStatus::Ready { cache } => Ok(cache),
+            _ => self.protocol_error("invalid retained cache observation reply"),
+        }
     }
 
     fn validate_cached_delta(
@@ -1622,6 +1664,8 @@ struct Greeting {
     #[serde(default)]
     cancel_cached_delta_pages: bool,
     #[serde(default)]
+    cached_delta_observation_pages: bool,
+    #[serde(default)]
     delta_offers: bool,
     #[serde(default)]
     delta_intake: bool,
@@ -1867,6 +1911,11 @@ enum Request<'a> {
     },
     CachedDeltasCancel {
         job: u64,
+    },
+    CachedDeltasPage {
+        job: u64,
+        after: Option<ContentId>,
+        limit: u16,
     },
     OpenEdit {
         revision: ContentId,
