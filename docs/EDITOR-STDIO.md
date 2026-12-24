@@ -642,8 +642,12 @@ discarded before advancing or publishing replay. Applying a step only
 updates the candidate and workspace. Fresh publication closes an open
 edit baseline on the working branch so the host can reload the published
 revision. An exact publication retry preserves a newer open baseline.
-The replay workspace has a
-separate namespace and is not listed by `integration_workspaces`.
+The replay workspace uses a separate namespace. If
+`replay_workspace_pages` is advertised, `replay_workspaces` lists saved
+rebase workspaces for the configured source branch. Send the previous
+`next_after` cursor and a limit from 1 through 16. Continue with the
+returned cursor even after an empty page. The listing verifies workflow
+metadata and retained choices.
 
 Rust hosts can prepare the range with `EditorClient::start_replay`, inspect
 the exact checkpoint with `replay_status` and `replay_preview`, and record
@@ -651,7 +655,8 @@ choices with `resolve_replay`. Use `advance_replay` for each step and call
 `publish_replay` on the ready checkpoint only after confirmation. The
 publication result supplies the mapped working tip and whether the edit
 baseline closed. `cancel_replay` closes the workspace without moving the
-working branch.
+working branch. After a restart, `EditorClient::replay_workspaces` can
+recover the current checkpoint even if the previous response was lost.
 
 ## Revert a local revision
 

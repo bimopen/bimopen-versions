@@ -15,7 +15,7 @@ use bimv_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const REPLAY_PREFIX: &str = "workflow/editor-replay/";
+use bimv_core::workflow::EDITOR_REPLAY_PREFIX;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -129,7 +129,7 @@ impl Replay<'_> {
         )?;
         let operation = description
             .workspace_branch
-            .strip_prefix(REPLAY_PREFIX)
+            .strip_prefix(EDITOR_REPLAY_PREFIX)
             .and_then(|id| id.parse::<WorkflowOperationId>().ok());
         let scoped = operation.is_some_and(|operation| {
             description.destination_branch == self.branch
@@ -176,7 +176,7 @@ impl Replay<'_> {
                     .workflow_replay_sources(boundary, source_tip, cx)?;
                 let candidate = format!("workflow/candidate/{operation}");
                 let archive = format!("workflow/archive/{operation}");
-                let workspace = format!("{REPLAY_PREFIX}{operation}");
+                let workspace = format!("{EDITOR_REPLAY_PREFIX}{operation}");
                 let onto = match onto_branch.as_deref() {
                     Some(branch) => Onto::Observed {
                         branch,

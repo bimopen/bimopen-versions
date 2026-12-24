@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 pub(super) const MAX_PREVIEW_ROWS: u16 = 100;
-const MAX_WORKSPACE_PAGE_ROWS: u16 = 16;
+pub(super) const MAX_WORKSPACE_PAGE_ROWS: u16 = 16;
 const WORKSPACE_PREFIX: &str = "workflow/editor/";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -56,8 +56,8 @@ pub struct IntegrationWorkspacePage {
     pub next_after: Option<String>,
 }
 
-fn valid_workspace_cursor(name: &str) -> bool {
-    name.starts_with(WORKSPACE_PREFIX)
+pub(super) fn valid_workspace_cursor(name: &str, prefix: &str) -> bool {
+    name.starts_with(prefix)
         && name.len() <= 128
         && name
             .bytes()
@@ -285,7 +285,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     ) -> Result<IntegrationWorkspacePage> {
         if !self.integration_workspace_pages
             || !(1..=MAX_WORKSPACE_PAGE_ROWS).contains(&limit)
-            || after.is_some_and(|name| !valid_workspace_cursor(name))
+            || after.is_some_and(|name| !valid_workspace_cursor(name, WORKSPACE_PREFIX))
         {
             return Err(Error::Input(
                 "editor workspace listing is unavailable or page request is invalid",
@@ -304,7 +304,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         }
         if page.workspaces.len() > usize::from(limit)
             || page.next_after.as_deref().is_some_and(|next| {
-                !valid_workspace_cursor(next)
+                !valid_workspace_cursor(next, WORKSPACE_PREFIX)
                     || after.is_some_and(|after| next <= after)
                     || previous.is_some_and(|last| next < last)
             })

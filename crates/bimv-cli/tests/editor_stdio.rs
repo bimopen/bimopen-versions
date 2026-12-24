@@ -2099,7 +2099,7 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
     let mut client = EditorClient::connect(
         child.stdout.take().unwrap(),
         child.stdin.take().unwrap(),
-        target,
+        target.clone(),
     )
     .unwrap();
     let transaction = |value| TransactionId::from_bytes([value; 16]);
@@ -2152,7 +2152,30 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
         ReplayPhase::Ready
     );
     assert_eq!(client.head().unwrap(), Some(source_tip));
-    let workspace = advanced.checkpoint.workspace;
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    let page = client.replay_workspaces(None, 1).unwrap();
+    assert_eq!(page.workspaces.len(), 1);
+    assert!(page.next_after.is_none());
+    let saved = &page.workspaces[0];
+    assert_eq!(saved.state.phase, ReplayPhase::Ready);
+    assert_eq!(saved.workspace, advanced.checkpoint.workspace);
+    assert_eq!(saved.candidate_branch, started.candidate_branch);
+    let workspace = saved.workspace;
+    client.open_edit(source_tip).unwrap();
     assert!(matches!(
         client.publish_replay(workspace, transaction(85), transaction(86), false),
         Err(bimv_editor_client::Error::Input(_))

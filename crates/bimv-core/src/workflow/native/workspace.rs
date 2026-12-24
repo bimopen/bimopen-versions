@@ -44,6 +44,7 @@ const GUARD_SCRATCH: u64 = (5 * (128 + std::mem::size_of::<RefGuard>())) as u64;
 // Header, project and operation IDs, two digests, and three branch fields.
 const EDITOR_CONTEXT_BYTES: usize = 8 + 2 * 16 + 2 * 32 + 3 * (8 + 128);
 pub const EDITOR_WORKSPACE_PREFIX: &str = "workflow/editor/";
+pub const EDITOR_REPLAY_PREFIX: &str = "workflow/editor-replay/";
 pub const MAX_EDITOR_WORKSPACE_PAGE_REFS: u16 = 16;
 /// Prefix shared by all references owned by the local workflow subsystem.
 pub const WORKFLOW_REFERENCE_PREFIX: &str = "workflow/";
@@ -254,13 +255,41 @@ impl Repository {
         limits: MaintenanceLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<EditorWorkspacePage> {
+        self.editor_workspaces_of_kind(Kind::Integration, target, after, limit, limits, cx)
+    }
+
+    /// Discover retained editor rebase workspaces for the exact source branch.
+    pub fn editor_replay_workspaces(
+        &self,
+        source: &str,
+        after: Option<&str>,
+        limit: u16,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<EditorWorkspacePage> {
+        self.editor_workspaces_of_kind(Kind::LinearReplay, source, after, limit, limits, cx)
+    }
+
+    fn editor_workspaces_of_kind(
+        &self,
+        kind: Kind,
+        target: &str,
+        after: Option<&str>,
+        limit: u16,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<EditorWorkspacePage> {
+        let (prefix, exclusive_end) = match kind {
+            Kind::Integration => (EDITOR_WORKSPACE_PREFIX, "workflow/editor0"),
+            Kind::LinearReplay => (EDITOR_REPLAY_PREFIX, "workflow/editor-replay0"),
+        };
         if !(1..=MAX_EDITOR_WORKSPACE_PAGE_REFS).contains(&limit) {
             return Err(Error::Limit("editor workspace page size"));
         }
         crate::draft::branch_name(target)?;
         if let Some(after) = after {
             crate::draft::branch_name(after)?;
-            if !after.starts_with(EDITOR_WORKSPACE_PREFIX) {
+            if !after.starts_with(prefix) {
                 return Err(invalid("cursor must name an editor workspace"));
             }
         }
@@ -282,8 +311,8 @@ impl Repository {
         };
         let refs = read.open_table(REFS)?;
         // '0' follows '/' in the key order, so this range ends at the prefix.
-        let start = after.map_or(Included(EDITOR_WORKSPACE_PREFIX), Excluded);
-        let mut rows = refs.range::<&str>((start, Excluded("workflow/editor0")))?;
+        let start = after.map_or(Included(prefix), Excluded);
+        let mut rows = refs.range::<&str>((start, Excluded(exclusive_end)))?;
         let mut workspaces = Vec::with_capacity(usize::from(limit));
         let mut last = None;
         for row in rows.by_ref().take(usize::from(limit)) {
@@ -294,7 +323,7 @@ impl Repository {
             crate::draft::branch_name(name).map_err(|_| corrupt("invalid editor workspace ref"))?;
             last = Some(name.to_owned());
             let Some(operation) = name
-                .strip_prefix(EDITOR_WORKSPACE_PREFIX)
+                .strip_prefix(prefix)
                 .and_then(|suffix| suffix.parse::<crate::WorkflowOperationId>().ok())
             else {
                 continue;
@@ -303,7 +332,7 @@ impl Repository {
                 continue;
             };
             if let Some(description) =
-                discover_editor_workspace(&store, name, operation, target, checkpoint, cx)?
+                discover_editor_workspace(&store, name, operation, kind, target, checkpoint, cx)?
             {
                 workspaces.push(description);
             }
@@ -640,6 +669,7 @@ fn discover_editor_workspace(
     store: &Store<'_>,
     name: &str,
     operation: crate::WorkflowOperationId,
+    kind: Kind,
     target: &str,
     checkpoint: ContentId,
     cx: &mut OperationContext<'_>,
@@ -651,18 +681,25 @@ fn discover_editor_workspace(
     let context = store.required_value(
         revision.root,
         genesis::workspace_key(b"context"),
-        cx.remaining_input_bytes().min(EDITOR_CONTEXT_BYTES),
+        cx.remaining_input_bytes().min(WORKFLOW_CONTEXT_BYTES),
     )?;
     let Record::Context(context) = decode(&context.value()[4..], cx)? else {
         return Err(corrupt("editor workspace context record has another kind"));
     };
-    let Roles::Integration {
-        target: model,
-        workspace: branch,
-        ..
-    } = context.roles
-    else {
-        return Err(corrupt("editor workspace has another operation kind"));
+    let (model, branch) = match (kind, context.roles) {
+        (
+            Kind::Integration,
+            Roles::Integration {
+                target, workspace, ..
+            },
+        ) => (target, workspace),
+        (
+            Kind::LinearReplay,
+            Roles::LinearReplay {
+                source, workspace, ..
+            },
+        ) => (source, workspace),
+        _ => return Err(corrupt("editor workspace has another operation kind")),
     };
     if context.project != store.project || context.operation != operation || branch != name {
         return Err(corrupt("editor workspace context differs from its ref"));

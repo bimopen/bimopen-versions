@@ -5,7 +5,8 @@
 use super::{
     DraftReceipt, EditorClient, Error, IntegrationCheckpoint, IntegrationPreviewRow, Request,
     Result,
-    integration::{MAX_PREVIEW_ROWS, Preview, Workflow},
+    integration::{MAX_PREVIEW_ROWS, MAX_WORKSPACE_PAGE_ROWS, Preview, valid_workspace_cursor},
+    present_option,
 };
 use bimv_core::{ContentId, TransactionId, WorkflowOperationId};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,37 @@ pub struct StartedReplay {
     pub candidate_branch: String,
     pub archive_branch: String,
     pub source_revisions: usize,
+}
+
+const REPLAY_PREFIX: &str = "workflow/editor-replay/";
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SavedReplay {
+    #[serde(flatten)]
+    pub workspace: ReplayWorkspace,
+    pub workspace_branch: String,
+    #[serde(rename = "model_branch")]
+    pub candidate_branch: String,
+    pub state: ReplayState,
+    kind: String,
+}
+
+impl SavedReplay {
+    fn valid(&self) -> bool {
+        self.kind == "linear-replay"
+            && self
+                .workspace_branch
+                .strip_prefix(REPLAY_PREFIX)
+                .and_then(|id| id.parse::<WorkflowOperationId>().ok())
+                .is_some_and(|id| self.candidate_branch == format!("workflow/candidate/{id}"))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ReplayWorkspacePage {
+    pub workspaces: Vec<SavedReplay>,
+    #[serde(deserialize_with = "present_option")]
+    pub next_after: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -171,23 +203,48 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(started)
     }
 
-    pub fn replay_status(&mut self, workspace: ReplayWorkspace) -> Result<ReplayState> {
-        #[derive(Deserialize)]
-        struct Status {
-            #[serde(flatten)]
-            workflow: Workflow,
-            state: ReplayState,
+    /// Discover retained rebase workspaces for the configured working branch.
+    pub fn replay_workspaces(
+        &mut self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<ReplayWorkspacePage> {
+        if !self.replay_workspace_pages
+            || !(1..=MAX_WORKSPACE_PAGE_ROWS).contains(&limit)
+            || after.is_some_and(|cursor| !valid_workspace_cursor(cursor, REPLAY_PREFIX))
+        {
+            return Err(Error::Input(
+                "editor replay listing is unavailable or page request is invalid",
+            ));
         }
-        let reply: Reply<Status> = self.replay_request(Command::Status { workspace })?;
-        let status = reply.replay;
-        if reply.edit_session_closed
-            || !status
-                .workflow
-                .matches(workspace, &self.target.branch, "linear-replay")
+        let page: ReplayWorkspacePage = self.request(Request::ReplayWorkspaces { after, limit })?;
+        let mut previous = after;
+        for row in &page.workspaces {
+            let name = row.workspace_branch.as_str();
+            if !row.valid() || previous.is_some_and(|prev| name <= prev) {
+                return self.protocol_error("invalid replay workspace row");
+            }
+            previous = Some(name);
+        }
+        if page.workspaces.len() > usize::from(limit)
+            || page.next_after.as_deref().is_some_and(|next| {
+                !valid_workspace_cursor(next, REPLAY_PREFIX)
+                    || after.is_some_and(|after| next <= after)
+                    || previous.is_some_and(|last| next < last)
+            })
+        {
+            return self.protocol_error("invalid replay workspace pagination");
+        }
+        Ok(page)
+    }
+
+    pub fn replay_status(&mut self, workspace: ReplayWorkspace) -> Result<ReplayState> {
+        let reply: Reply<SavedReplay> = self.replay_request(Command::Status { workspace })?;
+        if reply.edit_session_closed || reply.replay.workspace != workspace || !reply.replay.valid()
         {
             return self.protocol_error("invalid replay workspace status");
         }
-        Ok(status.state)
+        Ok(reply.replay.state)
     }
 
     pub fn replay_preview(

@@ -255,6 +255,10 @@ enum Request {
         after: Option<String>,
         limit: u16,
     },
+    ReplayWorkspaces {
+        after: Option<String>,
+        limit: u16,
+    },
     RevertPreview {
         selection: RevertSelection,
     },
@@ -860,6 +864,26 @@ impl<'repo> Service<'repo> {
                     next_after: page.next_after,
                 })
             }
+            Request::ReplayWorkspaces { after, limit } => {
+                let mut limits = self.baseline_limits;
+                limits.max_duration = limits.max_duration.min(self.maintenance.max_duration);
+                let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
+                let page = self.repo.editor_replay_workspaces(
+                    self.branch()?,
+                    after.as_deref(),
+                    limit,
+                    self.maintenance,
+                    &mut cx,
+                )?;
+                Ok(Reply::IntegrationWorkspaces {
+                    workspaces: page
+                        .workspaces
+                        .into_iter()
+                        .map(crate::workflow::status)
+                        .collect(),
+                    next_after: page.next_after,
+                })
+            }
             Request::Integration { command } => {
                 let mut limits = self.baseline_limits;
                 limits.max_duration = limits.max_duration.min(self.maintenance.max_duration);
@@ -1221,6 +1245,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["replay_workspace_pages"] = json!(structured_replay);
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);
     ready["scene_publication"] = json!(scene_outbox.is_some());

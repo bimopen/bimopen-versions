@@ -28,7 +28,8 @@ pub use integration::{
 mod replay;
 pub use replay::{
     AdvancedReplay, PublishedReplay, ReplayChoice, ReplayOutcome, ReplayPhase, ReplayPreview,
-    ReplayPublication, ReplayState, ReplayWorkspace, StartedReplay,
+    ReplayPublication, ReplayState, ReplayWorkspace, ReplayWorkspacePage, SavedReplay,
+    StartedReplay,
 };
 
 const VERSION: u8 = 1;
@@ -436,6 +437,7 @@ pub struct EditorClient<R, W> {
     delta_intake: bool,
     structured_integration: bool,
     structured_replay: bool,
+    replay_workspace_pages: bool,
     integration_workspace_pages: bool,
     integration_preview: bool,
     revision_declarations: bool,
@@ -567,6 +569,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_intake: greeting.delta_intake,
             structured_integration: greeting.structured_integration,
             structured_replay: greeting.structured_replay,
+            replay_workspace_pages: greeting.replay_workspace_pages,
             integration_workspace_pages: greeting.integration_workspace_pages,
             integration_preview: greeting.integration_preview,
             revision_declarations: greeting.revision_declarations,
@@ -1547,6 +1550,8 @@ struct Greeting {
     #[serde(default)]
     structured_replay: bool,
     #[serde(default)]
+    replay_workspace_pages: bool,
+    #[serde(default)]
     integration_workspace_pages: bool,
     #[serde(default)]
     integration_preview: bool,
@@ -1728,6 +1733,10 @@ enum Request<'a> {
     },
     Replay {
         command: replay::Command<'a>,
+    },
+    ReplayWorkspaces {
+        after: Option<&'a str>,
+        limit: u16,
     },
     IntegrationWorkspaces {
         after: Option<&'a str>,

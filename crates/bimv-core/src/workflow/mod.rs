@@ -16,14 +16,14 @@ pub use lifecycle::{
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native::{
-    EDITOR_WORKSPACE_PREFIX, EditorWorkspacePage, MAX_EDITOR_WORKSPACE_PAGE_REFS,
-    MAX_WORKFLOW_PAGE_REFS, PreparedWorkflowCandidate, PreparedWorkflowStart,
-    WORKFLOW_REFERENCE_PREFIX, WorkflowCandidateLimits, WorkflowGenesisFormat,
-    WorkflowIntegrationLimits, WorkflowIntegrationReceipt, WorkflowPreviewSelection,
-    WorkflowReplayPublicationReceipt, WorkflowReplayReceipt, WorkflowReplayRunFailure,
-    WorkflowReplayRunOutcome, WorkflowReplayRunProgress, WorkflowStepCompletion,
-    WorkflowStepReceipt, WorkflowWorkspaceDescription, WorkflowWorkspaceInspection,
-    WorkflowWorkspacePage, WorkspaceAt,
+    EDITOR_REPLAY_PREFIX, EDITOR_WORKSPACE_PREFIX, EditorWorkspacePage,
+    MAX_EDITOR_WORKSPACE_PAGE_REFS, MAX_WORKFLOW_PAGE_REFS, PreparedWorkflowCandidate,
+    PreparedWorkflowStart, WORKFLOW_REFERENCE_PREFIX, WorkflowCandidateLimits,
+    WorkflowGenesisFormat, WorkflowIntegrationLimits, WorkflowIntegrationReceipt,
+    WorkflowPreviewSelection, WorkflowReplayPublicationReceipt, WorkflowReplayReceipt,
+    WorkflowReplayRunFailure, WorkflowReplayRunOutcome, WorkflowReplayRunProgress,
+    WorkflowStepCompletion, WorkflowStepReceipt, WorkflowWorkspaceDescription,
+    WorkflowWorkspaceInspection, WorkflowWorkspacePage, WorkspaceAt,
 };
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
