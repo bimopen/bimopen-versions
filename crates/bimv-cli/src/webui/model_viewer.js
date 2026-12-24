@@ -739,7 +739,8 @@
         gl.uniform1f(locations.clipSign, sign);
         gl.uniform1f(locations.clipPlane, plane);
         // Count crossings in the removed half-space, then shade only inside closed solids.
-        drawRange(state, pass.normal, 0, state.indexCount);
+        if (state.comparison) drawComparisonLayer(state, pass.normal, "changes");
+        else drawRange(state, pass.normal, 0, state.indexCount);
         gl.colorMask(true, true, true, true);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);

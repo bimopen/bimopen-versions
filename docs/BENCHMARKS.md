@@ -3095,6 +3095,14 @@ The viewer merges adjacent index ranges within each surface layer and
 falls back to shader filtering if more than 128 ranges would be needed.
 The check covered fallback admission with 129 alternating ranges.
 
+A separate Chrome WebGL 2 check with SwiftShader exercised the section
+fill with 200 unchanged closed boxes and one changed box. For one
+active cutting face, the stencil pass submitted 7,236 indices before
+range reuse and 36 afterward. The old path, range path and forced
+fallback rendered identical pixels, including 4,356 pixels with the
+cap fill colors. These are counts from a synthetic scene; frame
+latency and real-model section performance were not measured.
+
 ## Retained editor cache observation paging
 
 A release build at source commit `71babc3` compared fetching eight
