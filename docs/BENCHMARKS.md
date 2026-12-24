@@ -3103,6 +3103,13 @@ fallback rendered identical pixels, including 4,356 pixels with the
 cap fill colors. These are counts from a synthetic scene; frame
 latency and real-model section performance were not measured.
 
+A selection-outline check rendered 200 unchanged closed boxes and four
+changed boxes in Chrome WebGL 2 with SwiftShader. For one selected
+changed box, occluder submission fell from 7,308 to 108 indices with
+identical pixels, including 396 outline pixels. Forced shader fallback
+and a multiple-part selection also matched their previous pixels.
+These are submission counts, not frame timings.
+
 ## Retained editor cache observation paging
 
 A release build at source commit `71babc3` compared fetching eight

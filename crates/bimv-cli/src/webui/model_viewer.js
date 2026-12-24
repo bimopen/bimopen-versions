@@ -786,6 +786,19 @@
   }
 
   function drawOtherObjects(state, selected, mode) {
+    const changedRanges = state.comparison && !selected.context && !selected.parts
+      ? state.comparisonRanges?.changes : null;
+    if (changedRanges) {
+      const selectedEnd = selected.firstIndex + selected.indexCount;
+      for (const { start, count } of changedRanges) {
+        const end = start + count;
+        const before = Math.min(end, selected.firstIndex);
+        const after = Math.max(start, selectedEnd);
+        if (before > start) drawRange(state, mode, start, before - start);
+        if (end > after) drawRange(state, mode, after, end - after);
+      }
+      return;
+    }
     let start = 0;
     for (const part of selected.parts ?? [selected]) {
       drawRange(state, mode, start, part.firstIndex - start);
