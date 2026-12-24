@@ -49,6 +49,13 @@ extra transfer when both are opened. The host export omitted runtime
 plugins. This check measured transfer size for one house, with no
 large-model latency or memory measurement.
 
+A follow-camera run with the same regional archive opened the east tile
+first, then enabled camera following. The browser requested just the west
+tile (599,063 bytes) while retaining the east tile in its verified cache.
+The combined view listed all 59 elements once. Returning to the west-only
+view required no tile request. These observations cover reuse within one
+open revision.
+
 ## Reopening a retained view (2026-12-03)
 
 The viewer can retain one verified small model when returning to the project.
