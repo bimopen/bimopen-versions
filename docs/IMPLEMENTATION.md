@@ -1611,3 +1611,15 @@ highlighted. The producing build skipped unsupported kinds, so both views
 were marked partial. Automatic BIMopen plugin capture and large-model
 rendering qualification remain open. See the
 [viewer design](WEB-MODEL-VIEWER.md).
+
+## Consolidated Linux check for the editor and viewer updates
+
+At source commit `869309b`, a locked offline Linux workspace run passed
+1,787 tests with 21 ignored and no failures. Workspace Clippy passed
+with warnings denied, as did Rust formatting and JavaScript syntax
+checks. A separate Chrome WebGL 2 smoke check on the retained Casa
+fixture verified the modified element, its previous geometry and row
+selection. On the spatial fixture, the viewer opened two visible blocks
+in two requests and reopened a cached region without another download.
+The browser checks used local archived scenes. They do not qualify the
+production host identity handoff or network collaboration.

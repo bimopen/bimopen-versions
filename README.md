@@ -28,7 +28,13 @@ cargo test --workspace --locked
 cargo run -p bimv-cli -- --help
 ```
 
-Start with `bimopen import`, `bimopen history`, `branch`, `bimopen diff`, `bimopen integrate`, `bimopen export` and `bimopen deliver`; the workflow guide links their detailed usage. These commands are local: a server or voting cluster is not required.
+Create a local repository with `bimv init`. For a supported **2027**
+`.bpr` file, use `bimv bimopen archive import`, then use the archive
+commands to compare or export an exact set of native records. This is
+the archive workflow. For an older supported native export, the
+`bimv bimopen import`, `diff`, `integrate` and `export` commands provide
+the record-level workflow described in the [adapter guide](docs/BIMOPEN-ADAPTER.md).
+Both workflows run locally.
 
 For a browser view of one local repository, run `bimv web <repository> --project <project-id>`. Use `bimv web --workspace <manifest>` for a local profile with multiple repositories. Choose a branch above the file list and select the model to open the viewer for that revision. Use branch history to open older revisions or compare a revision with its parent. With compatible adapter scenes, Compare in 3D highlights added, modified, and removed elements. Inspect element properties and use the section box to cut through the model. The viewer opens scenes exported by the format host and can retain them locally by revision. See the [viewer design](docs/WEB-MODEL-VIEWER.md) and [local web view guide](docs/LOCAL-WEB.md).
 
