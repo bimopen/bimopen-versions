@@ -2966,3 +2966,25 @@ These are submission counts, independent of GPU or end-to-end frame time.
 The viewer merges adjacent index ranges within each surface layer and
 falls back to shader filtering if more than 128 ranges would be needed.
 The check covered fallback admission with 129 alternating ranges.
+
+## Retained editor cache observation paging
+
+A release build at source commit `71babc3` compared fetching eight
+two-row pages from the same private cache on Linux x86-64 on a
+Core i9-9880H. The synthetic cache retained 16 model delta manifests,
+their complete assemblies and a shared set of three chunks. Each
+complete verification read 285,214,746 payload bytes, excluding
+manifest reads. The ordinary listing verified that data eight times.
+The retained observation verified it once and paged metadata in memory.
+
+| Method | Minimum (s) | Median (s) | Maximum (s) |
+| --- | ---: | ---: | ---: |
+| Verify the cache for every page | 9.643 | 12.336 | 26.782 |
+| Verify once, then page the observation | 1.207 | 2.225 | 3.182 |
+
+Seven measurements per method alternated execution order after one
+warm-up per method. Serialized results matched for all eight pages in
+every run. Timings include verification and page creation, with an
+ordinary warmed filesystem cache and uncontrolled background load.
+They exclude fixture creation, editor IPC, native delta import and
+network transfer. The payloads are synthetic transport fixtures.
