@@ -2988,3 +2988,24 @@ every run. Timings include verification and page creation, with an
 ordinary warmed filesystem cache and uncontrolled background load.
 They exclude fixture creation, editor IPC, native delta import and
 network transfer. The payloads are synthetic transport fixtures.
+
+## Direct reads of changed native record payloads
+
+A Linux x86-64 release harness ran the original comparison from
+`49d2683` and direct BLOB reads from `7b9ea5e` in the same process,
+on 100,000 synthetic 32-byte records with one modification in ten.
+Both received the same checked native snapshot pair. Each returned
+10,000 rows with identical addresses and before/after commitments.
+Five measured runs per implementation alternated order after warm-up.
+
+| Changed-record traversal | Minimum (ms) | Median (ms) | Maximum (ms) |
+| --- | ---: | ---: | ---: |
+| Revision point lookup for each side | 4,730.50 | 4,840.01 | 5,775.99 |
+| Direct lookup by verified BLOB commitment | 239.83 | 244.30 | 255.88 |
+
+The benchmark raised the fixture's initial change allowance to 100,001
+and the operation work allowance to compare both implementations on
+the same input. Accounted work was 1,010,398,175 versus 310,818,175
+units. The timing includes the changed-tree walk, record resolution and
+result collection, and excludes opening the snapshots, import, export,
+BIM geometry and editor transport. This is a synthetic local workload.
