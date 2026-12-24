@@ -3153,6 +3153,27 @@ reports commitments; its timer excludes the separate payload request.
 These synthetic timings do not qualify real ten-million-object geometry,
 network collaboration or the BIMopen plugin.
 
+## Native revision scan without per-node copies
+
+Independent Linux x86-64 release builds at `3d472b3` and `8320097`
+read the same one-million-row synthetic revision on local ext4, using
+Rust 1.99.0. Keys and raw values were eight bytes each. A new process
+opened the repository for each trial, then timed only the requested
+operation. Five measured pairs alternated build order after one warm-up
+pair. Filesystem caches were left in their normal state.
+
+| Operation | Before (s), median (range) | After (s), median (range) | Logical work, both builds |
+| --- | ---: | ---: | ---: |
+| Open and verify retained snapshot | 11.55 (10.51–12.67) | 11.08 (9.74–12.00) | 247,004,977 |
+| Verify and stream all records | 9.03 (8.19–9.57) | 8.05 (7.51–9.31) | 247,040,372 |
+
+Every opening matched the expected declaration, row count and logical
+byte count. Every stream checked the expected addresses and values
+for the million synthetic records. The medians fell by 4% and 11%,
+respectively, with overlapping observed ranges. The timers exclude
+repository opening, editor transport and host integration. This run
+does not establish the gain at ten million records.
+
 ## Pinned revision value pages
 
 Independent Linux x86-64 release builds at `f2ebe05` and `eadaaf3`
