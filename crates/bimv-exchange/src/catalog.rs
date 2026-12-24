@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Typed, append-only application catalog over the unchanged local-draft format.
+use crate::bundle::write_bundle_checked;
 use crate::{
     Advertisement, BundleReport, CATALOG_BRANCH, ExchangeLimits, branch_identity, stage_bundle,
-    tracking_ref, write_bundle,
+    tracking_ref,
 };
 use bimv_core::record_read::RecordChangeEvent;
 use bimv_core::{
@@ -1398,8 +1399,26 @@ pub fn export(
     let catalog = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     aliases(repo, &catalog, remaining(limits, start)?)?;
     let ads = catalog.ads.values().cloned().collect::<Vec<_>>();
-    write_bundle(repo, &ads, destination, staging, remaining(limits, start)?)
+    write_bundle_checked(
+        repo,
+        &ads,
+        destination,
+        staging,
+        remaining(limits, start)?,
+        |snapshot, limits| check_export_catalog(snapshot, &catalog, limits),
+    )
 }
+fn check_export_catalog(
+    repo: &Repository,
+    catalog: &Catalog,
+    limits: ExchangeLimits,
+) -> Result<()> {
+    if current_head(repo)? != catalog.head {
+        return Err(Error::HeadChanged);
+    }
+    advertisement_aliases(repo, &catalog.ads, limits)
+}
+
 pub fn import(
     repo: &mut Repository,
     path: &Path,
@@ -1558,4 +1577,47 @@ pub fn list(
         items,
         next,
     })
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn export_refuses_a_backup_with_a_newer_catalog_than_its_captured_observations() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut repo = Repository::create(
+            directory.path().join("repo"),
+            ProjectId::from_bytes([31; 16]),
+        )
+        .unwrap();
+        let limits = ExchangeLimits::default();
+        let first = initialize(&mut repo, TransactionId::from_bytes([1; 16]), limits).unwrap();
+        let captured = load(&repo, first.head, limits).unwrap();
+        publish(
+            &mut repo,
+            &PublishRequest {
+                branch: "main".into(),
+                origin: NodeId::from_bytes([1; 16]),
+                expected_head: None,
+                expected_catalog_head: first.head,
+                transaction: TransactionId::from_bytes([2; 16]),
+            },
+            limits,
+        )
+        .unwrap();
+        let destination = directory.path().join("bundle");
+        assert!(matches!(
+            write_bundle_checked(
+                &mut repo,
+                &[],
+                &destination,
+                directory.path(),
+                limits,
+                |snapshot, limits| check_export_catalog(snapshot, &captured, limits)
+            ),
+            Err(Error::HeadChanged)
+        ));
+        assert!(!destination.exists());
+    }
 }

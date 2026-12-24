@@ -204,6 +204,24 @@ pub fn write_bundle(
     staging: &Path,
     limits: ExchangeLimits,
 ) -> Result<BundleReport> {
+    write_bundle_checked(
+        repository,
+        advertisements,
+        destination,
+        staging,
+        limits,
+        |_, _| Ok(()),
+    )
+}
+
+pub(crate) fn write_bundle_checked(
+    repository: &mut Repository,
+    advertisements: &[Advertisement],
+    destination: &Path,
+    staging: &Path,
+    limits: ExchangeLimits,
+    check_snapshot: impl FnOnce(&Repository, ExchangeLimits) -> Result<()>,
+) -> Result<BundleReport> {
     let start = Instant::now();
     if repository.profile()? != RepositoryProfile::LocalDraft {
         return Err(Error::Invalid("exchange requires LocalDraft".into()));
@@ -272,6 +290,13 @@ pub fn write_bundle(
         restore_limits,
     )?;
     validate_source(&source, &header, limits, start)?;
+    check_snapshot(
+        &source,
+        ExchangeLimits {
+            maintenance: remaining(limits, start)?,
+            ..limits
+        },
+    )?;
     let ref_event_audit = merge_audits(
         backup.verification.ref_event_audit,
         restored.verification.ref_event_audit,
