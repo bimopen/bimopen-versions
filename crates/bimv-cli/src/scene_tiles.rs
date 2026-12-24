@@ -161,7 +161,7 @@ fn tile_roots(root: &Path) -> Result<[Option<PathBuf>; 2]> {
     Ok([canonical, check_directory(&legacy)?.map(|()| legacy)])
 }
 
-fn tile_directory(root: &Path, revision: ContentId) -> Result<Option<PathBuf>> {
+pub(super) fn tile_directory(root: &Path, revision: ContentId) -> Result<Option<PathBuf>> {
     let mut found = None;
     for archive in tile_roots(root)?.into_iter().flatten() {
         let directory = archive.join(revision.to_string());
@@ -258,7 +258,7 @@ pub(super) fn read(
 #[serde(deny_unknown_fields)]
 pub(crate) struct SpatialArchiveReport {
     pub(crate) bytes: u64,
-    sets: usize,
+    pub(super) sets: usize,
     tiles: usize,
     digest: ContentId,
 }
@@ -270,6 +270,19 @@ pub(crate) fn copy_spatial(
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<Option<SpatialArchiveReport>> {
+    copy_spatial_entries(
+        repo,
+        &spatial_sources(root, deadline)?,
+        destination,
+        max_bytes,
+        deadline,
+    )
+}
+
+pub(super) fn spatial_sources(
+    root: &Path,
+    deadline: Instant,
+) -> Result<BTreeMap<ContentId, PathBuf>> {
     let mut sources = BTreeMap::new();
     for archive in tile_roots(root)?.into_iter().flatten() {
         for entry in fs::read_dir(archive)? {
@@ -293,6 +306,16 @@ pub(crate) fn copy_spatial(
             }
         }
     }
+    Ok(sources)
+}
+
+pub(super) fn copy_spatial_entries(
+    repo: &Repository,
+    sources: &BTreeMap<ContentId, PathBuf>,
+    destination: &Path,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<Option<SpatialArchiveReport>> {
     if sources.is_empty() {
         return Ok(None);
     }
@@ -300,7 +323,7 @@ pub(crate) fn copy_spatial(
     let mut bytes = 0u64;
     let mut tiles = 0usize;
     let mut fingerprint = b"bimv-spatial-scene-backup-v1".to_vec();
-    for (revision, source) in &sources {
+    for (revision, source) in sources {
         check_scene_time(deadline)?;
         check_directory(source)?
             .ok_or_else(|| Error::Invalid("spatial scene directory disappeared".into()))?;
@@ -340,4 +363,31 @@ pub(crate) fn copy_spatial(
         tiles,
         digest: ContentId::hash(&fingerprint),
     }))
+}
+
+pub(super) fn check_existing(
+    repo: &Repository,
+    revision: ContentId,
+    expected: &Path,
+    existing: &Path,
+    deadline: Instant,
+) -> Result<()> {
+    let (set, index) = read_index(repo, existing, revision)?;
+    if index != read_export(&expected.join("tiles.json"), MAX_INDEX_BYTES)? {
+        return Err(Error::Invalid(
+            "scene package conflicts with an archived spatial set".into(),
+        ));
+    }
+    for (digest, tile) in &set.tiles {
+        check_scene_time(deadline)?;
+        read_tile(
+            repo,
+            existing,
+            revision,
+            *digest,
+            tile,
+            deadline.saturating_duration_since(Instant::now()),
+        )?;
+    }
+    Ok(())
 }

@@ -555,6 +555,51 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     ]);
     fs::rename(replica.join("scenes/spatial"), replica.join("scene-tiles")).unwrap();
 
+    let tile_package = directory.path().join("spatial-scene-package");
+    let tile_package_text = tile_package.to_str().unwrap();
+    let tile_set = run(&[
+        "scene",
+        "pack",
+        replica_path,
+        tile_package_text,
+        "--revision",
+        &rev,
+    ]);
+    assert_eq!(tile_set["version"], 2);
+    assert_eq!(tile_set["spatial"]["tiles"], 1);
+    let unpack = [
+        "scene",
+        "unpack",
+        transfer_path,
+        tile_package_text,
+        "--expected-index",
+        tile_set["scene_index"].as_str().unwrap(),
+    ];
+    assert_eq!(run(&unpack)["spatial_installed"], 1);
+    assert_eq!(run(&unpack)["spatial_installed"], 0);
+    let tile_filename = format!("{}.gbsc", ContentId::hash(&tile_bytes));
+    let package_tile = tile_package
+        .join("scenes/spatial")
+        .join(&rev)
+        .join(&tile_filename);
+    assert_eq!(
+        fs::read(
+            transfer_target
+                .join("scenes/spatial")
+                .join(&rev)
+                .join(tile_filename)
+        )
+        .unwrap(),
+        tile_bytes
+    );
+    fs::write(package_tile, b"corrupt").unwrap();
+    assert!(
+        !call(&["scene", "unpack", source_path, tile_package_text])
+            .status
+            .success()
+    );
+    assert!(!source.join("scenes/spatial").exists());
+
     let spatial_package = directory.path().join("spatial-backup");
     let spatial_package_text = spatial_package.to_str().unwrap();
     let spatial_report = run(&[

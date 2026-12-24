@@ -183,6 +183,11 @@ pub(crate) fn unpack(
     let mut index = vec![0; index_len];
     file.read_exact(&mut index)?;
     let set = decode_index(&index, max_bytes, Some(target.index))?;
+    if set.spatial.is_some() {
+        return Err(Error::Invalid(
+            "scene carrier requires a version-1 scene package".into(),
+        ));
+    }
     target.check(&set)?;
     if carrier_bytes(&set, index.len(), max_bytes)? != length {
         return Err(Error::Invalid(

@@ -101,6 +101,9 @@ pub(crate) enum SceneCommand {
         output: PathBuf,
         #[arg(long, required = true)]
         revision: Vec<ContentId>,
+        /// Keep the version-1 package format used by resumable scene transfer.
+        #[arg(long)]
+        without_spatial: bool,
         #[command(flatten)]
         limits: ScenePackageLimits,
     },
@@ -187,9 +190,16 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
             path,
             output,
             revision,
+            without_spatial,
             limits,
         } => {
-            return scene_json(package::pack(&path, &output, revision, limits)?);
+            return scene_json(package::pack(
+                &path,
+                &output,
+                revision,
+                limits,
+                !without_spatial,
+            )?);
         }
         SceneCommand::Unpack {
             path,
