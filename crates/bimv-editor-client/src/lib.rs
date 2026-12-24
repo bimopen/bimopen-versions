@@ -17,6 +17,7 @@ const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
 const MAX_VALUE_PAGE_ROWS: usize = 256;
 const MAX_BRANCH_PAGE_ROWS: u16 = 128;
+const MAX_HISTORY_PAGE_ROWS: u16 = 128;
 const MAX_VALUE_PAGE_BYTES: usize = 1 << 20;
 
 #[cfg(test)]
@@ -116,6 +117,38 @@ struct BranchCapabilities {
     rows: u16,
     received: bool,
     create: bool,
+}
+
+/// Metadata for a retained revision in child-before-parent order.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HistoryRevision {
+    pub revision: ContentId,
+    pub parents: Vec<ContentId>,
+    #[serde(deserialize_with = "present_option")]
+    pub root: Option<ContentId>,
+    pub transaction: TransactionId,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HistoryGraphReport {
+    pub revisions: usize,
+    pub edges: usize,
+    pub revision_bytes: usize,
+    pub work: usize,
+    pub peak_pending_work: usize,
+    pub scratch_bytes: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub tip: ContentId,
+    pub offset: usize,
+    #[serde(deserialize_with = "present_option")]
+    pub next_offset: Option<usize>,
+    pub total_revisions: usize,
+    pub graph_report: HistoryGraphReport,
+    pub revisions: Vec<HistoryRevision>,
 }
 
 /// One exact stored record. An absent value has no blob or bytes.
@@ -219,6 +252,7 @@ pub struct EditorClient<R, W> {
     target: EditTarget,
     maximum_frame: usize,
     branches: BranchCapabilities,
+    history_page_rows: u16,
     value_page_limits: Option<ValuePageLimits>,
     overlay_selection_rows: Option<usize>,
     scene_file_bytes: Option<usize>,
@@ -293,11 +327,19 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&branch_rows) {
             return Err(Error::Protocol("invalid editor branch page limit"));
         }
+        let history_page_rows = greeting
+            .limits
+            .history_page_rows
+            .unwrap_or(MAX_HISTORY_PAGE_ROWS);
+        if !(1..=MAX_HISTORY_PAGE_ROWS).contains(&history_page_rows) {
+            return Err(Error::Protocol("invalid editor history page limit"));
+        }
         Ok(Self {
             input,
             output,
             target,
             maximum_frame,
+            history_page_rows,
             branches: BranchCapabilities {
                 rows: branch_rows,
                 received: greeting.received_branch_pages,
@@ -392,6 +434,48 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 .protocol_error("editor branch creation returned an unexpected name or revision");
         }
         Ok(reply.branch)
+    }
+
+    /// Browse an immutable history. Pass the same tip and the returned
+    /// offset to continue, even if a branch has advanced in the meantime.
+    pub fn history(&mut self, tip: ContentId, offset: usize, limit: u16) -> Result<HistoryPage> {
+        if !(1..=self.history_page_rows).contains(&limit) {
+            return Err(Error::Input("invalid editor history page size"));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            history: HistoryPage,
+        }
+        let page = self
+            .request::<Reply>(Request::History { tip, offset, limit })?
+            .history;
+        if page.tip != tip
+            || page.offset != offset
+            || page.total_revisions == 0
+            || offset > page.total_revisions
+            || page.total_revisions != page.graph_report.revisions
+        {
+            return self.protocol_error("invalid editor history page scope");
+        }
+        let end = offset
+            .saturating_add(usize::from(limit))
+            .min(page.total_revisions);
+        if page.revisions.len() != end - offset
+            || page.next_offset != (end < page.total_revisions).then_some(end)
+            || (offset == 0 && page.revisions.first().map(|row| row.revision) != Some(tip))
+        {
+            return self.protocol_error("invalid editor history page length or cursor");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for row in &page.revisions {
+            if !seen.insert(row.revision)
+                || row.parents.len() > bimv_core::revision::MAX_MERGE_PARENTS
+                || row.parents.iter().any(|parent| seen.contains(parent))
+            {
+                return self.protocol_error("invalid editor history page graph order");
+            }
+        }
+        Ok(page)
     }
 
     /// Available when the editor advertises bounded record reads.
@@ -820,6 +904,7 @@ fn valid_preview_url(url: &str) -> bool {
 struct GreetingLimits {
     frame_bytes: usize,
     branch_page_rows: Option<u16>,
+    history_page_rows: Option<u16>,
     value_page_rows: Option<usize>,
     value_page_bytes: Option<usize>,
     overlay_selection_rows: Option<usize>,
@@ -872,6 +957,11 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    History {
+        tip: ContentId,
+        offset: usize,
+        limit: u16,
+    },
     Branches {
         after: Option<&'a str>,
         limit: u16,

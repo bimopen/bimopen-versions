@@ -352,6 +352,8 @@ The page includes `total_revisions`, `graph_report` and `next_offset`.
 Use the same tip and `next_offset` for the next request. A null continuation
 marks the last page. A new branch head can be opened independently of the
 old history, including after a reconnect.
+The Rust client exposes this operation as `EditorClient::history` and checks
+the echoed tip, page boundaries and child-before-parent order within the page.
 
 The first request verifies the reachable revision graph under the native
 graph limits. These allow up to 100,000 revisions, 800,000 parent edges,

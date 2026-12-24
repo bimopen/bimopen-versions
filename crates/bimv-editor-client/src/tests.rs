@@ -383,3 +383,31 @@ fn branches_page_and_fork_at_an_exact_head() {
     ));
     assert!(matches!(client.head(), Err(Error::Closed)));
 }
+
+#[test]
+fn history_pins_the_tip_and_rejects_an_inconsistent_cursor() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["limits"]["history_page_rows"] = json!(2);
+    let tip = ContentId::hash(b"current tip");
+    let previous = ContentId::hash(b"previous");
+    let transaction = TransactionId::from_bytes([7; 16]);
+    let graph = json!({"revisions":2,"edges":1,"revision_bytes":256,"work":3,"peak_pending_work":1,"scratch_bytes":512});
+    let first = json!({"version":1,"id":1,"ok":true,"result":{"history":{
+        "tip":tip,"offset":0,"next_offset":1,"total_revisions":2,"graph_report":graph,
+        "revisions":[{"revision":tip,"parents":[previous],"root":null,"transaction":transaction,"message":"Update model"}]
+    }}});
+    let invalid = json!({"version":1,"id":2,"ok":true,"result":{"history":{
+        "tip":tip,"offset":1,"next_offset":2,"total_revisions":2,"graph_report":graph,
+        "revisions":[{"revision":previous,"parents":[],"root":null,"transaction":transaction,"message":"Start model"}]
+    }}});
+    let mut client =
+        EditorClient::connect(frames(&[ready, first, invalid]), Vec::new(), target).unwrap();
+    let page = client.history(tip, 0, 1).unwrap();
+    assert_eq!(page.revisions[0].parents, [previous]);
+    assert!(matches!(
+        client.history(tip, page.next_offset.unwrap(), 1),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}
