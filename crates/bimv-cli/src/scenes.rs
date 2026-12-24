@@ -7,7 +7,7 @@ use bimv_core::{
     adapter::{
         Clock, NeverCancelled, OperationContext, OperationLimits,
         native::read_revision_declaration,
-        scene::{SceneLimits, wire::verify_scene},
+        scene::{SceneDescriptor, SceneLimits, wire::verify_scene},
     },
 };
 use clap::{Args, Subcommand, ValueEnum};
@@ -24,6 +24,8 @@ use std::{
 
 #[path = "scene_package.rs"]
 mod package;
+#[path = "scene_tiles.rs"]
+mod tiles;
 pub(crate) use package::{UnpackedScenes, transport};
 
 const MAX_FILE_COUNT: usize = 16;
@@ -68,6 +70,13 @@ pub(crate) enum SceneCommand {
         input: PathBuf,
         #[arg(long, default_value_t = SceneLevel::Detail, value_enum)]
         level: SceneLevel,
+    },
+    /// Archive a set of independently readable spatial blocks for a retained revision.
+    AttachTiles {
+        path: PathBuf,
+        revision: ContentId,
+        #[arg(long, required = true)]
+        tile: Vec<PathBuf>,
     },
     /// Check whether an exact retained revision has a verified archived scene.
     Status {
@@ -133,6 +142,14 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
                 &bytes,
                 ContentId::hash(&bytes),
             )
+        }
+        SceneCommand::AttachTiles {
+            path,
+            revision,
+            tile,
+        } => {
+            let repo = Repository::open(&path)?;
+            return scene_json(tiles::attach(&repo, &path, revision, &tile)?);
         }
         SceneCommand::Status {
             path,
@@ -683,6 +700,15 @@ fn verified_revision_with_time(
     level: SceneLevel,
     time_left: Duration,
 ) -> Result<ContentId> {
+    Ok(verified_descriptor(repository, bytes, level, time_left)?.revision)
+}
+
+fn verified_descriptor(
+    repository: &Repository,
+    bytes: &[u8],
+    level: SceneLevel,
+    time_left: Duration,
+) -> Result<SceneDescriptor> {
     let mut limits = SceneLimits {
         max_scene_bytes: level.max_bytes(),
         ..SceneLimits::default()
@@ -705,7 +731,7 @@ fn verified_revision_with_time(
             "local scene adapter declaration differs from revision".into(),
         ));
     }
-    Ok(descriptor.revision)
+    Ok(descriptor)
 }
 
 pub(crate) fn check_directory(path: &Path) -> Result<Option<()>> {

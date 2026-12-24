@@ -308,9 +308,28 @@ a coverage explanation. Its wire bounds enclose the emitted meshes, which
 can extend past the request box.
 
 The encoder reuses element bounds collected during query validation. It
-still receives the full host query result, and the archive viewer does
-not yet request or combine these regional exports. A regional export is
+still receives the full host query result. A regional export is
 independently readable as a v3 scene.
+
+Archive a set of regional exports in one operation:
+
+```sh
+bimv scene attach-tiles ./project.bimv "$REVISION" --tile west.gbsc --tile east.gbsc
+```
+
+All tiles must be nonempty v3 scenes with partial coverage and the same
+project, retained revision, adapter declaration, view scope, coordinate
+system, units, identity coverage and generator. Each tile is limited to
+2 MiB and 10,000 mesh records. A set is limited to 1,024 tiles, 512 MiB of
+wire data and 120 seconds of cooperative processing. An immutable set
+is published as a directory with a digest-addressed tile file for each
+member and a versioned `tiles.json` index containing each tile's bounds,
+mesh count and byte length. A rejected input leaves the revision with no
+published set.
+
+Spatial sets currently live in the separate local `scene-tiles` cache.
+Browser requests, automatic merging of overlapping tiles, and inclusion
+in scene packages and backups remain pending.
 
 ### Executed scene handoff check
 
