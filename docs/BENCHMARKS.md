@@ -3337,3 +3337,39 @@ the same input. Accounted work was 1,010,398,175 versus 310,818,175
 units. The timing includes the changed-tree walk, record resolution and
 result collection, and excludes opening the snapshots, import, export,
 BIM geometry and editor transport. This is a synthetic local workload.
+
+## Paged merge bases across a 48,383-revision graph (2026-12-24)
+
+A portable release-mode probe at `bea11f5` constructed 128 independent
+children of one root. Two branches each merged those children in a
+separate chain and then added 24,000 linear revisions per branch. The
+128 original children are exactly the maximal common ancestors. Both
+paths returned the complete expected list in ID order across eight pages
+of 16 rows.
+
+| Eight-page listing | Revision reads | Min / median / max (ms) |
+| --- | ---: | ---: |
+| Verify the graph for every page | 387,064 | 1,427.488 / 1,458.017 / 1,515.477 |
+| Verify once and page the retained result | 48,383 | 176.237 / 184.696 / 204.936 |
+
+Retaining the result eliminated seven graph walks and reduced the median
+listing time by 87.3% in this workload. The retained listing includes
+the complete first verification. A separate batch of 10,000 calls after
+verification had a median per-page cost of 68.981 ns across seven runs
+and performed no additional revision reads.
+
+One warm-up pair preceded seven measured pairs, alternating the order of
+the two paths. The probe used default graph bounds and encoded revisions in
+an in-memory ordered map. Timings cover graph loading and verification and
+page construction. They exclude fixture generation, persistent storage,
+transport, JSON serialization and browser rendering. The machine was a
+Linux x86_64 host with an Intel Core i9-9880H and Rust 1.99.0. These timings
+do not establish the end-to-end delay for the first page in the editor.
+
+Raw samples, in pair order:
+
+| Measurement | Samples |
+| --- | --- |
+| Fresh per page, ms | 1,515.477, 1,470.938, 1,457.506, 1,427.488, 1,469.939, 1,443.232, 1,458.017 |
+| Retained result, ms | 184.696, 188.798, 176.509, 180.632, 189.114, 204.936, 176.237 |
+| Additional retained page, ns | 70.934, 68.260, 77.510, 68.981, 78.060, 67.934, 67.754 |
