@@ -16,7 +16,7 @@ use bimv_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -62,22 +62,101 @@ pub(super) fn attach_digests(
     digests: &[ContentId],
     limits: super::SceneAttachmentLimits,
 ) -> Result<SceneTileReceipt> {
-    let (set, scene_index) = attach_checked(
-        repo,
-        root,
-        revision,
-        digests
-            .iter()
-            .map(|&digest| (inbox.join(format!("{digest}.gbsc")), Some(digest))),
-        limits.max_bytes,
-        Duration::from_secs(limits.max_seconds),
-    )?;
+    if !(1..=MAX_TILES).contains(&digests.len()) {
+        return Err(Error::Limit("scene tile count"));
+    }
+    let duration = Duration::from_secs(limits.max_seconds);
+    let (set, scene_index) = if let Some(directory) = tile_directory(root, revision)? {
+        retry_attachment(
+            repo,
+            &directory,
+            inbox,
+            revision,
+            digests,
+            limits.max_bytes,
+            Instant::now() + duration,
+        )?
+    } else {
+        attach_checked(
+            repo,
+            root,
+            revision,
+            digests
+                .iter()
+                .map(|&digest| (inbox.join(format!("{digest}.gbsc")), Some(digest))),
+            limits.max_bytes,
+            duration,
+        )?
+    };
     Ok(SceneTileReceipt {
         revision,
         tile_count: set.tiles.len(),
         tile_bytes: set.tiles.values().map(|tile| tile.bytes).sum(),
         scene_index,
     })
+}
+
+fn retry_attachment(
+    repo: &Repository,
+    directory: &Path,
+    inbox: &Path,
+    revision: ContentId,
+    digests: &[ContentId],
+    max_bytes: usize,
+    deadline: Instant,
+) -> Result<(TileSet, ContentId)> {
+    let (set, index) = read_index(repo, directory, revision)?;
+    let requested: BTreeSet<_> = digests.iter().copied().collect();
+    if requested.len() != digests.len()
+        || !requested.iter().eq(set.tiles.keys())
+        || encode_index(&set)? != index
+    {
+        return Err(Error::Invalid(
+            "scene attachment conflicts with an archived spatial set".into(),
+        ));
+    }
+    if set.tiles.values().map(|tile| tile.bytes).sum::<usize>() > max_bytes {
+        return Err(Error::Limit("scene tile set bytes"));
+    }
+    let mut pipeline = None;
+    for (&digest, entry) in &set.tiles {
+        check_scene_time(deadline)?;
+        let name = format!("{digest}.gbsc");
+        let supplied = read_export(&inbox.join(&name), entry.bytes)?;
+        if supplied.len() != entry.bytes || ContentId::hash(&supplied) != digest {
+            return Err(Error::Invalid(
+                "scene inbox tile does not match its digest".into(),
+            ));
+        }
+        drop(supplied);
+        let archived = read_export(&directory.join(name), entry.bytes)?;
+        let descriptor = verify_tile(
+            repo,
+            &archived,
+            revision,
+            digest,
+            entry,
+            deadline.saturating_duration_since(Instant::now()),
+        )?;
+        if pipeline
+            .as_ref()
+            .is_some_and(|first| !same_pipeline(first, &descriptor))
+        {
+            return Err(Error::Invalid(
+                "archived scene tiles describe different views".into(),
+            ));
+        }
+        pipeline.get_or_insert(descriptor);
+    }
+    check_scene_time(deadline)?;
+    // A previous publication can have renamed the set before losing its
+    // acknowledgment or reporting a directory sync error.
+    sync_archive_directory(directory)?;
+    if let Some(parent) = directory.parent() {
+        sync_archive_directory(parent)?;
+    }
+    check_scene_time(deadline)?;
+    Ok((set, ContentId::hash(&index)))
 }
 
 fn same_pipeline(left: &SceneDescriptor, right: &SceneDescriptor) -> bool {
@@ -189,11 +268,7 @@ fn attach_checked(
         revision,
         tiles,
     };
-    let index = serde_json::to_vec(&set)
-        .map_err(|error| Error::Invalid(format!("could not encode scene tile index: {error}")))?;
-    if index.len() > MAX_INDEX_BYTES {
-        return Err(Error::Limit("scene tile index bytes"));
-    }
+    let index = encode_index(&set)?;
     publish_file(stage.path(), &stage.path().join("tiles.json"), &index)?;
     check_scene_time(deadline)?;
     let index_digest = ContentId::hash(&index);
@@ -229,6 +304,15 @@ pub(super) fn tile_directory(root: &Path, revision: ContentId) -> Result<Option<
         }
     }
     Ok(found)
+}
+
+fn encode_index(set: &TileSet) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(set)
+        .map_err(|error| Error::Invalid(format!("could not encode scene tile index: {error}")))?;
+    if bytes.len() > MAX_INDEX_BYTES {
+        return Err(Error::Limit("scene tile index bytes"));
+    }
+    Ok(bytes)
 }
 
 fn read_index(
@@ -285,10 +369,22 @@ fn read_tile(
     time_left: Duration,
 ) -> Result<Vec<u8>> {
     let bytes = read_export(&directory.join(format!("{digest}.gbsc")), entry.bytes)?;
-    if bytes.len() != entry.bytes || ContentId::hash(&bytes) != digest {
+    verify_tile(repo, &bytes, revision, digest, entry, time_left)?;
+    Ok(bytes)
+}
+
+fn verify_tile(
+    repo: &Repository,
+    bytes: &[u8],
+    revision: ContentId,
+    digest: ContentId,
+    entry: &Tile,
+    time_left: Duration,
+) -> Result<SceneDescriptor> {
+    if bytes.len() != entry.bytes || ContentId::hash(bytes) != digest {
         return Err(Error::Invalid("saved scene tile checksum differs".into()));
     }
-    let descriptor = verified_descriptor(repo, &bytes, SceneLevel::Preview, time_left)?;
+    let descriptor = verified_descriptor(repo, bytes, SceneLevel::Preview, time_left)?;
     if descriptor.revision != revision
         || descriptor.object_count != entry.mesh_count
         || descriptor.bounds != entry.bounds
@@ -299,7 +395,7 @@ fn read_tile(
             "saved scene tile does not match its index".into(),
         ));
     }
-    Ok(bytes)
+    Ok(descriptor)
 }
 
 pub(super) fn read(

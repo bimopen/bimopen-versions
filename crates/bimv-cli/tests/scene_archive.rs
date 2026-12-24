@@ -620,6 +620,36 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         client.attach_scene_tiles(revision, &tile_digests).unwrap(),
         attached
     );
+    let archived = replica
+        .join("scenes/spatial")
+        .join(&rev)
+        .join(format!("{tile_digest}.gbsc"));
+    let mut damaged = tile_bytes.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&tile, &damaged).unwrap();
+    assert!(matches!(
+        client.attach_scene_tiles(revision, &tile_digests),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(&archived).unwrap(), tile_bytes);
+    fs::write(&tile, &tile_bytes).unwrap();
+    fs::write(&archived, &damaged).unwrap();
+    assert!(matches!(
+        client.attach_scene_tiles(revision, &tile_digests),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(&archived).unwrap(), damaged);
+    fs::write(&archived, &tile_bytes).unwrap();
+    assert_eq!(
+        client.attach_scene_tiles(revision, &tile_digests).unwrap(),
+        attached
+    );
     assert_eq!(client.head().unwrap(), Some(other));
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());

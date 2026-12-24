@@ -724,7 +724,9 @@ launch the service with `--scene-attachment-bytes` (up to 512 MiB) and
 intake and transfer budgets still apply to those operations. The receipt contains
 `revision`, `tile_count`, `tile_bytes` and `scene_index`. Keep the inbox
 files until acknowledgment. An exact retry returns the verified set
-again. A different set at the same revision is refused. The request makes
+again. The editor checks the inbox files and retained blocks directly on
+an exact retry, without writing another staged copy. A different set at
+the same revision is refused. The request makes
 no model or branch changes.
 
 Check `EditorClient::spatial_scene_attachment()` before calling

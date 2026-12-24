@@ -98,9 +98,10 @@ retry returned the same receipt and index digest.
 | Editor with 512 MiB / 120 s budget, first attachment | 4.91 s | 16.7 MiB across both requests |
 | Editor exact retry | 8.61 s | Included above |
 
-The editor reads and validates bounded blocks. The current retry stages
-the supplied files and verifies the already published set, which requires
-more I/O than the first attachment. The producer still materializes the
+The editor reads and validates bounded blocks. In this baseline, the retry
+staged the supplied files before verifying the published set. The current
+editor verifies both copies directly without restaging. This table does
+not measure that change. The producer still materializes the
 host JSON, which dominates this workload's peak process memory. The run
 does not measure BIMopen regeneration, browser performance or real dense
 models.
