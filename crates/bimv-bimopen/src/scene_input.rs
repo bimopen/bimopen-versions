@@ -220,9 +220,15 @@ mod tests {
                 &mut cx,
             )
             .unwrap();
+        assert_eq!(actual.identity_coverage, IdentityCoverage::Permanent);
+        assert_eq!(&bytes[..6], b"GBSC\x00\x03");
+        let element_key = br#""element_key":"01010101010101010101010101010101""#;
         assert_eq!(
-            actual.identity_coverage,
-            IdentityCoverage::RepresentationOnly
+            bytes
+                .windows(element_key.len())
+                .filter(|window| *window == element_key)
+                .count(),
+            2
         );
         assert_eq!(actual.coordinate_system, "right-handed-y-up");
         assert_eq!(actual.bounds.min, [0.0, 0.0, -1.0]);

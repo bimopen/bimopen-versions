@@ -6,9 +6,8 @@ use bimv_core::{
     adapter::{
         OperationContext,
         scene::{
-            IdentityCoverage, SceneCoverageDetails, SceneDescriptor, SceneLimits, SceneMaterial,
-            SceneObjectDetails, SceneObjectRef, ScenePresentation, SceneProperty, SceneProvider,
-            SceneSink,
+            SceneCoverageDetails, SceneDescriptor, SceneLimits, SceneMaterial, SceneObjectDetails,
+            SceneObjectRef, ScenePresentation, SceneProperty, SceneProvider, SceneSink,
             wire::{SceneWireReport, write_scene_with_presentation},
         },
     },
@@ -27,14 +26,11 @@ struct WireScene<'a> {
 }
 
 impl HostSceneInput {
-    /// Write scene wire version 2 from the checked host geometry. The caller
-    /// supplies the exact retained revision and the actual host view scope.
-    /// The caller must discard partial output on failure.
-    ///
-    /// The wire format currently addresses meshes individually. Multipart
-    /// elements retain their UID in the inspector, but their mesh ordinals are
-    /// presentation-only, so the resulting scene cannot claim permanent
-    /// matching across revisions.
+    /// Write scene wire version 3 from checked host geometry. Mesh ordinals
+    /// identify parts within this scene. The host UID identifies the element
+    /// across revisions when the caller declares permanent identity coverage.
+    /// The caller supplies the exact retained revision and view scope and must
+    /// discard partial output on failure.
     pub fn write_wire_scene(
         &self,
         mut descriptor: SceneDescriptor,
@@ -52,27 +48,17 @@ impl HostSceneInput {
             descriptor.bounds.min = [bounds.min[0], bounds.min[2], -bounds.max[1]];
             descriptor.bounds.max = [bounds.max[0], bounds.max[2], -bounds.min[1]];
         }
-        let mut counts = BTreeMap::<_, u32>::new();
-        for part in &self.parts {
-            cx.charge_work(1)?;
-            let count = counts.entry(part.id).or_default();
-            *count = count
-                .checked_add(1)
-                .ok_or(Error::Limit("scene part count"))?;
-        }
-        if counts.values().any(|count| *count > 1) {
-            descriptor.identity_coverage = IdentityCoverage::RepresentationOnly;
-        }
         let mut seen = BTreeMap::<_, u32>::new();
         let mut meshes = BTreeMap::new();
         for (element, part) in self.parts() {
             cx.charge_work(1)?;
-            let mut key = element.uid.as_bytes().to_vec();
-            if counts[&part.id] > 1 {
-                let ordinal = seen.entry(part.id).or_default();
-                key.extend_from_slice(&ordinal.to_be_bytes());
-                *ordinal += 1;
-            }
+            let ordinal = seen.entry(part.id).or_default();
+            let mut key = Vec::with_capacity(20);
+            key.extend_from_slice(element.uid.as_bytes());
+            key.extend_from_slice(&ordinal.to_be_bytes());
+            *ordinal = ordinal
+                .checked_add(1)
+                .ok_or(Error::Limit("scene part count"))?;
             meshes.insert(
                 key,
                 EncodedPart {
@@ -117,7 +103,7 @@ fn details(element: &HostElement, part: &HostPart) -> SceneObjectDetails {
         }
     }
     SceneObjectDetails {
-        element_key: None,
+        element_key: Some(element.uid.to_string()),
         category,
         name,
         type_name: None,
@@ -204,6 +190,10 @@ impl SceneProvider for WireScene<'_> {
 }
 
 impl ScenePresentation for WireScene<'_> {
+    fn groups_meshes_by_element(&self) -> bool {
+        true
+    }
+
     fn coverage(&self) -> &SceneCoverageDetails {
         &self.coverage
     }
