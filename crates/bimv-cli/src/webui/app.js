@@ -34,6 +34,8 @@
   let documentFile = false;
   let markdownFile = false;
   let documentRequest = null;
+  let pngFile = false;
+  let imageUrl = null;
   let comparisonRequest = 0;
   let comparisonPending = false;
   let visualComparison = null;
@@ -96,8 +98,14 @@
       contentsModel.textContent = project.model_name;
       markdownFile = /\.(?:md|markdown)$/i.test(project.model_name);
       documentFile = markdownFile || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
-      document.querySelector("#project-file-kind").textContent = documentFile ? "Document" : "Model";
-      if (documentFile) {
+      pngFile = /\.png$/i.test(project.model_name);
+      document.querySelector("#project-file-kind").textContent = pngFile ? "Image" : documentFile ? "Document" : "Model";
+      if (pngFile) {
+        compareButton.hidden = true;
+        compareRecordsButton.hidden = true;
+        document.querySelector("#compare-title").textContent = "Compare revisions";
+        document.querySelector("#compare-help").textContent = "Open each saved image from Project files or History.";
+      } else if (documentFile) {
         compareButton.textContent = "Compare text";
         compareRecordsButton.hidden = true;
         document.querySelector("#compare-title").textContent = "Compare document revisions";
@@ -193,8 +201,17 @@
     button.textContent = `← ${labels[panel]}`;
   }
 
+  function clearDocumentImage() {
+    const image = document.querySelector("#document-image");
+    image.hidden = true;
+    image.removeAttribute("src");
+    if (imageUrl !== null) URL.revokeObjectURL(imageUrl);
+    imageUrl = null;
+  }
+
   async function openDocument(revision, branchLabel, returnPanel, source = !markdownFile) {
     documentRequest?.abort();
+    clearDocumentImage();
     const request = new AbortController();
     documentRequest = request;
     const title = document.querySelector("#document-file-title");
@@ -204,7 +221,8 @@
     const markdown = document.querySelector("#document-markdown");
     title.textContent = contentsModel.textContent;
     document.querySelector("#document-revision").textContent = `${branchLabel} · ${revision.slice(0, 12)}`;
-    info.textContent = source ? "Reading saved text…" : "Formatting saved Markdown…";
+    info.textContent = pngFile ? "Reading saved image…"
+      : source ? "Reading saved text…" : "Formatting saved Markdown…";
     mode.hidden = !markdownFile;
     mode.textContent = source ? "View formatted Markdown" : "View source";
     mode.onclick = () => openDocument(revision, branchLabel, returnPanel, !source);
@@ -215,12 +233,26 @@
     switchPanel("document");
     title.focus();
     try {
-      const endpoint = source ? "file-text" : "file-markdown";
+      const endpoint = pngFile ? "file-png" : source ? "file-text" : "file-markdown";
       const response = await fetch(`${apiPrefix}/api/${endpoint}?${new URLSearchParams({ revision })}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal: request.signal,
       });
       if (!response.ok) throw new Error(await response.text());
+      if (pngFile) {
+        if (response.headers.get("Content-Type") !== "image/png") throw new Error("Unexpected image type.");
+        const blob = await response.blob();
+        if (request.signal.aborted) return;
+        const image = document.querySelector("#document-image");
+        imageUrl = URL.createObjectURL(blob);
+        image.alt = contentsModel.textContent;
+        image.src = imageUrl;
+        await image.decode();
+        if (request.signal.aborted) return;
+        image.hidden = false;
+        info.textContent = `${image.naturalWidth} × ${image.naturalHeight} px`;
+        return;
+      }
       const body = source ? await response.text() : await response.json();
       if (request.signal.aborted) return;
       if (source) {
@@ -232,7 +264,10 @@
       }
       info.textContent = body.length ? "" : "This revision contains an empty file.";
     } catch (error) {
-      if (!request.signal.aborted) info.textContent = error.message || "Saved text could not be read.";
+      if (!request.signal.aborted) {
+        if (pngFile) clearDocumentImage();
+        info.textContent = error.message || "Saved file could not be read.";
+      }
     } finally {
       if (documentRequest === request) documentRequest = null;
     }
@@ -240,7 +275,7 @@
 
   function openModel(revision, message = "", branchLabel = branchDisplayName(selectedBranch), returnPanel = "contents") {
     if (!revision) return;
-    if (documentFile) {
+    if (documentFile || pngFile) {
       openDocument(revision, branchLabel, returnPanel);
       return;
     }
@@ -310,7 +345,10 @@
     activePanel = panel;
     const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents")
       : panel === "document" ? "contents" : panel;
-    if (panel !== "document") documentRequest?.abort();
+    if (panel !== "document") {
+      documentRequest?.abort();
+      clearDocumentImage();
+    }
     document.querySelector("#document-panel").hidden = panel !== "document";
     for (const tab of document.querySelectorAll(".tab")) {
       const selected = tab.dataset.panel === displayedTab;

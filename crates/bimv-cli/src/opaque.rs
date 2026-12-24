@@ -211,13 +211,65 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
 /// Reconstruct one verified opaque revision for a bounded, text-only preview.
 pub(crate) fn preview_text(repo: &Repository, revision: ContentId) -> CoreResult<String> {
     const MAX_TEXT_BYTES: usize = 1 << 20;
+    let text = String::from_utf8(preview_bytes(repo, revision, MAX_TEXT_BYTES)?)
+        .map_err(|_| Error::Invalid("retained file is not UTF-8 text".into()))?;
+    if text.contains('\0') {
+        return Err(Error::Invalid("retained file contains binary data".into()));
+    }
+    Ok(text)
+}
+
+pub(crate) fn preview_png(repo: &Repository, revision: ContentId) -> CoreResult<Vec<u8>> {
+    let bytes = preview_bytes(repo, revision, 4 << 20)?;
+    validate_preview_png(&bytes)?;
+    Ok(bytes)
+}
+
+fn validate_preview_png(bytes: &[u8]) -> CoreResult<()> {
+    let invalid = || Error::Invalid("retained file is not a supported static PNG".into());
+    let mut chunks = bytes
+        .strip_prefix(b"\x89PNG\r\n\x1a\n")
+        .ok_or_else(invalid)?;
+    let mut has_image_data = false;
+    for index in 0..4096 {
+        let (header, rest) = chunks.split_first_chunk::<8>().ok_or_else(invalid)?;
+        let length = u32::from_be_bytes(header[..4].try_into().expect("chunk length")) as usize;
+        let (payload, tail) = rest.split_at_checked(length).ok_or_else(invalid)?;
+        chunks = tail.get(4..).ok_or_else(invalid)?; // Leave CRC and raster decoding to the browser.
+        match (&header[4..], index) {
+            (b"IHDR", 0) if payload.len() == 13 => {
+                let width = u32::from_be_bytes(payload[..4].try_into().expect("PNG width"));
+                let height = u32::from_be_bytes(payload[4..8].try_into().expect("PNG height"));
+                if width == 0 || height == 0 {
+                    return Err(invalid());
+                }
+                if width > 8192
+                    || height > 8192
+                    || u64::from(width) * u64::from(height) > 16_000_000
+                {
+                    return Err(Error::Limit("PNG preview dimensions"));
+                }
+            }
+            (_, 0) | (b"IHDR" | b"acTL" | b"fcTL" | b"fdAT", _) => return Err(invalid()),
+            (b"IDAT", _) => has_image_data = true,
+            (b"IEND", _) if payload.is_empty() && chunks.is_empty() && has_image_data => {
+                return Ok(());
+            }
+            (b"IEND", _) => return Err(invalid()),
+            _ => {}
+        }
+    }
+    Err(Error::Limit("PNG preview chunks"))
+}
+
+fn preview_bytes(repo: &Repository, revision: ContentId, max_bytes: usize) -> CoreResult<Vec<u8>> {
     let clock = ProcessClock(Instant::now());
     let limits = OperationLimits {
         max_records: 512,
-        max_record_bytes: 8 * MAX_TEXT_BYTES,
-        max_value_bytes: MAX_TEXT_BYTES + 4096,
-        max_input_bytes: 8 * MAX_TEXT_BYTES,
-        max_output_bytes: MAX_TEXT_BYTES,
+        max_record_bytes: 8 * max_bytes,
+        max_value_bytes: max_bytes + 4096,
+        max_input_bytes: 8 * max_bytes,
+        max_output_bytes: max_bytes,
         max_duration: Duration::from_secs(3),
         ..OperationLimits::default()
     };
@@ -230,12 +282,7 @@ pub(crate) fn preview_text(repo: &Repository, revision: ContentId) -> CoreResult
         bytes: 0,
     };
     export_file_model(&snapshot, &adapter, &mut output, &mut cx)?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| Error::Invalid("retained file is not UTF-8 text".into()))?;
-    if text.contains('\0') {
-        return Err(Error::Invalid("retained file contains binary data".into()));
-    }
-    Ok(text)
+    Ok(bytes)
 }
 
 fn export(

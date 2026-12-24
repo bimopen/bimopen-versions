@@ -221,3 +221,14 @@ repositories for the session. Press Ctrl-C in the terminal to stop it before
 opening any of them from another BIMopen Versions process. On Unix, SIGTERM and SIGHUP
 also request an orderly stop. The service interrupts any open connection and
 finishes an active repository operation before releasing the repositories.
+
+### Preview a saved PNG
+
+An opaque repository configured with a `.png` model display name opens
+the selected revision as a static PNG. The browser requests the exact
+revision through the existing authenticated local session and displays
+the returned bytes with a temporary object URL. The preview permits up
+to 4 MiB, 8,192 pixels on either axis and 16 million pixels overall.
+Animated PNG is refused, and malformed streams or failed browser
+decoding produce an error. The preview does not load external image
+URLs. This viewer applies to the project's current single artifact.

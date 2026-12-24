@@ -109,6 +109,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .technical-change { margin-top: 8px; }
 .technical-change summary { color: var(--accent); font-size: 12px; cursor: pointer; }
 .document-markdown, .document-text { margin: 0; padding: 18px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-image { max-width: 100%; height: auto; }
 .document-markdown { white-space: normal; line-height: 1.55; }
 .document-markdown > :first-child { margin-top: 0; }
 .document-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; }

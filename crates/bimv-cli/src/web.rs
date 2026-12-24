@@ -400,6 +400,19 @@ impl WebService {
         if let Some(asset) = shared_asset(&request.target) {
             return asset;
         }
+        if request.target.starts_with("/api/file-png?") {
+            let revision = match revision_query(&request.target) {
+                Ok(revision) => revision,
+                Err(message) => return Response::text(400, &message),
+            };
+            return match crate::opaque::preview_png(&self.repo, revision) {
+                Ok(bytes) => Response::asset(200, "image/png", "").with_body(bytes),
+                Err(Error::Limit(_)) => Response::text(413, "File exceeds the PNG preview limits."),
+                Err(Error::Missing(_)) => Response::text(404, "Saved file revision was not found."),
+                Err(Error::Invalid(message)) => Response::text(400, &message),
+                Err(_) => Response::text(500, "Saved image could not be verified."),
+            };
+        }
         if request.target.starts_with("/api/file-diff?") {
             let (before, after) = match comparison_query(&request.target) {
                 Ok(pair) => pair,
@@ -1261,7 +1274,7 @@ fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()
     };
     write!(
         stream,
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n",
         response.status, reason, response.content_type
     )?;
     if response.scene.is_some() {
@@ -1981,7 +1994,7 @@ mod tests {
     }
 
     #[test]
-    fn previews_exact_opaque_text_under_the_local_session() {
+    fn previews_exact_opaque_text_and_png_under_the_local_session() {
         use clap::Parser;
 
         #[derive(Parser)]
@@ -2018,6 +2031,16 @@ mod tests {
         let initial = save(1, first, None);
         let second = save(2, b"# Casa\nSecond revision\n", Some(&initial));
         let oversized = save(3, &vec![b'a'; (1 << 20) + 1], Some(&second));
+        let png = hex::decode(concat!(
+            "89504e470d0a1a0a0000000d494844520000000100000001",
+            "08060000001f15c4890000000d49444154789c63606060f80f",
+            "00010401005fe5c34b0000000049454e44ae426082"
+        ))
+        .unwrap();
+        let image = save(4, &png, Some(&oversized));
+        let mut too_wide = png.clone();
+        too_wide[16..20].copy_from_slice(&8193_u32.to_be_bytes());
+        let oversized_image = save(5, &too_wide, Some(&image));
         let repo = Repository::open(&path).unwrap();
         let mut service = WebService {
             repo: Arc::new(repo),
@@ -2073,6 +2096,18 @@ mod tests {
         assert_eq!(service.respond(&req).status, 413);
         req.target = format!("/api/file-text?revision={second}&path=README.md");
         assert_eq!(service.respond(&req).status, 400);
+        req.target = format!("/api/file-png?revision={image}");
+        let rendered = service.respond(&req);
+        assert_eq!(rendered.status, 200);
+        assert_eq!(rendered.content_type, "image/png");
+        assert_eq!(rendered.body, png);
+        req.target = format!("/api/file-png?revision={oversized_image}");
+        assert_eq!(service.respond(&req).status, 413);
+        req.target = format!("/api/file-png?revision={initial}");
+        assert_eq!(service.respond(&req).status, 400);
+        req.authorization = None;
+        req.target = format!("/api/file-png?revision={image}");
+        assert_eq!(service.respond(&req).status, 403);
     }
 
     #[test]
