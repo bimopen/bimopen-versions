@@ -2857,3 +2857,129 @@ mod native {
         }
     }
 }
+
+#[test]
+fn candidate_validation_rejects_mismatched_host_schema_even_when_the_oracle_agrees() {
+    let [_, _, ValidationOutcome::Validated(report)] = candidate_validation_outcomes() else {
+        panic!("expected validated fixture")
+    };
+    let good = *report;
+    for (report, diagnostic) in [
+        (
+            ValidationReport {
+                reference_schema_version: Some(2),
+                ..good
+            },
+            "reference schema",
+        ),
+        (
+            ValidationReport {
+                reference_schema: Some(ContentId::from_bytes([99; 32])),
+                ..good
+            },
+            "reference schema",
+        ),
+        (
+            ValidationReport {
+                reference_schema_version: None,
+                ..good
+            },
+            "reference schema",
+        ),
+        (
+            ValidationReport {
+                coverage: ReferenceCoverage::CompleteWithinSchema,
+                ..good
+            },
+            "coverage exceeds",
+        ),
+        (
+            ValidationReport {
+                scope: ValidationScope::Scoped {
+                    touched: good.candidate,
+                    affected: good.candidate,
+                    unvalidated_remainder: true,
+                },
+                ..good
+            },
+            "scoped validation",
+        ),
+    ] {
+        let outcome = ValidationOutcome::Validated(Box::new(report));
+        let adapter = CandidateFixture {
+            descriptor: candidate_descriptor(),
+            outcome: outcome.clone(),
+            calls: Cell::new(0),
+            work_charge: 0,
+            staging_reservation: 0,
+        };
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &Still, &NeverCancelled).unwrap();
+        let error = check_candidate_validation_case(
+            &adapter,
+            &LiteralSource(EXPECTED),
+            &fixture(&adapter.descriptor),
+            &outcome,
+            &mut cx,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn scoped_incremental_validation_binds_the_batch_and_preserves_partial_coverage() {
+    let batch = batch_fixture();
+    let [_, _, ValidationOutcome::Validated(report)] = candidate_validation_outcomes() else {
+        panic!("expected validated fixture")
+    };
+    let valid = ValidationReport {
+        baseline: Some(batch.base),
+        declaration: batch.declaration,
+        scope: ValidationScope::Scoped {
+            touched: ContentId::from_bytes([12; 32]),
+            affected: ContentId::from_bytes([13; 32]),
+            unvalidated_remainder: true,
+        },
+        ..*report
+    };
+    for (report, expected_error) in [
+        (valid, None),
+        (
+            ValidationReport {
+                baseline: Some(valid.candidate),
+                ..valid
+            },
+            Some("batch baseline"),
+        ),
+        (
+            ValidationReport {
+                declaration: valid.candidate,
+                ..valid
+            },
+            Some("batch baseline"),
+        ),
+    ] {
+        let outcome = ValidationOutcome::Validated(Box::new(report));
+        let adapter = IncrementalFixture {
+            descriptor: incremental_descriptor(),
+            outcome: outcome.clone(),
+            calls: Cell::new(0),
+        };
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &Still, &NeverCancelled).unwrap();
+        let result = check_incremental_validation_case(
+            &adapter,
+            &LiteralSource(EXPECTED),
+            &fixture(&adapter.descriptor),
+            &batch,
+            &outcome,
+            &mut cx,
+        );
+        if let Some(expected_error) = expected_error {
+            assert!(result.unwrap_err().to_string().contains(expected_error));
+        } else {
+            assert_eq!(result.unwrap().outcome, Some(outcome));
+        }
+    }
+}

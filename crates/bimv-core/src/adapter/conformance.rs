@@ -13,7 +13,7 @@ use super::{
     IdentityKind, IncrementalAdapter, ModelAdapter, OperationContext, OperationScope,
     OperationWork, ReconstructionKind, Record, RecordAddress, RecordAddressRef, RecordBatch,
     RecordChange, RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceTargetRef,
-    ValidationOutcome, ValidationReport,
+    ValidationOutcome, ValidationReport, ValidationScope,
 };
 use crate::{Error, Result};
 use std::{cell::Cell, cmp::Ordering, mem::size_of};
@@ -137,6 +137,78 @@ fn validation_outcome_bytes(outcome: &ValidationOutcome) -> Result<usize> {
         })
         .ok_or(Error::Limit("adapter validation outcome metadata"))
 }
+fn check_validation_report(
+    outcome: &ValidationOutcome,
+    descriptor: &AdapterDescriptor,
+    batch: Option<&RecordBatch>,
+) -> Result<()> {
+    let ValidationOutcome::Validated(report) = outcome else {
+        return Ok(());
+    };
+    let schema = report.reference_schema.zip(report.reference_schema_version);
+    let declared_schema = descriptor
+        .reference_schema
+        .as_ref()
+        .map(|schema| (schema.fingerprint, schema.version));
+    if report.reference_schema.is_some() != report.reference_schema_version.is_some()
+        || schema.is_some_and(|schema| Some(schema) != declared_schema)
+        || (report.coverage == ReferenceCoverage::CompleteWithinSchema && schema.is_none())
+    {
+        return Err(invalid(
+            "validation report reference schema differs from declaration",
+        ));
+    }
+    if (report.coverage == ReferenceCoverage::CompleteWithinSchema
+        && descriptor.references != ReferenceCoverage::CompleteWithinSchema)
+        || (report.coverage == ReferenceCoverage::Partial
+            && descriptor.references == ReferenceCoverage::NotInspected)
+    {
+        return Err(invalid(
+            "validation coverage exceeds the declared capability",
+        ));
+    }
+    if report.validator_version == 0 {
+        return Err(invalid("validation report has no validator version"));
+    }
+    if matches!(report.scope, ValidationScope::Scoped { .. })
+        && (!descriptor.incremental_validation
+            || schema.is_none()
+            || report.baseline.is_none()
+            || report.coverage == ReferenceCoverage::NotInspected)
+    {
+        return Err(invalid(
+            "scoped validation requires a baseline and declared schema coverage",
+        ));
+    }
+    if batch.is_some_and(|batch| {
+        report.baseline != Some(batch.base) || report.declaration != batch.declaration
+    }) {
+        return Err(invalid(
+            "incremental validation report differs from the batch baseline or declaration",
+        ));
+    }
+    Ok(())
+}
+
+fn compare_validation_outcome(
+    actual: &ValidationOutcome,
+    expected: &ValidationOutcome,
+    cx: &mut OperationContext<'_>,
+) -> Result<()> {
+    let comparison_work = add(
+        validation_outcome_bytes(actual)?,
+        validation_outcome_bytes(expected)?,
+    )?;
+    cx.charge_metadata(comparison_work)?;
+    cx.charge_work(comparison_work)?;
+    if actual != expected {
+        return Err(invalid(
+            "adapter validation outcome differs from independent fixture",
+        ));
+    }
+    Ok(())
+}
+
 fn scope(cx: &OperationContext<'_>, expected: &OperationScope) -> Result<()> {
     if !cx.same_scope(expected) {
         return Err(invalid(
@@ -810,16 +882,8 @@ pub fn check_candidate_validation_case(
         ));
     }
     let outcome = result?;
-    let retained = validation_outcome_bytes(&outcome)?;
-    let expected_copy = validation_outcome_bytes(expected_outcome)?;
-    let comparison_work = add(retained, expected_copy)?;
-    cx.charge_metadata(comparison_work)?;
-    cx.charge_work(comparison_work)?;
-    if &outcome != expected_outcome {
-        return Err(invalid(
-            "candidate validation outcome differs from independent fixture",
-        ));
-    }
+    compare_validation_outcome(&outcome, expected_outcome, cx)?;
+    check_validation_report(&outcome, fixture.descriptor, None)?;
     Ok(CandidateValidationReport {
         candidate_records: fixture.records.len(),
         check: CheckResult::Passed,
@@ -1024,11 +1088,8 @@ pub fn check_incremental_validation_case(
         ));
     }
     let outcome = result?;
-    if &outcome != expected_outcome {
-        return Err(invalid(
-            "incremental validation outcome differs from independent fixture",
-        ));
-    }
+    compare_validation_outcome(&outcome, expected_outcome, cx)?;
+    check_validation_report(&outcome, descriptor, Some(batch))?;
     Ok(IncrementalValidationReport {
         baseline_records: fixture.records.len(),
         batch_changes: batch.changes.len(),

@@ -99,6 +99,12 @@ The future BIMopen adapter must receive that generated schema instead of a secon
 
 Post-merge validation **may inspect only touched elements and their affected dependents** when the adapter declares incremental-validation capability and the reference schema/coverage required to determine that scope. Its report must name the candidate and baseline, touched set, affected dependency scope, adapter/validator version, schema version/fingerprint, and coverage actually checked. This is scoped validation, not an implicit complete-model certificate.
 
+The conformance harness checks reported schema version and fingerprint
+against the adapter declaration and rejects coverage above the declared
+capability. For incremental fixtures it also checks the report's baseline
+and declaration against the submitted batch. The fixture still supplies
+the independent expected candidate and affected sets.
+
 The adapter owns the affected-closure rules, including deleted/replaced relationships from the before state, new relationships in the candidate and any document-wide invalidation. If its schema or coverage cannot justify the affected scope, it must explicitly require broader validation or report the unvalidated remainder; it cannot return empty dependents as proof that no other element is affected. The core must not infer application dependency semantics or turn partial scoped success into `semantically_validated: true` for the whole model. Existing adapters retain their current false/unvalidated status until a real qualified validator is provided.
 
 ## Incremental sessions
