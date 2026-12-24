@@ -3121,6 +3121,33 @@ The observed ranges were 0.08–0.30 ms and 0.08–0.40 ms. This small
 isolated software-renderer run does not establish a frame latency
 improvement or a capacity limit on hardware GPUs.
 
+## Pinned revision value pages
+
+Independent Linux x86-64 release builds at `f2ebe05` and `eadaaf3`
+read the same one-million-row synthetic revision on local ext4, using
+Rust 1.99.0. The keys and raw values were eight bytes each. The same
+4,096 sampled keys were read in a scattered order or sorted by their
+projected tree IDs before paging. Each process checked the exact
+projected bytes and BLOB commitments before timing its pages. Seven
+measured process pairs alternated build order after a warm-up pair.
+Each run averaged 64 pages for sizes 1 and 32, or 16 pages for size 256.
+Medians and ranges below are across those per-process averages.
+
+| Requested order | Records per page | Before (ms), median (range) | After (ms), median (range) |
+| --- | ---: | ---: | ---: |
+| Scattered | 1 | 0.207 (0.196–0.231) | 0.209 (0.195–0.227) |
+| Scattered | 32 | 2.830 (2.675–3.720) | 2.668 (2.035–3.830) |
+| Scattered | 256 | 19.175 (13.526–23.620) | 12.855 (9.987–19.529) |
+| Sorted by tree ID | 1 | 0.210 (0.175–0.343) | 0.206 (0.183–0.226) |
+| Sorted by tree ID | 32 | 2.552 (2.378–2.771) | 1.558 (1.505–1.839) |
+| Sorted by tree ID | 256 | 19.739 (15.110–23.548) | 11.421 (10.818–11.923) |
+
+The two sorted multi-record cases had nonoverlapping observed ranges.
+The scattered 256-record median fell by 33%, with overlapping ranges.
+Single-record reads do not allocate the node cache. These timings
+include native page verification and allocation. They exclude editor
+pipe I/O, host projection and browser rendering.
+
 ## Retained editor cache observation paging
 
 A release build at source commit `71babc3` compared fetching eight
