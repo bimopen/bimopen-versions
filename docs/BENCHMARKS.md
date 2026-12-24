@@ -63,6 +63,17 @@ following without using the region selector. Resource Timing recorded a
 The west block was outside the initial selection and was not downloaded.
 This run only measured the initial transfer for the Casa fixture.
 
+For a two-revision comparison, a temporary repository held only the
+east and west blocks for each Casa revision. Headless Chrome downloaded
+the west block for the base and both intersecting blocks for the target.
+The three geometry responses totaled 1,572,510 bytes. The two indexes
+added 1,258 bytes and the two unavailable detail responses added 114 bytes,
+excluding HTTP headers. WebGL2 displayed the moved sofa with the previous
+geometry overlay. Clicking the sole changed element selected the sofa.
+The legend reported 38 unchanged elements and 20 with unknown coverage.
+The overlapping blocks account for redundant geometry in the target
+transfer. This fixture does not establish performance for larger models.
+
 ## Host scene partition scale (2026-12-24)
 
 A release build on Linux decoded synthetic BIMopen query JSON and
