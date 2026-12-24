@@ -16,6 +16,7 @@ use std::{
 const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
 const MAX_VALUE_PAGE_ROWS: usize = 256;
+const MAX_BRANCH_PAGE_ROWS: u16 = 128;
 const MAX_VALUE_PAGE_BYTES: usize = 1 << 20;
 
 #[cfg(test)]
@@ -78,6 +79,43 @@ pub struct RecoveredEdit {
     #[serde(deserialize_with = "present_option")]
     pub receipt: Option<DraftReceipt>,
     pub semantically_validated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchKind {
+    Working,
+    Received,
+    Internal,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BranchEntry {
+    pub name: String,
+    #[serde(deserialize_with = "present_option")]
+    pub head: Option<ContentId>,
+    pub kind: BranchKind,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BranchPage {
+    pub branches: Vec<BranchEntry>,
+    #[serde(deserialize_with = "present_option")]
+    pub next_after: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CreatedBranch {
+    pub name: String,
+    pub head: ContentId,
+    pub created: bool,
+}
+
+#[derive(Clone, Copy)]
+struct BranchCapabilities {
+    rows: u16,
+    received: bool,
+    create: bool,
 }
 
 /// One exact stored record. An absent value has no blob or bytes.
@@ -180,6 +218,7 @@ pub struct EditorClient<R, W> {
     output: W,
     target: EditTarget,
     maximum_frame: usize,
+    branches: BranchCapabilities,
     value_page_limits: Option<ValuePageLimits>,
     overlay_selection_rows: Option<usize>,
     scene_file_bytes: Option<usize>,
@@ -247,11 +286,23 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             }
             _ => None,
         };
+        let branch_rows = greeting
+            .limits
+            .branch_page_rows
+            .unwrap_or(MAX_BRANCH_PAGE_ROWS);
+        if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&branch_rows) {
+            return Err(Error::Protocol("invalid editor branch page limit"));
+        }
         Ok(Self {
             input,
             output,
             target,
             maximum_frame,
+            branches: BranchCapabilities {
+                rows: branch_rows,
+                received: greeting.received_branch_pages,
+                create: greeting.branch_create,
+            },
             value_page_limits,
             overlay_selection_rows,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
@@ -269,6 +320,78 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         let branch = self.target.branch.clone();
         let reply: Head = self.request(Request::Head { branch: &branch })?;
         Ok(reply.head)
+    }
+
+    /// List current branch heads in name order. Pages observe live references.
+    pub fn branches(&mut self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        self.branch_page(after, limit, false)
+    }
+
+    /// List only incoming references when the local owner supports that scope.
+    pub fn received_branches(&mut self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        self.branch_page(after, limit, true)
+    }
+
+    fn branch_page(
+        &mut self,
+        after: Option<&str>,
+        limit: u16,
+        received: bool,
+    ) -> Result<BranchPage> {
+        if !(1..=self.branches.rows).contains(&limit) {
+            return Err(Error::Input("invalid editor branch page size"));
+        }
+        if received
+            && (!self.branches.received || after.is_some_and(|name| !name.starts_with("received/")))
+        {
+            return Err(Error::Input(
+                "editor received branch page is unavailable or has an invalid cursor",
+            ));
+        }
+        let request = if received {
+            Request::ReceivedBranches { after, limit }
+        } else {
+            Request::Branches { after, limit }
+        };
+        let page: BranchPage = self.request(request)?;
+        if page.branches.len() > usize::from(limit)
+            || page.branches.iter().any(|branch| {
+                branch.name.is_empty()
+                    || after.is_some_and(|boundary| branch.name.as_str() <= boundary)
+                    || (received
+                        && (branch.kind != BranchKind::Received
+                            || !branch.name.starts_with("received/")))
+            })
+            || page
+                .branches
+                .windows(2)
+                .any(|pair| pair[0].name >= pair[1].name)
+            || page.next_after.as_deref().is_some_and(|cursor| {
+                page.branches.len() != usize::from(limit)
+                    || page.branches.last().map(|branch| branch.name.as_str()) != Some(cursor)
+            })
+        {
+            return self.protocol_error("invalid editor branch page order, scope or cursor");
+        }
+        Ok(page)
+    }
+
+    /// Fork an ordinary branch at an exact retained revision. The current edit
+    /// session is still bound to the branch selected when connecting.
+    pub fn create_branch(&mut self, name: &str, from: ContentId) -> Result<CreatedBranch> {
+        if !self.branches.create {
+            return Err(Error::Input("editor branch creation is unavailable"));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            branch: CreatedBranch,
+        }
+        let reply: Reply = self.request(Request::CreateBranch { name, from })?;
+        if reply.branch.name != name || reply.branch.head != from {
+            return self
+                .protocol_error("editor branch creation returned an unexpected name or revision");
+        }
+        Ok(reply.branch)
     }
 
     /// Available when the editor advertises bounded record reads.
@@ -664,6 +787,10 @@ struct Greeting {
     shared_admission: bool,
     #[serde(default)]
     guarded_overlay_comparison: bool,
+    #[serde(default)]
+    received_branch_pages: bool,
+    #[serde(default)]
+    branch_create: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -692,6 +819,7 @@ fn valid_preview_url(url: &str) -> bool {
 #[derive(Deserialize)]
 struct GreetingLimits {
     frame_bytes: usize,
+    branch_page_rows: Option<u16>,
     value_page_rows: Option<usize>,
     value_page_bytes: Option<usize>,
     overlay_selection_rows: Option<usize>,
@@ -744,6 +872,18 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    Branches {
+        after: Option<&'a str>,
+        limit: u16,
+    },
+    ReceivedBranches {
+        after: Option<&'a str>,
+        limit: u16,
+    },
+    CreateBranch {
+        name: &'a str,
+        from: ContentId,
+    },
     CompareOverlaySelection {
         before: ContentId,
         after: ContentId,

@@ -347,3 +347,39 @@ fn older_guarded_comparison_server_can_still_serve_other_requests() {
     ));
     assert_eq!(client.head().unwrap(), None);
 }
+
+#[test]
+fn branches_page_and_fork_at_an_exact_head() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["received_branch_pages"] = json!(true);
+    ready["branch_create"] = json!(true);
+    ready["limits"]["branch_page_rows"] = json!(2);
+    let revision = ContentId::hash(b"head");
+    let received = json!({"version":1,"id":1,"ok":true,"result":{
+        "branches":[{"name":"received/a","head":null,"kind":"received"},{"name":"received/b","head":revision,"kind":"received"}],
+        "next_after":"received/b"
+    }});
+    let created = json!({"version":1,"id":2,"ok":true,"result":{
+        "branch":{"name":"design","head":revision,"created":false}
+    }});
+    let bad = json!({"version":1,"id":3,"ok":true,"result":{
+        "branches":[{"name":"received/b","head":revision,"kind":"received"}],
+        "next_after":null
+    }});
+    let mut client =
+        EditorClient::connect(frames(&[ready, received, created, bad]), Vec::new(), target)
+            .unwrap();
+    let page = client.received_branches(None, 2).unwrap();
+    assert_eq!(page.branches[0].head, None);
+    assert_eq!(page.branches[1].head, Some(revision));
+    assert_eq!(
+        client.create_branch("design", revision).unwrap().head,
+        revision
+    );
+    assert!(matches!(
+        client.received_branches(page.next_after.as_deref(), 2),
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(client.head(), Err(Error::Closed)));
+}

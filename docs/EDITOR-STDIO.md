@@ -318,6 +318,9 @@ if that branch already points to the requested revision. This is a
 current reference observation. If the name is occupied at another
 head, the request returns `branch_exists` and preserves the existing
 head. The protected native branch write supplies durability.
+The Rust client exposes `branches`, `received_branches` and
+`create_branch`. It checks page order and continuation boundaries and verifies
+the name and starting revision in a successful branch creation response.
 
 With `branch_delete` enabled, send `delete_branch` with the exact branch
 name and an explicit `expected_head`. Supply the current revision ID for a
