@@ -84,6 +84,68 @@ impl HostSceneInput {
         )
     }
 
+    /// Read one versioned capture exported by the BIMopen command plugin.
+    /// The caller still supplies the retained revision and the host identity mapping.
+    pub fn from_plugin_capture(
+        mut capture: impl Read,
+        limits: SceneLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        const MAGIC: &[u8; 8] = b"BIMVQ\0\x01\0";
+        let mut header = [0; 24];
+        cx.check()?;
+        capture
+            .read_exact(&mut header)
+            .map_err(|_| Error::Invalid("incomplete BIMopen scene query capture header"))?;
+        if &header[..8] != MAGIC {
+            return Err(Error::Invalid("unsupported BIMopen scene query capture"));
+        }
+        let element_bytes = u64::from_be_bytes(header[8..16].try_into().unwrap());
+        let part_bytes = u64::from_be_bytes(header[16..24].try_into().unwrap());
+        let total = element_bytes
+            .checked_add(part_bytes)
+            .and_then(|size| size.checked_add(header.len() as u64))
+            .ok_or(Error::Limit("scene query capture bytes"))?;
+        if total > limits.max_scene_bytes.min(cx.remaining_input_bytes()) as u64 {
+            return Err(Error::Limit("scene query capture bytes"));
+        }
+        cx.charge_input(header.len())?;
+        // Buffer the first array to let the existing streaming decoder read both
+        // arrays concurrently from independently bounded readers.
+        let mut elements = Vec::new();
+        elements
+            .try_reserve_exact(element_bytes as usize)
+            .map_err(|_| Error::Limit("scene query capture element allocation"))?;
+        let mut elements_reader = capture.by_ref().take(element_bytes);
+        elements_reader
+            .read_to_end(&mut elements)
+            .map_err(|_| Error::Invalid("cannot read scene query capture elements"))?;
+        if elements_reader.limit() != 0 {
+            return Err(Error::Invalid(
+                "incomplete BIMopen scene query capture elements",
+            ));
+        }
+        let mut parts = capture.by_ref().take(part_bytes);
+        let scene = Self::from_plugin_readers(elements.as_slice(), &mut parts, limits, cx)?;
+        if parts.limit() != 0 {
+            return Err(Error::Invalid(
+                "incomplete BIMopen scene query capture parts",
+            ));
+        }
+        let mut trailing = [0];
+        cx.check()?;
+        if capture
+            .read(&mut trailing)
+            .map_err(|_| Error::Invalid("cannot finish BIMopen scene query capture"))?
+            != 0
+        {
+            return Err(Error::Invalid(
+                "trailing data in BIMopen scene query capture",
+            ));
+        }
+        Ok(scene)
+    }
+
     /// Decode host query arrays from streams without holding the JSON bodies.
     /// Both readers share one input allowance, including trailing whitespace.
     /// The checked geometry and metadata remain in memory for partitioning.
@@ -359,6 +421,40 @@ mod tests {
         {"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]},
         {"id":7,"category":"Walls","material":"Glass","color":[0,0,1,0.5],"tris":[0,0,2,1,0,2,0,1,2]}
     ]"#;
+
+    #[test]
+    fn plugin_capture_checks_framing_and_preserves_geometry() {
+        let limits = SceneLimits::default();
+        let mut capture = b"BIMVQ\0\x01\0".to_vec();
+        capture.extend_from_slice(&(ELEMENTS.len() as u64).to_be_bytes());
+        capture.extend_from_slice(&(PARTS.len() as u64).to_be_bytes());
+        capture.extend_from_slice(ELEMENTS);
+        capture.extend_from_slice(PARTS);
+        let decode = |bytes: &[u8], limits| {
+            let mut cx =
+                OperationContext::new(OperationLimits::default(), &ClockFixture, &NeverCancelled)
+                    .unwrap();
+            HostSceneInput::from_plugin_capture(bytes, limits, &mut cx)
+        };
+        let scene = decode(&capture, limits).unwrap();
+        assert_eq!(scene.parts().len(), 2);
+        assert_eq!(scene.bounds().unwrap().max, [1.0, 1.0, 2.0]);
+        assert!(decode(&capture[..capture.len() - 1], limits).is_err());
+        assert!(
+            decode(
+                &capture,
+                SceneLimits {
+                    max_scene_bytes: capture.len() - 1,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
+        capture.push(0);
+        assert!(decode(&capture, limits).is_err());
+        capture[0] = 0;
+        assert!(decode(&capture, limits).is_err());
+    }
 
     #[test]
     fn joins_host_uid_and_preserves_every_material_part() {

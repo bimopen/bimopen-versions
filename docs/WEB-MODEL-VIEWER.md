@@ -457,6 +457,33 @@ runtime geometry plugins. Runtime plugin export, visual additions and
 removals with complete host coverage, and large-model latency remain
 separate qualification tasks.
 
+## Manual export from the BIMopen command plugin
+
+The optional source in `integrations/bimopen-scene-export` targets the
+BIMopen command plugin API 0.4. Set `BIMOPEN_PLUGIN_WIT` to the host's WIT
+directory and build the component:
+
+```sh
+cargo build --locked --release --target wasm32-wasip2 \
+  --manifest-path integrations/bimopen-scene-export/Cargo.toml
+```
+
+Package `plugin.json` with the resulting
+`bimopen_versions_scene_export.wasm` under the plugin ID
+`bimopen-versions-scene-export`. **Export Versions scene input** reads
+`elements` and `parts` in one command invocation and offers a
+`.bimvquery` file through the host's save interface. It does not open a
+Versions repository or write the BIMopen model.
+
+The capture is bounded to 32 MiB after the host returns the query data.
+Its binary envelope is the eight-byte marker `BIMVQ\0\x01\0`, two
+unsigned big-endian 64-bit lengths, then the original element and part
+JSON arrays. The lengths and input limits are verified by
+`HostSceneInput::from_plugin_capture`. It returns representation-only
+query identities unless the host supplies a permanent mapping. The
+capture alone does not bind to a committed revision or certify complete
+geometry. That binding remains with the supervising host.
+
 ## Next delivery steps
 
 1. Define the handoff for a headless BIMopen run that generates meshes from

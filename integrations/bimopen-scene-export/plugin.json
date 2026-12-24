@@ -1,0 +1,9 @@
+{
+  "id": "bimopen-versions-scene-export",
+  "version": "0.1.0",
+  "api": "0.4",
+  "world": "command",
+  "name": "BIMopen Versions Scene Export",
+  "license": "AGPL-3.0-or-later",
+  "description": "Exports geometry and element descriptions from the open project."
+}
