@@ -50,6 +50,13 @@ Pass `--title "Project name" --model-name model.bpr` to label the browser
 view. These optional names apply to the session. They do not refer to files
 on the local filesystem.
 
+In **Compare**, choose two branches and select **Branch history** to see
+the number of saved revisions unique to each branch and shared by both.
+The comparison follows every merge parent. Select **Compare in 3D** or
+**Compare text** to inspect the saved contents separately. The history
+view was checked in Chrome on a retained Casa fixture in both branch
+orders.
+
 For a repository containing one opaque text file, display a name such as
 `README.md`, `LICENSE` or `notes.txt`. The branch page and history then open
 the exact saved file. The local service reconstructs and verifies up to
