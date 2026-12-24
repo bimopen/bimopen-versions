@@ -610,6 +610,58 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         "head changed",
     );
 
+    {
+        use bimv_bimopen::native::archive2027::{ArchiveDiffOptions, diff};
+        use bimv_core::{
+            Repository,
+            adapter::{Clock, NeverCancelled, OperationContext, OperationLimits},
+        };
+
+        struct ZeroClock;
+        impl Clock for ZeroClock {
+            fn now(&self) -> std::time::Duration {
+                std::time::Duration::ZERO
+            }
+        }
+
+        let repository = Repository::open(&repo).unwrap();
+        let compare = |cx: &mut OperationContext<'_>| {
+            diff(
+                &repository,
+                first_id.parse().unwrap(),
+                next_id.parse().unwrap(),
+                ArchiveDiffOptions {
+                    table: None,
+                    max_samples: 1,
+                    comparison: Default::default(),
+                },
+                cx,
+            )
+        };
+        let limits = OperationLimits::default();
+        let mut complete = OperationContext::new(limits, &ZeroClock, &NeverCancelled).unwrap();
+        complete.reserve_staging(17).unwrap();
+        assert_eq!(compare(&mut complete).unwrap().rows.len(), 1);
+        assert!(complete.work().staging_bytes > 17);
+        let mut interrupted = OperationContext::new(
+            OperationLimits {
+                max_work: complete.work().work - 1,
+                ..limits
+            },
+            &ZeroClock,
+            &NeverCancelled,
+        )
+        .unwrap();
+        interrupted.reserve_staging(17).unwrap();
+        assert!(
+            compare(&mut interrupted)
+                .unwrap_err()
+                .to_string()
+                .contains("work")
+        );
+        assert_eq!(interrupted.work().staging_bytes, 17);
+    }
+
     let floor = std::fs::read(&witness).unwrap();
     let args = ["bimopen", "archive", "diff", path(&repo), first_id, next_id];
     let report = ok(&args);

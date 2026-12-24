@@ -216,6 +216,23 @@ pub fn diff(
     options: ArchiveDiffOptions<'_>,
     cx: &mut OperationContext<'_>,
 ) -> Result<ArchiveDiffReport> {
+    let staging_before = cx.work().staging_bytes;
+    let result = collect_diff(repository, before, after, options, cx);
+    if result.is_err() {
+        // The partial report is dropped on failure. Preserve reservations
+        // belonging to the caller and leave cumulative work charged.
+        cx.release_staging(cx.work().staging_bytes - staging_before)?;
+    }
+    result
+}
+
+fn collect_diff(
+    repository: &Repository,
+    before: ContentId,
+    after: ContentId,
+    options: ArchiveDiffOptions<'_>,
+    cx: &mut OperationContext<'_>,
+) -> Result<ArchiveDiffReport> {
     if options.max_samples > 1_000 {
         return Err(Error::Limit("archive diff samples"));
     }
