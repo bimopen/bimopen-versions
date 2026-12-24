@@ -10,6 +10,15 @@ The explicitly selected [DAG integration workflow](MERGE-DAG.md) adds workspace 
 
 ## Native 2027 archive
 
+The archive comparison opens both revisions in one pinned read. Each
+revision envelope is verified independently. If both envelopes point to
+the same verified tree root, the second endpoint reuses its verification
+while consuming its full logical input, metadata and record budgets.
+Changed payloads are read and hash-checked from the commitments discovered
+by the structural comparison in that comparison's pinned read. These
+optimizations preserve exact record comparison; they provide no semantic
+validation or additional identity guarantees.
+
 The 2027 layout has its own archival descriptor under the generic
 adapter contract. Use it to retain and reconstruct a quiescent file
 such as a project, template or component.

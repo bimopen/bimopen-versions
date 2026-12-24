@@ -1589,8 +1589,14 @@ retained revision and adapter declaration. Wire v2 adds adapter-authored
 coverage explanations and per-element presentation data. Explicit local
 archival retains a checksummed scene per revision in the repository directory.
 The viewer provides six section-box face controls with stencil fills on
-closed meshes. Portable scene backup and exchange and automatic host
-regeneration remain open. The browser independently checks
+closed meshes. A [backup with scenes](LOCAL-WEB.md#back-up-a-project-with-archived-scenes)
+carries canonical history and the archived scenes with a pinned inventory.
+[Selected scene packages](RESUMABLE-TRANSFER.md#send-the-scenes-selected-for-retained-revisions)
+can travel separately from model deltas; the receiving replica must already
+retain the revisions before attaching the verified scenes. Spatial tile
+sets are supported by the version-2 scene index. Automatic regeneration by
+the format host and qualification on large real projects remain open.
+The browser independently checks
 the exact project/revision, frame sizes, geometry bounds and
 completion counters before drawing. HTTP delivery uses a fixed 64 KiB buffer;
 failed provider streams do not emit a successful terminal chunk.
