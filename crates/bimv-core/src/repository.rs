@@ -32,6 +32,19 @@ pub(crate) const FORMAT_V2: &[u8] = b"bimv-authority-journal-v2";
 pub(crate) const FORMAT_V3: &[u8] = b"bimv-signed-realization-v3";
 pub(crate) const FORMAT_V4: &[u8] = b"bimv-credential-lifecycle-v4";
 
+fn removable_branch_name(branch: &str) -> Result<()> {
+    branch_name(branch)?;
+    if matches!(
+        branch.split('/').next(),
+        Some("received" | "exchange" | "review" | "workflow" | "rebase")
+    ) {
+        return Err(Error::Invalid(
+            "managed branch references require their owning workflow".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub const MAX_BRANCH_PAGE_ROWS: u16 = 128;
 
 #[derive(Debug, Serialize)]
@@ -583,15 +596,48 @@ impl Repository {
     /// Remove one ordinary LocalDraft branch name after an exact head check.
     /// Immutable revisions, objects and transaction receipts remain retained.
     pub fn delete_branch(&self, branch: &str, expected_head: Option<ContentId>) -> Result<()> {
-        branch_name(branch)?;
-        if matches!(
-            branch.split('/').next(),
-            Some("received" | "exchange" | "review" | "workflow" | "rebase")
-        ) {
+        self.delete_branch_checked(branch, expected_head, None)
+    }
+
+    /// Remove a working branch whose exact head is reachable from another
+    /// working branch's exact head. Ancestry follows every merge parent.
+    /// Both references are checked atomically before removing the source.
+    pub fn delete_merged_branch(
+        &self,
+        branch: &str,
+        expected_head: ContentId,
+        target: &str,
+        expected_target_head: ContentId,
+        limits: crate::revision_graph::GraphLimits,
+    ) -> Result<crate::revision_graph::GraphReport> {
+        removable_branch_name(branch)?;
+        removable_branch_name(target)?;
+        if branch == target {
             return Err(Error::Invalid(
-                "managed branch references require their owning workflow".into(),
+                "merge target must be a different working branch".into(),
             ));
         }
+        let proof = self.is_ancestor(expected_head, expected_target_head, limits)?;
+        if !proof.value {
+            return Err(Error::Invalid(
+                "the source head is not in the target branch history".into(),
+            ));
+        }
+        self.delete_branch_checked(
+            branch,
+            Some(expected_head),
+            Some((target, expected_target_head)),
+        )?;
+        Ok(proof.report)
+    }
+
+    fn delete_branch_checked(
+        &self,
+        branch: &str,
+        expected_head: Option<ContentId>,
+        merged_into: Option<(&str, ContentId)>,
+    ) -> Result<()> {
+        removable_branch_name(branch)?;
         let mut tx = self.db.begin_write()?;
         tx.set_durability(Durability::Immediate)?;
         let profile = crate::schema::write_profile(&tx)?;
@@ -608,6 +654,14 @@ impl Repository {
             return Err(Error::HeadChanged);
         }
         drop(current);
+        if let Some((target, expected)) = merged_into {
+            let current = refs
+                .get(target)?
+                .ok_or_else(|| Error::BranchMissing(target.into()))?;
+            if read_head(current.value())? != Some(expected) {
+                return Err(Error::HeadChanged);
+            }
+        }
         if refs.remove(branch)?.is_none() {
             return Err(Error::HeadChanged);
         }

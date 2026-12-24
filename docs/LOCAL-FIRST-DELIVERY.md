@@ -167,6 +167,15 @@ bimv head repository --branch design/option-b
 bimv branch-delete repository design/option-b --expected-head "$HEAD"
 ```
 
+To close it only after integration into another working branch, add
+`--merged-into main`. The command verifies that the observed source head
+is reachable from the destination head through revision parents, including
+merge parents. It rechecks both branch heads in the same write transaction
+that removes the source reference. A missing, empty, changed or unrelated
+target refuses the deletion. The graph inspection is bounded and may
+refuse a history beyond its limits.
+
+
 For an empty branch, use `--expected-empty`. The operation removes the
 reference and retains its revisions, objects and transaction history; it
 does not run garbage collection. A later branch can be created at any

@@ -279,6 +279,20 @@ fn branch_delete_uses_exact_head_and_keeps_history_readable() {
 
     result(&call(&["branch", path, "empty"]));
     result(&call(&["branch-delete", path, "empty", "--expected-empty"]));
+
+    result(&call(&["branch", path, "integrated", "--from", &revision]));
+    let guarded = result(&call(&[
+        "branch-delete",
+        path,
+        "integrated",
+        "--expected-head",
+        &revision,
+        "--merged-into",
+        "main",
+    ]));
+    assert_eq!(guarded["result"]["merged_into"]["branch"], "main");
+    assert_eq!(guarded["result"]["merged_into"]["head"], revision);
+    assert_eq!(result(&call(&["head", path]))["result"]["head"], revision);
 }
 #[test]
 fn malformed_or_unknown_request_fields_do_not_advance_a_branch() {

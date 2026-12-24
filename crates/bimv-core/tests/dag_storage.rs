@@ -148,6 +148,37 @@ fn merged(
     (repo, ours, theirs, result, request)
 }
 #[test]
+fn guarded_branch_deletion_requires_reachability_and_both_exact_heads() {
+    let directory = private_directory();
+    let (repo, ours, theirs, merged, _) = merged(&directory.path().join("repo"));
+    repo.create_branch("unmerged", Some(ours)).unwrap();
+    assert!(matches!(
+        repo.delete_merged_branch("alternate", theirs, "unmerged", ours, Default::default()),
+        Err(bimv_core::Error::Invalid(_))
+    ));
+    assert!(matches!(
+        repo.delete_merged_branch("alternate", theirs, "unmerged", merged, Default::default()),
+        Err(bimv_core::Error::HeadChanged)
+    ));
+    repo.create_branch("advanced", Some(merged)).unwrap();
+    assert!(matches!(
+        repo.delete_merged_branch("advanced", theirs, "main", merged, Default::default()),
+        Err(bimv_core::Error::HeadChanged)
+    ));
+    assert_eq!(repo.head("alternate").unwrap(), Some(theirs));
+    assert_eq!(repo.head("advanced").unwrap(), Some(merged));
+
+    repo.delete_merged_branch("alternate", theirs, "main", merged, Default::default())
+        .unwrap();
+    assert!(matches!(
+        repo.head("alternate"),
+        Err(bimv_core::Error::BranchMissing(_))
+    ));
+    assert_eq!(repo.head("main").unwrap(), Some(merged));
+    assert_eq!(repo.value(theirs, key(2)).unwrap(), Some(vec![2]));
+}
+
+#[test]
 fn every_base_family_round_trips_legacy_and_explicit_v5_without_rewriting_old_ids() {
     for (role, expected) in [
         RepositoryProfile::LocalDraft,

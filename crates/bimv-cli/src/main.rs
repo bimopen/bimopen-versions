@@ -266,6 +266,9 @@ enum Command {
         /// Assert that the branch exists and is empty.
         #[arg(long)]
         expected_empty: bool,
+        /// Require the source head to be reachable from this working branch.
+        #[arg(long, requires = "expected_head")]
+        merged_into: Option<String>,
     },
     /// Inspect revision metadata.
     Revision {
@@ -774,14 +777,31 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             name,
             expected_head,
             expected_empty,
+            merged_into,
         } => {
-            let expected = if expected_empty {
-                None
+            let repo = Repository::open(path)?;
+            let mut result = json!({"branch":name,"deleted":true,"history_retained":true,"objects_deleted":false});
+            if let Some(target) = merged_into {
+                let expected = expected_head.ok_or("--expected-head is required")?;
+                let target_head = repo.head(&target)?.ok_or("merge target branch is empty")?;
+                let report = repo.delete_merged_branch(
+                    &name,
+                    expected,
+                    &target,
+                    target_head,
+                    Default::default(),
+                )?;
+                result["merged_into"] =
+                    json!({"branch":target,"head":target_head,"graph_report":report});
             } else {
-                Some(expected_head.ok_or("--expected-head is required")?)
-            };
-            Repository::open(path)?.delete_branch(&name, expected)?;
-            json!({"branch":name,"deleted":true,"history_retained":true,"objects_deleted":false})
+                let expected = if expected_empty {
+                    None
+                } else {
+                    Some(expected_head.ok_or("--expected-head is required")?)
+                };
+                repo.delete_branch(&name, expected)?;
+            }
+            result
         }
         Command::Revision {
             path,
