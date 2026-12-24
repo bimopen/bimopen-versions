@@ -174,7 +174,13 @@
     return output;
   }
 
-  async function openDocument(revision, branchLabel, source = !markdownFile) {
+  function setViewerBack(button, panel) {
+    const labels = { contents: "Project files", code: "History", changes: "Compare revisions" };
+    button.dataset.openPanel = panel;
+    button.textContent = `← ${labels[panel]}`;
+  }
+
+  async function openDocument(revision, branchLabel, returnPanel, source = !markdownFile) {
     documentRequest?.abort();
     const request = new AbortController();
     documentRequest = request;
@@ -188,7 +194,8 @@
     info.textContent = source ? "Reading saved text…" : "Formatting saved Markdown…";
     mode.hidden = !markdownFile;
     mode.textContent = source ? "View formatted Markdown" : "View source";
-    mode.onclick = () => openDocument(revision, branchLabel, !source);
+    mode.onclick = () => openDocument(revision, branchLabel, returnPanel, !source);
+    setViewerBack(document.querySelector("#document-back"), returnPanel);
     text.hidden = markdown.hidden = true;
     text.textContent = "";
     markdown.replaceChildren();
@@ -218,15 +225,14 @@
     }
   }
 
-  function openModel(revision, message = "", branchLabel = selectedBranch) {
+  function openModel(revision, message = "", branchLabel = selectedBranch, returnPanel = "contents") {
     if (!revision) return;
     if (documentFile) {
-      openDocument(revision, branchLabel);
+      openDocument(revision, branchLabel, returnPanel);
       return;
     }
     visualComparison = null;
-    modelBack.dataset.openPanel = "contents";
-    modelBack.textContent = "← Project files";
+    setViewerBack(modelBack, returnPanel);
     document.querySelector("#model-file-title").textContent = contentsModel.textContent;
     document.querySelector("#model-summary-branch").textContent = branchLabel;
     document.querySelector("#model-summary-revision").textContent = revision.slice(0, 12);
@@ -277,10 +283,9 @@
     }
   }
 
-  function openVisualComparison(before, after, beforeLabel, afterLabel) {
+  function openVisualComparison(before, after, beforeLabel, afterLabel, returnPanel = "changes") {
     visualComparison = { before, after, beforeLabel, afterLabel };
-    modelBack.dataset.openPanel = "changes";
-    modelBack.textContent = "← Compare revisions";
+    setViewerBack(modelBack, returnPanel);
     document.querySelector("#model-file-title").textContent = `3D comparison · ${contentsModel.textContent}`;
     modelViewer.selectComparison(projectId, before, after, beforeLabel, afterLabel);
     switchPanel("model");
@@ -558,7 +563,7 @@
         const actions = el("div", "revision-actions");
         const open = el("button", "inline-action", documentFile ? "View document at this revision" : "View model at this revision");
         open.type = "button";
-        open.addEventListener("click", () => openModel(revision.revision, revision.message));
+        open.addEventListener("click", () => openModel(revision.revision, revision.message, selectedBranch, "code"));
         actions.append(open);
         if (revision.parents.length > 0) {
           const multipleParents = revision.parents.length > 1;
@@ -578,9 +583,10 @@
           compare.type = "button";
           compare.addEventListener("click", () => {
             const parentIndex = multipleParents ? Number(parentSelect.value) : 0;
-            const compareRevision = documentFile ? compareText : openVisualComparison;
-            compareRevision(revision.parents[parentIndex], revision.revision,
-              multipleParents ? `Parent ${parentIndex + 1}` : "Previous revision", "Selected revision");
+            const parent = revision.parents[parentIndex];
+            const parentLabel = multipleParents ? `Parent ${parentIndex + 1}` : "Previous revision";
+            if (documentFile) compareText(parent, revision.revision, parentLabel, "Selected revision");
+            else openVisualComparison(parent, revision.revision, parentLabel, "Selected revision", "code");
           });
           actions.append(compare);
         }
