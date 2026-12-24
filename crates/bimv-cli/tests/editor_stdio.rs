@@ -2085,6 +2085,7 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
 
     let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
     assert!(editor.structured_replay);
+    editor.ok(json!({"op":"open_edit","revision":source_tip}));
     let started = editor.ok(replay(json!({
         "action":"start","operation":WorkflowOperationId::from_bytes([81;16]),
         "boundary":fixture.base,"source_tip":source_tip,"onto":onto_tip,"onto_branch":"onto",
@@ -2123,6 +2124,7 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
         "workspace_transaction":TransactionId::from_bytes([84;16]),
         "message":"Replay source changes","allow_unvalidated":true
     })));
+    assert_eq!(finished["edit_session_closed"], false);
     assert_eq!(finished["replay"]["outcome"], "applied");
     assert_eq!(finished["replay"]["semantically_validated"], false);
     let ready = finished["replay"]["checkpoint"].clone();
@@ -2139,16 +2141,29 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
         json!(onto_tip)
     );
 
-    let published = editor.ok(replay(json!({
+    let publish = replay(json!({
         "action":"publish","workspace":{"genesis":started["genesis"],"checkpoint":ready},
         "event_transaction":TransactionId::from_bytes([85;16]),
         "workspace_transaction":TransactionId::from_bytes([86;16]),"allow_unvalidated":true
-    })));
+    }));
+    let published = editor.ok(publish.clone());
+    assert_eq!(published["edit_session_closed"], true);
     assert_eq!(published["replay"]["state"]["phase"], "published");
-    assert_ne!(
-        editor.ok(json!({"op":"head","branch":"main"}))["head"],
-        json!(source_tip)
+    let new_tip = editor.ok(json!({"op":"head","branch":"main"}))["head"].clone();
+    assert_ne!(new_tip, json!(source_tip));
+    let opened = editor.ok(json!({"op":"open_edit","revision":new_tip}));
+    let retry = editor.ok(publish);
+    assert_eq!(retry["edit_session_closed"], false);
+    assert_eq!(retry["replay"]["event"], published["replay"]["event"]);
+    assert_eq!(retry["replay"]["workspace_receipt"]["replayed"], true);
+    let edit = batch(
+        new_tip,
+        &opened["session"]["declaration"],
+        b"after-rebase",
+        89,
     );
+    editor.ok(json!({"op":"prepare_edit","batch":edit}));
+    editor.shutdown();
 }
 
 #[test]

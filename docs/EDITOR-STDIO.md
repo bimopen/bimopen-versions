@@ -638,7 +638,11 @@ connection restart. Start and every transition are guarded by exact refs and
 idempotent transaction receipts. Apply, Skip and publication require
 `allow_unvalidated: true`; this records the explicit local choice and does
 not claim semantic validation. A prepared editor batch must be committed or
-discarded before advancing or publishing replay. The replay workspace has a
+discarded before advancing or publishing replay. Applying a step only
+updates the candidate and workspace. Fresh publication closes an open
+edit baseline on the working branch so the host can reload the published
+revision. An exact publication retry preserves a newer open baseline.
+The replay workspace has a
 separate namespace and is not listed by `integration_workspaces`.
 
 ## Revert a local revision

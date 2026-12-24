@@ -276,7 +276,6 @@ impl Replay<'_> {
                     self.limits,
                     cx,
                 )?;
-                model_changed = finished.model_changed;
                 finished.result
             }
             Request::Publish {
@@ -302,6 +301,7 @@ impl Replay<'_> {
                     self.limits,
                     cx,
                 )?;
+                model_changed = !receipt.workspace.replayed;
                 json!({"genesis":at.genesis,"checkpoint":receipt.workspace.revision,"event":receipt.event,"state":commands::replay_state(receipt.state),"workspace_receipt":receipt.workspace})
             }
             Request::Cancel {
