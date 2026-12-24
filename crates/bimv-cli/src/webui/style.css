@@ -152,7 +152,10 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .viewer-object-results { grid-column: 1 / -1; display: grid; gap: 6px; }
 .viewer-object-results details { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; color: var(--text); font-size: 13px; }
 .viewer-object-results summary { cursor: pointer; }
+.viewer-category-page { display: grid; gap: 6px; }
 .viewer-category-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.viewer-page-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.viewer-page-controls span { font-size: 12px; color: var(--muted); }
 .model-regions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .model-regions select { max-width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); }
 .model-coverage { padding: 9px 11px; border-left: 3px solid #d59a3d; color: var(--text); background: var(--surface); font-size: 13px; }
@@ -161,6 +164,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .model-properties dl { max-height: 340px; overflow-y: auto; overflow-wrap: anywhere; }
 .viewer-controls .model-note { grid-column: 1 / -1; margin: 0; }
 .viewer-object-results button { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); cursor: pointer; }
+.viewer-object-results button:disabled { opacity: .6; cursor: default; }
 .viewer-object-results button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface)); }
 .model-viewport.has-scene .viewport-message { display: none; }
 .model-viewport.has-scene { cursor: grab; }

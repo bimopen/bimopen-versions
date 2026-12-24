@@ -1711,43 +1711,99 @@
       }
     });
 
+    function renderMatchPages(container, entries, pageSize, renderEntry, label) {
+      const content = document.createElement("div");
+      content.className = label === "elements" ? "viewer-category-items" : "viewer-category-page";
+      container.append(content);
+      if (entries.length <= pageSize) {
+        content.append(...entries.map(renderEntry));
+        return;
+      }
+
+      const navigation = document.createElement("div");
+      navigation.className = "viewer-page-controls";
+      navigation.setAttribute("role", "group");
+      navigation.setAttribute("aria-label", `Browse ${label}`);
+      const previous = document.createElement("button");
+      previous.type = "button";
+      previous.textContent = "Previous";
+      const next = document.createElement("button");
+      next.type = "button";
+      next.textContent = "Next";
+      const range = document.createElement("span");
+      range.setAttribute("aria-live", "polite");
+      navigation.append(previous, range, next);
+      container.append(navigation);
+
+      let start = 0;
+      function showPage() {
+        const end = Math.min(start + pageSize, entries.length);
+        content.replaceChildren(...entries.slice(start, end).map(renderEntry));
+        previous.disabled = start === 0;
+        next.disabled = end === entries.length;
+        range.textContent = `${start + 1}–${end} of ${entries.length} ${label}`;
+        if (document.activeElement === previous && previous.disabled) next.focus();
+        if (document.activeElement === next && next.disabled) previous.focus();
+      }
+      previous.addEventListener("click", () => {
+        start -= pageSize;
+        showPage();
+      });
+      next.addEventListener("click", () => {
+        start += pageSize;
+        showPage();
+      });
+      showPage();
+    }
+
     function renderMatches() {
       const query = search.value.trim().toLocaleLowerCase();
       const groups = new Map();
       for (const [index, object] of objects.entries()) {
-        if (object.primary !== index) continue;
-        if (query && !object.searchText.includes(query)) continue;
-        if (!groups.has(object.category)) groups.set(object.category, { count: 0, visible: [] });
-        const group = groups.get(object.category);
-        group.count += 1;
-        if (group.visible.length < 30) group.visible.push(index);
+        if (object.primary !== index || (query && !object.searchText.includes(query))) continue;
+        let group = groups.get(object.category);
+        if (!group) {
+          group = [];
+          groups.set(object.category, group);
+        }
+        group.push(index);
       }
       results.replaceChildren();
+      if (groups.size === 0) {
+        if (query) results.append(document.createTextNode("No matching element in this scene."));
+        return;
+      }
       const ordered = [...groups].sort(([a], [b]) => a.localeCompare(b));
-      for (const [category, matches] of ordered.slice(0, 64)) {
+      renderMatchPages(results, ordered, 64, ([category, matches]) => {
         const group = document.createElement("details");
         const title = document.createElement("summary");
-        title.textContent = `${category} (${matches.count.toLocaleString()})`;
-        group.open = Boolean(query) || ordered.length <= 6;
+        title.textContent = `${category} (${matches.length.toLocaleString()})`;
         group.append(title);
-        const list = document.createElement("div");
-        list.className = "viewer-category-items";
-        for (const index of matches.visible) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.textContent = objects[index].label;
-          button.title = objects[index].label;
-          button.setAttribute("aria-pressed", String(renderer?.selected === index));
-          button.dataset.objectIndex = String(index);
-          button.addEventListener("click", () => selectObject(index));
-          list.append(button);
+        function renderCategory() {
+          renderMatchPages(group, matches, 30, (index) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = objects[index].label;
+            button.title = objects[index].label;
+            button.setAttribute("aria-pressed", String(renderer?.selected === index));
+            button.dataset.objectIndex = String(index);
+            button.addEventListener("click", () => selectObject(index));
+            return button;
+          }, "elements");
         }
-        if (matches.count > 30) list.append(document.createTextNode("Showing 30 elements. Search to narrow the list."));
-        group.append(list);
-        results.append(group);
-      }
-      if (query && groups.size === 0) results.append(document.createTextNode("No matching element in this scene."));
-      if (groups.size > 64) results.append(document.createTextNode("Showing 64 categories. Search to narrow the list."));
+        if (ordered.length <= 6) {
+          group.open = true;
+          renderCategory();
+        } else {
+          const open = () => {
+            if (!group.open) return;
+            group.removeEventListener("toggle", open);
+            renderCategory();
+          };
+          group.addEventListener("toggle", open);
+        }
+        return group;
+      }, "categories");
     }
 
     function setDiffMode(enabled) {
@@ -1893,7 +1949,7 @@
       selection.hidden = false;
       showProperties(objects[index]);
       const currentList = renderer.comparison ? diffResults : results;
-      for (const item of currentList.querySelectorAll("button")) {
+      for (const item of currentList.querySelectorAll("[data-object-index]")) {
         item.setAttribute("aria-pressed", String(Number(item.dataset.objectIndex) === index));
       }
     }

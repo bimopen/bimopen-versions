@@ -120,7 +120,12 @@ drag orbits it. Primary drag also orbits unless the Pan tool is active. The
 wheel zooms around the cursor. The orientation cube follows the camera and
 its faces choose one of six orthographic directions. Home resets rotation,
 zoom and pan. Click a visible surface or use the category search to select an
-element and inspect its adapter-supplied properties. The selection blends cyan
+element and inspect its adapter-supplied properties. The search covers all
+loaded elements. The list shows up to 64 categories per page and up to
+30 elements per opened category page. Categories that start closed
+build their element controls when first opened. A Chrome component
+check exercised search, paging and selection on a synthetic 100,000-element
+list without loading geometry. The selection blends cyan
 over the nearest visible surface and adds a bright outline. Clicking empty space
 clears it. The Section box button toggles clipping, and each of the six face
 handles can be dragged or moved with the arrow keys. The box is a local view
