@@ -11,7 +11,7 @@ use bimv_bimopen::{
         IntegrationStatus,
         dag::DagIntegrationStatus,
         edited::EditedIntegrationStatus,
-        history::{self, LegacyIntegrationInspection, LegacyReadLimits, LegacyRebaseInspection},
+        history::{self, LegacyIntegrationInspection, LegacyRebaseInspection},
         incremental::IncrementalIntegrationStatus,
     },
 };
@@ -29,11 +29,7 @@ use std::path::PathBuf;
 pub(crate) struct StatusArgs {
     path: PathBuf,
     /// Exact genesis of a structured workspace or guarded replay.
-    #[arg(
-        long,
-        required_unless_present = "workspace_branch",
-        conflicts_with = "workspace_branch"
-    )]
+    #[arg(long, conflicts_with = "workspace_branch")]
     genesis: Option<ContentId>,
     /// Original workspace name for a legacy integration checkpoint.
     #[arg(long)]
@@ -57,13 +53,14 @@ impl StatusArgs {
         cx: &mut OperationContext<'_>,
     ) -> Result<Value> {
         let repo = Repository::open(&self.path)?;
-        if let Some(branch) = &self.workspace_branch {
-            return legacy_integration(&repo, branch, self.checkpoint, self.legacy.edited())
-                .map(local_observation);
-        }
-        let genesis = self
-            .genesis
-            .ok_or_else(|| Error::Invalid("missing workflow genesis".into()))?;
+        let Some(genesis) = self.genesis else {
+            let limits = self.legacy.edited();
+            let observation = match &self.workspace_branch {
+                Some(branch) => history::inspect_at(&repo, branch, self.checkpoint, limits)?,
+                None => history::inspect_revision(&repo, self.checkpoint, limits)?,
+            };
+            return legacy_integration(&observation).map(local_observation);
+        };
         match repo.workflow_genesis_format(genesis)? {
             WorkflowGenesisFormat::Structured => {
                 Ok(report(status(repo.describe_workflow_workspace(
@@ -89,13 +86,7 @@ impl StatusArgs {
     }
 }
 
-fn legacy_integration(
-    repo: &Repository,
-    branch: &str,
-    checkpoint: ContentId,
-    limits: LegacyReadLimits,
-) -> Result<Value> {
-    let observation = history::inspect_at(repo, branch, checkpoint, limits)?;
+fn legacy_integration(observation: &LegacyIntegrationInspection) -> Result<Value> {
     let profile = observation.profile();
     macro_rules! describe {
         ($observed:ident, $active:path, $finalized:path) => {{

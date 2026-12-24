@@ -217,6 +217,18 @@ fn explicit_profile_three_retains_both_parents_and_dag_history_is_not_first_pare
             .as_str()
             .unwrap(),
     ]);
+    assert_eq!(
+        ok(&[
+            "workflow",
+            "status",
+            p(&fixture.path),
+            "--checkpoint",
+            result["integration"]["workspace"]["revision"]
+                .as_str()
+                .unwrap()
+        ]),
+        historical
+    );
     assert_eq!(historical["history_profile"], 3);
     assert_eq!(historical["state"]["completion"]["result"], model);
     assert_eq!(

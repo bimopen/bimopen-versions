@@ -61,7 +61,7 @@ pub fn inspect_at(
         Ok(_) | Err(bimv_core::Error::BranchMissing(_)) => {}
         Err(error) => return Err(error.into()),
     }
-    inspect_selected(repository, workspace, revision, limits)
+    inspect_selected(repository, Some(workspace), revision, limits)
 }
 
 /// Select the live head once, then inspect only that immutable revision.
@@ -74,11 +74,20 @@ pub fn inspect(
     let revision = repository
         .head(workspace)?
         .ok_or(Error::Invalid("empty integration workspace"))?;
-    inspect_selected(repository, workspace, revision, limits)
+    inspect_selected(repository, Some(workspace), revision, limits)
 }
+/// Discover the original workspace from a retained integration checkpoint.
+pub fn inspect_revision(
+    repository: &Repository,
+    revision: ContentId,
+    limits: LegacyReadLimits,
+) -> Result<LegacyIntegrationInspection> {
+    inspect_selected(repository, None, revision, limits)
+}
+
 fn inspect_selected(
     repository: &Repository,
-    workspace: &str,
+    workspace: Option<&str>,
     revision: ContentId,
     limits: LegacyReadLimits,
 ) -> Result<LegacyIntegrationInspection> {
@@ -101,13 +110,43 @@ fn inspect_selected(
                     "unsupported or misplaced legacy integration state",
                 ));
             }
-            if selected.replace(profile).is_some() {
+            if selected.replace((profile, bytes, header, cap)).is_some() {
                 return Err(Error::Invalid("ambiguous legacy integration state"));
             }
         }
     }
-    let value = match selected {
-        Some(1) => LegacyIntegrationInspection::Complete(super::inspect_at(
+    let (profile, bytes, header, cap) =
+        selected.ok_or(Error::Invalid("unsupported legacy integration workspace"))?;
+    let discovered;
+    let workspace = match workspace {
+        Some(name) => name,
+        None => {
+            discovered = match profile {
+                1 => super::decode::<super::IntegrationMetadata>(&bytes, header, cap)?.workspace,
+                2 => {
+                    super::decode::<incremental::IncrementalIntegrationMetadata>(
+                        &bytes, header, cap,
+                    )?
+                    .workspace
+                }
+                3 => super::decode::<dag::DagIntegrationMetadata>(&bytes, header, cap)?.workspace,
+                4 => {
+                    edited::decode::<edited::EditedIntegrationMetadata>(&bytes, header, cap)?
+                        .workspace
+                }
+                _ => return Err(Error::Invalid("unsupported legacy integration workspace")),
+            };
+            // Apply the same name validation as the explicit selector.
+            match repository.head(&discovered) {
+                Ok(_) | Err(bimv_core::Error::BranchMissing(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
+            &discovered
+        }
+    };
+    drop(bytes);
+    let value = match profile {
+        1 => LegacyIntegrationInspection::Complete(super::inspect_at(
             repository,
             workspace,
             revision,
@@ -118,7 +157,7 @@ fn inspect_selected(
                 max_workspace_bytes: limits.max_workspace_bytes,
             },
         )?),
-        Some(2) => LegacyIntegrationInspection::Incremental(incremental::inspect_at(
+        2 => LegacyIntegrationInspection::Incremental(incremental::inspect_at(
             repository,
             workspace,
             revision,
@@ -131,7 +170,7 @@ fn inspect_selected(
                 max_history_bytes: limits.max_history_bytes,
             },
         )?),
-        Some(3) => LegacyIntegrationInspection::Dag(dag::inspect_at(
+        3 => LegacyIntegrationInspection::Dag(dag::inspect_at(
             repository,
             workspace,
             revision,
@@ -145,7 +184,7 @@ fn inspect_selected(
                 max_history_bytes: limits.max_history_bytes,
             },
         )?),
-        Some(4) => LegacyIntegrationInspection::Edited(edited::inspect_at(
+        4 => LegacyIntegrationInspection::Edited(edited::inspect_at(
             repository, workspace, revision, limits,
         )?),
         _ => return Err(Error::Invalid("unsupported legacy integration workspace")),

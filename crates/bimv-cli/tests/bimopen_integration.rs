@@ -240,6 +240,10 @@ fn persistent_workspace_choices_change_target_only_after_explicit_finalization()
             ])
         };
         let active = historical(initial);
+        assert_eq!(
+            ok(&["workflow", "status", p(&f.repo), "--checkpoint", initial]),
+            active
+        );
         assert_eq!(active["history_profile"], 1);
         assert_eq!(active["kind"], "integration");
         assert_eq!(active["state"]["phase"], "active");
@@ -268,6 +272,22 @@ fn persistent_workspace_choices_change_target_only_after_explicit_finalization()
         assert_eq!(done["state"]["phase"], "finalized");
         assert_eq!(done["state"]["completion"]["result"], revision);
         assert_eq!(done["retained_choices"], 1);
+        let ordinary = fail(&["workflow", "status", p(&f.repo), "--checkpoint", revision]);
+        assert!(
+            ordinary["error"]
+                .as_str()
+                .unwrap()
+                .contains("unsupported legacy integration workspace")
+        );
+        fail(&[
+            "workflow",
+            "status",
+            p(&f.repo),
+            "--workspace-branch",
+            "wrong",
+            "--checkpoint",
+            initial,
+        ]);
         assert_eq!(ok(&["head", p(&f.repo)])["head"], revision);
         let output = f._temp.path().join("candidate");
         ok(&["bimopen", "export", p(&f.repo), revision, p(&output)]);

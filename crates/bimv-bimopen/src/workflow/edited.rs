@@ -333,7 +333,7 @@ fn charge_request(loaded: &Loaded<'_, '_>, request: &CommitRequest) -> Result<()
     loaded.charge(bytes)
 }
 
-fn decode<T: serde::de::DeserializeOwned + Serialize>(
+pub(super) fn decode<T: serde::de::DeserializeOwned + Serialize>(
     bytes: &[u8],
     prefix: &[u8],
     limit: usize,

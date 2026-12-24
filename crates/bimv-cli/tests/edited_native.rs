@@ -394,6 +394,16 @@ fn edited_integration_redacts_inspection_reports_impact_and_exports_exact_dag_re
         "--checkpoint",
         &head.to_string(),
     ]));
+    assert_eq!(
+        ok(&args(&[
+            "workflow",
+            "status",
+            path(&f.repository),
+            "--checkpoint",
+            &head.to_string()
+        ])),
+        historical
+    );
     assert_eq!(historical["history_profile"], 4);
     assert_eq!(historical["state"]["phase"], "active");
     assert_eq!(historical["retained_choices"], 1);

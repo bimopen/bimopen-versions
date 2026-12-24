@@ -275,6 +275,16 @@ fn cli_profile_two_choices_finalize_export_and_exact_historical_retries() {
         "--checkpoint",
         &head,
     ]);
+    assert_eq!(
+        ok(&[
+            "workflow",
+            "status",
+            p(&fixture.repo),
+            "--checkpoint",
+            &head
+        ]),
+        selected
+    );
     assert_eq!(selected["history_profile"], 2);
     assert_eq!(selected["retained_choices"], 2);
     assert_eq!(selected["state"]["phase"], "active");

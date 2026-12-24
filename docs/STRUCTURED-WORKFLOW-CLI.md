@@ -184,13 +184,16 @@ The same `workflow status` command can inspect retained BIMopen
 integration profiles 1–4 and native replay profiles 1–2.
 
 ```sh
+bimv workflow status project --checkpoint "$CHECKPOINT"
 bimv workflow status project --workspace-branch "$ORIGINAL_WORKSPACE" \
   --checkpoint "$CHECKPOINT"
 bimv workflow status project --genesis "$REPLAY_GENESIS" --checkpoint "$CHECKPOINT"
 ```
 
-Supply the original workspace name for legacy integration because its
-reader verifies that binding. For a genesis-based lookup, BIMopen Versions checks
+For legacy integration, the checkpoint can supply the original workspace
+name. Pass `--workspace-branch` to check a name explicitly. Both routes run
+the original typed reader and verify the binding and history. For a
+genesis-based lookup, BIMopen Versions checks
 the two reserved format keys in the exact genesis and dispatches to the
 corresponding typed reader. Missing or competing format keys are refused.
 The native reader selects its integration or replay profile from the
