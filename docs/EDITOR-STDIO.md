@@ -389,6 +389,15 @@ page in one native read. This is revision metadata evidence for a
 LocalDraft repository. Full model closure, semantic validity and user
 attribution use separate verification.
 
+### Compare saved histories
+
+If `history_distance` is advertised, send `history_distance` with the
+exact `left` and `right` revision IDs. The response counts revisions
+reachable only from each tip and those shared by both, following
+every parent. Rust hosts can call `EditorClient::history_distance`.
+Counts describe history, including merge parents and empty revisions.
+The command neither compares model payloads nor updates branches.
+
 ### Trace changes to one record
 
 Use the same immutable tip and revision order as `history`, and

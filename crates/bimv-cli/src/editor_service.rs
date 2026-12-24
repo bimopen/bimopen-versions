@@ -162,6 +162,10 @@ enum Request {
         offset: usize,
         limit: u16,
     },
+    HistoryDistance {
+        left: ContentId,
+        right: ContentId,
+    },
     RecordHistory {
         tip: ContentId,
         element: ElementId,
@@ -370,6 +374,12 @@ enum Reply {
     },
     History {
         history: history::Page,
+    },
+    HistoryDistance {
+        left: ContentId,
+        right: ContentId,
+        distance: bimv_core::revision_graph::RevisionDistance,
+        graph_report: bimv_core::revision_graph::GraphReport,
     },
     RecordHistory {
         record_history: RecordHistoryPage,
@@ -717,6 +727,17 @@ impl<'repo> Service<'repo> {
             Request::History { tip, offset, limit } => Ok(Reply::History {
                 history: self.history.page(self.repo, tip, offset, limit)?,
             }),
+            Request::HistoryDistance { left, right } => {
+                let result = self
+                    .repo
+                    .revision_distance(left, right, GraphLimits::default())?;
+                Ok(Reply::HistoryDistance {
+                    left,
+                    right,
+                    distance: result.value,
+                    graph_report: result.report,
+                })
+            }
             Request::RecordHistory {
                 tip,
                 element,
@@ -1327,6 +1348,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     });
     ready["replay_workspace_pages"] = json!(structured_replay);
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
+    ready["history_distance"] = json!(true);
     ready["local_revert"] = json!(branch.is_some());
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);

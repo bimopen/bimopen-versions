@@ -40,6 +40,8 @@ pub use replay::{
     StartedReplay,
 };
 
+pub use bimv_core::revision_graph::RevisionDistance;
+
 const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
 const MAX_VALUE_PAGE_ROWS: usize = 256;
@@ -183,6 +185,14 @@ pub struct HistoryPage {
     pub total_revisions: usize,
     pub graph_report: HistoryGraphReport,
     pub revisions: Vec<HistoryRevision>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HistoryDistance {
+    pub left: ContentId,
+    pub right: ContentId,
+    pub distance: RevisionDistance,
+    pub graph_report: bimv_core::revision_graph::GraphReport,
 }
 
 /// One exact stored record. An absent value has no blob or bytes.
@@ -440,6 +450,7 @@ pub struct EditorClient<R, W> {
     maximum_frame: usize,
     branches: BranchCapabilities,
     history_page_rows: u16,
+    history_distance: bool,
     record_history_limits: Option<RecordHistoryLimits>,
     value_page_limits: Option<ValuePageLimits>,
     overlay_selection_rows: Option<usize>,
@@ -573,6 +584,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             target,
             maximum_frame,
             history_page_rows,
+            history_distance: greeting.history_distance,
             record_history_limits,
             branches: BranchCapabilities {
                 rows: branch_rows,
@@ -757,6 +769,34 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid editor branch deletion acknowledgement");
         }
         Ok(())
+    }
+
+    /// Count revisions unique to either exact tip and shared by both.
+    pub fn history_distance(
+        &mut self,
+        left: ContentId,
+        right: ContentId,
+    ) -> Result<HistoryDistance> {
+        if !self.history_distance {
+            return Err(Error::Input("editor history distance is unavailable"));
+        }
+        let reply: HistoryDistance = self.request(Request::HistoryDistance { left, right })?;
+        let distance = reply.distance;
+        let total = distance
+            .left_only
+            .checked_add(distance.right_only)
+            .and_then(|only| only.checked_add(distance.shared));
+        if reply.left != left
+            || reply.right != right
+            || reply.graph_report.revisions == 0
+            || total != Some(reply.graph_report.revisions)
+            || (left == right && (distance.left_only != 0 || distance.right_only != 0))
+            || (left != right && distance.left_only == 0 && distance.right_only == 0)
+            || (distance.shared == 0 && (distance.left_only == 0 || distance.right_only == 0))
+        {
+            return self.protocol_error("invalid editor history distance");
+        }
+        Ok(reply)
     }
 
     /// Browse an immutable history. Pass the same tip and the returned
@@ -1695,6 +1735,8 @@ struct Greeting {
     edit_branch: Option<String>,
     shared_admission: bool,
     #[serde(default)]
+    history_distance: bool,
+    #[serde(default)]
     guarded_overlay_comparison: bool,
     #[serde(default)]
     background_cached_delta_pages: bool,
@@ -1870,6 +1912,10 @@ enum Request<'a> {
         expected_head: ContentId,
         target: &'a str,
         expected_target_head: ContentId,
+    },
+    HistoryDistance {
+        left: ContentId,
+        right: ContentId,
     },
     RecordHistory {
         tip: ContentId,

@@ -2418,6 +2418,13 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
         target,
     )
     .unwrap();
+    let distance = client.history_distance(ours, theirs).unwrap().distance;
+    assert_eq!(
+        (distance.left_only, distance.right_only, distance.shared),
+        (1, 1, 1)
+    );
+    let same = client.history_distance(ours, ours).unwrap().distance;
+    assert_eq!((same.left_only, same.right_only, same.shared), (0, 0, 2));
     assert!(client.local_branch_integration_available());
     assert!(client.merged_branch_deletion_available());
     assert!(matches!(
