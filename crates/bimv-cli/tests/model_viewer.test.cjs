@@ -594,6 +594,8 @@ test("partial coverage does not claim additions or removals", async () => {
   requests[1].resolve(comparisonScene("after", [[1, "Shared", 1, "3 m"], [3, "Only target", 2, "3 m"]]));
   await tick();
   assert.match(node("#model-coverage").textContent, /cannot be confirmed/);
+  assert.match(node("#model-coverage").textContent, /^Base revision: One layer is missing\./);
+  assert.doesNotMatch(node("#model-coverage").textContent, /Target revision/);
   assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
     ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2", "Previous geometry"]);
   assert.equal(node("#model-diff-results").children.length, 1);

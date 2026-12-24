@@ -232,7 +232,8 @@ descriptors report complete geometry for the shared scope. The adapter uses
 a scope identifier that distinguishes coverage boundaries and visibility
 settings that would otherwise change which elements can appear. When either
 scene is partial, unmatched elements remain gray with correspondence marked
-unknown. Each draw uses the closest translucent context surface so it does
+unknown. The comparison identifies the omissions separately for the
+base and target revisions. Each draw uses the closest translucent context surface so it does
 not mask changed solids. The previous mesh fill stays behind the solid changes,
 and its dashed silhouette remains visible where the two positions overlap.
 Both meshes follow the same camera and section box. Picking and the change list

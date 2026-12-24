@@ -1139,7 +1139,13 @@
       return { ...scene, level, bytes: reader.budget.bytes };
     }
 
-    function showScene(next, loaded, counts, partial) {
+    function sceneOmissions(scene) {
+      if (scene.coverage?.omissions.length) return scene.coverage.omissions;
+      if (scene.descriptor.geometry_coverage === "complete") return [];
+      return [`Coverage is limited to ${scene.descriptor.geometry_scope}. The producer supplied no omission list.`];
+    }
+
+    function showScene(next, loaded, counts, comparison = []) {
       const previous = renderer;
       if (previous) {
         for (const field of ["yaw", "pitch", "zoom", "panX", "panY", "section"]) {
@@ -1157,19 +1163,18 @@
       viewport.classList.toggle("has-scene", objects.length > 0);
       navigation.hidden = objects.length === 0;
       const preview = loaded.level === "preview";
+      const partial = comparison.some(({ scene }) => scene.descriptor.geometry_coverage !== "complete");
       status.textContent = counts ? (partial ? "Partial comparison" : "3D comparison")
         : preview ? "Coarse preview · Loading detail"
           : loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
       if (counts) {
-        showDiff(counts, partial);
+        showDiff(counts, comparison, partial);
       } else {
-        const omissions = loaded.coverage?.omissions;
-        coverageMessage.hidden = !preview && loaded.descriptor.geometry_coverage === "complete" && !omissions?.length;
-        const coverage = omissions?.length ? omissions.join(" · ")
-          : loaded.descriptor.geometry_coverage === "partial"
-            ? `Coverage is limited to ${loaded.descriptor.geometry_scope}. This scene has no detailed omission list.`
-            : `Coverage: ${loaded.descriptor.geometry_scope}.`;
-        coverageMessage.textContent = coverage;
+        const omissions = sceneOmissions(loaded);
+        coverageMessage.hidden = !preview && omissions.length === 0;
+        coverageMessage.textContent = omissions.length
+          ? omissions.join(" · ")
+          : `Coverage: ${loaded.descriptor.geometry_scope}.`;
       }
       messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
       messageText.textContent = `${next.elementCount.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
@@ -1204,7 +1209,7 @@
       try {
         let loaded;
         let counts = null;
-        let partial = false;
+        let comparison = [];
         if (base === current) {
           loaded = await readRevision(currentProject, current, {
             budget,
@@ -1212,7 +1217,7 @@
             onMesh: (mesh) => candidate.add(mesh, "unchanged"),
           }, signal);
           counts = { added: 0, modified: 0, removed: 0, unchanged: candidate.elementCount, unknown: 0 };
-          partial = loaded.descriptor.geometry_coverage !== "complete";
+          comparison = [{ scene: loaded, label: "Selected revision" }];
         } else if (base) {
           let diff;
           failedSide = "Base revision: ";
@@ -1242,7 +1247,10 @@
           failedSide = "";
           diff.finish();
           counts = diff.counts;
-          partial = [source, loaded].some(({ descriptor }) => descriptor.geometry_coverage !== "complete");
+          comparison = [
+            { scene: source, label: "Base revision" },
+            { scene: loaded, label: "Target revision" },
+          ];
         } else {
           loaded = await readRevision(currentProject, current, {
             budget,
@@ -1252,7 +1260,7 @@
           if (loaded.level === "preview") {
             signal.throwIfAborted();
             candidate.finish();
-            showScene(candidate, loaded, null, false);
+            showScene(candidate, loaded, null);
             candidate = null;
             const preview = renderer.descriptor;
             loaded = await readRevision(currentProject, current, {
@@ -1267,7 +1275,7 @@
         }
         signal.throwIfAborted();
         candidate.finish();
-        showScene(candidate, loaded, counts, partial);
+        showScene(candidate, loaded, counts, comparison);
         candidate = null;
       } catch (error) {
         if (!signal.aborted) {
@@ -1337,7 +1345,7 @@
       document.querySelector("#model-object-controls").hidden = enabled;
     }
 
-    function showDiff(counts, partial) {
+    function showDiff(counts, comparison, partial) {
       const styles = window.BimvSceneDiff.styles;
       diffLegend.replaceChildren();
       for (const kind of Object.keys(styles)) {
@@ -1354,10 +1362,17 @@
         diffLegend.append(previous);
       }
       diffLegend.hidden = false;
-      coverageMessage.hidden = !partial;
-      coverageMessage.textContent = counts.unknown ?
-        "At least one scene has partial coverage. Elements visible in only one scene are gray because their addition or removal cannot be confirmed."
-        : "At least one scene has partial coverage. The comparison covers only the supplied geometry and properties.";
+      const coverage = comparison.flatMap(({ scene, label }) => {
+        const omissions = sceneOmissions(scene);
+        return omissions.length ? [`${label}: ${omissions.join(" · ")}`] : [];
+      });
+      if (partial) {
+        coverage.push(counts.unknown
+          ? "Elements visible in only one scene are gray because their addition or removal cannot be confirmed."
+          : "The comparison covers only the supplied geometry and properties.");
+      }
+      coverageMessage.hidden = coverage.length === 0;
+      coverageMessage.textContent = coverage.join(" · ");
       diffSearch.disabled = counts.added + counts.modified + counts.removed === 0;
       diffSearch.value = "";
       renderChangeList();
