@@ -363,6 +363,17 @@ fn load(
     first_only: bool,
     budget: &mut Budget,
 ) -> Result<Graph> {
+    load_with_postorder(store, project, tips, first_only, budget, None)
+}
+
+fn load_with_postorder(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tips: &[ContentId],
+    first_only: bool,
+    budget: &mut Budget,
+    mut postorder: Option<&mut Vec<ContentId>>,
+) -> Result<Graph> {
     budget.check(store)?;
     if tips.len() > budget.limits.max_pending_work {
         return Err(Error::Limit("revision graph tips"));
@@ -386,6 +397,13 @@ fn load(
         match task {
             Task::Finish(id) => {
                 states.insert(id, 2u8);
+                if let Some(order) = &mut postorder {
+                    budget.add_scratch(size_of::<ContentId>())?;
+                    order
+                        .try_reserve(1)
+                        .map_err(|_| Error::Limit("revision graph postorder allocation"))?;
+                    order.push(id);
+                }
             }
             Task::Enter(id) => {
                 match states.get(&id).copied() {
@@ -470,10 +488,8 @@ fn topo(store: &impl RevisionStore, graph: &Graph, budget: &mut Budget) -> Resul
     budget.release(graph.len() * MAP_FLAG);
     Ok(result)
 }
-fn flags(
-    store: &impl RevisionStore,
+fn seed_flags(
     graph: &Graph,
-    order: &[ContentId],
     a: ContentId,
     b: Option<ContentId>,
     budget: &mut Budget,
@@ -489,6 +505,18 @@ fn flags(
     if let Some(b) = b {
         *flags.get_mut(&b).ok_or(Error::Missing(b))? |= 2;
     }
+    Ok(flags)
+}
+
+fn flags(
+    store: &impl RevisionStore,
+    graph: &Graph,
+    order: &[ContentId],
+    a: ContentId,
+    b: Option<ContentId>,
+    budget: &mut Budget,
+) -> Result<BTreeMap<ContentId, u8>> {
+    let mut flags = seed_flags(graph, a, b, budget)?;
     for id in order {
         budget.step(store)?;
         let bits = flags[id] & 3;
@@ -627,11 +655,21 @@ pub fn merge_bases(
     limits: GraphLimits,
 ) -> Result<GraphResult<Vec<ContentId>>> {
     let mut budget = Budget::new(limits);
-    let graph = load(store, project, &[a, b], false, &mut budget)?;
-    let order = topo(store, &graph, &mut budget)?;
-    let mut flags = flags(store, &graph, &order, a, Some(b), &mut budget)?;
+    let mut postorder = Vec::new();
+    let graph = load_with_postorder(
+        store,
+        project,
+        &[a, b],
+        false,
+        &mut budget,
+        Some(&mut postorder),
+    )?;
+    let mut flags = seed_flags(&graph, a, Some(b), &mut budget)?;
     let mut value = Vec::new();
-    for id in order {
+    // Reversing DFS completion visits every child before any of its parents.
+    // Once a vertex is reached, both reachability and strict common-descendant
+    // flags are complete. Propagate them together in the same edge traversal.
+    for id in postorder.into_iter().rev() {
         budget.step(store)?;
         let bits = flags[&id];
         let common = bits & 3 == 3;
@@ -639,11 +677,10 @@ pub fn merge_bases(
             budget.add_scratch(size_of::<ContentId>())?;
             value.push(id);
         }
-        if common || bits & 4 != 0 {
-            for parent in &graph[&id].parents {
-                budget.step(store)?;
-                *flags.get_mut(parent).expect("loaded parent") |= 4;
-            }
+        let inherited = if common { bits | 4 } else { bits };
+        for parent in &graph[&id].parents {
+            budget.step(store)?;
+            *flags.get_mut(parent).expect("loaded parent") |= inherited;
         }
     }
     value.sort_unstable();
@@ -768,6 +805,53 @@ mod tests {
             vec![a]
         );
     }
+    #[test]
+    fn merged_reachability_and_dominance_match_an_independent_ancestry_oracle() {
+        let (mut store, [a, b, c, d, e]) = fixture();
+        let f = linear(&mut store, Some(d), 6);
+        let g = merge(&mut store, e, &[f], 7);
+        let h = merge(&mut store, f, &[c], 8);
+        let isolated = linear(&mut store, None, 9);
+        let vertices = [a, b, c, d, e, f, g, h, isolated];
+        let mut ancestry = BTreeSet::new();
+        for tip in vertices {
+            for ancestor in vertices {
+                if is_ancestor(&mut store, project(), ancestor, tip, GraphLimits::default())
+                    .unwrap()
+                    .value
+                {
+                    ancestry.insert((ancestor, tip));
+                }
+            }
+        }
+        for left in vertices {
+            for right in vertices {
+                let common: Vec<_> = vertices
+                    .into_iter()
+                    .filter(|id| {
+                        ancestry.contains(&(*id, left)) && ancestry.contains(&(*id, right))
+                    })
+                    .collect();
+                let mut expected: Vec<_> = common
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        !common
+                            .iter()
+                            .any(|other| other != id && ancestry.contains(&(*id, *other)))
+                    })
+                    .collect();
+                expected.sort_unstable();
+                assert_eq!(
+                    merge_bases(&mut store, project(), left, right, GraphLimits::default())
+                        .unwrap()
+                        .value,
+                    expected,
+                );
+            }
+        }
+    }
+
     #[test]
     fn topological_log_is_deterministic_and_first_parent_is_explicitly_narrower() {
         let (mut s, [a, b, c, d, e]) = fixture();

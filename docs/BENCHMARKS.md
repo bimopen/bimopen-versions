@@ -3373,3 +3373,28 @@ Raw samples, in pair order:
 | Fresh per page, ms | 1,515.477, 1,470.938, 1,457.506, 1,427.488, 1,469.939, 1,443.232, 1,458.017 |
 | Retained result, ms | 184.696, 188.798, 176.509, 180.632, 189.114, 204.936, 176.237 |
 | Additional retained page, ns | 70.934, 68.260, 77.510, 68.981, 78.060, 67.934, 67.754 |
+
+### First query on the same revision graph (2026-12-24)
+
+A separate portable release-mode run compared the implementation in
+`1bb8920` with the combined reachability and dominance walk. Both versions
+ran in the same process, on the same 48,383 encoded revisions and with the
+same default limits. Every run read the full graph once and returned
+the same 128 expected bases. After two warm-up pairs, ten measured pairs
+alternated implementation order. The machine was available to other
+processes during the run.
+
+| First query | Min / median / max (ms) | Accounted work units |
+| --- | ---: | ---: |
+| Separate topological sort and completed reachability walk | 179.578 / 197.736 / 234.582 | 436,589 |
+| Reuse load order and propagate both flags together | 137.036 / 152.159 / 192.362 | 194,040 |
+
+The median fell by 23.0%. The ranges overlap. The accounted peak scratch
+remained 17,043,008 bytes because graph loading dominated that peak.
+These timings cover the portable in-memory graph query, excluding
+database access, pagination, transport and rendering.
+
+| Implementation | Raw samples in milliseconds, in pair order |
+| --- | --- |
+| Baseline | 194.635, 194.479, 179.578, 212.551, 192.829, 200.206, 209.813, 195.266, 207.466, 234.582 |
+| Updated | 144.197, 144.206, 151.899, 192.362, 137.036, 144.273, 153.238, 152.419, 159.934, 159.652 |
