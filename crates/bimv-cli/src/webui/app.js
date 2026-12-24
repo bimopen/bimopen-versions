@@ -36,6 +36,7 @@
   let documentRequest = null;
   let pngFile = false;
   let imageUrl = null;
+  let imageComparison = null;
   let comparisonRequest = 0;
   let comparisonPending = false;
   let visualComparison = null;
@@ -101,10 +102,10 @@
       pngFile = /\.png$/i.test(project.model_name);
       document.querySelector("#project-file-kind").textContent = pngFile ? "Image" : documentFile ? "Document" : "Model";
       if (pngFile) {
-        compareButton.hidden = true;
+        compareButton.textContent = "Compare images";
         compareRecordsButton.hidden = true;
-        document.querySelector("#compare-title").textContent = "Compare revisions";
-        document.querySelector("#compare-help").textContent = "Open each saved image from Project files or History.";
+        document.querySelector("#compare-title").textContent = "Compare image revisions";
+        document.querySelector("#compare-help").textContent = "View two saved images side by side.";
       } else if (documentFile) {
         compareButton.textContent = "Compare text";
         compareRecordsButton.hidden = true;
@@ -233,15 +234,8 @@
     switchPanel("document");
     title.focus();
     try {
-      const endpoint = pngFile ? "file-png" : source ? "file-text" : "file-markdown";
-      const response = await fetch(`${apiPrefix}/api/${endpoint}?${new URLSearchParams({ revision })}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        credentials: "omit", cache: "no-store", signal: request.signal,
-      });
-      if (!response.ok) throw new Error(await response.text());
       if (pngFile) {
-        if (response.headers.get("Content-Type") !== "image/png") throw new Error("Unexpected image type.");
-        const blob = await response.blob();
+        const blob = await savedPng(revision, request.signal);
         if (request.signal.aborted) return;
         const image = document.querySelector("#document-image");
         imageUrl = URL.createObjectURL(blob);
@@ -253,6 +247,12 @@
         info.textContent = `${image.naturalWidth} × ${image.naturalHeight} px`;
         return;
       }
+      const endpoint = source ? "file-text" : "file-markdown";
+      const response = await fetch(`${apiPrefix}/api/${endpoint}?${new URLSearchParams({ revision })}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: "omit", cache: "no-store", signal: request.signal,
+      });
+      if (!response.ok) throw new Error(await response.text());
       const body = source ? await response.text() : await response.json();
       if (request.signal.aborted) return;
       if (source) {
@@ -288,6 +288,64 @@
     modelViewer.selectRevision(projectId, revision, branchLabel);
     switchPanel("model");
     document.querySelector("#model-file-title").focus();
+  }
+
+  async function savedPng(revision, signal) {
+    const response = await fetch(`${apiPrefix}/api/file-png?${new URLSearchParams({ revision })}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: "omit", cache: "no-store", signal,
+    });
+    if (!response.ok) throw new Error(await response.text());
+    if (response.headers.get("Content-Type") !== "image/png") throw new Error("Unexpected image type.");
+    return response.blob();
+  }
+
+  function clearImageComparison() {
+    if (imageComparison === null) return;
+    imageComparison.request.abort();
+    for (const url of imageComparison.urls) URL.revokeObjectURL(url);
+    imageComparison = null;
+    compareResults.replaceChildren();
+    compareResults.hidden = true;
+  }
+
+  async function compareImages(before, after, beforeLabel, afterLabel) {
+    clearImageComparison();
+    const request = new AbortController();
+    const urls = [];
+    imageComparison = { request, urls };
+    switchPanel("changes");
+    compareResults.hidden = false;
+    compareResults.replaceChildren(el("p", "muted", "Reading saved images…"));
+    try {
+      const pairs = [[before, beforeLabel, "Before"], [after, afterLabel, "After"]];
+      const images = await Promise.all(pairs.map(async ([revision, label, side]) => {
+        const blob = await savedPng(revision, request.signal);
+        request.signal.throwIfAborted();
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        const image = el("img", "document-image");
+        image.alt = `${side} · ${contentsModel.textContent}`;
+        image.src = url;
+        await image.decode();
+        request.signal.throwIfAborted();
+        const figure = el("figure", "image-comparison-revision");
+        const caption = el("figcaption", "", `${side} · ${label} · ${revision.slice(0, 12)}`);
+        caption.title = revision;
+        caption.append(el("small", "muted", `${image.naturalWidth} × ${image.naturalHeight} px`));
+        figure.append(caption, image);
+        return figure;
+      }));
+      request.signal.throwIfAborted();
+      const columns = el("div", "image-comparison");
+      columns.append(...images);
+      compareResults.replaceChildren(columns);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      clearImageComparison();
+      compareResults.replaceChildren(el("p", "error", error.message || "Saved images could not be read."));
+      compareResults.hidden = false;
+    }
   }
 
   async function compareText(before, after, beforeLabel, afterLabel) {
@@ -345,6 +403,7 @@
     activePanel = panel;
     const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents")
       : panel === "document" ? "contents" : panel;
+    if (panel !== "changes") clearImageComparison();
     if (panel !== "document") {
       documentRequest?.abort();
       clearDocumentImage();
@@ -935,7 +994,7 @@
   compareBefore.addEventListener("change", clearHistoryDistance);
   compareAfter.addEventListener("change", clearHistoryDistance);
   historyDistanceButton.addEventListener("click", showHistoryDistance);
-  compareButton.addEventListener("click", () => selectedComparison(documentFile ? compareText : openVisualComparison));
+  compareButton.addEventListener("click", () => selectedComparison(pngFile ? compareImages : documentFile ? compareText : openVisualComparison));
   compareRecordsButton.addEventListener("click", () => selectedComparison(compareRevisions));
   document.querySelector("#model-diff-records").addEventListener("click", () => {
     if (!visualComparison) return;

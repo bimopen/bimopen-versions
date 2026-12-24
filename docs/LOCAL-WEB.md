@@ -232,3 +232,10 @@ to 4 MiB, 8,192 pixels on either axis and 16 million pixels overall.
 Animated PNG is refused, and malformed streams or failed browser
 decoding produce an error. The preview does not load external image
 URLs. This viewer applies to the project's current single artifact.
+
+Choose **Compare images** in the Changes tab to open two saved PNG
+revisions side by side. Each pane identifies its branch and exact
+revision and reports the decoded dimensions. Both images independently
+use the same revision and PNG checks as the single preview. Opening a
+new comparison or leaving Changes cancels pending requests and releases
+the previous image URLs.
