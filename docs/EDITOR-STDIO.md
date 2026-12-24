@@ -984,6 +984,14 @@ it to the retained transaction, and verifies the resulting native root.
 This verifies the retained edit within its affected-record scope. Complete
 integrity verification remains a separate operation.
 
+A Linux integration test feeds two batches for an independent record
+fixture through the Rust client and real supervised child. It checks each
+batch against the before and after fixtures, loses the first acknowledgement,
+reconnects and recovers the receipt, then saves another revision. Reopened
+native snapshots match the exact expected records, including insertion and
+subsequent deletion of a present empty value. This qualifies the synthetic
+client path; it does not exercise BIMopen document capture.
+
 When the receipt is absent, BIMopen Versions still verifies the complete historical
 baseline under the launch baseline limits before returning a verified miss.
 The result contains `receipt` (null on a verified miss) and

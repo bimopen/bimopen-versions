@@ -3322,7 +3322,13 @@ fn malformed_frames_close_the_connection_without_changes() {
 
 #[test]
 fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
-    use bimv_core::adapter::{RecordAddress, RecordBatch, RecordChange};
+    use bimv_core::adapter::{
+        ModelAdapter, RecordAddress, RecordBatch, RecordChange,
+        conformance::{
+            CheckResult, Fixture as RecordFixture, RecordExpectation,
+            check_incremental_equivalence_case, check_source_case,
+        },
+    };
     use bimv_editor_client::{EditTarget, EditorClient, Error as ClientError};
     use std::{cell::Cell, io, rc::Rc};
 
@@ -3339,7 +3345,34 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
         }
     }
 
+    struct HostFixtureAdapter(AdapterDescriptor);
+    impl ModelAdapter for HostFixtureAdapter {
+        fn descriptor(&self) -> &AdapterDescriptor {
+            &self.0
+        }
+    }
+
     let fixture = Fixture::new(true);
+    let adapter = HostFixtureAdapter(declaration(fixture.project, true).descriptor);
+    let expected = |key: &'static [u8], value: &'static [u8]| RecordExpectation {
+        record: RecordRef {
+            address: address(key),
+            value,
+        },
+        identity: IdentityKind::PermanentBirth,
+        reference_coverage: ReferenceCoverage::NotInspected,
+        references: &[],
+    };
+    let original_rows = [expected(b"base", b"original")];
+    let first_rows = [expected(b"base", &[0, 255]), expected(b"empty", b"")];
+    let final_rows = [expected(b"base", &[0, 255])];
+    let oracle = |records| RecordFixture {
+        descriptor: adapter.descriptor(),
+        records,
+    };
+    let before = oracle(&original_rows);
+    let saved = oracle(&first_rows);
+    let final_model = oracle(&final_rows);
     let target = {
         let repository = Repository::open(&fixture.path).unwrap();
         EditTarget {
@@ -3394,15 +3427,20 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
         declaration: session.declaration,
         transaction: TransactionId::from_bytes([61; 16]),
         changes: vec![
+            change(b"empty", None, Some(Vec::new())),
             change(
                 b"base",
                 Some(Repository::blob_id(&encode(b"base", b"original"))),
                 Some(vec![0, 255]),
             ),
-            change(b"empty", None, Some(Vec::new())),
         ],
         message: "Save first host batch".into(),
     };
+    assert_eq!(
+        check_incremental_equivalence_case(&adapter, &before, &saved, &first, &mut context())
+            .unwrap(),
+        CheckResult::Passed
+    );
     assert_eq!(client.recover_edit(&first).unwrap().receipt, None);
     client.prepare_edit(&first).unwrap();
     assert!(matches!(
@@ -3445,6 +3483,11 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
         message: "Delete a present empty value".into(),
         ..first.clone()
     };
+    assert_eq!(
+        check_incremental_equivalence_case(&adapter, &saved, &final_model, &second, &mut context())
+            .unwrap(),
+        CheckResult::Passed
+    );
     client.prepare_edit(&second).unwrap();
     assert!(
         client
@@ -3539,6 +3582,12 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
     let empty_id = codec::record_id(address(b"empty"), &mut context()).unwrap();
     let revision = committed.receipt.revision;
     assert_eq!(repository.head("main").unwrap(), Some(revision));
+    for (revision, expected) in [(first_receipt.revision, saved), (revision, final_model)] {
+        let snapshot = NativeRecordSnapshot::open(&repository, revision, &mut context()).unwrap();
+        let report = check_source_case(&adapter, &snapshot, &expected, &mut context()).unwrap();
+        assert_eq!(report.records, expected.records.len());
+        assert_eq!(report.repeated_import, CheckResult::Passed);
+    }
     assert_eq!(
         repository.value_bounded(revision, base_id, 1024).unwrap(),
         Some(encode(b"base", &[0, 255]))
