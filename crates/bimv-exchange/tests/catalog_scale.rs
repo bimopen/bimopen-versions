@@ -6,7 +6,8 @@ use bimv_core::{
     Change, CommitRequest, ElementId, Error, NodeId, ProjectId, Repository, TransactionId,
 };
 use bimv_exchange::{
-    CATALOG_BRANCH, ExchangeLimits, PublishRequest, catalog_status, initialize, list, publish,
+    BranchObservation, CATALOG_BRANCH, ExchangeLimits, PublishRequest, catalog_status, initialize,
+    list, publish, publish_batch,
 };
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
@@ -43,6 +44,16 @@ fn create(path: &Path) -> Repository {
 #[test]
 #[ignore = "explicit release scale qualification at the default catalog ceiling"]
 fn publishes_the_default_advertisement_ceiling() {
+    qualify_catalog_publication(1);
+}
+
+#[test]
+#[ignore = "explicit release scale qualification at the default catalog ceiling"]
+fn publishes_the_default_advertisement_ceiling_in_batches() {
+    qualify_catalog_publication(100);
+}
+
+fn qualify_catalog_publication(batch_size: usize) {
     let directory = tempfile::tempdir().unwrap();
     let repository_path = directory.path().join("repository");
     let mut repository = create(&repository_path);
@@ -59,27 +70,57 @@ fn publishes_the_default_advertisement_ceiling() {
     let mut expected = BTreeMap::new();
 
     let publication_started = Instant::now();
-    for ordinal in 0..ADVERTISEMENT_CEILING {
-        let origin = NodeId::from_bytes(id_bytes(ordinal as u64 + 1));
-        let report = publish(
-            &mut repository,
-            &PublishRequest {
-                branch: "main".into(),
-                origin,
-                expected_head: Some(model_head),
-                expected_catalog_head: catalog_head,
-                transaction: TransactionId::from_bytes(id_bytes(ordinal as u64 + 3)),
-            },
-            limits,
-        )
-        .unwrap();
-        assert_eq!(report.catalog.advertisements, (ordinal + 1) as u64);
-        assert!(
-            expected
-                .insert(report.advertisement.id(), report.advertisement)
-                .is_none()
-        );
-        catalog_head = report.catalog.head;
+    for start in (0..ADVERTISEMENT_CEILING).step_by(batch_size) {
+        let end = (start + batch_size).min(ADVERTISEMENT_CEILING);
+        let transaction = TransactionId::from_bytes(id_bytes(start as u64 + 3));
+        if batch_size == 1 {
+            let report = publish(
+                &mut repository,
+                &PublishRequest {
+                    branch: "main".into(),
+                    origin: NodeId::from_bytes(id_bytes(start as u64 + 1)),
+                    expected_head: Some(model_head),
+                    expected_catalog_head: catalog_head,
+                    transaction,
+                },
+                limits,
+            )
+            .unwrap();
+            assert_eq!(report.catalog.advertisements, end as u64);
+            assert!(!report.receipt.unwrap().replayed);
+            assert!(
+                expected
+                    .insert(report.advertisement.id(), report.advertisement)
+                    .is_none()
+            );
+            catalog_head = report.catalog.head;
+        } else {
+            let observations: Vec<_> = (start..end)
+                .map(|ordinal| BranchObservation {
+                    branch: "main".into(),
+                    origin: NodeId::from_bytes(id_bytes(ordinal as u64 + 1)),
+                    expected_head: Some(model_head),
+                })
+                .collect();
+            let report = publish_batch(
+                &mut repository,
+                &observations,
+                catalog_head,
+                transaction,
+                limits,
+            )
+            .unwrap();
+            assert_eq!(report.catalog.advertisements, end as u64);
+            assert!(!report.receipt.unwrap().replayed);
+            assert_eq!(report.advertisements.len(), observations.len());
+            for (ad, observation) in report.advertisements.into_iter().zip(observations) {
+                assert_eq!(ad.origin, observation.origin);
+                assert_eq!(ad.head, observation.expected_head);
+                assert_eq!(ad.name, observation.branch);
+                assert!(expected.insert(ad.id(), ad).is_none());
+            }
+            catalog_head = report.catalog.head;
+        }
     }
 
     let publication_elapsed = publication_started.elapsed();
@@ -128,7 +169,7 @@ fn publishes_the_default_advertisement_ceiling() {
     assert_eq!(collected, expected);
     assert_eq!(repository.head(CATALOG_BRANCH).unwrap(), Some(catalog_head));
     eprintln!(
-        "catalog publications: {:.3} s; cold reopen and audit: {:.3} s; pagination: {:.3} s",
+        "catalog publications (batch size {batch_size}): {:.3} s; cold reopen and audit: {:.3} s; pagination: {:.3} s",
         publication_elapsed.as_secs_f64(),
         reopen_elapsed.as_secs_f64(),
         pagination_elapsed.as_secs_f64(),

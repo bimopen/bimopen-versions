@@ -2343,6 +2343,31 @@ from the untraced run or interpreted as device-only I/O latency. This
 profile used the production durability barriers and made no change to
 storage behavior.
 
+### Catalog publication in batches of 100
+
+Two sequential release runs used the same executable, built from
+`f2b5f0193bd48b0da1a420df96efa06afeed5896` plus the test fixture changes.
+The executable SHA-256 was
+`867d8c4ff5b151b802fcbbd8980523cd67b04797c4cbfcf155d27017b08e5cde`.
+Both runs used default limits, fresh repositories on the same local
+filesystem, one fixed model revision and 10,000 synthetic origins.
+The 100-observation run went first. GNU time measured each test process
+directly, without compilation or syscall tracing.
+
+| Observations per commit | Catalog commits | Publish | Cold reopen and audit | Ten pages | Total | Peak RSS |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 10,000 | 115.370 s | 4.191 s | 0.014 s | 119.96 s | 70,284 KiB |
+| 100 | 100 | 10.567 s | 2.006 s | 0.013 s | 12.71 s | 69,316 KiB |
+
+Grouping observations made the publication phase **10.9× faster** and
+the complete fixture **9.4× faster** in this pair of runs. Both runs
+rejected observation 10,001 without moving the catalog head, then
+reopened and verified all 10,000 observations. The grouped workload
+retains a single receipt and catalog revision per group. It has a
+different history granularity from independent publications. These
+are single runs of synthetic local catalog work, with no inference
+about typical latency, concurrent publication or model scale.
+
 Reproduce with a new destination directory:
 
 ```sh
