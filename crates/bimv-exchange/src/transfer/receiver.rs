@@ -266,6 +266,22 @@ impl Receiver {
         cache::hash_regular_chunk(&path, chunk.length, chunk.hash, self.owner.deadline)?;
         Ok(true)
     }
+    /// Check whether every chunk is present at its declared length without
+    /// reading payload bytes. This is a scheduling hint only; verification
+    /// and publication must still read and validate the complete artifact.
+    pub fn has_all_chunk_lengths(&self) -> Result<bool> {
+        for (index, chunk) in self.manifest.chunks.iter().enumerate() {
+            self.owner.deadline.check()?;
+            match regular(&self.chunk_path(index)?)? {
+                Some(length) if length == chunk.length => {}
+                Some(_) => return Err(Error::Integrity("cached chunk length mismatch".into())),
+                None => return Ok(false),
+            }
+        }
+        self.owner.deadline.check()?;
+        Ok(true)
+    }
+
     pub fn missing(&self) -> Result<Vec<usize>> {
         Ok(self.missing_page(None, usize::MAX)?.indices)
     }

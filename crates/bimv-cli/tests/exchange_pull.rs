@@ -443,7 +443,20 @@ fn sparse_transfer_resumes_from_cache_and_verifies_a_base_larger_than_the_wire_b
         "unexpected transfer bundle identity",
     );
     assert_eq!(fs::read(&witness).unwrap(), before);
-    let received = result(import(checksum));
+    let missing_config = directory.path().join("unavailable-ssh-config");
+    let received = result(transfer(&[
+        "sync-ssh",
+        "offline-source",
+        &target_path,
+        &cache,
+        "--resume",
+        id,
+        "--ssh-config",
+        missing_config.to_str().unwrap(),
+    ]));
+    assert_eq!(received["state"], "received");
+    assert_eq!(received["transfer"]["received_chunks"], 0);
+    assert_eq!(received["transfer"]["transfer_id"], id);
     let alias = format!("received/closure/{head}");
     assert_eq!(received["delta"]["received_ref"], alias);
     assert_eq!(received["delta"]["ref_created"], true);
@@ -451,9 +464,9 @@ fn sparse_transfer_resumes_from_cache_and_verifies_a_base_larger_than_the_wire_b
         received["delta"]["objects_inserted"],
         sent["bundle"]["objects"]
     );
-    assert_eq!(received["model_branches_updated"], false);
     let after = fs::read(&witness).unwrap();
     let retry = result(import(checksum));
+    assert_eq!(retry["model_branches_updated"], false);
     assert_eq!(retry["delta"]["ref_created"], false);
     assert_eq!(retry["delta"]["objects_inserted"], 0);
     assert_eq!(fs::read(&witness).unwrap(), after);

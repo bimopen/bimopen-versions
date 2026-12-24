@@ -493,9 +493,10 @@ After interruption, find the transfer by `delta_head` in
 bimv exchange transfer sync-ssh project-source TARGET CACHE --resume "$TRANSFER_ID"
 ```
 
-Exact retry fetches the pinned historical delta and imports it after
-verification. Run another synchronization to observe a newer source
-tip. A complete cached delta can also use `import-delta` offline.
+Exact retry fetches missing chunks for the pinned historical delta
+and imports it after verification. A complete cached transfer is verified
+and imported locally. Run another synchronization to observe a newer
+source tip. A complete cached delta can also use `import-delta` offline.
 
 ### Watch a remote branch
 
@@ -577,8 +578,11 @@ requests the same manifest and the missing chunks. If a complete
 verified transfer is waiting for a local repository lock, retry
 uses the cache directly. After a process restart, pass
 `--resume "$TRANSFER_ID"` using the last emitted ID or
-`cache-list CACHE`. The watcher preserves working branches and
-retains received references for explicit integration.
+`cache-list CACHE`. If all chunks for the pinned transfer are present,
+`sync-ssh` and `watch-ssh` verify and import it locally without contacting
+the source. Missing chunks still require the authenticated source. The
+watcher preserves working branches and retains received references for
+explicit integration.
 
 The normal cache policy retains downloaded artifacts. For a
 long-running watcher, opt in to retiring each delta after native

@@ -594,6 +594,34 @@ impl DeltaSshArgs {
         )
     }
 
+    fn completed_resume(
+        &self,
+        id: ContentId,
+        limits: Limits,
+        started: Instant,
+    ) -> Result<Option<stream::DeltaDownloadReport>> {
+        let receiver = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)
+            .map_err(cache_error)?;
+        if !receiver.has_all_chunk_lengths().map_err(cache_error)? {
+            return Ok(None);
+        }
+        let selection = receiver.retained_delta_selection().map_err(cache_error)?;
+        let manifest = receiver.manifest();
+        Ok(Some(stream::DeltaDownloadReport {
+            selection,
+            transfer: stream::DownloadReport {
+                transfer_id: id,
+                project: manifest.project,
+                bundle_checksum: manifest.checksum,
+                received_chunks: 0,
+                missing_chunks: 0,
+                total_chunks: manifest.chunks.len(),
+                transport_complete: true,
+                native_verification_required: true,
+            },
+        }))
+    }
+
     fn sync(
         &self,
         limits: Limits,
@@ -660,6 +688,11 @@ impl DeltaSshArgs {
         let started = Instant::now();
         let native = self.native.exchange();
         let limits = self.transfer.limits(native);
+        if pending.ready.is_none()
+            && let Some(id) = pending.resume
+        {
+            pending.ready = self.completed_resume(id, limits, started)?;
+        }
         if pending.ready.is_none() {
             match self.sync(limits, started, &mut pending.resume, reuse)? {
                 ssh::SyncResult::AlreadyRetained(head) => {
