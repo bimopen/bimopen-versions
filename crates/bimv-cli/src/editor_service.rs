@@ -170,6 +170,10 @@ enum Request {
         #[serde(default)]
         level: SceneLevel,
     },
+    AttachSceneTiles {
+        revision: ContentId,
+        digests: Vec<ContentId>,
+    },
     PublishSceneTransfer {
         revision: ContentId,
         #[serde(default)]
@@ -343,6 +347,7 @@ enum Reply {
         declaration: Option<Box<AdapterDeclaration>>,
     },
     Scene(SceneStatus),
+    SceneTiles(crate::scenes::SceneTileReceipt),
     ScenePackage(UnpackedScenes),
     PublishedScene {
         revision: ContentId,
@@ -663,6 +668,10 @@ impl<'repo> Service<'repo> {
             } => Ok(Reply::Scene(
                 self.scene_inbox()?
                     .attach(self.repo, revision, digest, level)?,
+            )),
+            Request::AttachSceneTiles { revision, digests } => Ok(Reply::SceneTiles(
+                self.scene_inbox()?
+                    .attach_tiles(self.repo, revision, &digests)?,
             )),
             Request::PublishSceneTransfer {
                 revision,
@@ -1169,6 +1178,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     });
     ready["scene_publication"] = json!(scene_outbox.is_some());
     ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());
+    ready["spatial_scene_attachment"] = json!(scene_inbox.is_some());
     ready["scene_package_limits"] = json!(scene_inbox.as_ref().map(|_| json!({
         "max_bytes": EDITOR_SCENE_PACKAGE_BYTES,
         "max_seconds": EDITOR_SCENE_PACKAGE_SECONDS,

@@ -46,6 +46,39 @@ pub(super) struct Tile {
     pub(super) bytes: usize,
 }
 
+#[derive(Serialize)]
+pub(crate) struct SceneTileReceipt {
+    revision: ContentId,
+    tile_count: usize,
+    tile_bytes: usize,
+    scene_index: ContentId,
+}
+
+pub(super) fn attach_digests(
+    repo: &Repository,
+    root: &Path,
+    inbox: &Path,
+    revision: ContentId,
+    digests: &[ContentId],
+) -> Result<SceneTileReceipt> {
+    let (set, scene_index) = attach_checked(
+        repo,
+        root,
+        revision,
+        digests
+            .iter()
+            .map(|&digest| (inbox.join(format!("{digest}.gbsc")), Some(digest))),
+        super::EDITOR_SCENE_PACKAGE_BYTES as usize,
+        Duration::from_secs(super::EDITOR_SCENE_PACKAGE_SECONDS),
+    )?;
+    Ok(SceneTileReceipt {
+        revision,
+        tile_count: set.tiles.len(),
+        tile_bytes: set.tiles.values().map(|tile| tile.bytes).sum(),
+        scene_index,
+    })
+}
+
 fn same_pipeline(left: &SceneDescriptor, right: &SceneDescriptor) -> bool {
     left.generator_id == right.generator_id
         && left.generator_version == right.generator_version
@@ -61,15 +94,29 @@ pub(super) fn attach(
     revision: ContentId,
     inputs: &[PathBuf],
 ) -> Result<TileSet> {
-    if inputs.is_empty() || inputs.len() > MAX_TILES {
+    attach_checked(
+        repo,
+        root,
+        revision,
+        inputs.iter().cloned().map(|path| (path, None)),
+        MAX_SET_BYTES,
+        SET_DURATION,
+    )
+    .map(|(set, _)| set)
+}
+
+fn attach_checked(
+    repo: &Repository,
+    root: &Path,
+    revision: ContentId,
+    inputs: impl ExactSizeIterator<Item = (PathBuf, Option<ContentId>)>,
+    max_bytes: usize,
+    duration: Duration,
+) -> Result<(TileSet, ContentId)> {
+    if !(1..=MAX_TILES).contains(&inputs.len()) {
         return Err(Error::Limit("scene tile count"));
     }
     repo.revision(revision)?;
-    if tile_directory(root, revision)?.is_some() {
-        return Err(Error::Invalid(
-            "this revision already has a spatial scene set".into(),
-        ));
-    }
     let scenes = ensure_archive(root)?;
     let parent = scenes.join(SPATIAL);
     match create_archive_directory(&parent) {
@@ -81,13 +128,19 @@ pub(super) fn attach(
         .ok_or_else(|| Error::Invalid("scene tile directory disappeared".into()))?;
     let destination = parent.join(revision.to_string());
     let stage = private_archive_stage(&parent, ".tile-stage-")?;
-    let deadline = Instant::now() + SET_DURATION;
+    let deadline = Instant::now() + duration;
     let mut tiles = BTreeMap::new();
     let mut pipeline = None;
-    let mut remaining = MAX_SET_BYTES;
-    for input in inputs {
+    let mut remaining = max_bytes;
+    for (input, expected) in inputs {
         check_scene_time(deadline)?;
-        let bytes = read_export(input, remaining.min(MAX_PREVIEW_BYTES))?;
+        let bytes = read_export(&input, remaining.min(MAX_PREVIEW_BYTES))?;
+        let digest = ContentId::hash(&bytes);
+        if expected.is_some_and(|expected| expected != digest) {
+            return Err(Error::Invalid(
+                "scene inbox tile does not match its digest".into(),
+            ));
+        }
         let descriptor = verified_descriptor(
             repo,
             &bytes,
@@ -108,7 +161,6 @@ pub(super) fn attach(
                 "scene tile does not match the retained spatial set".into(),
             ));
         }
-        let digest = ContentId::hash(&bytes);
         if tiles
             .insert(
                 digest,
@@ -143,11 +195,16 @@ pub(super) fn attach(
     }
     publish_file(stage.path(), &stage.path().join("tiles.json"), &index)?;
     check_scene_time(deadline)?;
-    // A competing publication also has a nonempty directory. Renaming a
-    // directory cannot replace it, so no successful publication is lost.
-    fs::rename(stage.path(), destination)?;
-    sync_archive_directory(&parent)?;
-    Ok(set)
+    let index_digest = ContentId::hash(&index);
+    if let Some(existing) = tile_directory(root, revision)? {
+        check_existing(repo, revision, stage.path(), &existing, deadline)?;
+    } else {
+        // A competing publication has a nonempty directory, which rename
+        // cannot replace. An exact retry verifies the installed set.
+        fs::rename(stage.path(), destination)?;
+        sync_archive_directory(&parent)?;
+    }
+    Ok((set, index_digest))
 }
 
 fn tile_roots(root: &Path) -> Result<[Option<PathBuf>; 2]> {

@@ -304,6 +304,15 @@ pub struct ScenePackageReceipt {
     pub spatial_installed: Option<usize>,
 }
 
+/// A complete spatial scene set retained for one revision.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SceneTileReceipt {
+    pub revision: ContentId,
+    pub tile_count: usize,
+    pub tile_bytes: usize,
+    pub scene_index: ContentId,
+}
+
 /// Prepared scene transfer published under the exact revision in the outbox.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ScenePublicationReceipt {
@@ -336,6 +345,7 @@ pub struct EditorClient<R, W> {
     scene_package_limits: Option<ScenePackageLimits>,
     scene_publication: bool,
     spatial_scene_packages: bool,
+    spatial_scene_attachment: bool,
     web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
@@ -453,6 +463,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             scene_package_limits: greeting.scene_package_limits,
             scene_publication: greeting.scene_publication,
             spatial_scene_packages: greeting.spatial_scene_packages,
+            spatial_scene_attachment: greeting.spatial_scene_attachment,
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
@@ -977,6 +988,44 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         )
     }
 
+    pub fn spatial_scene_attachment(&self) -> bool {
+        self.spatial_scene_attachment
+    }
+
+    /// Archive a complete region set from digest-named GBSC files in the inbox.
+    pub fn attach_scene_tiles(
+        &mut self,
+        revision: ContentId,
+        digests: &[ContentId],
+    ) -> Result<SceneTileReceipt> {
+        self.ensure_open()?;
+        let limits = self
+            .scene_package_limits
+            .filter(|_| self.spatial_scene_attachment)
+            .ok_or(Error::Input(
+                "editor spatial scene attachment is unavailable",
+            ))?;
+        if !(1..=1024).contains(&digests.len())
+            || digests
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != digests.len()
+        {
+            return Err(Error::Input("invalid scene tile digest set"));
+        }
+        let receipt: SceneTileReceipt =
+            self.request(Request::AttachSceneTiles { revision, digests })?;
+        if receipt.revision != revision
+            || receipt.tile_count != digests.len()
+            || !(1..=limits.max_bytes).contains(&(receipt.tile_bytes as u64))
+        {
+            return self.protocol_error("invalid scene tile attachment receipt");
+        }
+        Ok(receipt)
+    }
+
     fn attach_scene_level(
         &mut self,
         revision: ContentId,
@@ -1246,6 +1295,8 @@ struct Greeting {
     scene_publication: bool,
     #[serde(default)]
     spatial_scene_packages: bool,
+    #[serde(default)]
+    spatial_scene_attachment: bool,
     web_preview_url: Option<String>,
 }
 
@@ -1387,6 +1438,10 @@ enum Request<'a> {
         digest: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
+    },
+    AttachSceneTiles {
+        revision: ContentId,
+        digests: &'a [ContentId],
     },
     PublishSceneTransfer {
         revision: ContentId,

@@ -524,7 +524,6 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
             .success()
     );
 
-    let tile = directory.path().join("region.gbsc");
     let mut tile_bytes = Vec::new();
     let host = bimv_bimopen::scene_input::HostSceneInput::from_plugin_queries(
         br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"}]"#,
@@ -544,15 +543,30 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         &mut cx,
     )
     .unwrap();
+    let tile_digest = ContentId::hash(&tile_bytes);
+    let tile = inbox.path().join(format!("{tile_digest}.gbsc"));
+    fs::write(&tile, b"wrong bytes").unwrap();
+    let (mut child, mut client) = launch(true);
+    assert!(client.spatial_scene_attachment());
+    assert!(matches!(
+        client.attach_scene_tiles(revision, &[tile_digest]),
+        Err(ClientError::Remote {
+            terminal: false,
+            ..
+        })
+    ));
     fs::write(&tile, &tile_bytes).unwrap();
-    run(&[
-        "scene",
-        "attach-tiles",
-        replica_path,
-        &rev,
-        "--tile",
-        tile.to_str().unwrap(),
-    ]);
+    assert!(client.attach_scene_tiles(other, &[tile_digest]).is_err());
+    let attached = client.attach_scene_tiles(revision, &[tile_digest]).unwrap();
+    assert_eq!(attached.tile_count, 1);
+    assert_eq!(attached.tile_bytes, tile_bytes.len());
+    assert_eq!(
+        client.attach_scene_tiles(revision, &[tile_digest]).unwrap(),
+        attached
+    );
+    assert_eq!(client.head().unwrap(), Some(other));
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
     fs::rename(replica.join("scenes/spatial"), replica.join("scene-tiles")).unwrap();
 
     let tile_package = directory.path().join("spatial-scene-package");

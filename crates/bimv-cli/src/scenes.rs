@@ -26,7 +26,7 @@ use std::{
 mod package;
 #[path = "scene_tiles.rs"]
 mod tiles;
-pub(crate) use tiles::{SpatialArchiveReport, copy_spatial};
+pub(crate) use tiles::{SceneTileReceipt, SpatialArchiveReport, copy_spatial};
 pub(crate) const SPATIAL: &str = tiles::SPATIAL;
 pub(crate) use package::{UnpackedScenes, transport};
 
@@ -281,6 +281,16 @@ impl SceneInbox {
             repository,
             directory,
         })
+    }
+
+    pub(crate) fn attach_tiles(
+        &self,
+        repo: &Repository,
+        revision: ContentId,
+        digests: &[ContentId],
+    ) -> Result<SceneTileReceipt> {
+        check_inbox(&self.directory)?;
+        tiles::attach_digests(repo, &self.repository, &self.directory, revision, digests)
     }
 
     pub(crate) fn import_package(

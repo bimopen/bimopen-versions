@@ -703,6 +703,29 @@ scene. The corresponding Rust methods are `preview_scene_file_limit`,
 detail. The two levels have independent archive entries and acknowledgments.
 Scene generation and its timing remain host responsibilities.
 
+### Attach a host-generated spatial scene
+
+With `--scene-inbox` the service also advertises
+`spatial_scene_attachment: true` when it can archive region sets.
+Publish each finished v3 regional GBSC file to the private inbox under
+`<lowercase-sha256>.gbsc`. Then send one request for the entire set:
+
+```json
+{"op":"attach_scene_tiles","revision":"REVISION","digests":["DIGEST_1","DIGEST_2"]}
+```
+
+The service checks the digests and verifies that all blocks describe one
+retained revision and view pipeline before publishing the set. It accepts
+up to 1,024 blocks of up to 2 MiB each, subject to a shared 128 MiB wire
+budget and 30-second cooperative deadline. The receipt contains
+`revision`, `tile_count`, `tile_bytes` and `scene_index`. Keep the inbox
+files until acknowledgment. An exact retry returns the verified set
+again. A different set at the same revision is refused. The request makes
+no model or branch changes.
+
+Check `EditorClient::spatial_scene_attachment()` before calling
+`attach_scene_tiles()` from the worker supervising the host integration.
+
 ### Publish an archived scene during an edit
 
 Start the editor service with `--scene-outbox OUTBOX`, using an existing

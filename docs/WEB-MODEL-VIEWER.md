@@ -332,8 +332,10 @@ system, units, identity coverage and generator. Each tile is limited to
 wire data and 120 seconds of cooperative processing. An immutable set
 is published as a directory with a digest-addressed tile file for each
 member and a versioned `tiles.json` index containing each tile's bounds,
-mesh count and byte length. A rejected input leaves the revision with no
-published set.
+mesh count and byte length. A rejected initial input leaves the revision
+with no published set. Exact retries verify the existing set. An editor
+host can also [attach a set through its private inbox](EDITOR-STDIO.md#attach-a-host-generated-spatial-scene)
+while the service owns the repository.
 
 Spatial sets live under `scenes/spatial`. The legacy local `scene-tiles`
 layout remains readable. The
