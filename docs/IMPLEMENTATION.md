@@ -1496,9 +1496,11 @@ still observes the core's 100,000-revision default, which is not an RSS or
 latency guarantee. The assets are embedded and
 do not load remote resources. Each run uses a random bearer token kept in the
 URL fragment; API requests also enforce the selected Host and reject a
-mismatched Origin. Reads accept no body. A single JSON mutation route can add
-an unattributed comment to an open local review, with a bounded body, required
-same-origin header and exact review-head/transaction guards. The service
+mismatched Origin. Reads accept no body. The JSON mutation routes open,
+comment on, close, or replace local review proposals. Each requires a bounded
+body, an exact same-origin header, and the relevant revision and transaction
+guards. Replacing a proposal atomically records the new proposal and the
+predecessor's supersession. The service
 accepts only loopback peers and serves no branch, model or synchronization
 mutations. Its HTTP parser, authorization, history-cache invalidation and
 local branch response have focused tests; the comment route tests body
@@ -1563,7 +1565,8 @@ Profiles 2/3 retain their legacy domain-local binding semantics. Explicit profil
 
 The local web view is implemented. It remains loopback-only and can open
 an explicitly configured local repository catalog. Browser writes are limited
-to unattributed comments on open local reviews. Richer web editing and collaboration remain future work;
+to opening, commenting on, closing and replacing local review proposals.
+Shared web editing and collaboration remain future work;
 cross-application interoperability remains deferred until this goal is
 reached. No shared cross-application schema, producer-compatibility rule or
 new adapter implementation is authorized by that discussion.

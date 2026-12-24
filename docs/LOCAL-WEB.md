@@ -216,6 +216,16 @@ an explicit common ancestor. The operation retains only a local proposal. **Clos
 reason against the exact discussion head, preserving its earlier comments
 and anchored revisions. If the discussion advances, the browser reloads
 it before another closure attempt. The model branches remain unchanged.
+When either branch advances, **Replace proposal** opens a new proposal at
+the displayed heads and records why the previous one was superseded. Both
+changes are saved together. The original comments and anchors remain in
+the previous proposal, with links between both proposals. If either branch or
+the discussion advances again, reload the proposal before submitting.
+After an uncertain reply, retry with the same request in the same tab.
+In a Chrome check on Casa, the browser discarded an accepted response and
+sent the identical request again. The original discussion retained its
+comment and one supersession event. Both links opened the corresponding
+proposal, and the replacement's 3D comparison showed the relocated sofa.
 The editor preview remains read-only.
 
 A proposal can open a comparison from its recorded merge base to its
