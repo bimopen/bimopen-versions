@@ -281,6 +281,15 @@ pub struct ScenePackageSummary {
     pub digest: ContentId,
 }
 
+/// Commitment and size of the selected verified spatial scene sets.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SpatialScenePackageSummary {
+    pub sets: usize,
+    pub tiles: usize,
+    pub bytes: u64,
+    pub digest: ContentId,
+}
+
 /// Receipt for a scene-only operation on an already retained model history.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ScenePackageReceipt {
@@ -291,6 +300,8 @@ pub struct ScenePackageReceipt {
     pub scenes: ScenePackageSummary,
     pub installed: usize,
     pub already_present: usize,
+    pub spatial: Option<SpatialScenePackageSummary>,
+    pub spatial_installed: Option<usize>,
 }
 
 /// Prepared scene transfer published under the exact revision in the outbox.
@@ -324,6 +335,7 @@ pub struct EditorClient<R, W> {
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
     scene_publication: bool,
+    spatial_scene_packages: bool,
     web_preview_url: Option<String>,
     last_id: u64,
     pending: Option<u64>,
@@ -440,6 +452,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
             scene_publication: greeting.scene_publication,
+            spatial_scene_packages: greeting.spatial_scene_packages,
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             pending: None,
@@ -1011,21 +1024,66 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         &mut self,
         expected_index: ContentId,
     ) -> Result<ScenePackageReceipt> {
+        self.import_scene_package_inner(expected_index, false)
+    }
+
+    /// Whether this service accepts explicit spatial scene package operations.
+    pub fn spatial_scene_packages(&self) -> bool {
+        self.spatial_scene_packages
+    }
+
+    /// Install a package that may contain version-2 spatial scene sets.
+    pub fn import_spatial_scene_package(
+        &mut self,
+        expected_index: ContentId,
+    ) -> Result<ScenePackageReceipt> {
+        self.import_scene_package_inner(expected_index, true)
+    }
+
+    fn import_scene_package_inner(
+        &mut self,
+        expected_index: ContentId,
+        include_spatial: bool,
+    ) -> Result<ScenePackageReceipt> {
         self.ensure_open()?;
         let limits = self
             .scene_package_limits
             .ok_or(Error::Input("editor scene package intake is unavailable"))?;
-        let receipt: ScenePackageReceipt =
-            self.request(Request::ImportScenePackage { expected_index })?;
-        if receipt.version != 1
+        if include_spatial && !self.spatial_scene_packages {
+            return Err(Error::Input(
+                "editor spatial scene package intake is unavailable",
+            ));
+        }
+        let receipt: ScenePackageReceipt = self.request(Request::ImportScenePackage {
+            expected_index,
+            include_spatial: include_spatial.then_some(true),
+        })?;
+        let spatial_sets = receipt.spatial.as_ref().map_or(0, |report| report.sets);
+        let spatial_bytes = receipt.spatial.as_ref().map_or(0, |report| report.bytes);
+        let valid_version = match (receipt.version, &receipt.spatial, receipt.spatial_installed) {
+            (1, None, None) => true,
+            (2, Some(report), Some(installed)) if include_spatial => {
+                (1..=receipt.revisions.len()).contains(&report.sets)
+                    && installed <= report.sets
+                    && (report.sets..=16_384).contains(&report.tiles)
+                    && report.bytes > 0
+            }
+            _ => false,
+        };
+        if !valid_version
             || receipt.scene_index != expected_index
             || receipt.project != self.target.project
             || !(1..=limits.max_revisions).contains(&receipt.revisions.len())
             || !receipt.revisions.windows(2).all(|pair| pair[0] < pair[1])
-            || !(receipt.revisions.len()..=receipt.revisions.len().saturating_mul(2))
-                .contains(&receipt.scenes.count)
+            || receipt.scenes.count > receipt.revisions.len().saturating_mul(2)
+            || receipt.scenes.count.saturating_add(spatial_sets) < receipt.revisions.len()
+            || (receipt.scenes.count == 0) != (receipt.scenes.bytes == 0)
             || receipt.installed.checked_add(receipt.already_present) != Some(receipt.scenes.count)
-            || !(1..=limits.max_bytes).contains(&receipt.scenes.bytes)
+            || receipt
+                .scenes
+                .bytes
+                .checked_add(spatial_bytes)
+                .is_none_or(|bytes| !(1..=limits.max_bytes).contains(&bytes))
         {
             return self.protocol_error("invalid scene package receipt");
         }
@@ -1041,12 +1099,35 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         &mut self,
         revision: ContentId,
     ) -> Result<ScenePublicationReceipt> {
+        self.publish_scene_transfer_inner(revision, false)
+    }
+
+    /// Publish a retained revision's spatial and ordinary archived scenes.
+    pub fn publish_spatial_scene_transfer(
+        &mut self,
+        revision: ContentId,
+    ) -> Result<ScenePublicationReceipt> {
+        self.publish_scene_transfer_inner(revision, true)
+    }
+
+    fn publish_scene_transfer_inner(
+        &mut self,
+        revision: ContentId,
+        include_spatial: bool,
+    ) -> Result<ScenePublicationReceipt> {
         self.ensure_open()?;
         if !self.scene_publication {
             return Err(Error::Input("editor scene publication is unavailable"));
         }
-        let receipt: ScenePublicationReceipt =
-            self.request(Request::PublishSceneTransfer { revision })?;
+        if include_spatial && !self.spatial_scene_packages {
+            return Err(Error::Input(
+                "editor spatial scene publication is unavailable",
+            ));
+        }
+        let receipt: ScenePublicationReceipt = self.request(Request::PublishSceneTransfer {
+            revision,
+            include_spatial: include_spatial.then_some(true),
+        })?;
         if receipt.project != self.target.project
             || receipt.revision != revision
             || receipt.total_bytes == 0
@@ -1163,6 +1244,8 @@ struct Greeting {
     scene_package_limits: Option<ScenePackageLimits>,
     #[serde(default)]
     scene_publication: bool,
+    #[serde(default)]
+    spatial_scene_packages: bool,
     web_preview_url: Option<String>,
 }
 
@@ -1307,9 +1390,13 @@ enum Request<'a> {
     },
     PublishSceneTransfer {
         revision: ContentId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_spatial: Option<bool>,
     },
     ImportScenePackage {
         expected_index: ContentId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_spatial: Option<bool>,
     },
     OpenEdit {
         revision: ContentId,

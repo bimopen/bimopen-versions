@@ -44,19 +44,21 @@ pub(crate) fn publish_revision(
     outbox: &Path,
     revision: ContentId,
     limits: Limits,
+    include_spatial: bool,
 ) -> Result<PreparedTransfer> {
     let deadline = Instant::now()
         .checked_add(limits.max_duration)
         .ok_or(Error::Limit("scene publication duration"))?;
     let stage = private_archive_stage(outbox, ".bimv-editor-scenes-")?;
     let package = stage.path().join("package");
-    let packed = super::pack_retained(
+    let packed = super::pack_selection(
         repository,
         repository_path,
         &package,
         vec![revision],
         limits.max_bundle_bytes,
         deadline,
+        include_spatial,
     )?;
     prepare(
         &package,

@@ -226,7 +226,7 @@ command. The editor has its own separate intake limits.
 
 After receiving the matching model revisions, install the package with
 `bimv scene unpack TARGET INBOX/SCENE_INDEX --expected-index SCENE_INDEX`, or
-for version-1 packages use the [live editor package intake](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit).
+use the [live editor package intake](EDITOR-STDIO.md#receive-a-scene-package-during-an-edit).
 Installation checks the target project, revisions and adapter bindings.
 Scene transfer and model history are selected separately. A configured
 endpoint serves only its prepared artifact, and a transfer identity is a

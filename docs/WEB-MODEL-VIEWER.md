@@ -366,9 +366,10 @@ block's digest. Directory packages made with `scene pack` include spatial
 sets for the selected revisions and use index version 2 when needed.
 `scene unpack` verifies and installs those sets for retained revisions,
 with exact retries reusing identical installed sets. The resumable
-scene carrier carries both package versions. The editor service still
-uses version-1 packages with preview and detail scenes. Add
-`--without-spatial` to `scene pack` to produce a version-1 package
+scene carrier carries both package versions. A host can opt into
+version 2 through the negotiated
+[editor scene exchange](EDITOR-STDIO.md#optional-spatial-scene-exchange).
+Add `--without-spatial` to `scene pack` to produce a version-1 package
 explicitly.
 
 A two-region Casa run verified that Chrome can open either region

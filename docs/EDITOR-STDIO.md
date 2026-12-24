@@ -771,6 +771,23 @@ and retry with the same index. The Rust client exposes
 `scene_package_limits()` and `import_scene_package()`. Schedule this
 synchronous request on the host's background worker.
 
+### Optional spatial scene exchange
+
+A service with an inbox or outbox advertises `spatial_scene_packages`
+when it supports spatial sets. Check that flag and the relevant inbox
+or outbox capability before using `"include_spatial":true` in a
+`publish_scene_transfer` or `import_scene_package` request. Ordinary
+requests continue to use version-1 packages. An opted-in publisher
+produces version 2 when the selected revision has a spatial set.
+The import receipt includes the `spatial` commitment and
+`spatial_installed` count for a version-2 package. Retrying an identical
+installed set returns zero newly installed spatial sets.
+
+Rust hosts can use `spatial_scene_packages()`,
+`publish_spatial_scene_transfer()` and `import_spatial_scene_package()`.
+The same negotiated byte and revision limits apply. Both scene-only
+operations retain the model revision and live working-branch head.
+
 ## Save and recover
 
 A Rust host can use the [editor client crate](../crates/bimv-editor-client)

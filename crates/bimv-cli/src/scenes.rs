@@ -287,10 +287,11 @@ impl SceneInbox {
         &self,
         repo: &Repository,
         expected_index: ContentId,
+        include_spatial: bool,
     ) -> Result<UnpackedScenes> {
         check_inbox(&self.directory)?;
         let input = self.directory.join(expected_index.to_string());
-        let prepared = package::prepare_unpack(
+        let prepared = package::prepare_selection(
             repo,
             &self.repository,
             &input,
@@ -299,6 +300,7 @@ impl SceneInbox {
                 max_bytes: EDITOR_SCENE_PACKAGE_BYTES,
                 max_seconds: EDITOR_SCENE_PACKAGE_SECONDS,
             },
+            include_spatial,
         )?;
         // Scene-only installation can be retried on this connection. Native
         // repository errors from verification above keep their own codes.
@@ -361,6 +363,7 @@ impl SceneOutbox {
         &self,
         repo: &Repository,
         revision: ContentId,
+        include_spatial: bool,
     ) -> Result<transport::PreparedTransfer> {
         check_inbox(&self.directory)?;
         transport::publish_revision(
@@ -369,6 +372,7 @@ impl SceneOutbox {
             &self.directory,
             revision,
             self.limits,
+            include_spatial,
         )
         .map_err(|error| match error {
             Error::StorageUncertain(_) => Error::Io(io::Error::other(error)),

@@ -77,17 +77,6 @@ pub(super) fn pack(
     )
 }
 
-fn pack_retained(
-    repo: &Repository,
-    path: &Path,
-    output: &Path,
-    revisions: Vec<ContentId>,
-    max_bytes: u64,
-    deadline: Instant,
-) -> Result<PackedScenes> {
-    pack_selection(repo, path, output, revisions, max_bytes, deadline, false)
-}
-
 fn pack_selection(
     repo: &Repository,
     path: &Path,
@@ -205,17 +194,7 @@ pub(super) fn unpack(
     prepare_selection(&repo, path, input, expected_index, limits, true)?.publish()
 }
 
-pub(super) fn prepare_unpack(
-    repo: &Repository,
-    path: &Path,
-    input: &Path,
-    expected_index: Option<ContentId>,
-    limits: ScenePackageLimits,
-) -> Result<PreparedSceneSet> {
-    prepare_selection(repo, path, input, expected_index, limits, false)
-}
-
-fn prepare_selection(
+pub(super) fn prepare_selection(
     repo: &Repository,
     path: &Path,
     input: &Path,

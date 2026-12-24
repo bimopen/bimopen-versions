@@ -581,6 +581,40 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     let tile_id = tile_transfer["transfer_id"].as_str().unwrap();
     let tile_carrier = tile_prepared.join("scene-set.bin");
     assert_eq!(&fs::read(&tile_carrier).unwrap()[..8], b"GBSCSET2");
+    let spatial_outbox = tempfile::tempdir_in(directory.path()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(spatial_outbox.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut spatial_sender = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args([
+            "serve-stdio",
+            replica_path,
+            "--project",
+            &project.to_string(),
+            "--scene-outbox",
+        ])
+        .arg(spatial_outbox.path())
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut spatial_client = EditorClient::connect(
+        spatial_sender.stdout.take().unwrap(),
+        spatial_sender.stdin.take().unwrap(),
+        target.clone(),
+    )
+    .unwrap();
+    assert!(spatial_client.spatial_scene_packages());
+    let published_spatial = spatial_client
+        .publish_spatial_scene_transfer(revision)
+        .unwrap();
+    assert_eq!(published_spatial.transfer_id.to_string(), tile_id);
+    assert_eq!(spatial_client.head().unwrap(), Some(other));
+    spatial_client.shutdown().unwrap();
+    assert!(spatial_sender.wait().unwrap().success());
     let tile_cache = tempfile::tempdir_in(directory.path()).unwrap();
     #[cfg(unix)]
     {
@@ -622,6 +656,51 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
     let rebuilt = run(&unpack_tiles);
     assert_eq!(rebuilt["spatial"], tile_set["spatial"]);
     assert_eq!(run(&unpack_tiles), rebuilt);
+    let receiving_target = EditTarget {
+        replica: Repository::open(&transfer_target)
+            .unwrap()
+            .physical_replica_id()
+            .unwrap(),
+        ..target.clone()
+    };
+    let mut spatial_receiver = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args([
+            "serve-stdio",
+            transfer_path,
+            "--project",
+            &project.to_string(),
+            "--scene-inbox",
+        ])
+        .arg(inbox.path())
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut spatial_client = EditorClient::connect(
+        spatial_receiver.stdout.take().unwrap(),
+        spatial_receiver.stdin.take().unwrap(),
+        receiving_target,
+    )
+    .unwrap();
+    let spatial_index = tile_index.parse().unwrap();
+    assert!(spatial_client.import_scene_package(spatial_index).is_err());
+    let imported = spatial_client
+        .import_spatial_scene_package(spatial_index)
+        .unwrap();
+    assert_eq!(imported.version, 2);
+    assert_eq!(imported.spatial.unwrap().tiles, 1);
+    assert_eq!(imported.spatial_installed, Some(1));
+    assert_eq!(
+        spatial_client
+            .import_spatial_scene_package(spatial_index)
+            .unwrap()
+            .spatial_installed,
+        Some(0)
+    );
+    assert_eq!(spatial_client.head().unwrap(), Some(other));
+    spatial_client.shutdown().unwrap();
+    assert!(spatial_receiver.wait().unwrap().success());
     let imported_tile_set = inbox.path().join(tile_index);
     let unpack = [
         "scene",
@@ -631,7 +710,6 @@ fn export_and_attach_scene_to_the_exact_revision_on_another_replica() {
         "--expected-index",
         tile_set["scene_index"].as_str().unwrap(),
     ];
-    assert_eq!(run(&unpack)["spatial_installed"], 1);
     assert_eq!(run(&unpack)["spatial_installed"], 0);
     let tile_filename = format!("{}.gbsc", ContentId::hash(&tile_bytes));
     let package_tile = tile_package

@@ -172,9 +172,13 @@ enum Request {
     },
     PublishSceneTransfer {
         revision: ContentId,
+        #[serde(default)]
+        include_spatial: bool,
     },
     ImportScenePackage {
         expected_index: ContentId,
+        #[serde(default)]
+        include_spatial: bool,
     },
     ReadValues {
         revision: ContentId,
@@ -660,18 +664,25 @@ impl<'repo> Service<'repo> {
                 self.scene_inbox()?
                     .attach(self.repo, revision, digest, level)?,
             )),
-            Request::PublishSceneTransfer { revision } => Ok(Reply::PublishedScene {
+            Request::PublishSceneTransfer {
+                revision,
+                include_spatial,
+            } => Ok(Reply::PublishedScene {
                 revision,
                 transfer: self
                     .scene_outbox
                     .as_ref()
                     .ok_or(Error::Invalid("scene publication is unavailable".into()))?
-                    .publish(self.repo, revision)?,
+                    .publish(self.repo, revision, include_spatial)?,
             }),
-            Request::ImportScenePackage { expected_index } => Ok(Reply::ScenePackage(
-                self.scene_inbox()?
-                    .import_package(self.repo, expected_index)?,
-            )),
+            Request::ImportScenePackage {
+                expected_index,
+                include_spatial,
+            } => Ok(Reply::ScenePackage(self.scene_inbox()?.import_package(
+                self.repo,
+                expected_index,
+                include_spatial,
+            )?)),
             Request::ReadValues { revision, elements } => {
                 let values = self
                     .repo
@@ -1157,6 +1168,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_seconds":args.baseline_seconds}
     });
     ready["scene_publication"] = json!(scene_outbox.is_some());
+    ready["spatial_scene_packages"] = json!(scene_inbox.is_some() || scene_outbox.is_some());
     ready["scene_package_limits"] = json!(scene_inbox.as_ref().map(|_| json!({
         "max_bytes": EDITOR_SCENE_PACKAGE_BYTES,
         "max_seconds": EDITOR_SCENE_PACKAGE_SECONDS,
