@@ -3110,6 +3110,17 @@ identical pixels, including 396 outline pixels. Forced shader fallback
 and a multiple-part selection also matched their previous pixels.
 These are submission counts, not frame timings.
 
+The archived Casa sofa comparison was also rendered in Chrome WebGL2
+with SwiftShader. With the sofa selected and one section face active,
+the viewer submitted 155,760 indices before the two changes and
+78,312 afterward. Framebuffer pixels and picking at 25 points around
+the sofa matched, including a successful sofa pick. Seven batches of
+five synchronous draws per variant, alternating order after one warm-up,
+had a 0.12 ms median per draw including `gl.finish` in both builds.
+The observed ranges were 0.08–0.30 ms and 0.08–0.40 ms. This small
+isolated software-renderer run does not establish a frame latency
+improvement or a capacity limit on hardware GPUs.
+
 ## Retained editor cache observation paging
 
 A release build at source commit `71babc3` compared fetching eight
