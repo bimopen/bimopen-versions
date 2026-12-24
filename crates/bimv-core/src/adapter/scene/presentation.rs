@@ -16,6 +16,9 @@ pub struct SceneCoverageDetails {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneObjectDetails {
+    /// Canonical lowercase hex element identity shared by its mesh parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_key: Option<String>,
     pub category: String,
     pub name: String,
     pub type_name: Option<String>,
@@ -41,6 +44,11 @@ pub struct SceneMaterial {
 
 /// Presentation fields supplied by the same adapter that generated the mesh.
 pub trait ScenePresentation {
+    /// Use grouped scene wire framing with an element key for every mesh.
+    fn groups_meshes_by_element(&self) -> bool {
+        false
+    }
+
     fn coverage(&self) -> &SceneCoverageDetails;
     fn object_details(&self, object_key: &[u8]) -> Result<&SceneObjectDetails>;
 }
@@ -58,7 +66,22 @@ impl SceneCoverageDetails {
 }
 
 impl SceneObjectDetails {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self, grouped: bool) -> Result<()> {
+        if self.element_key.is_some() != grouped {
+            return Err(Error::Invalid(
+                "scene element key does not match the wire version".into(),
+            ));
+        }
+        if let Some(key) = &self.element_key
+            && (key.is_empty()
+                || key.len() > 256
+                || !key.len().is_multiple_of(2)
+                || !key
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            return Err(Error::Invalid("invalid scene element key".into()));
+        }
         text(&self.category, 256, false)?;
         text(&self.name, 512, false)?;
         if let Some(name) = &self.type_name {

@@ -829,7 +829,7 @@
     const reader = new SceneReader(response.body.getReader(), budget);
     const header = await reader.readExact(6);
     const version = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint16(4, false);
-    if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || ![1, 2].includes(version)) {
+    if (String.fromCharCode(...header.subarray(0, 4)) !== "GBSC" || ![1, 2, 3].includes(version)) {
       throw new Error("The adapter returned an unsupported scene format.");
     }
     let descriptor = null;
@@ -862,7 +862,7 @@
           }
         }
         onDescriptor?.(descriptor, version);
-      } else if (version === 2 && (kind === 4 || kind === 5)) {
+      } else if (version >= 2 && (kind === 4 || kind === 5)) {
         if (!descriptor || length > MAX_PRESENTATION_BYTES ||
             length > MAX_TOTAL_PRESENTATION_BYTES - presentationBytes ||
             length > MAX_TOTAL_PRESENTATION_BYTES - budget.presentation) {
@@ -880,7 +880,11 @@
           }
           coverage = data;
         } else {
-          if (!coverage || !text(data?.name, 512) || !text(data.category, 256) ||
+          const key = data?.element_key;
+          const validElementKey = version === 3
+            ? typeof key === "string" && /^(?:[0-9a-f]{2}){1,128}$/.test(key)
+            : key == null;
+          if (!coverage || !validElementKey || !text(data?.name, 512) || !text(data.category, 256) ||
               (data.type_name != null && !text(data.type_name, 512)) ||
               !Array.isArray(data.properties) || data.properties.length > 32 ||
               !data.properties.every((item) => text(item?.name, 256) && text(item.value))) {
@@ -889,7 +893,7 @@
           details = data;
         }
       } else if (kind === 2) {
-        if (!descriptor || length < 20 || (version === 2 && !details)) {
+        if (!descriptor || length < 20 || (version >= 2 && !details)) {
           throw new Error("A mesh is missing its descriptor or element details.");
         }
         const metadata = await reader.readExact(20);
@@ -942,7 +946,7 @@
         indicesTotal += indexCount;
         logicalBytes += keyBytes + labelBytes + vertexCount * 12 + indexCount * 4 + 4;
       } else if (kind === 3) {
-        if (!descriptor || length !== 32 || (version === 2 && !coverage)) throw new Error("The scene completion marker is invalid.");
+        if (!descriptor || length !== 32 || (version >= 2 && !coverage)) throw new Error("The scene completion marker is invalid.");
         const counters = await reader.readExact(32);
         const view = new DataView(counters.buffer, counters.byteOffset, counters.byteLength);
         const received = [0, 1, 2, 3].map((i) => Number(view.getBigUint64(i * 8, false)));
@@ -1177,6 +1181,9 @@
               failedSide = "";
               if (source.wireVersion !== wireVersion) {
                 throw new Error("The scenes use different wire versions. Export both revisions with the same settings.");
+              }
+              if (wireVersion === 3) {
+                throw new Error("Open grouped-element scenes separately. Grouped visual comparison is not available yet.");
               }
               prepare(diff.pair(source.descriptor, target));
               failedSide = "Target revision: ";

@@ -117,6 +117,7 @@ fn details(element: &HostElement, part: &HostPart) -> SceneObjectDetails {
         }
     }
     SceneObjectDetails {
+        element_key: None,
         category,
         name,
         type_name: None,

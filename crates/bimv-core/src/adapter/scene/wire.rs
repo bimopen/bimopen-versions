@@ -14,6 +14,7 @@ use std::io::Write;
 pub const SCENE_WIRE_MAGIC: [u8; 4] = *b"GBSC";
 pub const SCENE_WIRE_VERSION: u16 = 1;
 pub const SCENE_WIRE_PRESENTATION_VERSION: u16 = 2;
+pub const SCENE_WIRE_GROUPED_VERSION: u16 = 3;
 pub const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
 mod read;
 pub use read::verify_scene;
@@ -46,7 +47,7 @@ pub fn write_scene<P: SceneProvider + ?Sized, W: Write>(
     write(provider, project, revision, writer, limits, None, cx)
 }
 
-/// Write wire version 2 with coverage and clickable object descriptions.
+/// Write coverage and clickable object descriptions with wire version 2 or 3.
 pub fn write_scene_with_presentation<P: SceneProvider + ?Sized, W: Write>(
     provider: &P,
     project: ProjectId,
@@ -102,6 +103,7 @@ struct SceneWireSink<'a, W> {
     work: SceneWork,
     presentation: Option<&'a dyn ScenePresentation>,
     presentation_remaining: usize,
+    grouped: bool,
 }
 
 impl<'a, W: Write> SceneWireSink<'a, W> {
@@ -125,10 +127,11 @@ impl<'a, W: Write> SceneWireSink<'a, W> {
             return Err(Error::Limit("scene wire bytes"));
         }
         cx.charge_output(bytes)?;
-        let version = if presentation.is_some() {
-            SCENE_WIRE_PRESENTATION_VERSION
-        } else {
-            SCENE_WIRE_VERSION
+        let grouped = presentation.is_some_and(ScenePresentation::groups_meshes_by_element);
+        let version = match (grouped, presentation.is_some()) {
+            (true, _) => SCENE_WIRE_GROUPED_VERSION,
+            (false, true) => SCENE_WIRE_PRESENTATION_VERSION,
+            (false, false) => SCENE_WIRE_VERSION,
         };
         writer
             .write_all(&SCENE_WIRE_MAGIC)
@@ -144,6 +147,7 @@ impl<'a, W: Write> SceneWireSink<'a, W> {
             work: SceneWork::default(),
             presentation,
             presentation_remaining: MAX_TOTAL_PRESENTATION_BYTES,
+            grouped,
         };
         if let Some(presentation) = presentation {
             let coverage = presentation.coverage();
@@ -265,7 +269,7 @@ impl<W: Write> SceneSink for SceneWireSink<'_, W> {
     fn object(&mut self, object: SceneObjectRef<'_>, cx: &mut OperationContext<'_>) -> Result<()> {
         if let Some(presentation) = self.presentation {
             let details = presentation.object_details(object.object_key)?;
-            details.validate()?;
+            details.validate(self.grouped)?;
             self.write_presentation(FRAME_OBJECT_DETAILS, details, cx)?;
         }
         let key_len = u32::try_from(object.object_key.len())
@@ -594,6 +598,10 @@ mod tests {
 
         struct Presentation(SceneCoverageDetails, SceneObjectDetails);
         impl ScenePresentation for Presentation {
+            fn groups_meshes_by_element(&self) -> bool {
+                self.1.element_key.is_some()
+            }
+
             fn coverage(&self) -> &SceneCoverageDetails {
                 &self.0
             }
@@ -608,6 +616,7 @@ mod tests {
                 omissions: vec!["Annotations are outside this view.".into()],
             },
             SceneObjectDetails {
+                element_key: None,
                 category: "Walls".into(),
                 name: "Exterior wall".into(),
                 type_name: Some("Brick cavity wall".into()),
@@ -648,6 +657,26 @@ mod tests {
         let coverage = HEADER_BYTES + FRAME_HEADER_BYTES + descriptor_len;
         bytes[coverage] = FRAME_OBJECT;
         assert!(verify_scene(&bytes, limits(), &mut context(4096)).is_err());
+
+        presentation.1.element_key = Some("0102".into());
+        let mut grouped = Vec::new();
+        let grouped_report = write_scene_with_presentation(
+            &provider,
+            project,
+            revision,
+            &mut grouped,
+            limits(),
+            &presentation,
+            &mut context(4096),
+        )
+        .unwrap();
+        assert_eq!(&grouped[4..6], &SCENE_WIRE_GROUPED_VERSION.to_be_bytes());
+        assert_eq!(
+            verify_scene(&grouped, limits(), &mut context(4096)).unwrap(),
+            grouped_report
+        );
+        grouped[4..6].copy_from_slice(&SCENE_WIRE_PRESENTATION_VERSION.to_be_bytes());
+        assert!(verify_scene(&grouped, limits(), &mut context(4096)).is_err());
 
         presentation.1.material.as_mut().unwrap().metallic = 1.1;
         let mut invalid = Vec::new();

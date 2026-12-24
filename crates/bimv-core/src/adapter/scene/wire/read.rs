@@ -5,9 +5,9 @@
 use super::{
     COMPLETE_PAYLOAD_BYTES, FRAME_COMPLETE, FRAME_COVERAGE_DETAILS, FRAME_DESCRIPTOR,
     FRAME_HEADER_BYTES, FRAME_OBJECT, FRAME_OBJECT_DETAILS, HEADER_BYTES, MAX_DESCRIPTOR_BYTES,
-    MAX_PRESENTATION_BYTES, MAX_TOTAL_PRESENTATION_BYTES, OBJECT_METADATA_BYTES, SCENE_WIRE_MAGIC,
-    SCENE_WIRE_PRESENTATION_VERSION, SCENE_WIRE_VERSION, SceneDescriptor, SceneLimits,
-    SceneObjectRef, SceneSink, SceneWireReport,
+    MAX_PRESENTATION_BYTES, MAX_TOTAL_PRESENTATION_BYTES, OBJECT_METADATA_BYTES,
+    SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_MAGIC, SCENE_WIRE_PRESENTATION_VERSION,
+    SCENE_WIRE_VERSION, SceneDescriptor, SceneLimits, SceneObjectRef, SceneSink, SceneWireReport,
 };
 use crate::adapter::{
     OperationContext,
@@ -41,7 +41,7 @@ pub fn verify_scene(
     if header[..4] != SCENE_WIRE_MAGIC
         || !matches!(
             version,
-            SCENE_WIRE_VERSION | SCENE_WIRE_PRESENTATION_VERSION
+            SCENE_WIRE_VERSION | SCENE_WIRE_PRESENTATION_VERSION | SCENE_WIRE_GROUPED_VERSION
         )
     {
         return Err(invalid("unsupported scene wire header"));
@@ -55,8 +55,7 @@ pub fn verify_scene(
     }
     let descriptor: SceneDescriptor = serde_json::from_slice(frame)
         .map_err(|error| invalid(&format!("scene descriptor decoding: {error}")))?;
-    let mut budget =
-        (version == SCENE_WIRE_PRESENTATION_VERSION).then_some(MAX_TOTAL_PRESENTATION_BYTES);
+    let mut budget = (version != SCENE_WIRE_VERSION).then_some(MAX_TOTAL_PRESENTATION_BYTES);
     if let Some(remaining_bytes) = &mut budget {
         let (kind, frame) = next_frame(&mut remaining, cx)?;
         if kind != FRAME_COVERAGE_DETAILS {
@@ -71,7 +70,14 @@ pub fn verify_scene(
         }
     }
     let mut checked = CheckedSceneSink::from_descriptor(Discard, limits, &descriptor, cx)?;
-    let result = read_objects(&mut remaining, &mut checked, limits, budget, cx);
+    let result = read_objects(
+        &mut remaining,
+        &mut checked,
+        limits,
+        budget,
+        version == SCENE_WIRE_GROUPED_VERSION,
+        cx,
+    );
     if let Err(error) = result {
         checked.abort(cx)?;
         return Err(error);
@@ -92,6 +98,7 @@ fn read_objects(
     checked: &mut CheckedSceneSink<Discard>,
     limits: SceneLimits,
     mut budget: Option<usize>,
+    grouped: bool,
     cx: &mut OperationContext<'_>,
 ) -> Result<()> {
     loop {
@@ -100,7 +107,7 @@ fn read_objects(
             (FRAME_OBJECT, None) => read_object(frame, checked, limits, cx)?,
             (FRAME_OBJECT_DETAILS, Some(remaining_bytes)) => {
                 let details: SceneObjectDetails = presentation(frame, remaining_bytes, cx)?;
-                details.validate()?;
+                details.validate(grouped)?;
                 let (kind, mesh) = next_frame(remaining, cx)?;
                 if kind != FRAME_OBJECT {
                     return Err(invalid("scene object details must precede an object"));

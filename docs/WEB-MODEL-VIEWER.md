@@ -53,6 +53,13 @@ scene. The writer emits v2 via `write_scene_with_presentation`. New adapters
 producing a 3D scene should emit v2. Both versions use the same completion
 counters and limits for mesh records.
 
+Version 3 adds a required `element_key` to each element details frame.
+It is a canonical lowercase hex string of 1 to 128 bytes before encoding.
+Several meshes can share this element key. The binary object key remains
+unique per mesh. A viewer can open a version-3 scene, while comparisons
+that depend on matching grouped elements require explicit group support.
+The writer and reader reject element keys in version 2 frames.
+
 The complete frame is emitted only after the provider and checked scene sink
 finish successfully. A receiver must reject a stream with no final complete
 frame or mismatched counters. Output accounting includes the header, descriptor,
