@@ -721,6 +721,62 @@ impl StagedChanges for ImportChanges<'_> {
     }
 }
 
+/// A revision declaration checked for staged replacement. The records are
+/// verified during replacement, before any changes can be published.
+pub struct ReplacementBase<'repo> {
+    repository: &'repo Repository,
+    revision: ContentId,
+    declaration: AdapterDeclaration,
+    declaration_id: ContentId,
+    capabilities: LocalDraftCapabilities,
+}
+
+impl<'repo> ReplacementBase<'repo> {
+    pub fn open(
+        repository: &'repo Repository,
+        revision: ContentId,
+        expected: &AdapterDescriptor,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        cx.check()?;
+        repository.check_storage_health()?;
+        let capabilities = repository.local_draft_capabilities()?;
+        let (declaration_id, declaration) = read_revision_declaration(repository, revision, cx)?
+            .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+        if &declaration.descriptor != expected {
+            return Err(invalid(
+                "replacement predecessor has a different adapter descriptor",
+            ));
+        }
+        let base = Self {
+            repository,
+            revision,
+            declaration,
+            declaration_id,
+            capabilities,
+        };
+        base.ready(cx)?;
+        Ok(base)
+    }
+
+    fn from_snapshot(snapshot: &NativeRecordSnapshot<'repo>) -> Self {
+        Self {
+            repository: snapshot.repository,
+            revision: snapshot.revision,
+            declaration: snapshot.declaration.clone(),
+            declaration_id: snapshot.declaration_id,
+            capabilities: snapshot.capabilities,
+        }
+    }
+
+    fn ready(&self, cx: &OperationContext<'_>) -> Result<()> {
+        cx.check()?;
+        self.repository.check_storage_health()?;
+        self.repository
+            .check_local_draft_capabilities(self.capabilities)
+    }
+}
+
 /// Stage a complete generic projection on private scratch storage. The
 /// caller checks adapter-specific invariants before committing the records.
 pub struct StagedRecordSave {
@@ -874,7 +930,13 @@ impl StagedRecordSave {
         message: &str,
         cx: &mut OperationContext<'_>,
     ) -> Result<Option<Receipt>> {
-        self.replace_staged(snapshot, branch, transaction, message, None, cx)
+        self.replace_revision(
+            &ReplacementBase::from_snapshot(snapshot),
+            branch,
+            transaction,
+            message,
+            cx,
+        )
     }
 
     /// Replace a checked projection from a repeatable, random-access source.
@@ -883,8 +945,40 @@ impl StagedRecordSave {
     /// indexed commitments and compare equal byte-for-byte to retained values
     /// before treating an address as unchanged.
     pub fn replace_from_source(
-        mut self,
+        self,
         snapshot: &NativeRecordSnapshot<'_>,
+        branch: &str,
+        transaction: TransactionId,
+        message: &str,
+        source: &dyn RecordSource,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Option<Receipt>> {
+        self.replace_revision_from_source(
+            &ReplacementBase::from_snapshot(snapshot),
+            branch,
+            transaction,
+            message,
+            source,
+            cx,
+        )
+    }
+
+    /// Verify the predecessor while comparing the staged projection.
+    pub fn replace_revision(
+        self,
+        base: &ReplacementBase<'_>,
+        branch: &str,
+        transaction: TransactionId,
+        message: &str,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Option<Receipt>> {
+        self.replace_staged(base, branch, transaction, message, None, cx)
+    }
+
+    /// Verify the predecessor while comparing an indexed replacement source.
+    pub fn replace_revision_from_source(
+        mut self,
+        base: &ReplacementBase<'_>,
         branch: &str,
         transaction: TransactionId,
         message: &str,
@@ -905,12 +999,12 @@ impl StagedRecordSave {
             let _ = self.discard(cx);
             return Err(error);
         }
-        self.replace_staged(snapshot, branch, transaction, message, Some(source), cx)
+        self.replace_staged(base, branch, transaction, message, Some(source), cx)
     }
 
     fn replace_staged(
         mut self,
-        snapshot: &NativeRecordSnapshot<'_>,
+        base: &ReplacementBase<'_>,
         branch: &str,
         transaction: TransactionId,
         message: &str,
@@ -920,12 +1014,12 @@ impl StagedRecordSave {
         let request = ModelRequest {
             branch,
             transaction,
-            expected_head: Some(snapshot.revision),
+            expected_head: Some(base.revision),
             changes: &[],
             message,
         };
         let mut outstanding_rows = 0;
-        let result = self.replace_inner(snapshot, request, source, cx, &mut outstanding_rows);
+        let result = self.replace_inner(base, request, source, cx, &mut outstanding_rows);
         let index_staging = self.index.staging_reserved();
         drop(self);
         let row_cleanup = cx.release_staging(outstanding_rows);
@@ -949,14 +1043,14 @@ impl StagedRecordSave {
 
     fn replace_inner(
         &mut self,
-        snapshot: &NativeRecordSnapshot<'_>,
+        base: &ReplacementBase<'_>,
         request: ModelRequest<'_>,
         source: Option<&dyn RecordSource>,
         cx: &mut OperationContext<'_>,
         outstanding_rows: &mut usize,
     ) -> Result<Option<Receipt>> {
         self.ready(cx)?;
-        snapshot.ready(cx)?;
+        base.ready(cx)?;
         self.index.finish(cx)?;
         let mut changes = DiskChanges::new(self.index._directory.path())?;
         let result = (|| -> Result<Option<Receipt>> {
@@ -973,69 +1067,82 @@ impl StagedRecordSave {
             };
             let mut staged_row = next_index(cx, outstanding_rows)?;
             self.spool.with_buffer(cx, |spool, buffer, cx| {
-                snapshot.visit_encoded(cx, |id, digest, record, bytes, cx| {
-                    cx.charge_work(bytes.len())?;
-                    while staged_row
-                        .as_ref()
-                        .is_some_and(|(staged_id, _, _)| *staged_id < id)
-                    {
-                        cx.check()?;
-                        let (staged_id, incoming, charge) =
-                            staged_row.take().expect("row was checked");
-                        let value = incoming.materialize(source, spool, cx)?;
-                        changes.insert(
-                            staged_id,
-                            StagedChange {
-                                expected: None,
-                                value: Some(value),
-                            },
-                            cx,
-                        )?;
-                        DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
-                        staged_row = next_index(cx, outstanding_rows)?;
-                    }
-                    let incoming = if staged_row
-                        .as_ref()
-                        .is_some_and(|(staged_id, _, _)| *staged_id == id)
-                    {
-                        let (_, incoming, charge) = staged_row.take().expect("row was checked");
-                        if incoming.address.as_ref() != record.address {
-                            return Err(invalid("staged adapter address collision"));
-                        }
-                        Some((incoming, charge))
-                    } else {
-                        None
-                    };
-                    if let Some((incoming, charge)) = incoming {
-                        if incoming.matches(source, spool, buffer, (record, bytes, digest), cx)? {
+                visit_declared_records(
+                    base.repository,
+                    base.revision,
+                    base.declaration_id,
+                    cx,
+                    |id, digest, record, bytes, cx| {
+                        cx.charge_work(bytes.len())?;
+                        while staged_row
+                            .as_ref()
+                            .is_some_and(|(staged_id, _, _)| *staged_id < id)
+                        {
+                            cx.check()?;
+                            let (staged_id, incoming, charge) =
+                                staged_row.take().expect("row was checked");
+                            let value = incoming.materialize(source, spool, cx)?;
+                            changes.insert(
+                                staged_id,
+                                StagedChange {
+                                    expected: None,
+                                    value: Some(value),
+                                },
+                                cx,
+                            )?;
                             DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
                             staged_row = next_index(cx, outstanding_rows)?;
-                            return Ok(());
                         }
-                        let value = incoming.materialize(source, spool, cx)?;
-                        changes.insert(
-                            id,
-                            StagedChange {
-                                expected: Some(digest),
-                                value: Some(value),
-                            },
-                            cx,
-                        )?;
-                        DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
-                        staged_row = next_index(cx, outstanding_rows)?;
-                    } else {
-                        changes.insert(
-                            id,
-                            StagedChange {
-                                expected: Some(digest),
-                                value: None,
-                            },
-                            cx,
-                        )?;
-                    }
-                    Ok(())
-                })
+                        let incoming = if staged_row
+                            .as_ref()
+                            .is_some_and(|(staged_id, _, _)| *staged_id == id)
+                        {
+                            let (_, incoming, charge) = staged_row.take().expect("row was checked");
+                            if incoming.address.as_ref() != record.address {
+                                return Err(invalid("staged adapter address collision"));
+                            }
+                            Some((incoming, charge))
+                        } else {
+                            None
+                        };
+                        if let Some((incoming, charge)) = incoming {
+                            if incoming.matches(
+                                source,
+                                spool,
+                                buffer,
+                                (record, bytes, digest),
+                                cx,
+                            )? {
+                                DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                                staged_row = next_index(cx, outstanding_rows)?;
+                                return Ok(());
+                            }
+                            let value = incoming.materialize(source, spool, cx)?;
+                            changes.insert(
+                                id,
+                                StagedChange {
+                                    expected: Some(digest),
+                                    value: Some(value),
+                                },
+                                cx,
+                            )?;
+                            DiskIndex::release_decoded_row(charge, cx, outstanding_rows)?;
+                            staged_row = next_index(cx, outstanding_rows)?;
+                        } else {
+                            changes.insert(
+                                id,
+                                StagedChange {
+                                    expected: Some(digest),
+                                    value: None,
+                                },
+                                cx,
+                            )?;
+                        }
+                        Ok(())
+                    },
+                )
             })?;
+            base.ready(cx)?;
             while let Some((id, incoming, charge)) = staged_row.take() {
                 cx.check()?;
                 let value = incoming.materialize(source, &mut self.spool, cx)?;
@@ -1054,22 +1161,16 @@ impl StagedRecordSave {
             if changes.len() == 0 {
                 return Ok(None);
             }
-            let repository = snapshot.repository;
+            let repository = base.repository;
             let receipt = repository.commit_staged_draft(
                 request,
-                snapshot.capabilities,
+                base.capabilities,
                 &mut self.spool,
                 &changes,
                 cx,
             )?;
             if receipt.replayed {
-                self.verify_replay(
-                    repository,
-                    receipt.revision,
-                    &snapshot.declaration,
-                    source,
-                    cx,
-                )?;
+                self.verify_replay(repository, receipt.revision, &base.declaration, source, cx)?;
             }
             Ok(Some(receipt))
         })();

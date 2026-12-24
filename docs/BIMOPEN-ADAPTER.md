@@ -33,7 +33,9 @@ bimv bimopen archive export project.bimv "$REVISION" restored.bpr
 ```
 
 The first import requires an empty branch. Each update uses the exact
-predecessor and writes only changed projected records. An exact retry
+predecessor and writes only changed projected records. The predecessor's
+declaration is checked before staging, and its records are verified during
+the replacement comparison. An exact retry
 returns the original receipt after checking the declaration and comparing
 every retained record with the staged projection in one pinned traversal.
 An unchanged input creates no receipt.

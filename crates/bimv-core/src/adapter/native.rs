@@ -30,7 +30,7 @@ pub use session::{
     RecordMergeResolution, RecordMergeResolutionChoice, RecordMergeRowRef, RecordMergeSummary,
     RecordPairReceipt,
 };
-pub use staged::StagedRecordSave;
+pub use staged::{ReplacementBase, StagedRecordSave};
 
 fn invalid(message: &'static str) -> Error {
     Error::Invalid(message.into())
@@ -76,11 +76,16 @@ fn read_value_payload(
     read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<u8>>> {
     // Check bounds before hashing or copying the stored value.
-    let cap = maximum_bytes
+    let read_cap = maximum_bytes
         .min(envelope_cap(cx)?)
-        .min(cx.remaining_staging_bytes())
         .min((cx.limits().max_work - cx.work().work).saturating_sub(4) / 2);
-    let value = read(cap)?;
+    let staging_cap = cx.remaining_staging_bytes();
+    let value = match read(read_cap.min(staging_cap)) {
+        Err(Error::Limit("bounded value bytes")) if staging_cap < read_cap => {
+            return Err(Error::Limit("staging bytes"));
+        }
+        result => result?,
+    };
     if let Some(bytes) = &value {
         cx.charge_work(add(bytes.len(), 4)?)?;
         cx.reserve_staging(bytes.len())?;

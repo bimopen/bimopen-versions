@@ -12,7 +12,7 @@ use bimv_core::{
     adapter::{
         AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
         RecordSource,
-        native::{ImportModel, NativeRecordSnapshot, StagedRecordSave},
+        native::{ImportModel, ReplacementBase, StagedRecordSave},
     },
     tree::ChangeLimits,
 };
@@ -159,14 +159,10 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
             let adapter = ArchiveAdapter::default();
             let incoming = ArchiveSource::open(source, limits)?;
             let previous = expected_head
-                .map(|revision| NativeRecordSnapshot::open(&repo, revision, &mut cx))
+                .map(|revision| {
+                    ReplacementBase::open(&repo, revision, adapter.descriptor(), &mut cx)
+                })
                 .transpose()?;
-            if previous
-                .as_ref()
-                .is_some_and(|snapshot| &snapshot.declaration().descriptor != adapter.descriptor())
-            {
-                return Err("predecessor is not a native 2027 archive".into());
-            }
             // The archive emits its table inventory in addition to the native rows.
             let mut staged = StagedRecordSave::new(
                 &path,
@@ -180,7 +176,7 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
             }
             let receipt = if let Some(previous) = &previous {
                 let receipt = if indexed_update {
-                    staged.replace_from_source(
+                    staged.replace_revision_from_source(
                         previous,
                         &branch,
                         transaction,
@@ -189,9 +185,9 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                         &mut cx,
                     )?
                 } else {
-                    staged.replace(previous, &branch, transaction, &message, &mut cx)?
+                    staged.replace_revision(previous, &branch, transaction, &message, &mut cx)?
                 };
-                if receipt.is_none() && repo.head(&branch)? != Some(previous.revision()) {
+                if receipt.is_none() && repo.head(&branch)? != expected_head {
                     return Err(bimv_core::Error::HeadChanged.into());
                 }
                 receipt
