@@ -28,6 +28,7 @@
   let nextReviewAfter = null;
   let selectedReviewHead = null;
   const pendingComments = new Map();
+  const pendingClosures = new Map();
   let projectId = null;
   let canWriteComments = false;
   let canOpenReviews = false;
@@ -994,6 +995,8 @@
     if (selectedReview !== review.review) {
       document.querySelector("#comment-text").value = pendingComments.get(review.review)?.text ?? "";
       document.querySelector("#comment-anchor").value = "";
+      document.querySelector("#review-close-reason").value = pendingClosures.get(review.review)?.reason ?? "";
+      toggleReviewClose(false);
     }
     selectedReview = review.review;
     selectedReviewHead = null;
@@ -1008,6 +1011,7 @@
     document.querySelector("#review-events").replaceChildren();
     document.querySelector("#comment-form").hidden = true;
     document.querySelector("#review-older").hidden = true;
+    document.querySelector("#review-close-toggle").hidden = true;
     await loadReviewEvents(null, true);
   }
 
@@ -1107,6 +1111,11 @@
         const pending = pendingComments.get(reviewId);
         if (pending) document.querySelector("#comment-anchor").value = pending.anchor.revision ?? "";
         document.querySelector("#comment-form").hidden = !canWriteComments || page.status !== "open";
+        const closure = pendingClosures.get(reviewId);
+        const close = document.querySelector("#review-close-toggle");
+        close.hidden = !canOpenReviews || (page.status !== "open" && !closure);
+        close.textContent = closure ? "Retry closure" : "Close review";
+        if (close.hidden) toggleReviewClose(false);
       }
       for (const item of page.events) {
         const card = el("article", "review-event");
@@ -1146,6 +1155,45 @@
     const bytes = new Uint8Array(16);
     window.crypto.getRandomValues(bytes);
     return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function toggleReviewClose(visible) {
+    document.querySelector("#review-close-form").hidden = !visible;
+    document.querySelector("#review-close-toggle").setAttribute("aria-expanded", String(visible));
+  }
+
+  async function closeLocalReview(event) {
+    event.preventDefault();
+    const submit = document.querySelector("#review-close-submit");
+    const reasonField = document.querySelector("#review-close-reason");
+    const reason = reasonField.value.trim();
+    const review = selectedReview;
+    if (!canOpenReviews || !review || !selectedReviewHead || !reason || submit.disabled) return;
+    let request = pendingClosures.get(review);
+    if (request && request.reason !== reason) {
+      showError(new Error("Retry with the same reason after an uncertain reply."));
+      return;
+    }
+    try {
+      if (!request) {
+        request = { review, expected_head: selectedReviewHead, transaction: newTransactionId(), reason };
+        pendingClosures.set(review, request);
+      }
+      submit.disabled = true;
+      await api("/api/review-close", { method: "POST", body: JSON.stringify(request) });
+      pendingClosures.delete(review);
+      if (selectedReview !== review) return;
+      reasonField.value = "";
+      toggleReviewClose(false);
+      await loadReviewEvents(null, true);
+    } catch (error) {
+      if (error.status && error.status < 500) pendingClosures.delete(review);
+      if (selectedReview !== review) return;
+      if (error.status === 409) await loadReviewEvents(null, true);
+      showError(error);
+    } finally {
+      submit.disabled = false;
+    }
   }
 
   async function addLocalComment(event) {
@@ -1210,6 +1258,12 @@
     if (!form.hidden) document.querySelector("#review-title").focus();
   });
   document.querySelector("#review-create").addEventListener("submit", createLocalReview);
+  document.querySelector("#review-close-toggle").addEventListener("click", () => {
+    const visible = document.querySelector("#review-close-form").hidden;
+    toggleReviewClose(visible);
+    if (visible) document.querySelector("#review-close-reason").focus();
+  });
+  document.querySelector("#review-close-form").addEventListener("submit", closeLocalReview);
   branchFilter.addEventListener("input", applyBranchFilter);
   compareBefore.addEventListener("change", clearHistoryDistance);
   compareAfter.addEventListener("change", clearHistoryDistance);

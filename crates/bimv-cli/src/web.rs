@@ -131,6 +131,33 @@ struct OpenReviewRequest {
     title: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseReviewRequest {
+    review: TransactionId,
+    expected_head: ContentId,
+    transaction: TransactionId,
+    reason: String,
+}
+
+fn review_write_response(result: bimv_core::Result<Vec<u8>>) -> Response {
+    match result {
+        Ok(bytes) => Response::json(200, bytes),
+        Err(error) => {
+            let status = match error {
+                Error::Io(_)
+                | Error::Storage(_)
+                | Error::StorageBusy(_)
+                | Error::StorageUncertain(_)
+                | Error::StorageQuarantined(_) => 503,
+                Error::HeadChanged => 409,
+                _ => 400,
+            };
+            Response::text(status, &error.to_string())
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct HistoryRow {
     revision: ContentId,
@@ -402,21 +429,10 @@ impl WebService {
                     Ok(bytes) => Response::json(200, bytes),
                     Err(message) => Response::text(400, &message),
                 },
-                "/api/review-open" => match self.open_local_review(&request.body) {
-                    Ok(bytes) => Response::json(200, bytes),
-                    Err(error) => {
-                        let status = match error {
-                            Error::Io(_)
-                            | Error::Storage(_)
-                            | Error::StorageBusy(_)
-                            | Error::StorageUncertain(_)
-                            | Error::StorageQuarantined(_) => 503,
-                            Error::HeadChanged => 409,
-                            _ => 400,
-                        };
-                        Response::text(status, &error.to_string())
-                    }
-                },
+                "/api/review-open" => review_write_response(self.open_local_review(&request.body)),
+                "/api/review-close" => {
+                    review_write_response(self.close_local_review(&request.body))
+                }
                 _ => Response::text(404, "Not found"),
             };
         }
@@ -736,6 +752,19 @@ impl WebService {
             limits,
         )?;
         serde_json::to_vec(&serde_json::json!({"review": request.transaction, "receipt": receipt}))
+            .map_err(|error| Error::Storage(error.to_string()))
+    }
+
+    fn close_local_review(&self, body: &[u8]) -> bimv_core::Result<Vec<u8>> {
+        let request: CloseReviewRequest = serde_json::from_slice(body)
+            .map_err(|_| Error::Invalid("invalid review closure request".into()))?;
+        let receipt = self.repo.close_local_review(
+            request.review,
+            request.expected_head,
+            request.transaction,
+            request.reason,
+        )?;
+        serde_json::to_vec(&serde_json::json!({"review": request.review, "receipt": receipt}))
             .map_err(|error| Error::Storage(error.to_string()))
     }
 

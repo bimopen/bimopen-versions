@@ -232,6 +232,12 @@
           <button id="reviews-back" class="back-button" type="button">← All reviews</button>
           <div class="section-title"><div><p class="eyebrow">LOCAL REVIEW</p><h2 id="review-detail-title">Review</h2></div><span id="review-status" class="status-pill"></span></div>
           <div id="review-proposal" class="proposal-card"></div>
+          <button id="review-close-toggle" class="inline-action" type="button" aria-controls="review-close-form" aria-expanded="false" hidden>Close review</button>
+          <form id="review-close-form" class="comment-form" hidden>
+            <label for="review-close-reason">Reason for closing</label>
+            <textarea id="review-close-reason" rows="3" maxlength="1024" required></textarea>
+            <button id="review-close-submit" class="older" type="submit">Confirm closure</button>
+          </form>
           <div class="section-title"><div><p class="eyebrow">IMMUTABLE EVENTS</p><h3>Discussion history</h3></div></div>
           <div id="review-events" class="review-events"></div>
           <button id="review-older" class="older" type="button" hidden>Load older events</button>

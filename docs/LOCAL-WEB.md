@@ -212,7 +212,10 @@ latency guarantee.
 from the loaded source and destination branches. The core verifies those
 heads and their ancestry before publication. Leave the merge base field
 empty to use the unique common merge base; if several bases exist, enter
-an explicit common ancestor. The operation retains only a local proposal.
+an explicit common ancestor. The operation retains only a local proposal. **Close review** records a
+reason against the exact discussion head, preserving its earlier comments
+and anchored revisions. If the discussion advances, the browser reloads
+it before another closure attempt. The model branches remain unchanged.
 The editor preview remains read-only.
 
 A proposal can open a comparison from its recorded merge base to its
