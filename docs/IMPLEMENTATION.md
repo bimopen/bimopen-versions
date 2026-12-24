@@ -1632,3 +1632,20 @@ selection. On the spatial fixture, the viewer opened two visible blocks
 in two requests and reopened a cached region without another download.
 The browser checks used local archived scenes. They do not qualify the
 production host identity handoff or network collaboration.
+
+## Linux workspace qualification after catalog and transfer changes
+
+At source commit `fc99917`, the locked offline workspace suite on Linux
+x86-64 with Rust 1.99.0 passed **1,800 tests**, with **22 ignored** and no
+failures, using `RUST_MIN_STACK=8388608` for the test process. Workspace
+Clippy across all targets passed with warnings denied. Rust formatting
+and syntax checks of the four JavaScript modules also passed.
+
+With the default test-thread stack, the debug CLI test binary aborted
+during command parsing. Disassembly of that build showed approximately
+1.78 MiB of stack frames along the root, exchange and transfer command
+augmentation path before additional calls. Boxing the command enum
+payloads did not resolve the overflow and was reverted. The larger
+test stack permits the suite to run and leaves the default-stack CLI
+test issue open. The standalone REUSE checker was unavailable in this
+environment. The changed Rust source headers were checked separately.
