@@ -2290,6 +2290,23 @@ After the catalog-cache measurements above, the ordinary same-head `publish` pat
 
 The ignored release qualification `publishes_the_default_advertisement_ceiling` uses the public `publish` API for 10,000 unique advertisements under the default catalog limits, rejects the 10,001st without moving the catalog head, closes and reopens the repository to force a cold history audit, then reads all 10,000 advertisements through ten bounded pages and compares the complete result with the independently retained expected map. It passed in 27.75 seconds with 221,816 KiB peak process RSS on the same host. This is one synthetic local run; it validates the declared catalog ceiling and cold reopen path for this fixture, but it does not establish a latency distribution, concurrent-writer behavior, real BIM scale, or production performance. See [the raw report](benchmarks/catalog-ceiling-2026-12-01.json) for hashes and boundaries.
 
+The December 24 rerun at `c5752e6ac576251d93511f26df4fac65c3db5f79`
+passed the same 10,000-publication test with the new catalog cursor lookup.
+It used Rust 1.99.0 release on Linux x86-64 on an Intel Core i9-9880H
+(16 logical CPUs), running the test binary directly under GNU time after
+building it with `cargo test --release --locked --offline -j 3 -p
+bimv-exchange --test catalog_scale --no-run`. The binary SHA-256 was
+`71a0bcda57be81a0d23354f8244ee0bfa6e2ebd1c3352738f1e3fef9145406db`.
+The harness reported **107.02 s**; GNU time reported **107.03 s** wall time
+and **70,336 KiB** peak RSS for the test process. The run rejected
+publication 10,001 without moving the catalog head, then reopened the
+repository and recovered the exact expected map through ten pages.
+The higher elapsed time warrants a controlled comparison before making a
+performance claim. This run measures the whole workload, including 10,000
+durable writes and a cold history audit, and does not isolate cursor
+latency. Host load was uncontrolled; the earlier RSS measurement includes
+the Cargo invocation and is not directly comparable.
+
 Reproduce with a new destination directory:
 
 ```sh
