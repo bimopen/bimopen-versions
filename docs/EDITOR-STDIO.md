@@ -260,7 +260,11 @@ can request the records it needs for the current view or selection. Send
 `read_values` with one exact `revision` ID and the requested `elements`.
 The greeting exposes `value_page_rows` and `value_page_bytes`. One request
 accepts 1 through 256 IDs and returns up to 1 MiB of raw value bytes across
-the page.
+the page. The Rust client exposes this operation as
+`EditorClient::read_values` and reports the advertised bounds through
+`value_page_limits`. It checks that a successful page is an ordered prefix of
+the requested IDs at the exact revision and verifies each returned blob ID
+against its bytes before handing the page to the host.
 
 The reply echoes `revision` and returns `values` in request order. Each row
 has `element`, `blob`, and `value`. An absent ID has a null BLOB and value.

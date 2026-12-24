@@ -216,3 +216,86 @@ fn an_uncorrelated_or_oversized_response_ends_the_connection() {
         assert!(matches!(client.head(), Err(Error::Closed)));
     }
 }
+
+#[test]
+fn value_pages_preserve_empty_rows_absence_and_the_exact_cursor() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["limits"]["value_page_rows"] = json!(3);
+    ready["limits"]["value_page_bytes"] = json!(8);
+    let revision = ContentId::hash(b"selected revision");
+    let empty = ElementId::from_bytes([4; 16]);
+    let missing = ElementId::from_bytes([5; 16]);
+    let nonempty = ElementId::from_bytes([6; 16]);
+    let first = json!({"version":1,"id":1,"ok":true,"result":{
+        "revision":revision,"values":[
+            {"element":empty,"blob":blob_id(b""),"value":[]},
+            {"element":missing,"blob":null,"value":null}
+        ],"next_index":2
+    }});
+    let last = json!({"version":1,"id":2,"ok":true,"result":{
+        "revision":revision,"values":[
+            {"element":nonempty,"blob":blob_id(&[255]),"value":[255]}
+        ],"next_index":null
+    }});
+    let selected = [empty, missing, nonempty];
+    let mut output = Vec::new();
+    let mut client =
+        EditorClient::connect(frames(&[ready, first, last]), &mut output, target).unwrap();
+    let page = client.read_values(revision, &selected).unwrap();
+    assert_eq!(page.values[0].value, Some(Vec::new()));
+    assert_eq!(page.values[1].value, None);
+    let remainder = &selected[page.next_index.unwrap()..];
+    let last = client.read_values(revision, remainder).unwrap();
+    assert_eq!(last.next_index, None);
+    assert_eq!(last.values[0].value, Some(vec![255]));
+    let mut output = Cursor::new(output);
+    let first: Value = read_frame(&mut output, MAX_FRAME_BYTES).unwrap();
+    let second: Value = read_frame(&mut output, MAX_FRAME_BYTES).unwrap();
+    assert_eq!(
+        first["request"],
+        json!({"op":"read_values","revision":revision,"elements":selected})
+    );
+    assert_eq!(
+        second["request"],
+        json!({"op":"read_values","revision":revision,"elements":remainder})
+    );
+}
+
+#[test]
+fn malformed_value_pages_close_the_connection() {
+    let target = target();
+    let revision = ContentId::hash(b"selected revision");
+    let element = ElementId::from_bytes([4; 16]);
+    let good = json!({"revision":revision,"values":[{"element":element,"blob":blob_id(&[7]),"value":[7]}],"next_index":null});
+    for (field, invalid) in [
+        ("revision", json!(ContentId::hash(b"different revision"))),
+        ("next_index", json!(0)),
+        (
+            "values",
+            json!([{"element":element,"blob":blob_id(&[7]),"value":[8]}]),
+        ),
+        (
+            "values",
+            json!([{"element":ElementId::from_bytes([9;16]),"blob":null,"value":null}]),
+        ),
+        (
+            "values",
+            json!([{"element":element,"blob":blob_id(&[0,1]),"value":[0,1]}]),
+        ),
+    ] {
+        let mut ready = greeting(&target, MAX_FRAME_BYTES);
+        ready["limits"]["value_page_rows"] = json!(1);
+        ready["limits"]["value_page_bytes"] = json!(1);
+        let mut result = good.clone();
+        result[field] = invalid;
+        let reply = json!({"version":1,"id":1,"ok":true,"result":result});
+        let mut client =
+            EditorClient::connect(frames(&[ready, reply]), Vec::new(), target.clone()).unwrap();
+        assert!(matches!(
+            client.read_values(revision, &[element]),
+            Err(Error::Protocol(_))
+        ));
+        assert!(matches!(client.head(), Err(Error::Closed)));
+    }
+}

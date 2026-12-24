@@ -4,7 +4,9 @@
 //! process. The host owns the child, its private pipes and the exact batch it
 //! must retain for recovery. Use the client from a background worker.
 
-use bimv_core::{ContentId, NodeId, ProjectId, TransactionId, adapter::RecordBatch};
+use bimv_core::{
+    ContentId, ElementId, NodeId, ProjectId, TransactionId, adapter::RecordBatch, draft::blob_id,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
 use std::{
     io::{self, Read, Write},
@@ -13,6 +15,8 @@ use std::{
 
 const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
+const MAX_VALUE_PAGE_ROWS: usize = 256;
+const MAX_VALUE_PAGE_BYTES: usize = 1 << 20;
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +80,32 @@ pub struct RecoveredEdit {
     pub semantically_validated: bool,
 }
 
+/// One exact stored record. An absent value has no blob or bytes.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct StoredValue {
+    pub element: ElementId,
+    #[serde(deserialize_with = "present_option")]
+    pub blob: Option<ContentId>,
+    #[serde(deserialize_with = "present_option")]
+    pub value: Option<Vec<u8>>,
+}
+
+/// An ordered prefix of the requested records at one immutable revision.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ValuePage {
+    pub revision: ContentId,
+    pub values: Vec<StoredValue>,
+    #[serde(deserialize_with = "present_option")]
+    pub next_index: Option<usize>,
+}
+
+/// Maximum selection and unencoded total payload per request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValuePageLimits {
+    pub rows: usize,
+    pub bytes: usize,
+}
+
 /// Availability of a verified archived scene for one retained revision.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SceneStatus {
@@ -133,6 +163,7 @@ pub struct EditorClient<R, W> {
     output: W,
     target: EditTarget,
     maximum_frame: usize,
+    value_page_limits: Option<ValuePageLimits>,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
@@ -175,11 +206,25 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         }) {
             return Err(Error::Protocol("invalid editor scene package limits"));
         }
+        let value_page_limits = match (
+            greeting.limits.value_page_rows,
+            greeting.limits.value_page_bytes,
+        ) {
+            (None, None) => None,
+            (Some(rows), Some(bytes))
+                if (1..=MAX_VALUE_PAGE_ROWS).contains(&rows)
+                    && (1..=MAX_VALUE_PAGE_BYTES).contains(&bytes) =>
+            {
+                Some(ValuePageLimits { rows, bytes })
+            }
+            _ => return Err(Error::Protocol("invalid editor value page limits")),
+        };
         Ok(Self {
             input,
             output,
             target,
             maximum_frame,
+            value_page_limits,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
@@ -195,6 +240,49 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         let branch = self.target.branch.clone();
         let reply: Head = self.request(Request::Head { branch: &branch })?;
         Ok(reply.head)
+    }
+
+    /// Available when the editor advertises bounded record reads.
+    pub fn value_page_limits(&self) -> Option<ValuePageLimits> {
+        self.value_page_limits
+    }
+
+    /// Read an ordered selection without changing the open edit session.
+    /// Continue with the unconsumed suffix at the same revision.
+    pub fn read_values(
+        &mut self,
+        revision: ContentId,
+        elements: &[ElementId],
+    ) -> Result<ValuePage> {
+        let limits = self
+            .value_page_limits
+            .ok_or(Error::Input("editor record reads are unavailable"))?;
+        if elements.is_empty() || elements.len() > limits.rows {
+            return Err(Error::Input("invalid editor value page selection length"));
+        }
+        let page: ValuePage = self.request(Request::ReadValues { revision, elements })?;
+        let rows = page.values.len();
+        if page.revision != revision
+            || rows == 0
+            || rows > elements.len()
+            || page.next_index != (rows < elements.len()).then_some(rows)
+        {
+            return self.protocol_error("invalid editor value page scope or cursor");
+        }
+        let mut remaining = limits.bytes;
+        for (row, element) in page.values.iter().zip(elements) {
+            if row.element != *element {
+                return self.protocol_error("editor value page has an unexpected element");
+            }
+            match (&row.value, row.blob) {
+                (None, None) => {}
+                (Some(value), Some(blob)) if value.len() <= remaining && blob_id(value) == blob => {
+                    remaining -= value.len();
+                }
+                _ => return self.protocol_error("invalid editor value page payload"),
+            }
+        }
+        Ok(page)
     }
 
     pub fn open_edit(&mut self, revision: ContentId) -> Result<EditSession> {
@@ -524,6 +612,8 @@ fn valid_preview_url(url: &str) -> bool {
 #[derive(Deserialize)]
 struct GreetingLimits {
     frame_bytes: usize,
+    value_page_rows: Option<usize>,
+    value_page_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -573,6 +663,10 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    ReadValues {
+        revision: ContentId,
+        elements: &'a [ElementId],
+    },
     Head {
         branch: &'a str,
     },
