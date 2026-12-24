@@ -247,6 +247,13 @@ pub(super) enum Command<'a> {
         theirs: ContentId,
         transaction: TransactionId,
     },
+    StartLocal {
+        source_branch: &'a str,
+        operation: WorkflowOperationId,
+        ours: ContentId,
+        theirs: ContentId,
+        transaction: TransactionId,
+    },
     Status {
         workspace: IntegrationWorkspace,
     },
@@ -345,14 +352,55 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if !self.structured_integration {
             return Err(Error::Input("editor structured integration is unavailable"));
         }
-        let reply: Reply<StartedIntegration> = self.request(Request::Integration {
-            command: Command::Start {
+        self.start_integration(
+            Command::Start {
                 operation,
                 ours,
                 theirs,
                 transaction,
             },
-        })?;
+            operation,
+        )
+    }
+
+    /// Whether this connection can start an integration from another working branch.
+    pub fn local_branch_integration_available(&self) -> bool {
+        self.structured_integration && self.local_branch_integration
+    }
+
+    /// Start a local integration using the exact observed heads of both branches.
+    /// Keep all arguments for an exact retry if the response is lost.
+    pub fn start_local_integration(
+        &mut self,
+        source_branch: &str,
+        operation: WorkflowOperationId,
+        ours: ContentId,
+        theirs: ContentId,
+        transaction: TransactionId,
+    ) -> Result<StartedIntegration> {
+        if !self.local_branch_integration_available() {
+            return Err(Error::Input(
+                "editor local branch integration is unavailable",
+            ));
+        }
+        self.start_integration(
+            Command::StartLocal {
+                source_branch,
+                operation,
+                ours,
+                theirs,
+                transaction,
+            },
+            operation,
+        )
+    }
+
+    fn start_integration(
+        &mut self,
+        command: Command<'_>,
+        operation: WorkflowOperationId,
+    ) -> Result<StartedIntegration> {
+        let reply: Reply<StartedIntegration> = self.request(Request::Integration { command })?;
         let started = reply.integration;
         if reply.edit_session_closed
             || started.workspace.genesis != started.workspace.checkpoint

@@ -547,6 +547,10 @@ to retry an interrupted start. An exact retry returns the original genesis
 and start receipt even if either branch has since advanced. Both heads
 must still match to record a fresh choice or finish. You can inspect or
 cancel the old workspace, then start a new operation with the current tips.
+Rust hosts can test `EditorClient::local_branch_integration_available`
+and call `EditorClient::start_local_integration`. Preview, resolution,
+finalization and cancellation reuse the same client operations as a
+received integration.
 
 ### Rediscover integration workspaces
 

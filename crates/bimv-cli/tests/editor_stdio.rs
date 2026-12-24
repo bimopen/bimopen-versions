@@ -2387,6 +2387,61 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
 }
 
 #[test]
+fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
+    use bimv_editor_client::{EditTarget, EditorClient};
+
+    let fixture = Fixture::new(true);
+    let repo = Repository::open(&fixture.path).unwrap();
+    repo.upgrade_merge_dag(Default::default()).unwrap();
+    repo.create_branch("topic", Some(fixture.base)).unwrap();
+    let ours = conflicting_edit(&repo, "main", fixture.base, 2);
+    let theirs = conflicting_edit(&repo, "topic", fixture.base, 3);
+    let target = EditTarget {
+        project: fixture.project,
+        replica: repo.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repo);
+
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    assert!(client.local_branch_integration_available());
+    let operation = WorkflowOperationId::from_bytes([1; 16]);
+    let transaction = TransactionId::from_bytes([10; 16]);
+    assert!(
+        client
+            .start_local_integration("topic", operation, ours, fixture.base, transaction)
+            .is_err()
+    );
+    let started = client
+        .start_local_integration("topic", operation, ours, theirs, transaction)
+        .unwrap();
+    assert_eq!(client.head().unwrap(), Some(ours));
+    let preview = client
+        .integration_preview(started.workspace, 0, 10)
+        .unwrap();
+    assert_eq!(preview.counts.unresolved, 2);
+    let retried = client
+        .start_local_integration("topic", operation, ours, theirs, transaction)
+        .unwrap();
+    assert_eq!(retried.workspace, started.workspace);
+    assert_eq!(retried.base, fixture.base);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn integrate_an_offline_branch_and_retry_after_both_heads_move() {
     let fixture = Fixture::new(true);
     let repo = Repository::open(&fixture.path).unwrap();
