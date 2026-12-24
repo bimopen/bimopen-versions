@@ -218,11 +218,12 @@ than approximating it from opaque records.
 ## Revision comparison
 
 When a full scene is unavailable, the comparison can use saved spatial
-blocks. The base opens the block nearest the model center. The target opens
-up to eight blocks intersecting the base bounds, or the nearest block if
-there is no overlap. If the base has a full scene, its bounds guide the same
-selection. Both sides share the browser's scene budget. This is a fixed
-partial view: matching elements can show changes and previous geometry.
+blocks. The region selector lists blocks from the base revision, or from the
+target if only the target uses blocks. It starts with the region nearest
+that revision's center. When both revisions use blocks, the target opens
+up to eight blocks intersecting the selected base bounds, or the nearest
+target block if there is no overlap. Both sides share the browser's scene
+budget. Matching elements can show changes and previous geometry.
 Elements present on just one side have unknown coverage. A change that
 moves an element outside the loaded blocks can therefore remain unclassified.
 

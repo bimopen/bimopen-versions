@@ -648,26 +648,28 @@ test("a failed target does not display a partial comparison", async () => {
 test("spatial comparison matches permanent elements without inferring additions or removals", async () => {
   const { viewer, requests, node } = browser();
   const baseTile = "a".repeat(64), targetTile = "b".repeat(64), distantTile = "c".repeat(64);
+  const distantBase = "d".repeat(64);
   const local = { min: [0, 0, 0], max: [10, 5, 5] };
   const distant = { min: [50, 0, 0], max: [60, 5, 5] };
   const block = (bounds) => ({ bounds, geometry_coverage: "partial" });
+  const baseEntries = { [baseTile]: { bounds: local, mesh_count: 2 },
+    [distantBase]: { bounds: distant, mesh_count: 1 } };
+  const targetEntries = { [distantTile]: { bounds: distant, mesh_count: 1 },
+    [targetTile]: { bounds: local, mesh_count: 2 } };
   const replyIndex = (revision, tiles) => ({
     ok: true, headers: new Headers({ "X-Bimv-Scene-Level": "spatial" }), json: async () => ({ version: 1, project: "project", revision, tiles }),
   });
   viewer.selectComparison("project", "before", "after", "base", "target");
   viewer.setActive(true);
   assert.match(requests[0].url, /level=comparison&revision=before$/);
-  requests[0].resolve(replyIndex("before", { [baseTile]: { bounds: local, mesh_count: 2 } }));
+  requests[0].resolve(replyIndex("before", baseEntries));
   await tick();
   assert.ok(requests[1].url.endsWith("tile=" + baseTile));
   requests[1].resolve(comparisonScene("before", [
     [1, "Moved wall", 0, "3 m", "aa"], [2, "Base only", 3, "3 m", "bb"],
   ], block(local), 3));
   await tick();
-  requests[2].resolve(replyIndex("after", {
-    [distantTile]: { bounds: distant, mesh_count: 1 },
-    [targetTile]: { bounds: local, mesh_count: 2 },
-  }));
+  requests[2].resolve(replyIndex("after", targetEntries));
   await tick();
   assert.ok(requests[3].url.endsWith("tile=" + targetTile));
   requests[3].resolve(comparisonScene("after", [
@@ -679,6 +681,26 @@ test("spatial comparison matches permanent elements without inferring additions 
   assert.deepEqual(node("#model-diff-legend").children.map((item) => item.textContent),
     ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 2", "Previous geometry"]);
   assert.match(node("#model-coverage").textContent, /addition or removal cannot be confirmed/);
+
+  const selector = node("#model-region");
+  assert.deepEqual(selector.children.map((option) => option.value), [baseTile, distantBase]);
+  assert.equal(selector.value, baseTile);
+  selector.value = distantBase;
+  selector.fire("change");
+  requests[4].resolve(replyIndex("before", baseEntries));
+  await tick();
+  assert.ok(requests[5].url.endsWith("tile=" + distantBase));
+  requests[5].resolve(comparisonScene("before", [[4, "Distant wall", 51, "3 m", "dd"]], block(distant), 3));
+  await tick();
+  requests[6].resolve(replyIndex("after", targetEntries));
+  await tick();
+  assert.ok(requests[7].url.endsWith("tile=" + distantTile));
+  requests[7].resolve(comparisonScene("after", [[4, "Distant wall", 52, "3 m", "dd"]], block(distant), 3));
+  await tick();
+  assert.equal(requests.length, 8);
+  assert.equal(selector.value, distantBase);
+  assert.deepEqual(node("#model-diff-legend").children.map((item) => item.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Previous geometry"]);
 });
 
 test("moved geometry draws the previous mesh with a dashed outline and respects section clipping", async () => {

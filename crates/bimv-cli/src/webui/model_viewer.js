@@ -1105,6 +1105,8 @@
     let active = false;
     let revision = null;
     let baseRevision = null;
+    let comparisonRegion = null;
+    let comparisonRegions = new Map();
     let changePage = 0;
     let project = null;
     let pending = null;
@@ -1173,6 +1175,11 @@
     function installRegionIndex(index, includeWholeModel = true) {
       const entries = readRegionIndex(index, project, revision);
       regions = new Map(entries);
+      renderRegionOptions(entries, region, includeWholeModel);
+      nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
+    }
+
+    function renderRegionOptions(entries, selected, includeWholeModel) {
       regionSelect.replaceChildren();
       const addOption = (value, label) => {
         const option = document.createElement("option");
@@ -1186,9 +1193,8 @@
           .map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 })).join("–"));
         addOption(digest, `Region ${index + 1} · X ${extent[0]}, Y ${extent[1]}, Z ${extent[2]}`);
       });
-      regionSelect.value = region ?? "";
+      regionSelect.value = selected ?? "";
       regionSelect.hidden = false;
-      nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
       browseRegions.hidden = true;
       regionStatus.textContent = "";
     }
@@ -1224,10 +1230,18 @@
       const scene = await readRevision(projectId, revisionId, reader, signal, "comparison");
       if (scene.level !== "spatial") return scene;
       const entries = readRegionIndex(scene.index, projectId, revisionId);
-      const frame = focus ?? entries.map(([, entry]) => entry.bounds).reduce(unionBounds);
-      const selected = closestRegion(entries, frame);
-      const overlap = focus ? entries.filter(([, entry]) => intersectBounds(focus, entry.bounds)) : [];
-      const batch = overlap.length ? overlap.slice(0, 8) : [selected];
+      let batch;
+      if (focus === null) {
+        comparisonRegions = new Map(entries);
+        const frame = entries.map(([, entry]) => entry.bounds).reduce(unionBounds);
+        comparisonRegion = comparisonRegions.has(comparisonRegion)
+          ? comparisonRegion : closestRegion(entries, frame)[0];
+        renderRegionOptions(entries, comparisonRegion, false);
+        batch = [[comparisonRegion, comparisonRegions.get(comparisonRegion)]];
+      } else {
+        const overlap = entries.filter(([, entry]) => intersectBounds(focus, entry.bounds));
+        batch = overlap.length ? overlap.slice(0, 8) : [closestRegion(entries, focus)];
+      }
       return readRegions(projectId, revisionId, batch, reader.budget,
         (descriptor) => reader.onDescriptor(descriptor, 3), reader.onMesh, signal);
     }
@@ -1482,7 +1496,7 @@
               failedSide = "Target revision: ";
             },
             onMesh: diff.target,
-          }, signal, source.descriptor.bounds);
+          }, signal, source.level === "tile" ? source.descriptor.bounds : null);
           failedSide = "";
           await diff.finish(signal);
           counts = diff.counts;
@@ -1632,7 +1646,9 @@
       regionCache.clear();
       regionCacheBytes = 0;
       region = null;
-      browseRegions.hidden = false;
+      comparisonRegion = null;
+      comparisonRegions.clear();
+      browseRegions.hidden = Boolean(baseRevision);
       browseRegions.disabled = !revision;
       regionSelect.hidden = true;
       nearby.checked = false;
@@ -1654,7 +1670,15 @@
     browseRegions.addEventListener("click", discoverRegions);
     regionSelect.addEventListener("change", () => {
       const tile = regionSelect.value || null;
-      if (!active || baseRevision || tile === region || (tile && !regions.has(tile))) return;
+      if (!active) return;
+      if (baseRevision) {
+        if (tile !== comparisonRegion && comparisonRegions.has(tile)) {
+          comparisonRegion = tile;
+          reloadRegion();
+        }
+        return;
+      }
+      if (tile === region || (tile && !regions.has(tile))) return;
       region = tile;
       nearbyControl.hidden = followControl.hidden = !region || regions.size < 2;
       reloadRegion();
