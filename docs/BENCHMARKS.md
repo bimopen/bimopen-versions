@@ -3018,6 +3018,31 @@ Garden had 15 tables and 1,417 records, while Villa had 21 tables and
 distribution samples. Million-object throughput, repeated revision saves,
 and remote transfer latency require separate measurements.
 
+### Exact import retry and unchanged update
+
+Two independent release builds compared `5c0225a` with `feff075` on
+Linux x86-64, ext4 and rustc 1.99.0. The CLI ran sequentially, with one
+warm-up and five measurements per sample, build and operation. Build order
+alternated between trials and the filesystem caches were left in their
+normal state. Each build seeded its own local repository. An exact retry
+reused the first import transaction and returned its original receipt and
+revision. The unchanged update used that revision as the expected head,
+with a new transaction and a zero-byte payload spool, and returned the
+same revision without a new receipt.
+
+| Sample | Operation | Before (s), median (range) | After (s), median (range) |
+| --- | --- | ---: | ---: |
+| `garden.bpr` | Exact import retry | 1.502 (1.334–1.800) | 1.187 (1.114–1.454) |
+| `garden.bpr` | Unchanged update | 0.915 (0.885–1.143) | 0.749 (0.663–0.839) |
+| `villa-aurora.bpr` | Exact import retry | 0.261 (0.225–0.313) | 0.234 (0.179–0.269) |
+| `villa-aurora.bpr` | Unchanged update | 0.167 (0.150–0.198) | 0.153 (0.106–0.160) |
+
+Times include process startup, source access and verification. The observed
+Garden medians fell by 21% and 18%, respectively. The Villa ranges overlap
+for both operations. These measurements cover an exact retry and an
+unchanged update on two local source files. Updates with changed payloads
+and large-project throughput require separate measurements.
+
 ## Browser picking ID preparation
 
 A synthetic Chrome check used 100,000 mesh parts with 100 vertices
