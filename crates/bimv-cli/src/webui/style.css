@@ -269,6 +269,9 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .comment-form textarea { resize: vertical; }
 .comment-form textarea:focus-visible, .comment-form select:focus-visible, .comment-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .comment-form p { margin: 0; }
+.review-base-picker, .review-base-results { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+.review-base-results .full-id { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+
 .comment-form .older { margin: 0; justify-self: start; }
 .status-closed, .status-superseded { opacity: .8; }
 .status-pill { padding: 3px 8px; border: 1px solid var(--border); border-radius: 20px; color: var(--muted); font-size: 11px; text-transform: capitalize; }

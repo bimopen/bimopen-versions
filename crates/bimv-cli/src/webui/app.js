@@ -897,6 +897,96 @@
     }
   }
 
+  function reviewBasePicker(input, endpoints, locked) {
+    const picker = el("div", "review-base-picker");
+    const find = el("button", "inline-action", "Find common bases");
+    find.type = "button";
+    const results = el("div", "review-base-results");
+    const message = el("p", "muted");
+    message.setAttribute("role", "status");
+    picker.append(find, message, results);
+    let request = 0;
+    const matches = (left, right) => {
+      const current = endpoints();
+      return picker.isConnected && !locked() && left === current.left && right === current.right;
+    };
+    const reset = () => {
+      request += 1;
+      find.disabled = false;
+      message.textContent = "";
+      results.replaceChildren();
+    };
+    async function load(left, right, after = null) {
+      const attempt = ++request;
+      find.disabled = true;
+      message.textContent = "Finding common bases…";
+      try {
+        const query = new URLSearchParams({ left, right });
+        if (after) query.set("after", after);
+        const page = await api(`/api/merge-bases?${query}`);
+        if (attempt !== request || !matches(left, right)) return;
+        message.textContent = page.total_bases === 0
+          ? "These revisions have no common ancestor."
+          : page.total_bases === 1 ? "One common base." : `${page.total_bases} common bases. Choose a revision.`;
+        results.querySelector("[data-more-bases]")?.remove();
+        for (const id of page.bases) {
+          const choice = el("button", "inline-action full-id", id);
+          choice.type = "button";
+          choice.addEventListener("click", () => {
+            if (!matches(left, right)) return;
+            input.value = id;
+            message.textContent = `Selected merge base ${id.slice(0, 12)}.`;
+          });
+          results.append(choice);
+        }
+        if (page.next_after) {
+          const more = el("button", "inline-action", "Load more bases");
+          more.type = "button";
+          more.dataset.moreBases = "";
+          more.addEventListener("click", async () => {
+            if (!matches(left, right)) return;
+            more.disabled = true;
+            await load(left, right, page.next_after);
+            more.disabled = false;
+          });
+          results.append(more);
+        }
+      } catch (error) {
+        if (attempt === request && matches(left, right)) message.textContent = error.message;
+      } finally {
+        if (attempt === request) find.disabled = false;
+      }
+    }
+    find.addEventListener("click", () => {
+      if (locked()) return;
+      reset();
+      const { left, right } = endpoints();
+      if (left && right) load(left, right);
+      else message.textContent = "Select two branches with saved revisions.";
+    });
+    return { element: picker, reset };
+  }
+
+  const reviewDraftBase = document.querySelector("#review-base");
+  const reviewDraftEndpoints = () => ({
+    left: branchHeads.get(document.querySelector("#review-source").value),
+    right: branchHeads.get(document.querySelector("#review-destination").value),
+  });
+  const reviewDraftPicker = reviewBasePicker(reviewDraftBase, reviewDraftEndpoints, () => Boolean(pendingReview));
+  let lastDraftEndpoints;
+  function refreshReviewDraftBases() {
+    const current = reviewDraftEndpoints();
+    if (!pendingReview && (lastDraftEndpoints?.left !== current.left || lastDraftEndpoints?.right !== current.right)) {
+      reviewDraftBase.value = "";
+      reviewDraftPicker.reset();
+    }
+    lastDraftEndpoints = current;
+  }
+  reviewDraftBase.after(reviewDraftPicker.element);
+  for (const id of ["review-source", "review-destination"]) {
+    document.getElementById(id).addEventListener("change", refreshReviewDraftBases);
+  }
+
   function updateReviewBranches() {
     const source = document.querySelector("#review-source");
     const destination = document.querySelector("#review-destination");
@@ -912,6 +1002,7 @@
       select.value = saved.some(([name]) => name === previous[index])
         ? previous[index] : saved[index]?.[0] ?? "";
     }
+    refreshReviewDraftBases();
     document.querySelector("#review-new").hidden = !canOpenReviews || saved.length < 2;
   }
 
@@ -941,6 +1032,7 @@
       const reply = await api("/api/review-open", { method: "POST", body: JSON.stringify(pendingReview) });
       pendingReview = null;
       form.reset();
+      reviewDraftPicker.reset();
       form.hidden = true;
       await loadReviews();
       await openReview({ review: reply.review, title, status: "open" });
@@ -1092,6 +1184,12 @@
       ? "Retry the same revisions and reason. The previous request may already have succeeded."
       : "Open a proposal at the displayed branch heads and keep this discussion in the superseded review."),
     reasonLabel, reason, baseLabel, base, submit);
+    if (!pending) {
+      const picker = reviewBasePicker(base, () => ({
+        left: page.observed_source, right: page.observed_destination,
+      }), () => pendingReplacements.has(review));
+      base.after(picker.element);
+    }
     control.append(form);
     container.append(control);
     form.addEventListener("submit", async (event) => {

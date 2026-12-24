@@ -636,6 +636,9 @@ impl WebService {
                 self.review_history(&request.target)
             }
             _ if request.target.starts_with("/api/compare?") => self.compare(&request.target),
+            _ if request.target.starts_with("/api/merge-bases?") => {
+                self.merge_bases(&request.target)
+            }
             _ if request.target.starts_with("/api/history-distance?") => {
                 self.history_distance(&request.target)
             }
@@ -825,6 +828,24 @@ impl WebService {
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&serde_json::json!({"review": request.review, "receipt": receipt}))
             .map_err(|error| error.to_string())
+    }
+
+    fn merge_bases(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (left, right, after) = merge_bases_query(target)?;
+        let page = self
+            .repo
+            .merge_base_page(
+                left,
+                right,
+                after,
+                16,
+                GraphLimits {
+                    max_duration: Duration::from_secs(3),
+                    ..GraphLimits::default()
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
 
     fn compare(&self, target: &str) -> Result<Vec<u8>, String> {
@@ -1131,6 +1152,32 @@ fn review_history_query(target: &str) -> Result<(TransactionId, Option<ContentId
         return Err("review history limit must be from 1 to 64".into());
     }
     Ok((review, start, limit))
+}
+
+fn merge_bases_query(target: &str) -> Result<(ContentId, ContentId, Option<ContentId>), String> {
+    let (_, query) = target
+        .split_once('?')
+        .ok_or("merge bases query is missing")?;
+    let (mut left, mut right, mut after) = (None, None, None);
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=').ok_or("invalid merge bases query")?;
+        let slot = match name {
+            "left" if left.is_none() => &mut left,
+            "right" if right.is_none() => &mut right,
+            "after" if after.is_none() => &mut after,
+            _ => return Err("unknown or duplicate merge bases query field".into()),
+        };
+        *slot = Some(
+            value
+                .parse()
+                .map_err(|_| "invalid merge bases revision or cursor")?,
+        );
+    }
+    Ok((
+        left.ok_or("left revision is missing")?,
+        right.ok_or("right revision is missing")?,
+        after,
+    ))
 }
 
 fn comparison_query(target: &str) -> Result<(ContentId, ContentId), String> {
@@ -2023,6 +2070,26 @@ mod tests {
     }
 
     #[test]
+    fn merge_base_query_binds_both_endpoints_and_the_cursor() {
+        let left = ContentId::hash(b"left");
+        let right = ContentId::hash(b"right");
+        let cursor = ContentId::hash(b"cursor");
+        let target = format!("/api/merge-bases?left={left}&right={right}&after={cursor}");
+        assert_eq!(
+            merge_bases_query(&target).unwrap(),
+            (left, right, Some(cursor))
+        );
+        assert!(merge_bases_query(&format!("{target}&left={left}")).is_err());
+        assert!(merge_bases_query(&format!("{target}&limit=99")).is_err());
+        assert!(
+            merge_bases_query(&format!(
+                "/api/merge-bases?left={left}&right={right}&after=bad"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn comparison_query_requires_two_exact_unique_revision_ids() {
         let before = ContentId::hash(b"before");
         let after = ContentId::hash(b"after");
@@ -2754,6 +2821,24 @@ mod tests {
             })
             .unwrap()
             .revision;
+        let mut query = Request {
+            method: "GET".into(),
+            target: format!("/api/merge-bases?left={source}&right={base}"),
+            host: cross_origin.host.clone(),
+            origin: cross_origin.origin.clone(),
+            authorization: cross_origin.authorization.clone(),
+            content_type: None,
+            content_length: None,
+            transfer_encoding: false,
+            body: Vec::new(),
+        };
+        assert_eq!(service.respond(&query).status, 403);
+        query.origin = None;
+        let response = service.respond(&query);
+        assert_eq!(response.status, 200);
+        let merge_bases: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(merge_bases["bases"], serde_json::json!([base]));
+        assert!(merge_bases["next_after"].is_null());
         let replacement = TransactionId::from_bytes([70; 16]);
         let mut payload = serde_json::json!({
             "review": review,
