@@ -99,9 +99,14 @@ fn attaches_manual_capture_to_a_retained_bimopen_revision() {
     drop(repo);
 
     let input = directory.path().join("model.bimvquery");
-    let elements =
-        br#"[{"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"}]"#;
-    let parts = br#"[{"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]}]"#;
+    let elements = br#"[
+        {"id":7,"uid":"01010101010101010101010101010101","category":"Walls","name":"Wall"},
+        {"id":8,"uid":"02020202020202020202020202020202","category":"Walls","name":"Far wall"}
+    ]"#;
+    let parts = br#"[
+        {"id":7,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[0,0,0,1,0,0,0,1,0]},
+        {"id":8,"category":"Walls","material":"Brick","color":[1,0,0,1],"tris":[3,0,0,4,0,0,3,1,0]}
+    ]"#;
     let mut bytes = b"BIMVQ\0\x01\0".to_vec();
     bytes.extend_from_slice(&(elements.len() as u64).to_be_bytes());
     bytes.extend_from_slice(&(parts.len() as u64).to_be_bytes());
@@ -124,6 +129,28 @@ fn attaches_manual_capture_to_a_retained_bimopen_revision() {
     let first = run(&attach(&revision, "Coordination 3D"));
     assert_eq!(first, run(&attach(&revision, "Coordination 3D")));
     assert!(!call(&attach(&revision, "Another view")).status.success());
+    let spatial = |max_meshes| {
+        [
+            attach(&revision, "Coordination 3D").as_slice(),
+            &["--spatial", "--max-meshes-per-block", max_meshes],
+        ]
+        .concat()
+    };
+    let tiles = run(&spatial("1"));
+    assert_eq!(tiles["tile_count"], 2);
+    assert_eq!(tiles["revision"], revision);
+    assert_eq!(tiles, run(&spatial("1")));
+    assert!(!call(&spatial("2")).status.success());
+    assert_eq!(tiles, run(&spatial("1")));
+    assert!(
+        !fs::read_dir(&path)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".capture-tiles-"))
+    );
     assert_eq!(fs::read(input).unwrap(), bytes);
 
     let exported = directory.path().join("capture.gbsc");
@@ -140,7 +167,7 @@ fn attaches_manual_capture_to_a_retained_bimopen_revision() {
     assert_eq!(descriptor.project, project);
     assert_eq!(descriptor.geometry_scope, "Coordination 3D");
     assert_eq!(descriptor.coordinate_system, "right-handed-y-up");
-    assert_eq!(descriptor.object_count, 1);
+    assert_eq!(descriptor.object_count, 2);
     assert_eq!(descriptor.geometry_coverage, GeometryCoverage::Partial);
     assert_eq!(
         descriptor.identity_coverage,

@@ -87,6 +87,12 @@ pub(crate) enum SceneCommand {
         /// Name of the captured view or extent.
         #[arg(long)]
         view_scope: String,
+        /// Archive the geometry as spatial blocks instead of one scene.
+        #[arg(long)]
+        spatial: bool,
+        /// Maximum mesh parts per block. All parts of one element stay together.
+        #[arg(long, requires = "spatial", value_parser = clap::value_parser!(u16).range(1..=10_000))]
+        max_meshes_per_block: Option<u16>,
     },
     /// Archive a set of independently readable spatial blocks for a retained revision.
     AttachTiles {
@@ -191,7 +197,13 @@ pub(crate) fn run(command: SceneCommand) -> Result<Value> {
             revision,
             input,
             view_scope,
-        } => attach_bimopen_capture(&path, revision, &input, view_scope),
+            spatial,
+            max_meshes_per_block,
+        } => {
+            let spatial_mesh_limit =
+                spatial.then(|| usize::from(max_meshes_per_block.unwrap_or(10_000)));
+            return attach_bimopen_capture(&path, revision, &input, view_scope, spatial_mesh_limit);
+        }
         SceneCommand::AttachTiles {
             path,
             revision,
@@ -309,7 +321,8 @@ fn attach_bimopen_capture(
     revision: ContentId,
     input: &Path,
     view_scope: String,
-) -> Result<SceneStatus> {
+    spatial_mesh_limit: Option<usize>,
+) -> Result<Value> {
     if view_scope.trim().is_empty()
         || view_scope.len() > 200
         || view_scope.chars().any(char::is_control)
@@ -347,12 +360,14 @@ fn attach_bimopen_capture(
     let bounds = scene
         .bounds()
         .ok_or_else(|| Error::Invalid("BIMopen capture contains no mesh geometry".into()))?;
+    let scene_id = ContentId::hash(&capture);
+    drop(capture);
     let descriptor = SceneDescriptor {
         protocol_version: SCENE_PROTOCOL_VERSION,
         project: repo.project(),
         revision,
         adapter_declaration,
-        scene_id: ContentId::hash(&capture),
+        scene_id,
         generator_id: "bimopen.command-capture".into(),
         generator_version: "1".into(),
         coordinate_system: "bimopen-model".into(),
@@ -366,16 +381,39 @@ fn attach_bimopen_capture(
     let coverage = SceneCoverageDetails { omissions: vec![
         "The command capture reports the geometry returned for this view without certifying full view coverage.".into(),
     ] };
+    if let Some(max_objects) = spatial_mesh_limit {
+        let attachment = SceneAttachmentLimits::new(None, None)?;
+        let stage = private_archive_stage(path, ".capture-tiles-")?;
+        let digests = scene.stage_wire_tiles(
+            descriptor,
+            coverage,
+            stage.path(),
+            SceneLimits {
+                max_objects,
+                ..limits
+            },
+            attachment.max_bytes,
+            &mut context,
+        )?;
+        return scene_json(tiles::attach_digests(
+            &repo,
+            path,
+            stage.path(),
+            revision,
+            &digests,
+            attachment,
+        )?);
+    }
     let mut bytes = Vec::new();
     scene.write_wire_scene(descriptor, coverage, &mut bytes, limits, &mut context)?;
-    attach(
+    scene_json(attach(
         &repo,
         path,
         revision,
         SceneLevel::Detail,
         &bytes,
         ContentId::hash(&bytes),
-    )
+    )?)
 }
 
 /// Host-controlled read-only producer directory, distinct from the archive and

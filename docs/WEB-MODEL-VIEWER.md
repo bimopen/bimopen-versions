@@ -497,6 +497,14 @@ same revision. Open that revision in the local web viewer to inspect it.
 The producer remains responsible for ensuring the capture and revision
 describe the same document state.
 
+Add `--spatial` to partition the capture and publish a verified block set.
+An optional `--max-meshes-per-block` lowers the default limit of 10,000
+parts. The existing 2 MiB per-block limit applies, and the parts of an
+element stay together. The command stages within the repository, verifies
+the entire set and supports an identical retry. With no archived detail
+or preview, the viewer opens a region and follows the camera. The capture
+input is still bounded to 32 MiB.
+
 ### Headless plugin smoke check
 
 On Linux, the BIMopen command loader instantiated the packaged WebAssembly
