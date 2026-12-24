@@ -259,25 +259,22 @@ impl Repository {
         if !(1..=revision_graph::MAX_MERGE_BASE_PAGE).contains(&limit) {
             return Err(Error::Limit("merge base page size"));
         }
+        self.observe_merge_bases(left, right, limits)?
+            .page(after, limit)
+    }
+
+    /// Verify two immutable tips and retain only their maximal common ancestors.
+    pub fn observe_merge_bases(
+        &self,
+        left: ContentId,
+        right: ContentId,
+        limits: revision_graph::GraphLimits,
+    ) -> Result<revision_graph::MergeBaseObservation> {
         let result = self.merge_bases(left, right, limits)?;
-        let total_bases = result.value.len();
-        let start = after.map_or(0, |after| {
-            result.value.partition_point(|base| *base <= after)
-        });
-        let end = (start + usize::from(limit)).min(total_bases);
-        let bases = result.value[start..end].to_vec();
-        let next_after = if end < total_bases {
-            bases.last().copied()
-        } else {
-            None
-        };
-        Ok(revision_graph::MergeBasePage {
+        Ok(revision_graph::MergeBaseObservation {
             left,
             right,
-            total_bases,
-            bases,
-            next_after,
-            graph_report: result.report,
+            result,
         })
     }
 

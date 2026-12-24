@@ -334,6 +334,10 @@ impl EditorPreview {
             scene_files: LocalScenes::default().use_archive(path, false)?,
             scene_provider: None,
             history_index: None,
+            merge_base_cache: crate::merge_base_cache::MergeBaseCache::new(GraphLimits {
+                max_duration: Duration::from_secs(3),
+                ..GraphLimits::default()
+            }),
             allow_review_writes: false,
         })?;
         let url = server.url();
@@ -371,6 +375,7 @@ struct WebService {
     allow_review_writes: bool,
     /// Keep one bounded graph order so paging does not repeat the full DAG walk.
     history_index: Option<HistoryIndex>,
+    merge_base_cache: crate::merge_base_cache::MergeBaseCache,
 }
 
 fn handle_connection(
@@ -416,6 +421,10 @@ impl WebService {
             presentation,
             scene_files,
             history_index: None,
+            merge_base_cache: crate::merge_base_cache::MergeBaseCache::new(GraphLimits {
+                max_duration: Duration::from_secs(3),
+                ..GraphLimits::default()
+            }),
             scene_provider: None,
             allow_review_writes: true,
         })
@@ -830,20 +839,11 @@ impl WebService {
             .map_err(|error| error.to_string())
     }
 
-    fn merge_bases(&self, target: &str) -> Result<Vec<u8>, String> {
+    fn merge_bases(&mut self, target: &str) -> Result<Vec<u8>, String> {
         let (left, right, after) = merge_bases_query(target)?;
         let page = self
-            .repo
-            .merge_base_page(
-                left,
-                right,
-                after,
-                16,
-                GraphLimits {
-                    max_duration: Duration::from_secs(3),
-                    ..GraphLimits::default()
-                },
-            )
+            .merge_base_cache
+            .page(&self.repo, [left, right], after, 16)
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
     }
@@ -1934,6 +1934,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files,
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -2322,6 +2323,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -2419,6 +2421,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -2603,6 +2606,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -2730,6 +2734,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -2954,6 +2959,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -2991,6 +2997,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };
@@ -3050,6 +3057,7 @@ mod tests {
             presentation: ProjectPresentation::default(),
             scene_files: LocalScenes::default(),
             history_index: None,
+            merge_base_cache: Default::default(),
             scene_provider: None,
             allow_review_writes: true,
         };

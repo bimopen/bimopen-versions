@@ -10,6 +10,7 @@ mod editor_service;
 mod exchange;
 mod import_records;
 mod input;
+mod merge_base_cache;
 mod opaque;
 mod rebase;
 mod revert;

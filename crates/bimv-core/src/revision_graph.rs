@@ -66,6 +66,47 @@ pub struct MergeBasePage {
     pub next_after: Option<ContentId>,
     pub graph_report: GraphReport,
 }
+/// A verified graph observation containing only the candidate IDs and counters.
+pub struct MergeBaseObservation {
+    pub(crate) left: ContentId,
+    pub(crate) right: ContentId,
+    pub(crate) result: GraphResult<Vec<ContentId>>,
+}
+
+impl MergeBaseObservation {
+    pub fn endpoints(&self) -> [ContentId; 2] {
+        [self.left, self.right]
+    }
+
+    pub fn retained_candidate_capacity(&self) -> usize {
+        self.result.value.capacity()
+    }
+
+    /// Page the original graph observation without reading storage again.
+    pub fn page(&self, after: Option<ContentId>, limit: u16) -> Result<MergeBasePage> {
+        if !(1..=MAX_MERGE_BASE_PAGE).contains(&limit) {
+            return Err(Error::Limit("merge base page size"));
+        }
+        let candidates = &self.result.value;
+        let total_bases = candidates.len();
+        let start = after.map_or(0, |after| candidates.partition_point(|base| *base <= after));
+        let end = (start + usize::from(limit)).min(total_bases);
+        let bases = candidates[start..end].to_vec();
+        let next_after = if end < total_bases {
+            bases.last().copied()
+        } else {
+            None
+        };
+        Ok(MergeBasePage {
+            left: self.left,
+            right: self.right,
+            total_bases,
+            bases,
+            next_after,
+            graph_report: self.result.report,
+        })
+    }
+}
 /// A consistent source, not a public verification certificate. Reject values
 /// exceeding max_bytes BEFORE allocating their returned copy. The graph layer
 /// independently checks exact hash, strict revision codec and project.

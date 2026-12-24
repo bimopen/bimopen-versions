@@ -566,8 +566,10 @@ greeting advertises it. Supply the immutable `left` and `right` revision
 IDs, `limit` from 1 through 64 and optional exclusive `after`. The
 response returns those endpoints, `total_bases`, ordered `bases`,
 `next_after` and `graph_report`. Continue with the same endpoints and
-`next_after` until it is null. Each page verifies the bounded graph again.
-Rust hosts can call `EditorClient::merge_bases`.
+`next_after` until it is null. The editor retains one verified candidate
+set for the most recently queried pair, with at most 128 KiB of candidate
+IDs. Larger sets are computed on each page. The graph report describes the
+observation, including when a later page reuses it. Rust hosts can call `EditorClient::merge_bases`.
 
 ### Integrate a received revision
 

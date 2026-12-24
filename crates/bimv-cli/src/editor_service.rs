@@ -493,6 +493,7 @@ struct Service<'repo> {
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
     history: history::History,
+    merge_bases: crate::merge_base_cache::MergeBaseCache,
     comparisons: comparison::Jobs,
     integration_models: crate::workflow::ModelCache<'repo>,
     revert_plan: Option<PreparedLocalRevert<'repo>>,
@@ -754,13 +755,9 @@ impl<'repo> Service<'repo> {
                 after,
                 limit,
             } => Ok(Reply::MergeBases {
-                page: self.repo.merge_base_page(
-                    left,
-                    right,
-                    after,
-                    limit,
-                    GraphLimits::default(),
-                )?,
+                page: self
+                    .merge_bases
+                    .page(self.repo, [left, right], after, limit)?,
             }),
             Request::RecordHistory {
                 tip,
@@ -1406,6 +1403,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             maintenance: native.maintenance,
             baseline_limits,
             history: history::History::default(),
+            merge_bases: Default::default(),
             comparisons: comparison::Jobs::open(scope, &repo)?,
             integration_models: crate::workflow::ModelCache::new(&repo),
             revert_plan: None,
