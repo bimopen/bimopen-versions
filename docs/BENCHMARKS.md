@@ -2213,6 +2213,25 @@ cargo run -p bimv-bimopen --release --example local_integration_scale -- new-int
 
 The harness accepts 2 through 100,000 elements. See [local integration](LOCAL-INTEGRATION.md) for conflict choices, typed provenance, fixed limits and the explicit unvalidated-result gate.
 
+## Resumed offline exchange of a native Casa revision
+
+Two separate repositories independently imported the same original 2027
+Casa archive and obtained the same base revision. Only the sender imported
+the amended archive containing the moved sofa. The portable delta measured
+91,947 bytes in 67 chunks. The receiver process stopped after one chunk
+while the editor kept the receiving repository open. The editor discovered
+the incomplete transfer, refused import, and retained its original branch tip.
+
+A second local receive process downloaded the other 66 chunks in 143.57 ms.
+The editor verified and retained the received revision in 273.67 ms.
+Reimport resolved to the same received reference and did not update the
+working branch. The sender and receiver reported identical native archive
+differences: seven modified rows, including one element, and five added
+table names. Input file checksums remained identical. These are single Linux
+development-build observations using local files. They cover interrupted
+transport and exact intake, with integration and network latency outside
+the measured operation.
+
 ## Complete-history offline exchange
 
 Source: [offline-exchange JSON](benchmarks/offline-exchange-2026-10-23.json), matching implementation `c047d29`. A fresh local-draft model contains 100,000 records with distinct eight-byte values. Two complete replicas make independent edits and explicitly publish one branch observation each. Two A-to-B/B-to-A rounds retain both histories, preserve owned model heads and converge on two stable advertisements. Export/import timers include complete verification, private restored staging and durable publication/atomic union.
