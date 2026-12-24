@@ -238,6 +238,12 @@ budget. Matching elements can show changes and previous geometry.
 Elements present on just one side have unknown coverage. A change that
 moves an element outside the loaded blocks can therefore remain unclassified.
 
+With `0cf668e`, a Chrome WebGL2 check compared the full base Casa scene
+with two saved target blocks. The sofa was visible as a modified element.
+Filtering for it, switching to the other region, then switching back kept
+the query and restored the matching row. This run exercised a full base
+and a block-backed target.
+
 The 3D comparison uses one camera, a legend, and a searchable, paged list
 of changed elements. Selecting a change centers its mesh and opens its
 properties. Matched modified elements show base properties where available.
