@@ -14,7 +14,8 @@ use bimv_core::{
         conformance::{
             CheckResult, Fixture, RecordExpectation, RecordReconstructionOracle, SkipReason,
             check_candidate_validation_case, check_file_case, check_file_case_with_oracle,
-            check_incremental_validation_case, check_source_case,
+            check_incremental_equivalence_case, check_incremental_validation_case,
+            check_source_case,
         },
     },
 };
@@ -1035,6 +1036,105 @@ fn candidate_validation_outcome_copies_obey_the_shared_metadata_cap() {
         exact_work_cx.work().work,
         work_baseline.work().work + retained
     );
+}
+
+#[test]
+fn incremental_equivalence_checks_exact_sparse_changes_and_preimages() {
+    let descriptor = incremental_descriptor();
+    let adapter = IncrementalFixture {
+        descriptor: descriptor.clone(),
+        outcome: ValidationOutcome::NotValidated,
+        calls: Cell::new(0),
+    };
+    let added = RecordAddressRef {
+        namespace: b"e",
+        key: &[3],
+    };
+    let target = [
+        RecordExpectation {
+            record: RecordRef {
+                address: A,
+                value: &[0xa2],
+            },
+            references: &[],
+            ..EXPECTED[0]
+        },
+        RecordExpectation {
+            record: RecordRef {
+                address: added,
+                value: &[],
+            },
+            ..EXPECTED[1]
+        },
+        RecordExpectation { ..EXPECTED[2] },
+    ];
+    let baseline = fixture(&descriptor);
+    let candidate = Fixture {
+        descriptor: &descriptor,
+        records: &target,
+    };
+    let new_context =
+        || OperationContext::new(OperationLimits::default(), &Still, &NeverCancelled).unwrap();
+    let preimage = |row| {
+        let bytes = bimv_core::adapter::codec::encode_record(row, &mut new_context()).unwrap();
+        bimv_core::draft::blob_id(&bytes)
+    };
+    let mut batch = batch_fixture();
+    batch.changes[0].expected_blob = Some(preimage(EXPECTED[0].record));
+    batch.changes.push(RecordChange {
+        address: RecordAddress {
+            namespace: b"e".to_vec(),
+            key: vec![2],
+        },
+        expected_blob: Some(preimage(EXPECTED[1].record)),
+        value: None,
+    });
+    batch.changes.push(RecordChange {
+        address: RecordAddress {
+            namespace: b"e".to_vec(),
+            key: vec![3],
+        },
+        expected_blob: None,
+        value: Some(Vec::new()),
+    });
+    let check = |batch| {
+        check_incremental_equivalence_case(
+            &adapter,
+            &baseline,
+            &candidate,
+            batch,
+            &mut new_context(),
+        )
+    };
+    assert_eq!(check(&batch).unwrap(), CheckResult::Passed);
+    let mut stale = batch.clone();
+    stale.changes[1].expected_blob = None;
+    assert!(check(&stale).unwrap_err().to_string().contains("preimage"));
+    let mut omitted = batch.clone();
+    omitted.changes.pop();
+    assert!(check(&omitted).unwrap_err().to_string().contains("omitted"));
+    let mut invalid_empty = batch.clone();
+    invalid_empty.changes[2].value = None;
+    assert!(check(&invalid_empty).is_err());
+    let mut duplicate = batch.clone();
+    duplicate.changes.push(duplicate.changes[2].clone());
+    assert!(
+        check(&duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("unique")
+    );
+    let mut extra = batch.clone();
+    extra.changes.push(RecordChange {
+        address: RecordAddress {
+            namespace: vec![0xff, 0],
+            key: vec![0, 0xff],
+        },
+        expected_blob: Some(preimage(EXPECTED[2].record)),
+        value: Some(EXPECTED[2].record.value.to_vec()),
+    });
+    assert!(check(&extra).unwrap_err().to_string().contains("extra"));
+    assert_eq!(adapter.calls.get(), 0);
 }
 
 #[test]

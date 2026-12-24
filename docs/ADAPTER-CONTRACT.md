@@ -186,6 +186,15 @@ For structured output, `check_file_case_with_oracle` requires a caller-supplied 
 
 For adapters declaring whole-candidate validation, `check_candidate_validation_case` verifies the candidate against the independent record fixture, invokes the validator under the same bounded context, and compares its exact `ValidationOutcome` with the caller-supplied oracle. The report retains expected and actual outcomes; in particular, matching `NotValidated` remains `NotValidated`, not proof of validity. Unsupported validation is reported as `NotSupported` without invoking the callback. This is fixture evidence only and does not qualify every model, schema, version or validator build.
 
+For adapters declaring incremental batches, `check_incremental_equivalence_case`
+compares a supplied batch with independent complete before and after record
+fixtures. It checks every addition, deletion and changed value, including
+present empty values, and verifies exact projected preimages. It refuses
+missing, redundant or duplicate changes. Use this check on batches emitted
+by the host and compare the fixture projections independently. Host capture,
+branch and declaration bindings, durable publication and exact retry still
+require separate tests.
+
 For adapters declaring incremental validation, `check_incremental_validation_case` first checks the baseline against the independent record fixture, then accounts and passes the caller-supplied batch under the same bounded operation context. It compares the exact diagnostic outcome with the independent fixture; a matching `NotValidated` remains an unvalidated result, never a semantic-validity claim. Undeclared incremental validation is reported as `NotSupported` without invoking the callback.
 
 The opaque adapter uses deterministic bounded byte chunks, an explicit empty-file manifest, original length and complete file digest. Chunking policy is versioned. Addressing by chunk position/content is representation identity, not stable model-object identity. The approved first implementation uses fixed-size chunking; insertions may change many later chunks and no content-defined reuse or performance result is promised.

@@ -829,35 +829,85 @@ pub fn check_candidate_validation_case(
     })
 }
 
-/// Exercise incremental validation with an independently checked baseline and
-/// a caller-supplied batch. The expected outcome is an exact diagnostic
-/// oracle; matching `NotValidated` never upgrades the adapter's result to
-/// validated. Unsupported declarations are reported as skipped and do not
-/// invoke the callback. Baseline traversal, batch accounting and validation
-/// share the original bounded operation context.
-pub fn check_incremental_validation_case(
-    adapter: &(impl IncrementalAdapter + ?Sized),
-    baseline: &dyn RecordSource,
-    fixture: &Fixture<'_>,
+/// Compare a declared incremental batch with two independent complete
+/// record fixtures. Only exact changed addresses, payloads and projected
+/// preimages are accepted. This read-only check does not exercise host
+/// capture, native publication, transaction retries or semantic validation.
+pub fn check_incremental_equivalence_case(
+    adapter: &(impl ModelAdapter + ?Sized),
+    baseline: &Fixture<'_>,
+    candidate: &Fixture<'_>,
     batch: &RecordBatch,
-    expected_outcome: &ValidationOutcome,
     cx: &mut OperationContext<'_>,
-) -> Result<IncrementalValidationReport> {
-    let descriptor = fixture.descriptor;
-    if !descriptor.incremental_validation {
-        // Verify the exact baseline and descriptor even when the optional
-        // capability is absent; the batch callback is intentionally untouched.
-        check_source_case(adapter, baseline, fixture, cx)?;
-        return Ok(IncrementalValidationReport {
-            baseline_records: fixture.records.len(),
-            batch_changes: batch.changes.len(),
-            check: CheckResult::Skipped(SkipReason::NotSupported),
-            outcome: None,
-            work: cx.work(),
-        });
+) -> Result<CheckResult> {
+    check_fixture(adapter, baseline, cx)?;
+    check_fixture(adapter, candidate, cx)?;
+    if !baseline.descriptor.incremental {
+        return Ok(CheckResult::Skipped(SkipReason::NotSupported));
     }
+    charge_batch(batch, cx)?;
+    let mut before = baseline.records.iter().map(|row| row.record).peekable();
+    let mut after = candidate.records.iter().map(|row| row.record).peekable();
+    let mut actual = batch.changes.iter();
+    loop {
+        let (old, new) = match (before.peek(), after.peek()) {
+            (Some(old), Some(new)) => {
+                cx.charge_work(add(
+                    address_bytes(old.address)?,
+                    address_bytes(new.address)?,
+                )?)?;
+                match old.address.cmp(&new.address) {
+                    Ordering::Less => (before.next(), None),
+                    Ordering::Greater => (None, after.next()),
+                    Ordering::Equal => (before.next(), after.next()),
+                }
+            }
+            (Some(_), None) => (before.next(), None),
+            (None, Some(_)) => (None, after.next()),
+            (None, None) => break,
+        };
+        cx.check()?;
+        if let (Some(old), Some(new)) = (old, new) {
+            cx.charge_work(add(old.value.len(), new.value.len())?)?;
+            if old.value == new.value {
+                continue;
+            }
+        }
+        let address = old.or(new).expect("one fixture row exists").address;
+        let change = actual
+            .next()
+            .ok_or_else(|| invalid("incremental batch omitted a changed fixture record"))?;
+        cx.charge_work(add(
+            address_bytes(address)?,
+            new.map_or(0, |row| row.value.len()),
+        )?)?;
+        if change.address.as_ref() != address || change.value.as_deref() != new.map(|row| row.value)
+        {
+            return Err(invalid(
+                "incremental batch differs from the changed fixture record",
+            ));
+        }
+        let expected = old
+            .map(|record| -> Result<_> {
+                let encoded = super::codec::encode_record(record, cx)?;
+                cx.charge_work(add(4, encoded.len())?)?;
+                Ok(crate::draft::blob_id(&encoded))
+            })
+            .transpose()?;
+        if change.expected_blob != expected {
+            return Err(invalid(
+                "incremental batch preimage differs from the baseline fixture",
+            ));
+        }
+    }
+    if actual.next().is_some() {
+        return Err(invalid("incremental batch contains an extra change"));
+    }
+    cx.check()?;
+    Ok(CheckResult::Passed)
+}
 
-    check_source_case(adapter, baseline, fixture, cx)?;
+fn charge_batch(batch: &RecordBatch, cx: &mut OperationContext<'_>) -> Result<()> {
     if batch.changes.len() > cx.remaining_records() {
         return Err(Error::Limit("adapter conformance batch changes"));
     }
@@ -893,6 +943,39 @@ pub fn check_incremental_validation_case(
             .ok_or(Error::Limit("adapter conformance batch work"))?;
         cx.charge_work(bytes)?;
     }
+    Ok(())
+}
+
+/// Exercise incremental validation with an independently checked baseline and
+/// a caller-supplied batch. The expected outcome is an exact diagnostic
+/// oracle; matching `NotValidated` never upgrades the adapter's result to
+/// validated. Unsupported declarations are reported as skipped and do not
+/// invoke the callback. Baseline traversal, batch accounting and validation
+/// share the original bounded operation context.
+pub fn check_incremental_validation_case(
+    adapter: &(impl IncrementalAdapter + ?Sized),
+    baseline: &dyn RecordSource,
+    fixture: &Fixture<'_>,
+    batch: &RecordBatch,
+    expected_outcome: &ValidationOutcome,
+    cx: &mut OperationContext<'_>,
+) -> Result<IncrementalValidationReport> {
+    let descriptor = fixture.descriptor;
+    if !descriptor.incremental_validation {
+        // Verify the exact baseline and descriptor even when the optional
+        // capability is absent; the batch callback is intentionally untouched.
+        check_source_case(adapter, baseline, fixture, cx)?;
+        return Ok(IncrementalValidationReport {
+            baseline_records: fixture.records.len(),
+            batch_changes: batch.changes.len(),
+            check: CheckResult::Skipped(SkipReason::NotSupported),
+            outcome: None,
+            work: cx.work(),
+        });
+    }
+
+    check_source_case(adapter, baseline, fixture, cx)?;
+    charge_batch(batch, cx)?;
     let expected_scope = cx.scope();
     let staging_before = cx.work().staging_bytes;
     let result = adapter.validate_batch(baseline, batch, cx);
