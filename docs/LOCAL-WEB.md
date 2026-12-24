@@ -248,3 +248,14 @@ panel. The browser requests the selected immutable revision, verifies
 through the opaque adapter and saves the original bytes as a local
 attachment. The server requires the local session and limits this
 path to 4 MiB. Use `bimv opaque export` for larger files.
+
+### Preview a saved CSV table
+
+Configure the opaque project's model display name with a `.csv` suffix
+to open the selected revision as a table. The first row supplies column
+headings. The reader accepts UTF-8, quoted and multiline fields, and
+comma or semicolon separators. It uses semicolon when the heading row
+contains an unquoted semicolon and no unquoted comma. The preview
+requires a consistent column count and shows at most 500 data rows by
+128 columns. Cell values are displayed as text, including formulas and
+markup. The source view and download retain the original file.

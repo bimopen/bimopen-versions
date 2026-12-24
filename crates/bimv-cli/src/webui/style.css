@@ -110,6 +110,11 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .technical-change summary { color: var(--accent); font-size: 12px; cursor: pointer; }
 .document-markdown, .document-text { margin: 0; padding: 18px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
 .document-image { max-width: 100%; height: auto; }
+.document-csv { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
+.document-csv-table { width: 100%; border-collapse: collapse; }
+.document-csv-table th, .document-csv-table td { padding: 8px 12px; text-align: left; vertical-align: top; white-space: pre-wrap; border-bottom: 1px solid var(--border); }
+.document-csv-table th { background: var(--surface); }
+.document-csv-table tr:last-child td { border-bottom: 0; }
 .image-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .image-comparison-revision { display: grid; align-content: start; gap: 12px; margin: 0; min-width: 0; }
 .image-comparison-revision figcaption { overflow-wrap: anywhere; }

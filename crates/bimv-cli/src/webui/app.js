@@ -33,6 +33,7 @@
   let latestMessage = "";
   let documentFile = false;
   let markdownFile = false;
+  let csvFile = false;
   let documentRequest = null;
   let downloadRequest = null;
   let fileOpenRequest = 0;
@@ -101,9 +102,10 @@
       document.querySelector("#project-id").textContent = projectId;
       contentsModel.textContent = project.model_name;
       markdownFile = /\.(?:md|markdown)$/i.test(project.model_name);
-      documentFile = markdownFile || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
+      csvFile = /\.csv$/i.test(project.model_name);
+      documentFile = markdownFile || csvFile || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
       pngFile = /\.png$/i.test(project.model_name);
-      document.querySelector("#project-file-kind").textContent = pngFile ? "Image" : documentFile ? "Document" : "Model";
+      document.querySelector("#project-file-kind").textContent = pngFile ? "Image" : csvFile ? "Table" : documentFile ? "Document" : "Model";
       if (pngFile) {
         compareButton.textContent = "Compare images";
         compareRecordsButton.hidden = true;
@@ -242,7 +244,27 @@
     }
   }
 
-  async function openDocument(revision, branchLabel, returnPanel, source = !markdownFile, downloadOnly = false) {
+  function csvTable(data) {
+    const table = el("table", "document-csv-table");
+    const header = el("tr");
+    for (const heading of data.headings) {
+      const cell = el("th", "", heading);
+      cell.scope = "col";
+      header.append(cell);
+    }
+    const headings = el("thead");
+    headings.append(header);
+    const body = el("tbody");
+    for (const values of data.rows) {
+      const row = el("tr");
+      for (const value of values) row.append(el("td", "", value));
+      body.append(row);
+    }
+    table.append(headings, body);
+    return table;
+  }
+
+  async function openDocument(revision, branchLabel, returnPanel, source = !(markdownFile || csvFile), downloadOnly = false) {
     documentRequest?.abort();
     downloadRequest?.abort();
     downloadRequest = null;
@@ -254,20 +276,22 @@
     const mode = document.querySelector("#document-mode");
     const text = document.querySelector("#document-text");
     const markdown = document.querySelector("#document-markdown");
+    const csv = document.querySelector("#document-csv");
     title.textContent = contentsModel.textContent;
     document.querySelector("#document-revision").textContent = `${branchLabel} · ${revision.slice(0, 12)}`;
     info.textContent = pngFile ? "Reading saved image…"
-      : source ? "Reading saved text…" : "Formatting saved Markdown…";
+      : source ? "Reading saved text…" : csvFile ? "Reading saved table…" : "Formatting saved Markdown…";
     const download = document.querySelector("#document-download");
     download.disabled = false;
     download.onclick = () => downloadFile(revision, contentsModel.textContent, download, info);
-    mode.hidden = !markdownFile || downloadOnly;
-    mode.textContent = source ? "View formatted Markdown" : "View source";
+    mode.hidden = !(markdownFile || csvFile) || downloadOnly;
+    mode.textContent = source ? (csvFile ? "View table" : "View formatted Markdown") : "View source";
     mode.onclick = () => openDocument(revision, branchLabel, returnPanel, !source);
     setViewerBack(document.querySelector("#document-back"), returnPanel);
-    text.hidden = markdown.hidden = true;
+    text.hidden = markdown.hidden = csv.hidden = true;
     text.textContent = "";
     markdown.replaceChildren();
+    csv.replaceChildren();
     switchPanel("document");
     title.focus();
     if (downloadOnly) {
@@ -289,7 +313,7 @@
         info.textContent = `${image.naturalWidth} × ${image.naturalHeight} px`;
         return;
       }
-      const endpoint = source ? "file-text" : "file-markdown";
+      const endpoint = source ? "file-text" : csvFile ? "file-csv" : "file-markdown";
       const response = await fetch(`${apiPrefix}/api/${endpoint}?${new URLSearchParams({ revision })}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal: request.signal,
@@ -300,6 +324,14 @@
       if (source) {
         text.textContent = body;
         text.hidden = false;
+      } else if (csvFile) {
+        if (body.headings.length > 0) {
+          csv.replaceChildren(csvTable(body));
+          csv.hidden = false;
+        }
+        info.textContent = body.truncated ? "Showing the first 500 data rows. Download the saved file for all rows."
+          : body.headings.length ? "" : "This revision contains an empty file.";
+        return;
       } else {
         markdown.replaceChildren(markdownFragment(body));
         markdown.hidden = false;
