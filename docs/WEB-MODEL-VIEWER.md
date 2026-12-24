@@ -342,6 +342,11 @@ viewer currently displays one region at a time. Automatic camera-based
 loading, combining overlapping regions, and inclusion in scene packages
 and backups remain pending.
 
+A two-region Casa run verified that Chrome can open either region
+without an archived full-detail scene. Each selection made one geometry
+request. The full export and the two regions were also compared by mesh
+key. [Transfer sizes and overlap](BENCHMARKS.md#spatial-region-transfers-on-casa-2026-12-24)
+
 ### Executed scene handoff check
 
 A local Linux qualification invoked BIMopen's command query implementation

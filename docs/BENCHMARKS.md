@@ -29,6 +29,26 @@ and ambient load were uncontrolled. This is a baseline for one small,
 already archived revision pair.
 [Raw measurements](benchmarks/web-casa-visual-comparison-2026-12-24.json)
 
+## Spatial region transfers on Casa (2026-12-24)
+
+The amended Casa revision was split into two closed regions along the
+host X axis. A local Chrome WebGL2 check opened each block from the
+region selector in a repository copy with the full detail scene removed.
+Resource Timing recorded exactly one scene-block fetch per selection.
+
+| View | Mesh parts | Scene bytes |
+| --- | ---: | ---: |
+| Complete export for the available host geometry | 339 | 755,458 |
+| West region | 291 | 599,063 |
+| East region | 81 | 374,384 |
+
+Both tiles together transferred 973,447 bytes. The 33 shared mesh keys
+had byte-identical mesh frames, and the union equaled the full export.
+The regions preserve complete crossing elements, which explains the
+extra transfer when both are opened. The host export omitted runtime
+plugins. This check measured transfer size for one house, with no
+large-model latency or memory measurement.
+
 ## Reopening a retained view (2026-12-03)
 
 The viewer can retain one verified small model when returning to the project.
