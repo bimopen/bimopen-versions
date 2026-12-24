@@ -204,6 +204,31 @@ impl Repository {
         catalog: Option<&CommitRequest>,
         limits: MaintenanceLimits,
     ) -> Result<IntakeReport> {
+        self.intake_local_draft_checked(source, incoming, catalog, limits, None)
+    }
+
+    /// Retain the same verified union only if the target has not changed
+    /// since the caller checked its application-level reference mappings.
+    /// The epoch is process-local and guarded before any union mutation.
+    pub fn intake_local_draft_at_epoch(
+        &mut self,
+        source: &Repository,
+        incoming: &[IncomingRef],
+        catalog: Option<&CommitRequest>,
+        limits: MaintenanceLimits,
+        expected_epoch: &crate::RepositoryCacheEpoch,
+    ) -> Result<IntakeReport> {
+        self.intake_local_draft_checked(source, incoming, catalog, limits, Some(expected_epoch))
+    }
+
+    fn intake_local_draft_checked(
+        &mut self,
+        source: &Repository,
+        incoming: &[IncomingRef],
+        catalog: Option<&CommitRequest>,
+        limits: MaintenanceLimits,
+        expected_epoch: Option<&crate::RepositoryCacheEpoch>,
+    ) -> Result<IntakeReport> {
         let start = Instant::now();
         limits.deadline(start)?;
         if self.project != source.project {
@@ -251,6 +276,9 @@ impl Repository {
             })
             .transpose()?;
         let mut tx = self.db.begin_write()?;
+        if expected_epoch.is_some_and(|epoch| self.cache_epoch().as_ref() != Some(epoch)) {
+            return Err(Error::HeadChanged);
+        }
         tx.set_durability(Durability::Immediate)?;
         tx.set_two_phase_commit(true);
         if schema::write_profile(&tx)?.base() != Profile::Draft {
@@ -631,6 +659,38 @@ mod tests {
             branches: a.2 + b.2,
             bytes: a.3 + b.3,
         }
+    }
+
+    #[test]
+    fn guarded_intake_refuses_a_changed_target_before_creating_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = create(dir.path().join("source"));
+        let first = source.commit(&request("main", 1, None, b"source")).unwrap();
+        let mut target = create(dir.path().join("target"));
+        let stale_epoch = target.cache_epoch().unwrap();
+        target.create_branch("local-edit", None).unwrap();
+        let before = inventory(&target);
+        let incoming = [alias(Some(first.revision))];
+        let limits = MaintenanceLimits::default();
+        assert!(matches!(
+            target.intake_local_draft_at_epoch(&source, &incoming, None, limits, &stale_epoch),
+            Err(Error::HeadChanged)
+        ));
+        assert_eq!(inventory(&target), before);
+        assert!(matches!(
+            target.head(&incoming[0].alias),
+            Err(Error::BranchMissing(_))
+        ));
+
+        let current_epoch = target.cache_epoch().unwrap();
+        let report = target
+            .intake_local_draft_at_epoch(&source, &incoming, None, limits, &current_epoch)
+            .unwrap();
+        assert_eq!(report.refs_inserted, 1);
+        assert_eq!(
+            target.head(&incoming[0].alias).unwrap(),
+            Some(first.revision)
+        );
     }
 
     #[test]

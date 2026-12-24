@@ -1422,6 +1422,7 @@ pub fn import(
         ));
     }
     let mut current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
+    let alias_epoch = repo.cache_epoch().ok_or(Error::HeadChanged)?;
     aliases(repo, &current, remaining(limits, start)?)?;
     let base = load(
         repo,
@@ -1486,11 +1487,12 @@ pub fn import(
     };
     let next_advertisements = all.len() as u64;
     let bundle = source.report().clone();
-    let intake = repo.intake_local_draft(
+    let intake = repo.intake_local_draft_at_epoch(
         source.repository(),
         &incoming,
         request.as_ref(),
         intake_limits,
+        &alias_epoch,
     )?;
     if let (Some(receipt), Some(update), Some(request)) =
         (&intake.catalog, append_update, request.as_ref())
