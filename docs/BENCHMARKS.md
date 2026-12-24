@@ -56,6 +56,13 @@ The combined view listed all 59 elements once. Returning to the west-only
 view required no tile request. These observations cover reuse within one
 open revision.
 
+A separate headless Chrome run opened the same revision directly from its
+model file entry. It drew the east region with WebGL2 and enabled camera
+following without using the region selector. Resource Timing recorded a
+629-byte index and one 374,384-byte geometry block during initial display.
+The west block was outside the initial selection and was not downloaded.
+This run only measured the initial transfer for the Casa fixture.
+
 ## Host scene partition scale (2026-12-24)
 
 A release build on Linux decoded synthetic BIMopen query JSON and
