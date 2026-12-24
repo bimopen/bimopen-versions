@@ -17,6 +17,12 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
 };
 
+mod integration;
+pub use integration::{
+    IntegrationPreview, IntegrationPreviewCounts, IntegrationPreviewRow, IntegrationWorkspace,
+    StartedIntegration,
+};
+
 const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
 const MAX_VALUE_PAGE_ROWS: usize = 256;
@@ -420,6 +426,8 @@ pub struct EditorClient<R, W> {
     background_cached_delta_pages: bool,
     delta_offers: bool,
     delta_intake: bool,
+    structured_integration: bool,
+    integration_preview: bool,
     revision_declarations: bool,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -547,6 +555,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             background_cached_delta_pages: greeting.background_cached_delta_pages,
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
+            structured_integration: greeting.structured_integration,
+            integration_preview: greeting.integration_preview,
             revision_declarations: greeting.revision_declarations,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
@@ -1521,6 +1531,10 @@ struct Greeting {
     #[serde(default)]
     delta_intake: bool,
     #[serde(default)]
+    structured_integration: bool,
+    #[serde(default)]
+    integration_preview: bool,
+    #[serde(default)]
     revision_declarations: bool,
     #[serde(default)]
     received_branch_pages: bool,
@@ -1692,6 +1706,9 @@ enum Request<'a> {
         expected_index: ContentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         include_spatial: Option<bool>,
+    },
+    Integration {
+        command: integration::Command,
     },
     OfferDelta {
         branches: &'a [&'a str],

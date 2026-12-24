@@ -1676,7 +1676,43 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
             Default::default(),
         )
         .unwrap();
+    let replica = repo.physical_replica_id().unwrap();
     drop(repo);
+
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = bimv_editor_client::EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        bimv_editor_client::EditTarget {
+            project: fixture.project,
+            replica,
+            branch: "main".into(),
+        },
+    )
+    .unwrap();
+    let started = client
+        .start_received_integration(
+            WorkflowOperationId::from_bytes([1; 16]),
+            ours,
+            theirs,
+            TransactionId::from_bytes([10; 16]),
+        )
+        .unwrap();
+    assert_eq!(started.base, fixture.base);
+    let preview = client.integration_preview(started.workspace, 0, 1).unwrap();
+    assert_eq!(preview.counts.unresolved, 2);
+    assert_eq!(preview.rows.len(), 1);
+    assert_eq!(preview.rows[0].change, "unresolved");
+    assert_eq!(preview.next_offset, Some(1));
+    assert_eq!(client.head().unwrap(), Some(ours));
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
 
     let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
     let state = editor.ok(json!({"op":"open_edit","revision":ours}));

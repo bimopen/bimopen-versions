@@ -513,7 +513,9 @@ decision.
 ### Integrate a received revision
 
 Use `start` with the selected received revision as `theirs`. The source is
-the exact `received/closure/THEIRS` reference.
+the exact `received/closure/THEIRS` reference. Rust hosts can call
+`EditorClient::start_received_integration` and inspect the resulting
+checkpoint using `EditorClient::integration_preview`.
 
 ### Integrate another local branch
 
