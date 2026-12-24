@@ -850,6 +850,38 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         assert_eq!(conformance.identities, CheckResult::Passed);
     }
     assert_eq!(std::fs::read(&old_file).unwrap(), original);
+
+    ok(&["branch", path(&repo), "documents"]);
+    let opaque = temp.path().join("unrelated.txt");
+    std::fs::write(&opaque, "Project notes").unwrap();
+    let saved = ok(&[
+        "opaque",
+        "save",
+        path(&repo),
+        path(&opaque),
+        "--branch",
+        "documents",
+        "--transaction",
+        "44444444444444444444444444444444",
+    ]);
+    let unrelated = saved["receipt"]["revision"].as_str().unwrap();
+    let before_comparison = std::fs::read(&witness).unwrap();
+    for (before, after) in [(first_id, unrelated), (unrelated, first_id)] {
+        fail(
+            &[
+                "bimopen",
+                "archive",
+                "diff",
+                path(&repo),
+                before,
+                after,
+                "--max-record-checks",
+                "1",
+            ],
+            "revisions are not native 2027 archives",
+        );
+    }
+    assert_eq!(std::fs::read(&witness).unwrap(), before_comparison);
 }
 
 #[test]

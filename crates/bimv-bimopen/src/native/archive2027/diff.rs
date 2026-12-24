@@ -10,7 +10,8 @@ use bimv_core::{
     ContentId, Repository, Result as CoreResult,
     adapter::{
         ModelAdapter, OperationContext, RecordAddressRef, RecordDeltaRef, RecordRef, RecordSink,
-        RecordSource, native::NativeRecordSnapshot,
+        RecordSource,
+        native::{NativeRecordSnapshot, read_revision_declaration},
     },
     tree::{ChangeLimits, ChangeReport},
 };
@@ -245,11 +246,24 @@ fn collect_diff(
         return Err(Error::Limit("archive diff samples"));
     }
     let initial_work = cx.work().work;
-    let [before, after] = NativeRecordSnapshot::open_pair(repository, before, after, cx)?;
-    let opening_work = cx.work().work - initial_work;
-    if &before.declaration().descriptor != ArchiveAdapter::default().descriptor() {
-        return Err(Error::Invalid("revisions are not native 2027 archives"));
+    let adapter = ArchiveAdapter::default();
+    let mut check_declaration = |revision| -> Result<_> {
+        let (id, declaration) = read_revision_declaration(repository, revision, cx)?
+            .ok_or(Error::Invalid("revision has no archive declaration"))?;
+        if &declaration.descriptor != adapter.descriptor() {
+            return Err(Error::Invalid("revisions are not native 2027 archives"));
+        }
+        Ok(id)
+    };
+    let declaration = check_declaration(before)?;
+    if before != after && check_declaration(after)? != declaration {
+        return Err(Error::Invalid("comparison archive declarations differ"));
     }
+    let [before, after] = NativeRecordSnapshot::open_pair(repository, before, after, cx)?;
+    if before.declaration_id() != declaration {
+        return Err(Error::Invalid("comparison archive declaration changed"));
+    }
+    let opening_work = cx.work().work - initial_work;
     if let Some(name) = options.table.filter(|name| bit(name).is_none()) {
         struct FindSlot<'a> {
             name: &'a str,

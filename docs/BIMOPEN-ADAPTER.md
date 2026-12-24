@@ -115,7 +115,8 @@ sample shows payload lengths and projected blob commitments. A move
 between tables appears as a deletion and an addition at different
 addresses. This comparison describes native row changes.
 
-The comparison opens both generic projections in one pinned read.
+The comparison checks the format declarations with bounded lookups before
+opening both compatible projections in one pinned read.
 Large identical subtrees can reuse verified structural summaries,
 while both endpoints still pay their logical verification budgets.
 A separate tree walk skips equal subtrees and reads changed records.
