@@ -251,6 +251,33 @@ fn independent_owners_resume_exact_missing_chunks_and_readonly_observations_pres
 }
 
 #[test]
+fn reconstruction_rejects_a_same_length_corrupt_cache_chunk_before_publication() {
+    let f = fixture();
+    let root = cache(f.directory.path(), "cache");
+    let mut receiver = Receiver::open(&root, f.manifest.clone(), Limits::default()).unwrap();
+    receive_all(&mut receiver, &f.bundle);
+    let chunk = f.manifest.chunks.last().unwrap();
+    let path = root.join("chunks").join(chunk.hash.to_string());
+    let original = fs::read(&path).unwrap();
+    let mut corrupt = original.clone();
+    corrupt[0] ^= 1;
+    fs::write(&path, corrupt).unwrap();
+
+    let damaged_cache = files(&root);
+    assert!(matches!(
+        receiver.reconstruct(),
+        Err(bimv_core::Error::Integrity(_))
+    ));
+    assert_eq!(files(&root), damaged_cache);
+
+    fs::write(path, original).unwrap();
+    assert_eq!(
+        fs::read(receiver.reconstruct().unwrap()).unwrap(),
+        fs::read(&f.bundle).unwrap()
+    );
+}
+
+#[test]
 fn source_restart_keeps_old_snapshot_and_modified_original_chunk_never_enters_cache() {
     let mut f = fixture();
     let original = fs::read(&f.bundle).unwrap();

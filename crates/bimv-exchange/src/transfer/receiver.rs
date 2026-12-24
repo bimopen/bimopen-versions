@@ -373,8 +373,17 @@ impl Receiver {
             self.owner.deadline.check()?;
             return Ok(path);
         }
-        if !self.missing()?.is_empty() {
-            return Err(invalid("transfer is incomplete"));
+        // Reject incomplete caches before writing a potentially large
+        // assembly. Verify the copied bytes on disk below, before publishing.
+        for (index, chunk) in self.manifest.chunks.iter().enumerate() {
+            self.owner.deadline.check()?;
+            match regular(&self.chunk_path(index)?)? {
+                None => return Err(invalid("transfer is incomplete")),
+                Some(length) if length != chunk.length => {
+                    return Err(Error::Integrity("cached chunk length mismatch".into()));
+                }
+                Some(_) => {}
+            }
         }
         let mut temp = temporary(&self.transfer.join(".assembled.partial"))?;
         let mut buffer = [0u8; BLOCK];
