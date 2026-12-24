@@ -19,6 +19,7 @@
   let selectedBranch = "";
   let nextOffset = null;
   let historyRequest = 0;
+  let loadedHistoryHead = null;
   let nextBranchAfter = null;
   let comparisonRows = [];
   let comparisonOffset = 0;
@@ -490,8 +491,8 @@
     fileOpenRequest += 1;
     const previousPanel = activePanel;
     activePanel = panel;
-    const displayedTab = panel === "model" ? (visualComparison ? "changes" : "contents")
-      : panel === "document" ? "contents" : panel;
+    const displayedTab = panel === "model" ? modelBack.dataset.openPanel
+      : panel === "document" ? document.querySelector("#document-back").dataset.openPanel : panel;
     if (panel !== "changes") clearImageComparison();
     if (panel !== "document") {
       documentRequest?.abort();
@@ -510,7 +511,8 @@
     document.querySelector("#code-panel").hidden = panel !== "code";
     document.querySelector("#reviews-panel").hidden = panel !== "reviews";
     if (panel === "reviews") loadReviews();
-    if (panel === "code" && previousPanel !== "code" && branchHeads.get(selectedBranch)) loadHistory(0, true);
+    const head = branchHeads.get(selectedBranch);
+    if (panel === "code" && previousPanel !== "code" && head && head !== loadedHistoryHead) loadHistory(0, true);
     modelViewer.setActive(panel === "model");
   }
 
@@ -548,6 +550,7 @@
     if (head) loadLatest(name, head);
     refreshComparisonChoices();
     historyRequest += 1;
+    loadedHistoryHead = null;
     nextOffset = null;
     olderButton.hidden = true;
     historyList.replaceChildren();
@@ -793,6 +796,7 @@
 
   async function loadHistory(offset, replace) {
     const request = ++historyRequest;
+    const head = branchHeads.get(selectedBranch);
     try {
       const query = new URLSearchParams({ branch: selectedBranch, offset: String(offset), limit: "30" });
       const data = await api(`/api/history?${query}`);
@@ -808,15 +812,18 @@
         summary.append(heading);
         card.append(summary);
         const actions = el("div", "revision-actions");
-        const open = el("button", "inline-action", documentFile ? "View document at this revision" : "View model at this revision");
+        const fileKind = pngFile ? "image" : documentFile ? "document" : "model";
+        const open = el("button", "inline-action", `View ${fileKind} at this revision`);
         open.type = "button";
         open.addEventListener("click", () => openModel(revision.revision, revision.message, branchDisplayName(selectedBranch), "code"));
         actions.append(open);
         if (revision.parents.length > 0) {
           const multipleParents = revision.parents.length > 1;
-          const previousAction = documentFile ? "Compare text with previous revision" : "Compare with previous revision in 3D";
-          const parentAction = documentFile ? "Compare text with parent" : "Compare with parent in 3D";
-          const compare = el("button", "inline-action", multipleParents ? parentAction : previousAction);
+          const predecessor = multipleParents ? "parent" : "previous revision";
+          const action = pngFile ? `Compare image with ${predecessor}`
+            : documentFile ? `Compare text with ${predecessor}`
+            : `Compare with ${predecessor} in 3D`;
+          const compare = el("button", "inline-action", action);
           const parentSelect = el("select");
           if (multipleParents) {
             parentSelect.setAttribute("aria-label", "Parent revision to compare");
@@ -832,7 +839,8 @@
             const parentIndex = multipleParents ? Number(parentSelect.value) : 0;
             const parent = revision.parents[parentIndex];
             const parentLabel = multipleParents ? `Parent ${parentIndex + 1}` : "Previous revision";
-            if (documentFile) compareText(parent, revision.revision, parentLabel, "Selected revision");
+            if (pngFile) compareImages(parent, revision.revision, parentLabel, "Selected revision");
+            else if (documentFile) compareText(parent, revision.revision, parentLabel, "Selected revision");
             else openVisualComparison(parent, revision.revision, parentLabel, "Selected revision", "code");
           });
           actions.append(compare);
@@ -873,6 +881,7 @@
         historyList.append(card);
       }
       if (replace && data.revisions.length === 0) historyList.append(el("p", "empty", "This branch has no revisions."));
+      loadedHistoryHead = head;
       nextOffset = data.next_offset;
       olderButton.hidden = nextOffset === null;
       status.textContent = "Connected. Repository data stays on this computer.";
