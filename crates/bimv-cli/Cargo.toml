@@ -18,6 +18,7 @@ bimv-bimopen = { path = "../bimv-bimopen" }
 bimv-core = { path = "../bimv-core" }
 bimv-credentials = { path = "../bimv-credentials" }
 bimv-trust = { path = "../bimv-trust" }
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["serde"] }
 tempfile.workspace = true
 clap.workspace = true
 serde.workspace = true

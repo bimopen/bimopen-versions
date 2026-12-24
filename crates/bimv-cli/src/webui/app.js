@@ -32,6 +32,7 @@
   let branchRequest = 0;
   let latestMessage = "";
   let documentFile = false;
+  let markdownFile = false;
   let documentRequest = null;
   let comparisonRequest = 0;
   let comparisonPending = false;
@@ -86,7 +87,8 @@
       document.querySelector("#project-title").textContent = project.title;
       document.querySelector("#project-id").textContent = projectId;
       contentsModel.textContent = project.model_name;
-      documentFile = /\.(?:md|markdown|txt)$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
+      markdownFile = /\.(?:md|markdown)$/i.test(project.model_name);
+      documentFile = markdownFile || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
       document.querySelector("#project-file-kind").textContent = documentFile ? "Document" : "Model";
       compareButton.hidden = documentFile;
       document.querySelector("#model-file-title").textContent = project.model_name;
@@ -141,30 +143,68 @@
     status.classList.remove("error");
   }
 
-  async function openDocument(revision, branchLabel) {
+  function markdownFragment(nodes) {
+    const tags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
+      "ul", "ol", "li", "em", "strong", "hr", "br"]);
+    const output = document.createDocumentFragment();
+    const stack = [output];
+    for (const node of nodes) {
+      const parent = stack.at(-1);
+      if (node.op === "open" && tags.has(node.tag)) {
+        const child = document.createElement(node.tag);
+        if (node.tag === "ol" && Number.isSafeInteger(node.start)) child.start = node.start;
+        parent.append(child);
+        stack.push(child);
+      } else if (node.op === "close" && stack.length > 1) {
+        stack.pop();
+      } else if (node.op === "text") {
+        parent.append(document.createTextNode(node.text));
+      } else if (node.op === "code") {
+        parent.append(el("code", "", node.text));
+      } else {
+        throw new Error("Invalid Markdown preview.");
+      }
+    }
+    if (stack.length !== 1) throw new Error("Incomplete Markdown preview.");
+    return output;
+  }
+
+  async function openDocument(revision, branchLabel, source = !markdownFile) {
     documentRequest?.abort();
     const request = new AbortController();
     documentRequest = request;
     const title = document.querySelector("#document-file-title");
     const info = document.querySelector("#document-status");
+    const mode = document.querySelector("#document-mode");
     const text = document.querySelector("#document-text");
+    const markdown = document.querySelector("#document-markdown");
     title.textContent = contentsModel.textContent;
     document.querySelector("#document-revision").textContent = `${branchLabel} · ${revision.slice(0, 12)}`;
-    info.textContent = "Reading saved text…";
-    text.hidden = true;
+    info.textContent = source ? "Reading saved text…" : "Formatting saved Markdown…";
+    mode.hidden = !markdownFile;
+    mode.textContent = source ? "View formatted Markdown" : "View source";
+    mode.onclick = () => openDocument(revision, branchLabel, !source);
+    text.hidden = markdown.hidden = true;
     text.textContent = "";
+    markdown.replaceChildren();
     switchPanel("document");
     title.focus();
     try {
-      const response = await fetch(`${apiPrefix}/api/file-text?${new URLSearchParams({ revision })}`, {
+      const endpoint = source ? "file-text" : "file-markdown";
+      const response = await fetch(`${apiPrefix}/api/${endpoint}?${new URLSearchParams({ revision })}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal: request.signal,
       });
-      const body = await response.text();
+      if (!response.ok) throw new Error(await response.text());
+      const body = source ? await response.text() : await response.json();
       if (request.signal.aborted) return;
-      if (!response.ok) throw new Error(body);
-      text.textContent = body;
-      text.hidden = false;
+      if (source) {
+        text.textContent = body;
+        text.hidden = false;
+      } else {
+        markdown.replaceChildren(markdownFragment(body));
+        markdown.hidden = false;
+      }
       info.textContent = body.length ? "" : "This revision contains an empty file.";
     } catch (error) {
       if (!request.signal.aborted) info.textContent = error.message || "Saved text could not be read.";

@@ -108,7 +108,11 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .change-description { margin: 8px 0; color: var(--muted); font-size: 13px; }
 .technical-change { margin-top: 8px; }
 .technical-change summary { color: var(--accent); font-size: 12px; cursor: pointer; }
-.document-text { margin: 0; padding: 18px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-markdown, .document-text { margin: 0; padding: 18px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-markdown { white-space: normal; line-height: 1.55; }
+.document-markdown > :first-child { margin-top: 0; }
+.document-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#document-mode { margin: 0 0 10px; }
 .model-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .model-toolbar h2 { margin: 0; font-size: 18px; }
 .model-diff-legend { display: flex; flex-wrap: wrap; gap: 7px 14px; padding: 0; margin: 0 0 12px; list-style: none; font-size: 13px; }

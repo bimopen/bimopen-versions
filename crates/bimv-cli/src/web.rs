@@ -45,6 +45,7 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
 const SCENE_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
 const SCENE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const BAD_REQUEST: u16 = 400;
+mod markdown;
 mod workspace;
 
 #[derive(Args)]
@@ -398,12 +399,26 @@ impl WebService {
         if let Some(asset) = shared_asset(&request.target) {
             return asset;
         }
-        if request.target.starts_with("/api/file-text?") {
+        if request.target.starts_with("/api/file-text?")
+            || request.target.starts_with("/api/file-markdown?")
+        {
             let revision = match revision_query(&request.target) {
                 Ok(revision) => revision,
                 Err(message) => return Response::text(400, &message),
             };
-            return match crate::opaque::preview_text(&self.repo, revision) {
+            let markdown = request.target.starts_with("/api/file-markdown?");
+            let file = crate::opaque::preview_text(&self.repo, revision);
+            if markdown && let Ok(text) = &file {
+                return match markdown::document(text) {
+                    Ok(nodes) => Response::json(200, nodes),
+                    Err(Error::Limit(_)) => Response::text(
+                        413,
+                        "Markdown exceeds the formatting limits. Open the source instead.",
+                    ),
+                    Err(_) => Response::text(500, "Saved Markdown could not be formatted."),
+                };
+            }
+            return match file {
                 Ok(text) => Response::asset(200, "text/plain; charset=utf-8", "")
                     .with_body(text.into_bytes()),
                 Err(Error::Limit(_)) => {
@@ -1992,6 +2007,21 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(response.content_type, "text/plain; charset=utf-8");
         assert_eq!(response.body, first);
+        req.target = format!("/api/file-markdown?revision={initial}");
+        let markdown = service.respond(&req);
+        assert_eq!(markdown.status, 200);
+        let nodes: serde_json::Value = serde_json::from_slice(&markdown.body).unwrap();
+        assert_eq!(nodes[0], serde_json::json!({"op":"open","tag":"h1"}));
+        assert!(nodes.as_array().unwrap().iter().any(|node| {
+            node["op"] == "text" && node["text"].as_str().unwrap_or("").contains("<script>")
+        }));
+        assert!(
+            !nodes
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["tag"] == "script")
+        );
         req.target = format!("/api/file-text?revision={second}");
         assert_eq!(service.respond(&req).body, b"# Casa\nSecond revision\n");
         req.target = format!("/api/file-text?revision={oversized}");

@@ -52,9 +52,11 @@ on the local filesystem.
 
 For a repository containing one opaque text file, display a name such as
 `README.md`, `LICENSE` or `notes.txt`. The branch page and history then open
-the exact saved file as plain UTF-8 text. The local service reconstructs and
-verifies the selected revision with a 1 MiB output limit. Markup is displayed
-literally and does not trigger an external request. This view does not add
+the exact saved file. The local service reconstructs and verifies up to
+1 MiB of UTF-8 text. Markdown names open a formatted CommonMark preview with
+a source toggle. HTML is shown literally, and link and image labels do not
+load their URLs. The formatted preview also limits formatting complexity.
+This view does not add
 a shared project file tree.
 
 Attach scenes exported by the model host with
