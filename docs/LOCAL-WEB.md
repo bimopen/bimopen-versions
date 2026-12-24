@@ -148,8 +148,8 @@ proposal is opened in the same tab. Return to the original proposal to
 retry it. On Casa, a Chrome check discarded an already accepted response,
 opened another proposal, then returned and retried the same request.
 The discussion retained one comment with its original anchor. A Chrome WebGL2 check on Casa saved a revision-anchored
-comment, opened its exact revision, and returned to the same discussion. Branches, model history and review
-proposals remain read-only in the browser. The home page has a branch selector
+comment, opened its exact revision, and returned to the same discussion. The browser can open local review proposals without updating the model branch
+heads. The home page has a branch selector
 above a single model entry. It reads the exact head's message without
 traversing the revision graph. Selecting the model opens its read-only viewer
 at that revision. Branch history allows opening an older revision and
@@ -207,6 +207,13 @@ are requested; selecting another branch or observing a new tip replaces that
 index. The initial request still walks the complete bounded graph, up to the
 core default of 100,000 revisions, and this limit is not a process-memory or
 latency guarantee.
+
+**New review** records a proposal for the exact saved heads selected
+from the loaded source and destination branches. The core verifies those
+heads and their ancestry before publication. Leave the merge base field
+empty to use the unique common merge base; if several bases exist, enter
+an explicit common ancestor. The operation retains only a local proposal.
+The editor preview remains read-only.
 
 A proposal can open a comparison from its recorded merge base to its
 recorded source. If a candidate was retained, a separate comparison uses

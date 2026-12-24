@@ -30,6 +30,8 @@
   const pendingComments = new Map();
   let projectId = null;
   let canWriteComments = false;
+  let canOpenReviews = false;
+  let pendingReview = null;
   let activePanel = "contents";
   let branchRequest = 0;
   let latestMessage = "";
@@ -99,6 +101,7 @@
     if (project) {
       projectId = project.project;
       canWriteComments = project.write_comments === true;
+      canOpenReviews = project.open_reviews === true;
       document.title = `${project.title} · BIMopen Versions`;
       document.querySelector("#project-title").textContent = project.title;
       document.querySelector("#project-id").textContent = projectId;
@@ -892,12 +895,68 @@
     }
   }
 
+  function updateReviewBranches() {
+    const source = document.querySelector("#review-source");
+    const destination = document.querySelector("#review-destination");
+    const saved = [...branchHeads].filter(([, head]) => head);
+    const previous = [source.value, destination.value];
+    for (const [index, select] of [source, destination].entries()) {
+      select.replaceChildren();
+      for (const [branch, head] of saved) {
+        const option = el("option", "", `${branchDisplayName(branch)} · ${head.slice(0, 12)}`);
+        option.value = branch;
+        select.append(option);
+      }
+      select.value = saved.some(([name]) => name === previous[index])
+        ? previous[index] : saved[index]?.[0] ?? "";
+    }
+    document.querySelector("#review-new").hidden = !canOpenReviews || saved.length < 2;
+  }
+
+  async function createLocalReview(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = document.querySelector("#review-submit");
+    const title = document.querySelector("#review-title").value.trim();
+    const source_branch = document.querySelector("#review-source").value;
+    const destination_branch = document.querySelector("#review-destination").value;
+    const base = document.querySelector("#review-base").value || null;
+    const source = branchHeads.get(source_branch);
+    const destination = branchHeads.get(destination_branch);
+    if (!canOpenReviews || submit.disabled) return;
+    if (!title || !source || !destination || source_branch === destination_branch) {
+      showError(new Error("Enter a title and select two different branches with saved revisions."));
+      return;
+    }
+    const selection = { title, source_branch, destination_branch, base };
+    if (pendingReview && Object.keys(selection).some(key => selection[key] !== pendingReview[key])) {
+      showError(new Error("Retry the unchanged proposal after an uncertain reply."));
+      return;
+    }
+    try {
+      pendingReview ??= { ...selection, source, destination, transaction: newTransactionId() };
+      submit.disabled = true;
+      const reply = await api("/api/review-open", { method: "POST", body: JSON.stringify(pendingReview) });
+      pendingReview = null;
+      form.reset();
+      form.hidden = true;
+      await loadReviews();
+      await openReview({ review: reply.review, title, status: "open" });
+    } catch (error) {
+      if (error.status && error.status < 500) pendingReview = null;
+      showError(error);
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
   async function loadReviews(after = null, append = false) {
     const container = document.querySelector("#reviews");
     if (!append) {
       container.replaceChildren();
       nextReviewAfter = null;
     }
+    updateReviewBranches();
     document.querySelector("#review-list-view").hidden = false;
     document.querySelector("#review-detail").hidden = true;
     try {
@@ -1144,6 +1203,13 @@
 
   document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
   document.querySelector("#comment-form").addEventListener("submit", addLocalComment);
+  document.querySelector("#review-new").addEventListener("click", () => {
+    updateReviewBranches();
+    const form = document.querySelector("#review-create");
+    form.hidden = !form.hidden;
+    if (!form.hidden) document.querySelector("#review-title").focus();
+  });
+  document.querySelector("#review-create").addEventListener("submit", createLocalReview);
   branchFilter.addEventListener("input", applyBranchFilter);
   compareBefore.addEventListener("change", clearHistoryDistance);
   compareAfter.addEventListener("change", clearHistoryDistance);

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Loopback-only browser view of one selected repository with bounded local review comments.
+//! Loopback-only browser view of one selected repository with bounded local review writes.
 
 use crate::scenes::{LocalScenes, SceneLevel};
 use bimv_core::{
@@ -14,7 +14,7 @@ use bimv_core::{
             wire::{SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_PRESENTATION_VERSION, write_scene},
         },
     },
-    review::Anchor,
+    review::{Anchor, Proposal},
     revision_graph::GraphLimits,
 };
 use clap::Args;
@@ -117,6 +117,18 @@ struct LocalCommentRequest {
     transaction: TransactionId,
     anchor: Option<Anchor>,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenReviewRequest {
+    transaction: TransactionId,
+    source_branch: String,
+    source: ContentId,
+    destination_branch: String,
+    destination: ContentId,
+    base: Option<ContentId>,
+    title: String,
 }
 
 #[derive(Serialize)]
@@ -285,7 +297,7 @@ impl EditorPreview {
             scene_files: LocalScenes::default().use_archive(path, false)?,
             scene_provider: None,
             history_index: None,
-            allow_comments: false,
+            allow_review_writes: false,
         })?;
         let url = server.url();
         let stop = Arc::clone(&server.stop);
@@ -319,7 +331,7 @@ struct WebService {
     presentation: ProjectPresentation,
     scene_files: LocalScenes,
     scene_provider: Option<Arc<dyn SceneProvider + Send + Sync>>,
-    allow_comments: bool,
+    allow_review_writes: bool,
     /// Keep one bounded graph order so paging does not repeat the full DAG walk.
     history_index: Option<HistoryIndex>,
 }
@@ -368,13 +380,13 @@ impl WebService {
             scene_files,
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         })
     }
 
     fn respond(&mut self, request: &Request) -> Response {
-        if request.method != "GET" && (!self.allow_comments || request.method != "POST") {
-            let allowed = if self.allow_comments {
+        if request.method != "GET" && (!self.allow_review_writes || request.method != "POST") {
+            let allowed = if self.allow_review_writes {
                 "GET, POST"
             } else {
                 "GET"
@@ -385,13 +397,28 @@ impl WebService {
             return Response::text(status, message);
         }
         if request.method == "POST" {
-            if request.target == "/api/review-comment" {
-                return match self.add_local_comment(&request.body) {
+            return match request.target.as_str() {
+                "/api/review-comment" => match self.add_local_comment(&request.body) {
                     Ok(bytes) => Response::json(200, bytes),
                     Err(message) => Response::text(400, &message),
-                };
-            }
-            return Response::text(404, "Not found");
+                },
+                "/api/review-open" => match self.open_local_review(&request.body) {
+                    Ok(bytes) => Response::json(200, bytes),
+                    Err(error) => {
+                        let status = match error {
+                            Error::Io(_)
+                            | Error::Storage(_)
+                            | Error::StorageBusy(_)
+                            | Error::StorageUncertain(_)
+                            | Error::StorageQuarantined(_) => 503,
+                            Error::HeadChanged => 409,
+                            _ => 400,
+                        };
+                        Response::text(status, &error.to_string())
+                    }
+                },
+                _ => Response::text(404, "Not found"),
+            };
         }
         if request.target == "/" {
             return Response::asset(
@@ -595,7 +622,8 @@ impl WebService {
     fn project(&self) -> Result<Vec<u8>, String> {
         serde_json::to_vec(&serde_json::json!({
             "project": self.repo.project(),
-            "write_comments": self.allow_comments,
+            "write_comments": self.allow_review_writes,
+            "open_reviews": self.allow_review_writes,
             "title": self.presentation.title.as_deref().unwrap_or("Local model project"),
             "model_name": self.presentation.model_name.as_deref().unwrap_or("Project model"),
         }))
@@ -665,6 +693,50 @@ impl WebService {
             .local_review_history(review, start, usize::from(limit))
             .map_err(|error| error.to_string())?;
         serde_json::to_vec(&page).map_err(|error| error.to_string())
+    }
+
+    fn open_local_review(&self, body: &[u8]) -> bimv_core::Result<Vec<u8>> {
+        let request: OpenReviewRequest = serde_json::from_slice(body)
+            .map_err(|_| Error::Invalid("invalid review proposal request".into()))?;
+        let limits = GraphLimits {
+            max_duration: Duration::from_secs(3),
+            ..GraphLimits::default()
+        };
+        let base = match request.base {
+            Some(base) => base,
+            None => {
+                let report = self
+                    .repo
+                    .merge_bases(request.source, request.destination, limits)?;
+                match report.value.as_slice() {
+                    [base] => *base,
+                    [] => {
+                        return Err(Error::Invalid(
+                            "The revisions have no common ancestor.".into(),
+                        ));
+                    }
+                    _ => return Err(Error::Invalid(
+                        "The revisions have multiple merge bases. Enter an explicit base revision."
+                            .into(),
+                    )),
+                }
+            }
+        };
+        let receipt = self.repo.open_local_review(
+            request.transaction,
+            Proposal {
+                source_branch: request.source_branch,
+                source: request.source,
+                destination_branch: request.destination_branch,
+                destination: request.destination,
+                base,
+                candidate: None,
+                title: request.title,
+            },
+            limits,
+        )?;
+        serde_json::to_vec(&serde_json::json!({"review": request.transaction, "receipt": receipt}))
+            .map_err(|error| Error::Storage(error.to_string()))
     }
 
     fn add_local_comment(&self, body: &[u8]) -> Result<Vec<u8>, String> {
@@ -1745,7 +1817,7 @@ mod tests {
             scene_files,
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
         let mut request = read_request(&mut Cursor::new(format!(
             "GET /api/scene?revision={revision} HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
@@ -2113,7 +2185,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
         let mut req = read_request(&mut Cursor::new(format!(
             "GET /api/file-text?revision={initial} HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
@@ -2210,7 +2282,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
         let host = service.session.host.clone();
         let token = service.session.token;
@@ -2394,7 +2466,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
         let target = format!("/api/compare?before={base}&after={changed}");
         let request = Request {
@@ -2521,7 +2593,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
 
         let first = service
@@ -2652,7 +2724,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
 
         let first = service.reviews("/api/reviews?limit=1").unwrap();
@@ -2689,7 +2761,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
 
         let first = service.branches("/api/branches?limit=1").unwrap();
@@ -2748,7 +2820,7 @@ mod tests {
             scene_files: LocalScenes::default(),
             history_index: None,
             scene_provider: None,
-            allow_comments: true,
+            allow_review_writes: true,
         };
 
         let metadata = service

@@ -213,7 +213,18 @@
       </section>
       <section id="reviews-panel" class="panel" hidden>
         <div id="review-list-view">
-          <div class="section-title"><div><p class="eyebrow">LOCAL DISCUSSION</p><h2>Reviews</h2></div></div>
+          <div class="section-title"><div><p class="eyebrow">LOCAL DISCUSSION</p><h2>Reviews</h2></div><button id="review-new" class="inline-action" type="button" hidden>New review</button></div>
+          <form id="review-create" class="comment-form" hidden>
+            <label for="review-title">Title</label>
+            <input id="review-title" maxlength="512" required>
+            <label for="review-source">Source branch</label>
+            <select id="review-source" required></select>
+            <label for="review-destination">Destination branch</label>
+            <select id="review-destination" required></select>
+            <label for="review-base">Merge base revision (optional)</label>
+            <input id="review-base" pattern="[0-9a-f]{64}" maxlength="64">
+            <button id="review-submit" class="older" type="submit">Open local review</button>
+          </form>
           <div id="reviews" class="review-list"></div>
           <button id="reviews-older" class="older" type="button" hidden>Load more reviews</button>
         </div>

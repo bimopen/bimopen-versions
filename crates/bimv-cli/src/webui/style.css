@@ -263,9 +263,9 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .event-anchor { color: var(--muted); font-size: 12px; }
 .comment-form { display: grid; gap: 8px; padding: 14px; margin: 18px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .comment-form label { font-size: 13px; font-weight: 650; }
-.comment-form textarea, .comment-form select { width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--text); font: inherit; }
+.comment-form textarea, .comment-form select, .comment-form input { width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--text); font: inherit; }
 .comment-form textarea { resize: vertical; }
-.comment-form textarea:focus-visible, .comment-form select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.comment-form textarea:focus-visible, .comment-form select:focus-visible, .comment-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .comment-form p { margin: 0; }
 .comment-form .older { margin: 0; justify-self: start; }
 .status-closed, .status-superseded { opacity: .8; }
