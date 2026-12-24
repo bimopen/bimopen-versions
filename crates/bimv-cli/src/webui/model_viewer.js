@@ -1231,6 +1231,7 @@
       if (scene.level !== "spatial") return scene;
       const entries = readRegionIndex(scene.index, projectId, revisionId);
       let batch;
+      let omitted = 0;
       if (focus === null) {
         comparisonRegions = new Map(entries);
         const frame = entries.map(([, entry]) => entry.bounds).reduce(unionBounds);
@@ -1240,17 +1241,27 @@
         batch = [[comparisonRegion, comparisonRegions.get(comparisonRegion)]];
       } else {
         const overlap = entries.filter(([, entry]) => intersectBounds(focus, entry.bounds));
+        overlap.sort(([, a], [, b]) => regionDistance(a, focus) - regionDistance(b, focus));
         batch = overlap.length ? overlap.slice(0, 8) : [closestRegion(entries, focus)];
+        omitted = overlap.length - batch.length;
       }
-      return readRegions(projectId, revisionId, batch, reader.budget,
+      const loaded = await readRegions(projectId, revisionId, batch, reader.budget,
         (descriptor) => reader.onDescriptor(descriptor, 3), reader.onMesh, signal);
+      if (omitted > 0) {
+        const label = omitted === 1 ? "block was" : "blocks were";
+        loaded.coverage.omissions.push(`${omitted} overlapping scene ${label} outside the comparison limit.`);
+      }
+      return loaded;
+    }
+
+    function regionDistance({ bounds }, frame) {
+      return Math.hypot(...bounds.min.map((min, axis) =>
+        min / 2 + bounds.max[axis] / 2 - frame.min[axis] / 2 - frame.max[axis] / 2));
     }
 
     function closestRegion(entries, frame) {
-      const distance = ({ bounds }) => Math.hypot(...bounds.min.map((min, axis) =>
-        min / 2 + bounds.max[axis] / 2 - frame.min[axis] / 2 - frame.max[axis] / 2));
       return entries.reduce((best, entry) =>
-        distance(entry[1]) < distance(best[1]) ? entry : best);
+        regionDistance(entry[1], frame) < regionDistance(best[1], frame) ? entry : best);
     }
 
     async function readRevision(projectId, revisionId, reader, signal, mode = null, tile = null) {

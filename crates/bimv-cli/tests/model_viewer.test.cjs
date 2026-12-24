@@ -703,6 +703,38 @@ test("spatial comparison matches permanent elements without inferring additions 
     ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Previous geometry"]);
 });
 
+test("a spatial comparison prioritizes nearby blocks and reports the coverage limit", async () => {
+  const { viewer, requests, node } = browser();
+  const baseKey = "a".repeat(64);
+  const baseBounds = { min: [0, 0, 0], max: [20, 2, 2] };
+  const indexResponse = (revision, tiles) => ({
+    ok: true, headers: new Headers({ "X-Bimv-Scene-Level": "spatial" }),
+    json: async () => ({ version: 1, project: "project", revision, tiles }),
+  });
+  const targets = Array.from({ length: 9 }, (_, x) => [
+    String(x).repeat(64), { bounds: { min: [x, 0, 0], max: [x + 1, 2, 2] }, mesh_count: 1 },
+  ]);
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(indexResponse("before", { [baseKey]: { bounds: baseBounds, mesh_count: 1 } }));
+  await tick();
+  requests[1].resolve(comparisonScene("before", [[20, "Base", 0, "3 m", "aa"]],
+    { bounds: baseBounds, geometry_coverage: "partial" }, 3));
+  await tick();
+  requests[2].resolve(indexResponse("after", Object.fromEntries(targets)));
+  for (let x = 8; x > 0; x--) {
+    await tick();
+    const [key, { bounds }] = targets[x];
+    const request = requests[11 - x];
+    assert.ok(request.url.endsWith("tile=" + key));
+    request.resolve(comparisonScene("after", [[x, "Target", x, "3 m", "0" + x]],
+      { bounds, geometry_coverage: "partial" }, 3));
+  }
+  await tick();
+  assert.equal(requests.length, 11);
+  assert.match(node("#model-coverage").textContent, /1 overlapping scene block was outside the comparison limit/);
+});
+
 test("moved geometry draws the previous mesh with a dashed outline and respects section clipping", async () => {
   const { viewer, requests, node, passes } = browser();
   viewer.selectComparison("project", "before", "after", "base", "target");
