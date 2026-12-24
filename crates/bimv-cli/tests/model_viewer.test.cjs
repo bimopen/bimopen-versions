@@ -763,6 +763,16 @@ test("browsing regions loads only the selected block and abandons the previous r
   assert.equal(node("#model-scene-status").textContent, "Region view");
   assert.match(node("#model-coverage").textContent, /One layer is missing/);
   assert.equal(node("#model-object-results").children[0].children[1].children[0].textContent, "Far wall");
+
+  regions.value = "";
+  regions.fire("change");
+  assert.match(requests[4].url, /\/api\/scene\?/);
+  regions.value = far;
+  regions.fire("change");
+  await tick();
+  assert.equal(requests[4].signal.aborted, true);
+  assert.equal(requests.length, 5);
+  assert.equal(node("#model-scene-status").textContent, "Region view");
 });
 
 test("adjacent regions share one copy of each mesh and reject inconsistent overlaps", async () => {
@@ -838,10 +848,9 @@ test("camera following loads visible regions without clearing or moving the curr
   follow.checked = true;
   follow.fire("change");
   flushTimer();
-  assert.match(requests[3].url, new RegExp(`tile=${left}$`));
-  requests[3].resolve(block(1, "Left wall", 0, a));
   await tick();
-  assert.match(requests[4].url, new RegExp(`tile=${right}$`));
+  assert.equal(requests.length, 4);
+  assert.match(requests[3].url, new RegExp(`tile=${right}$`));
 
   const canvas = node("#model-canvas");
   const event = { pointerId: 1, isPrimary: true, button: 1, shiftKey: false, preventDefault() {} };
@@ -849,10 +858,10 @@ test("camera following loads visible regions without clearing or moving the curr
   canvas.fire("pointerup", { ...event, clientX: 70, clientY: 80 });
   assert.equal(node("#model-scene-status").textContent, "Region view");
   assert.deepEqual(camera.get("panOffset"), [0.1, 0]);
-  requests[4].resolve(block(2, "Right wall", 4, b));
+  requests[3].resolve(block(2, "Right wall", 4, b));
   await tick();
   assert.equal(node("#model-scene-status").textContent, "Region view · 2 blocks");
   assert.deepEqual(camera.get("panOffset"), [0.1, 0]);
   flushTimer();
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 4);
 });

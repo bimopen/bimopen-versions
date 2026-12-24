@@ -13,6 +13,8 @@
   const MAX_TOTAL_PRESENTATION_BYTES = 16 * 1024 * 1024;
   const UPLOAD_VERTICES = 8192;
   const UPLOAD_INDICES = 24576;
+  const REGION_CACHE_WIRE_BYTES = 16 * 1024 * 1024;
+  const REGION_CACHE_BLOCKS = 16;
   const REOPEN_WIRE_BYTES = 4 * 1024 * 1024;
   const REOPEN_GPU_BYTES = 16 * 1024 * 1024;
   const REOPEN_OBJECTS = 4096;
@@ -1110,6 +1112,8 @@
     let followRequest = null;
     let followTimer = null;
     let regions = new Map();
+    const regionCache = new Map();
+    let regionCacheBytes = 0;
     let region = null;
     let renderer = null;
     let contextLost = false;
@@ -1249,13 +1253,59 @@
       return batch;
     }
 
+    async function readRegion(projectId, revisionId, digest, reader, signal) {
+      signal.throwIfAborted();
+      const { budget, onDescriptor, onMesh } = reader;
+      const cached = regionCache.get(digest);
+      if (cached) {
+        const { scene, meshes, work } = cached;
+        if (budget.bytes + work.bytes > MAX_SCENE_BYTES ||
+            budget.objects + work.objects > MAX_OBJECTS ||
+            budget.vertices + work.vertices > MAX_VERTICES ||
+            budget.indices + work.indices > MAX_INDICES ||
+            budget.presentation + work.presentation > MAX_TOTAL_PRESENTATION_BYTES) {
+          throw new Error("The requested geometry exceeds the browser resource limits.");
+        }
+        regionCache.delete(digest);
+        regionCache.set(digest, cached);
+        onDescriptor(scene.descriptor, scene.wireVersion);
+        for (const mesh of meshes) onMesh(mesh);
+        for (const field of Object.keys(work)) budget[field] += work[field];
+        return scene;
+      }
+      const before = { ...budget };
+      const meshes = [];
+      const scene = await readRevision(projectId, revisionId, {
+        budget, onDescriptor,
+        onMesh(mesh) {
+          onMesh(mesh);
+          meshes.push(mesh);
+        },
+      }, signal, false, digest);
+      signal.throwIfAborted();
+      const work = Object.fromEntries(Object.keys(before).map((field) => [field, budget[field] - before[field]]));
+      if (work.bytes <= REGION_CACHE_WIRE_BYTES) {
+        // A superseded request cannot publish into the current revision cache.
+        if (regionCache.has(digest)) regionCacheBytes -= regionCache.get(digest).work.bytes;
+        regionCache.delete(digest);
+        regionCache.set(digest, { scene, meshes, work });
+        regionCacheBytes += work.bytes;
+        while (regionCache.size > REGION_CACHE_BLOCKS || regionCacheBytes > REGION_CACHE_WIRE_BYTES) {
+          const oldest = regionCache.keys().next().value;
+          regionCacheBytes -= regionCache.get(oldest).work.bytes;
+          regionCache.delete(oldest);
+        }
+      }
+      return scene;
+    }
+
     async function readRegions(projectId, revisionId, batch, budget, prepare, meshSink, signal, frame = null) {
       const bounds = frame ?? batch.map(([, entry]) => entry.bounds).reduce(unionBounds);
       const meshes = new Map();
       const omissions = new Set();
       let first;
       for (const [digest, entry] of batch) {
-        const scene = await readRevision(projectId, revisionId, {
+        const scene = await readRegion(projectId, revisionId, digest, {
           budget,
           onDescriptor(descriptor, version) {
             if (version !== 3 || descriptor.object_count !== entry.mesh_count ||
@@ -1282,7 +1332,7 @@
               meshSink(mesh);
             }
           },
-        }, signal, false, digest);
+        }, signal);
         first ??= scene;
         for (const reason of sceneOmissions(scene)) omissions.add(reason);
       }
@@ -1537,6 +1587,8 @@
       indexRequest?.abort();
       indexRequest = null;
       regions.clear();
+      regionCache.clear();
+      regionCacheBytes = 0;
       region = null;
       browseRegions.hidden = false;
       browseRegions.disabled = !revision;
