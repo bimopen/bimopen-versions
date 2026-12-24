@@ -14,6 +14,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 mod inbox;
+mod partition;
 mod wire;
 
 /// Element metadata supplied by BIMopen's `elements` query.
@@ -294,6 +295,68 @@ mod tests {
                 (regional, report)
             );
         }
+        let mut elements: Vec<serde_json::Value> = serde_json::from_slice(ELEMENTS).unwrap();
+        elements.push(serde_json::json!({
+            "id": 8, "uid":"02020202020202020202020202020202",
+            "category":"Walls", "name":"Separate wall"
+        }));
+        let mut parts: Vec<serde_json::Value> = serde_json::from_slice(PARTS).unwrap();
+        parts.push(serde_json::json!({
+            "id":8, "category":"Walls", "material":"Brick",
+            "color":[1,0,0,1], "tris":[3,0,0,4,0,0,3,1,0]
+        }));
+        let divided = HostSceneInput::from_plugin_queries(
+            &serde_json::to_vec(&elements).unwrap(),
+            &serde_json::to_vec(&parts).unwrap(),
+            limits,
+            &mut cx,
+        )
+        .unwrap();
+        let tile_limits = SceneLimits {
+            max_objects: 2,
+            ..limits
+        };
+        let mut render_tiles = || {
+            let mut chunks = Vec::new();
+            assert_eq!(
+                divided
+                    .write_wire_tiles(
+                        descriptor.clone(),
+                        SceneCoverageDetails::default(),
+                        tile_limits,
+                        |chunk, report| {
+                            chunks.push((chunk, report));
+                            Ok(())
+                        },
+                        &mut cx,
+                    )
+                    .unwrap(),
+                2
+            );
+            chunks
+        };
+        let chunks = render_tiles();
+        assert_eq!(chunks, render_tiles());
+        for (index, ((chunk, report), expected)) in chunks.iter().zip([2, 1]).enumerate() {
+            assert_eq!(report.scene.objects, expected);
+            assert_eq!(
+                verify_scene(chunk, tile_limits, &mut cx).unwrap().1,
+                *report
+            );
+            let uid = if index == 0 {
+                br#""element_key":"01010101010101010101010101010101""#
+            } else {
+                br#""element_key":"02020202020202020202020202020202""#
+            };
+            assert_eq!(
+                chunk
+                    .windows(uid.len())
+                    .filter(|window| *window == uid)
+                    .count(),
+                expected
+            );
+        }
+
         #[cfg(all(feature = "native", not(target_family = "wasm")))]
         {
             let inbox = tempfile::tempdir().unwrap();

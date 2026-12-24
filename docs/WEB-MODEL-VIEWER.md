@@ -319,6 +319,15 @@ The encoder reuses element bounds collected during query validation. It
 still receives the full host query result. A regional export is
 independently readable as a v3 scene.
 
+A producer that needs a whole-model block set can call
+`HostSceneInput::write_wire_tiles`. It partitions element centers along
+the widest axis and keeps each element, including all material parts,
+in exactly one block. The actual geometry bounds can overlap while
+each mesh is emitted only once. The writer emits one v3 block at a time
+and enforces scene byte and mesh limits. It refuses an element that
+cannot fit into a single block without splitting. The caller publishes
+the set only after all blocks were emitted successfully.
+
 Archive a set of regional exports in one operation:
 
 ```sh

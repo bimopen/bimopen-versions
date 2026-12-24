@@ -74,6 +74,7 @@ impl HostSceneInput {
         let mut selected = BTreeSet::new();
         let mut bounds = self.bounds;
         if let Some(region) = region {
+            cx.charge_work(self.parts.len())?;
             bounds = None;
             descriptor.geometry_coverage = GeometryCoverage::Partial;
             coverage
@@ -89,48 +90,68 @@ impl HostSceneInput {
                 }
             }
         }
-        descriptor.coordinate_system = "right-handed-y-up".into();
-        if let Some(bounds) = bounds.or(region) {
-            descriptor.bounds.min = [bounds.min[0], bounds.min[2], -bounds.max[1]];
-            descriptor.bounds.max = [bounds.max[0], bounds.max[2], -bounds.min[1]];
-        }
-        let mut seen = BTreeMap::<_, u32>::new();
-        let mut meshes = BTreeMap::new();
-        for (element, part) in self.parts() {
-            cx.charge_work(1)?;
-            if region.is_some() && !selected.contains(&part.id) {
-                continue;
-            }
-            if meshes.len() >= limits.max_objects {
-                return Err(Error::Limit("scene object count"));
-            }
-            let ordinal = seen.entry(part.id).or_default();
-            let mut key = Vec::with_capacity(20);
-            key.extend_from_slice(element.uid.as_bytes());
-            key.extend_from_slice(&ordinal.to_be_bytes());
-            *ordinal = ordinal
-                .checked_add(1)
-                .ok_or(Error::Limit("scene part count"))?;
-            meshes.insert(
-                key,
-                EncodedPart {
-                    mesh: part,
-                    details: details(element, part),
-                },
-            );
-        }
-        descriptor.object_count = meshes.len();
-        let (project, revision) = (descriptor.project, descriptor.revision);
-        let source = WireScene {
+        let parts = self
+            .parts()
+            .filter(|(_, part)| region.is_none() || selected.contains(&part.id));
+        write_parts(
             descriptor,
             coverage,
-            meshes,
-        };
-        write_scene_with_presentation(&source, project, revision, writer, limits, &source, cx)
+            bounds.or(region),
+            parts,
+            writer,
+            limits,
+            cx,
+        )
     }
 }
 
-fn details(element: &HostElement, part: &HostPart) -> SceneObjectDetails {
+pub(super) fn write_parts<'a>(
+    mut descriptor: SceneDescriptor,
+    coverage: SceneCoverageDetails,
+    bounds: Option<Bounds3>,
+    parts: impl Iterator<Item = (&'a HostElement, &'a HostPart)>,
+    writer: impl Write,
+    limits: SceneLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<(SceneDescriptor, SceneWireReport)> {
+    descriptor.coordinate_system = "right-handed-y-up".into();
+    if let Some(bounds) = bounds {
+        descriptor.bounds.min = [bounds.min[0], bounds.min[2], -bounds.max[1]];
+        descriptor.bounds.max = [bounds.max[0], bounds.max[2], -bounds.min[1]];
+    }
+    let mut seen = BTreeMap::<_, u32>::new();
+    let mut meshes = BTreeMap::new();
+    for (element, part) in parts {
+        cx.charge_work(1)?;
+        if meshes.len() >= limits.max_objects {
+            return Err(Error::Limit("scene object count"));
+        }
+        let ordinal = seen.entry(part.id).or_default();
+        let mut key = Vec::with_capacity(20);
+        key.extend_from_slice(element.uid.as_bytes());
+        key.extend_from_slice(&ordinal.to_be_bytes());
+        *ordinal = ordinal
+            .checked_add(1)
+            .ok_or(Error::Limit("scene part count"))?;
+        meshes.insert(
+            key,
+            EncodedPart {
+                mesh: part,
+                details: details(element, part),
+            },
+        );
+    }
+    descriptor.object_count = meshes.len();
+    let (project, revision) = (descriptor.project, descriptor.revision);
+    let source = WireScene {
+        descriptor,
+        coverage,
+        meshes,
+    };
+    write_scene_with_presentation(&source, project, revision, writer, limits, &source, cx)
+}
+
+pub(super) fn details(element: &HostElement, part: &HostPart) -> SceneObjectDetails {
     let name = if element.name.trim().is_empty() {
         format!("Element {}", element.id)
     } else {
