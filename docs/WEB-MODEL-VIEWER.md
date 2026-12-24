@@ -426,6 +426,13 @@ and peaked at 279,896 KiB RSS, including reading and loading the native
 container and writing both query outputs. The source checksum matched
 before and after. These measurements cover host scene extraction only.
 
+A separate end-to-end check imported the unchanged Garden sample using
+the native 2027 archive command. The CLI attached a 373,633-byte neutral
+scene from the host query capture and reported it available for the
+exact archived revision. Headless Chrome opened that revision in WebGL 2
+and displayed the partial-coverage notice. The capture declares
+representation-only element identity.
+
 
 A local Linux qualification invoked BIMopen's command query implementation
 on the archived inputs for two building samples. It used the built-in host
