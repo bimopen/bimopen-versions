@@ -764,3 +764,40 @@ test("browsing regions loads only the selected block and abandons the previous r
   assert.match(node("#model-coverage").textContent, /One layer is missing/);
   assert.equal(node("#model-object-results").children[0].children[1].children[0].textContent, "Far wall");
 });
+
+test("adjacent regions share one copy of each mesh and reject inconsistent overlaps", async () => {
+  for (const mismatch of [false, true]) {
+    const { viewer, requests, node } = browser();
+    const left = "a".repeat(64);
+    const right = "b".repeat(64);
+    const leftBounds = { min: [0, 0, 0], max: [3, 1, 0] };
+    const rightBounds = { min: [2, 0, 0], max: [6, 1, 0] };
+    viewer.selectRevision("project", "saved", "main");
+    viewer.setActive(true);
+    node("#model-regions").fire("click");
+    requests[1].resolve({ ok: true, json: async () => ({
+      version: 1, project: "project", revision: "saved",
+      tiles: { [left]: { bounds: leftBounds, mesh_count: 2 }, [right]: { bounds: rightBounds, mesh_count: 2 } },
+    }) });
+    await tick();
+    node("#model-region-nearby").checked = true;
+    const select = node("#model-region");
+    select.value = left;
+    select.fire("change");
+    requests[2].resolve(comparisonScene("saved", [[1, "Left wall", 0, "3 m", "aa"], [2, "Shared wall", 2, "3 m", "bb"]],
+      { bounds: leftBounds, geometry_coverage: "partial" }, 3));
+    await tick();
+    assert.match(requests[3].url, new RegExp(`tile=${right}$`));
+    requests[3].resolve(comparisonScene("saved", [[2, "Shared wall", 2, mismatch ? "4 m" : "3 m", "bb"],
+      [3, "Right wall", 5, "3 m", "cc"]], { bounds: rightBounds, geometry_coverage: "partial" }, 3));
+    await tick();
+    if (mismatch) {
+      assert.match(node("p").textContent, /Overlapping regions disagree/);
+    } else {
+      assert.equal(node("#model-scene-status").textContent, "Region view · 2 blocks");
+      const walls = node("#model-object-results").children[0].children[1].children;
+      assert.deepEqual(walls.map((row) => row.textContent), ["Left wall", "Shared wall", "Right wall"]);
+      assert.match(node("#model-scene-description").textContent, /^3 visible elements/);
+    }
+  }
+});

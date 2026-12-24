@@ -338,9 +338,12 @@ return 404. In a single-revision view, **Browse regions** lists the
 available regions by their bounds. Selecting one loads only that block,
 cancels any superseded scene request and fits the camera to the block.
 Switching back to **Whole model** uses the existing scene path. The
-viewer currently displays one region at a time. Automatic camera-based
-loading, combining overlapping regions, and inclusion in scene packages
-and backups remain pending.
+optional **Include adjacent regions** control loads up to eight
+blocks whose geometry bounds intersect the selected block. The browser
+fits their combined bounds and uploads shared mesh keys once. A repeated
+key with different geometry or presentation invalidates the combined view.
+Automatic camera-based loading and inclusion in scene packages and backups
+remain pending.
 
 A two-region Casa run verified that Chrome can open either region
 without an archived full-detail scene. Each selection made one geometry

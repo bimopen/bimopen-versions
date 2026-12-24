@@ -864,6 +864,23 @@
     }
   }
 
+  function intersectBounds(a, b) {
+    return a.min.every((value, axis) => value <= b.max[axis] && b.min[axis] <= a.max[axis]);
+  }
+
+  function unionBounds(a, b) {
+    return {
+      min: a.min.map((value, axis) => Math.min(value, b.min[axis])),
+      max: a.max.map((value, axis) => Math.max(value, b.max[axis])),
+    };
+  }
+
+  function sameMesh(a, b) {
+    return a.label === b.label && JSON.stringify(a.details) === JSON.stringify(b.details) &&
+      ["color", "positions", "indices"].every((field) => a[field].length === b[field].length &&
+        a[field].every((value, i) => value === b[field][i]));
+  }
+
   async function parseScene(response, project, revision, { budget, onDescriptor, onMesh }, signal) {
     if (!response.body) throw new Error("This browser cannot stream the model scene.");
     const reader = new SceneReader(response.body.getReader(), budget);
@@ -1056,6 +1073,8 @@
     const browseRegions = document.querySelector("#model-regions");
     const regionSelect = document.querySelector("#model-region");
     const regionStatus = document.querySelector("#model-region-status");
+    const nearby = document.querySelector("#model-region-nearby");
+    const nearbyControl = document.querySelector("#model-region-nearby-control");
     const search = document.querySelector("#model-object-search");
     const results = document.querySelector("#model-object-results");
     const description = document.querySelector("#model-scene-description");
@@ -1171,6 +1190,7 @@
         });
         regionSelect.value = region ?? "";
         regionSelect.hidden = false;
+        nearbyControl.hidden = !region || regions.size < 2;
         browseRegions.hidden = true;
         regionStatus.textContent = "";
       } catch (error) {
@@ -1207,6 +1227,60 @@
       return { ...scene, level, bytes: reader.budget.bytes };
     }
 
+    function regionBatch(selected) {
+      const first = regions.get(selected);
+      const batch = [[selected, first]];
+      if (nearby.checked) {
+        for (const [digest, entry] of regions) {
+          if (batch.length === 8) break;
+          if (digest !== selected && intersectBounds(first.bounds, entry.bounds)) {
+            batch.push([digest, entry]);
+          }
+        }
+      }
+      return batch;
+    }
+
+    async function readRegions(projectId, revisionId, batch, budget, prepare, meshSink, signal) {
+      const bounds = batch.map(([, entry]) => entry.bounds).reduce(unionBounds);
+      const meshes = new Map();
+      const omissions = new Set();
+      let first;
+      for (const [digest, entry] of batch) {
+        const scene = await readRevision(projectId, revisionId, {
+          budget,
+          onDescriptor(descriptor, version) {
+            if (version !== 3 || descriptor.object_count !== entry.mesh_count ||
+                descriptor.geometry_coverage !== "partial" ||
+                ["min", "max"].some((corner) => descriptor.bounds[corner]
+                  .some((value, axis) => value !== entry.bounds[corner][axis]))) {
+              throw new Error("The scene block does not match the selected region.");
+            }
+            if (!first) {
+              prepare({ ...descriptor, bounds });
+            } else if (["adapter_declaration", "coordinate_system", "units", "geometry_scope",
+              "generator_id", "generator_version", "identity_coverage"]
+              .some((field) => first.descriptor[field] !== descriptor[field])) {
+              throw new Error("The scene blocks describe different views.");
+            }
+          },
+          onMesh(mesh) {
+            const key = String.fromCharCode(...mesh.key);
+            const previous = meshes.get(key);
+            if (previous) {
+              if (!sameMesh(previous, mesh)) throw new Error("Overlapping regions disagree about a mesh.");
+            } else {
+              meshes.set(key, mesh);
+              meshSink(mesh);
+            }
+          },
+        }, signal, false, digest);
+        first ??= scene;
+        for (const reason of sceneOmissions(scene)) omissions.add(reason);
+      }
+      return { ...first, coverage: { omissions: [...omissions] }, regionCount: batch.length };
+    }
+
     function sceneOmissions(scene) {
       if (scene.coverage?.omissions.length) return scene.coverage.omissions;
       if (scene.descriptor.geometry_coverage === "complete") return [];
@@ -1233,7 +1307,7 @@
       const preview = loaded.level === "preview";
       const partial = comparison.some(({ scene }) => scene.descriptor.geometry_coverage !== "complete");
       status.textContent = counts ? (partial ? "Partial comparison" : "3D comparison")
-        : loaded.level === "tile" ? "Region view"
+        : loaded.level === "tile" ? (loaded.regionCount > 1 ? `Region view · ${loaded.regionCount} blocks` : "Region view")
         : preview ? "Coarse preview · Loading detail"
           : loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
       if (counts) {
@@ -1280,20 +1354,8 @@
         let counts = null;
         let comparison = [];
         if (region) {
-          const entry = regions.get(region);
-          loaded = await readRevision(currentProject, current, {
-            budget,
-            onDescriptor(descriptor, version) {
-              if (version !== 3 || descriptor.object_count !== entry.mesh_count ||
-                  descriptor.geometry_coverage !== "partial" ||
-                  ["min", "max"].some((corner) => descriptor.bounds[corner]
-                    .some((value, axis) => value !== entry.bounds[corner][axis]))) {
-                throw new Error("The scene block does not match the selected region.");
-              }
-              prepare(descriptor);
-            },
-            onMesh: (mesh) => candidate.add(mesh),
-          }, signal, false, region);
+          loaded = await readRegions(currentProject, current, regionBatch(region), budget,
+            prepare, (mesh) => candidate.add(mesh), signal);
         } else if (base === current) {
           loaded = await readRevision(currentProject, current, {
             budget,
@@ -1388,20 +1450,30 @@
       browseRegions.hidden = false;
       browseRegions.disabled = !revision;
       regionSelect.hidden = true;
+      nearby.checked = false;
+      nearbyControl.hidden = true;
       regionSelect.replaceChildren();
       regionStatus.textContent = "";
       clear("Choose a revision to view", "The viewer displays geometry supplied by the format adapter for that exact saved revision.", "Waiting");
+    }
+
+    function reloadRegion() {
+      pending?.abort();
+      pending = null;
+      clear("Loading region…", "Reading the selected geometry.");
+      load();
     }
 
     browseRegions.addEventListener("click", discoverRegions);
     regionSelect.addEventListener("change", () => {
       const tile = regionSelect.value || null;
       if (!active || baseRevision || tile === region || (tile && !regions.has(tile))) return;
-      pending?.abort();
-      pending = null;
       region = tile;
-      clear("Loading region…", "Reading the selected geometry.");
-      load();
+      nearbyControl.hidden = !region || regions.size < 2;
+      reloadRegion();
+    });
+    nearby.addEventListener("change", () => {
+      if (active && region && !baseRevision) reloadRegion();
     });
 
     function renderMatches() {
