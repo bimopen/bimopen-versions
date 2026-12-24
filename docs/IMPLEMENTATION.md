@@ -368,6 +368,15 @@ The [prepared-recovery measurement](benchmarks/prepared-recovery-2026-10-23.json
 
 ## Executed checks
 
+On 2026-12-24 the Linux x86-64 workspace at `01004f4` passed 1,771 tests
+with zero failures and 21 ignored entries using Rust 1.99.0 and all features.
+Formatting, all-target Clippy with warnings denied, and REUSE also passed.
+The run includes native 2027 document-slot archival coverage and the Rust
+editor client against a real supervised process, including immutable history,
+guarded background comparison and exact record reads. The BIMopen plugin UI,
+target-platform runtime behavior and production-model capacity remain
+separate acceptance gates.
+
 The protected-storage checkpoint exercises valid older native snapshots, missing/corrupt independent evidence, exact replay health, poisoned native commit outcomes, all-profile process termination, and reconstruction from both unreadable and missing native databases. A pinned-backend test reproduces active commit-slot checksum corruption after two acknowledged revisions; normal opening quarantines and explicit new-replica recovery preserves both revisions and original transaction retries. Source evidence is compared byte-for-byte before and after recovery. Normal opening still quarantines Prepared intentions. Explicit inspection/recovery now verifies both candidates and publishes a separately confirmed, policy-checked proposed state into a new destination; physical power loss and target runtime durability are not qualified.
 
 The offline-exchange and native mutation-recording implementations were qualified locally; no hosted platform jobs were started for these changes. Hosted checks now require manual dispatch. The earlier successful CI runs below apply only to their named historical commits. Portable exchange identity tests and strict no-native-feature lint pass locally. Final local Android workspace compilation, Windows GNU all-target strict lint and portable exchange WebAssembly compilation pass. FreeBSD was not rerun locally because its target is unavailable; no installation or hosted run was performed. Cross-compilation remains distinct from target runtime qualification.

@@ -25,10 +25,12 @@ Stable lineage/identity mapping, host-generated recovery placement, qualified se
 The [generic contract](ADAPTER-CONTRACT.md) provides the portable boundary, conformance harness and opaque adapter. BIMopen exposes raw contract views, including an unchanged projection-1 reader, and shares core session ownership and leases. The [explicit structured workflow](STRUCTURED-WORKFLOW-CLI.md) uses the common integration and replay engine. Historical routes retain their compatibility and require a separate migration decision before deprecation. The editor protocol is available for host integration. The BIMopen user interface remains open work.
 
 The BIMopen integration is intended to ship as a runtime plugin, following the
-packaging pattern of its vegetation plugin. The observed plugin interface
-covers element creation, regeneration and symbols. Collaboration needs a host
-interface for document lifecycle, bounded change batches and guarded
-application of model revisions. The host supplies permanent element identities
+packaging pattern already used for BIMopen's runtime plugins. The command
+plugin interface can query the active document and ask the host to save a
+file. This provides a path for manual scene export from the active model.
+The collaboration workflow also needs host operations for document
+lifecycle, bounded change batches and guarded application of model
+revisions. The host supplies permanent element identities
 and its versioned reference schema. The BIMopen Versions editor protocol is one candidate
 for connecting a host-owned native service to the plugin workflow. The
 supported plugin API version and backend on each platform remain open.

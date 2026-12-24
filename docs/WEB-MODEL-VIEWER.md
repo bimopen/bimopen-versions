@@ -256,6 +256,25 @@ data: the browser inserts text as text, validates numeric ranges, and makes no
 external resource requests. Scene endpoints remain read-only and use the same
 exact revision guards as other repository reads.
 
+## Manual scene export from the BIMopen editor
+
+The BIMopen command-plugin interface can query the open document and offer
+an output file through the host's save dialog. The `elements` query includes
+both numeric IDs and host UIDs. The `parts` query supplies host-generated
+triangles in model metres, grouped by numeric element ID and annotated with
+category, material and color. The plugin can join the two answers within
+one command invocation and pass the host UIDs and geometry to the scene
+encoder. Selection and 3D view scope must be recorded explicitly. If a
+part cannot be mapped to an element, the provider must describe incomplete
+coverage or reject the export.
+
+This interface reads the currently open document and materializes the
+query result as JSON. It has no revision or tile parameter. A manual
+export can serve a small-model demonstration. Binding a scene to a retained
+revision requires the native host to establish that the exact document
+state was saved. Large-model qualification requires bounded host geometry
+queries and a streaming handoff.
+
 ## Next delivery steps
 
 1. Define the handoff for a headless BIMopen run that generates meshes from
