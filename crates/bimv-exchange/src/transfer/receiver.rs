@@ -17,6 +17,13 @@ use std::{
 };
 const BLOCK: usize = 64 * 1024;
 
+/// A verified cache observation with a bounded page of missing chunk indices.
+pub struct MissingPage {
+    pub total_missing: usize,
+    pub indices: Vec<usize>,
+    pub next_after: Option<usize>,
+}
+
 pub struct Receiver {
     owner: CacheOwner,
     transfer: PathBuf,
@@ -257,19 +264,39 @@ impl Receiver {
         Ok(true)
     }
     pub fn missing(&self) -> Result<Vec<usize>> {
+        Ok(self.missing_page(None, usize::MAX)?.indices)
+    }
+
+    /// Check all retained chunks, but keep at most `limit` indices strictly
+    /// after the cursor. A zero limit checks and counts without allocating.
+    pub fn missing_page(&self, after: Option<usize>, limit: usize) -> Result<MissingPage> {
         self.owner.deadline.check()?;
-        let mut missing = Vec::new();
-        missing
-            .try_reserve_exact(self.manifest.chunks.len())
+        let total_chunks = self.manifest.chunks.len();
+        let start = after.map_or(0, |index| index.saturating_add(1));
+        let mut indices = Vec::new();
+        indices
+            .try_reserve_exact(limit.min(total_chunks.saturating_sub(start)))
             .map_err(|_| Error::Limit("missing inventory allocation"))?;
-        for index in 0..self.manifest.chunks.len() {
-            self.owner.deadline.check()?;
+        let mut total_missing = 0;
+        let mut next_after = None;
+        for index in 0..total_chunks {
             if !self.verify_chunk(index)? {
-                missing.push(index);
+                total_missing += 1;
+                if index >= start {
+                    if indices.len() < limit {
+                        indices.push(index);
+                    } else {
+                        next_after = indices.last().copied();
+                    }
+                }
             }
         }
         self.owner.deadline.check()?;
-        Ok(missing)
+        Ok(MissingPage {
+            total_missing,
+            indices,
+            next_after,
+        })
     }
     /// Hash, quota-reserve and durably retain one complete chunk. A duplicate
     /// is rehashed and synchronized before acknowledgment. Cache byte limits

@@ -238,10 +238,10 @@ impl<R: Read, W: Write> Download<R, W> {
             0
         };
         retained(receiver.id());
-        let missing = receiver.missing()?;
+        let missing = receiver.missing_page(None, max_chunks)?.indices;
         let mut header = [0; 2 + MAX_BATCH * 4];
         let mut payload = Vec::new();
-        for batch in missing[..missing.len().min(max_chunks)].chunks(MAX_BATCH) {
+        for batch in missing.chunks(MAX_BATCH) {
             self.deadline.check()?;
             header[..2].copy_from_slice(&(batch.len() as u16).to_be_bytes());
             let (slots, _) = header[2..].as_chunks_mut::<4>();
@@ -270,7 +270,7 @@ impl<R: Read, W: Write> Download<R, W> {
         self.output.flush()?;
         drop(self.output);
         completion.read(&mut self.input)?;
-        let missing_chunks = receiver.missing()?.len();
+        let missing_chunks = receiver.missing_page(None, 0)?.total_missing;
         self.deadline.check()?;
         Ok(DownloadReport {
             transfer_id: self.expected,

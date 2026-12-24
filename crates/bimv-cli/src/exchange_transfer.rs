@@ -1327,18 +1327,18 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             let mut sender = Sender::open(&bundle, manifest.clone(), remaining(limits, started)?)?;
             initialize_cache(&cache)?;
             let mut receiver = Receiver::open(&cache, manifest, remaining(limits, started)?)?;
-            let missing = receiver.missing()?;
+            let missing = receiver.missing_page(None, max_chunks_per_run)?;
             let mut received = 0usize;
-            for index in missing.into_iter().take(max_chunks_per_run) {
+            for index in missing.indices {
                 remaining(limits, started)?;
                 let bytes = sender.read_chunk(index)?;
                 if receiver.receive_chunk(index, &bytes)? {
                     received += 1;
                 }
             }
-            let missing = receiver.missing()?;
-            json!({"transfer_id":id,"received_chunks":received,"missing_chunks":missing.len(),
-                "total_chunks":receiver.manifest().chunks.len(),"transport_complete":missing.is_empty()})
+            let missing = receiver.missing_page(None, 0)?.total_missing;
+            json!({"transfer_id":id,"received_chunks":received,"missing_chunks":missing,
+                "total_chunks":receiver.manifest().chunks.len(),"transport_complete":missing == 0})
         }
         TransferCommand::Serve {
             artifact,
@@ -1545,11 +1545,11 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             let limits = transfer.limits(native.exchange());
             let receiver =
                 Receiver::open_existing(&cache, transfer_id, remaining(limits, started)?)?;
-            let missing = receiver.missing()?;
+            let missing = receiver.missing_page(None, sample_limit)?;
             json!({"transfer_id":transfer_id,"project":receiver.manifest().project,
-                "total_chunks":receiver.manifest().chunks.len(),"missing_chunks":missing.len(),
-                "missing_samples":missing.iter().take(sample_limit).copied().collect::<Vec<_>>(),
-                "transport_complete":missing.is_empty(),"native_verification_required":true})
+                "total_chunks":receiver.manifest().chunks.len(),"missing_chunks":missing.total_missing,
+                "missing_samples":missing.indices,
+                "transport_complete":missing.total_missing == 0,"native_verification_required":true})
         }
         TransferCommand::Missing {
             cache,
@@ -1563,18 +1563,9 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
             let limits = transfer.limits(native.exchange());
             let receiver =
                 Receiver::open_existing(&cache, transfer_id, remaining(limits, started)?)?;
-            let missing = receiver.missing()?;
-            let mut selected = missing
-                .iter()
-                .copied()
-                .filter(|i| after.is_none_or(|a| *i > a));
-            let indices = selected.by_ref().take(limit).collect::<Vec<_>>();
-            let next = if selected.next().is_some() {
-                indices.last().copied()
-            } else {
-                None
-            };
-            json!({"transfer_id":transfer_id,"missing_chunks":missing.len(),"indices":indices,"next":next})
+            let missing = receiver.missing_page(after, limit)?;
+            json!({"transfer_id":transfer_id,"missing_chunks":missing.total_missing,
+                "indices":missing.indices,"next":missing.next_after})
         }
         TransferCommand::CacheList {
             cache,

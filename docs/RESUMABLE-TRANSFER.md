@@ -105,6 +105,7 @@ A `Receiver` exclusively owns its cache through a nonblocking operating-system f
 | `Receiver::open_existing(cache, id, limits)` | Inspect an existing exact transfer; creates, repairs and cleans nothing. |
 | `Receiver::resume_existing(cache, id, limits)` | Explicit mutating resume of a known transfer after validating its retained manifest identity. |
 | `missing()` | Rehash retained chunks and return absent indexes; corrupt existing chunks produce an error. |
+| `missing_page(after, limit)` | Verify the same cache and count all missing chunks, retaining only the requested page. A zero limit counts without allocating an index vector. |
 | `receive_chunk(index, bytes)` | Verify length and hash, reserve cache quota, synchronize and retain one complete chunk. An exact duplicate is rechecked and returns `false`. |
 | `reconstruct()` | Rebuild or verify the exact assembled bundle; incomplete input is refused. |
 | `verify(staging, exchange_limits)` | Reconstruct and perform complete native staging plus exact manifest-inventory comparison. |
@@ -137,7 +138,7 @@ bimv exchange transfer status CACHE TRANSFER_ID --sample-limit 100
 bimv exchange transfer missing CACHE TRANSFER_ID --limit 100
 ```
 
-`missing` returns `next` for use with `--after`. Status samples and missing pages permit 1 through 1,000 entries. They bound printed output; opening and checking the cache still covers its retained inventory. `receive` explicitly initializes/resumes cache state, while `status` and `missing` do not create or clean it. The example source is another local bundle file; obtaining that file over a LAN or WAN remains external to these commands.
+`missing` returns `next` for use with `--after`. Status samples and missing pages permit 1 through 1,000 entries. They bound both the returned index list and the memory reserved for that list. Opening and verification still cover the retained inventory. `receive` explicitly initializes/resumes cache state, while `status` and `missing` do not create or clean it. The example source is another local bundle file; obtaining that file over a LAN or WAN remains external to these commands.
 
 The destination must already have its explicit exchange catalog and required storage capabilities. After complete transport, import with all identities and the destination's observed catalog head:
 
