@@ -189,7 +189,7 @@ For adapters declaring whole-candidate validation, `check_candidate_validation_c
 For adapters declaring incremental batches, `check_incremental_equivalence_case`
 compares a supplied batch with independent complete before and after record
 fixtures. It checks every addition, deletion and changed value, including
-present empty values, and verifies exact projected preimages. It refuses
+present empty values, and verifies exact projected preimages. Batch order is immaterial. The check refuses
 missing, redundant or duplicate changes. Use this check on batches emitted
 by the host and compare the fixture projections independently. Host capture,
 branch and declaration bindings, durable publication and exact retry still

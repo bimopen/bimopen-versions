@@ -1107,6 +1107,11 @@ fn incremental_equivalence_checks_exact_sparse_changes_and_preimages() {
         )
     };
     assert_eq!(check(&batch).unwrap(), CheckResult::Passed);
+    let mut reversed = batch.clone();
+    reversed.changes.reverse();
+    let original_order = reversed.clone();
+    assert_eq!(check(&reversed).unwrap(), CheckResult::Passed);
+    assert_eq!(reversed, original_order);
     let mut stale = batch.clone();
     stale.changes[1].expected_blob = None;
     assert!(check(&stale).unwrap_err().to_string().contains("preimage"));

@@ -12,8 +12,8 @@ use super::{
     AdapterDescriptor, ByteSink, ByteSource, DecompositionReport, EdgeRef, EdgeSink, FileAdapter,
     IdentityKind, IncrementalAdapter, ModelAdapter, OperationContext, OperationScope,
     OperationWork, ReconstructionKind, Record, RecordAddress, RecordAddressRef, RecordBatch,
-    RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceTargetRef, ValidationOutcome,
-    ValidationReport,
+    RecordChange, RecordRef, RecordSink, RecordSource, ReferenceCoverage, ReferenceTargetRef,
+    ValidationOutcome, ValidationReport,
 };
 use crate::{Error, Result};
 use std::{cell::Cell, cmp::Ordering, mem::size_of};
@@ -845,10 +845,44 @@ pub fn check_incremental_equivalence_case(
     if !baseline.descriptor.incremental {
         return Ok(CheckResult::Skipped(SkipReason::NotSupported));
     }
-    charge_batch(batch, cx)?;
+    charge_batch(batch, false, cx)?;
+    let count = batch.changes.len();
+    let staged = count
+        .checked_mul(size_of::<&RecordChange>())
+        .ok_or(Error::Limit("adapter conformance batch index"))?;
+    cx.reserve_staging(staged)?;
+    let result = (|| {
+        let mut ordered = Vec::new();
+        ordered
+            .try_reserve_exact(count)
+            .map_err(|_| Error::Limit("adapter conformance batch index allocation"))?;
+        let mut max_address = 0;
+        for change in &batch.changes {
+            max_address = max_address.max(address_bytes(change.address.as_ref())?);
+            ordered.push(change);
+        }
+        sort_work(count, add(max_address, max_address)?, cx)?;
+        ordered.sort_unstable_by(|a, b| a.address.as_ref().cmp(&b.address.as_ref()));
+        for pair in ordered.windows(2) {
+            cx.charge_work(add(1, add(max_address, max_address)?)?)?;
+            if pair[0].address == pair[1].address {
+                return Err(invalid("incremental batch addresses must be unique"));
+            }
+        }
+        check_equivalent_changes(baseline, candidate, ordered.into_iter(), cx)
+    })();
+    cx.release_staging(staged)?;
+    result
+}
+
+fn check_equivalent_changes<'a>(
+    baseline: &Fixture<'_>,
+    candidate: &Fixture<'_>,
+    mut actual: impl Iterator<Item = &'a RecordChange>,
+    cx: &mut OperationContext<'_>,
+) -> Result<CheckResult> {
     let mut before = baseline.records.iter().map(|row| row.record).peekable();
     let mut after = candidate.records.iter().map(|row| row.record).peekable();
-    let mut actual = batch.changes.iter();
     loop {
         let (old, new) = match (before.peek(), after.peek()) {
             (Some(old), Some(new)) => {
@@ -907,7 +941,11 @@ pub fn check_incremental_equivalence_case(
     Ok(CheckResult::Passed)
 }
 
-fn charge_batch(batch: &RecordBatch, cx: &mut OperationContext<'_>) -> Result<()> {
+fn charge_batch(
+    batch: &RecordBatch,
+    require_order: bool,
+    cx: &mut OperationContext<'_>,
+) -> Result<()> {
     if batch.changes.len() > cx.remaining_records() {
         return Err(Error::Limit("adapter conformance batch changes"));
     }
@@ -922,7 +960,7 @@ fn charge_batch(batch: &RecordBatch, cx: &mut OperationContext<'_>) -> Result<()
     let mut previous: Option<RecordAddressRef<'_>> = None;
     for change in &batch.changes {
         let address = change.address.as_ref();
-        if previous.is_some_and(|prior| prior >= address) {
+        if require_order && previous.is_some_and(|prior| prior >= address) {
             return Err(invalid(
                 "incremental batch fixture must be strictly ordered and unique",
             ));
@@ -975,7 +1013,7 @@ pub fn check_incremental_validation_case(
     }
 
     check_source_case(adapter, baseline, fixture, cx)?;
-    charge_batch(batch, cx)?;
+    charge_batch(batch, true, cx)?;
     let expected_scope = cx.scope();
     let staging_before = cx.work().staging_bytes;
     let result = adapter.validate_batch(baseline, batch, cx);
