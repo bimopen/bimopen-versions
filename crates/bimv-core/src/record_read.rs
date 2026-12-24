@@ -289,7 +289,19 @@ mod native {
             visitor: impl FnMut(RecordChangeEvent) -> Result<()>,
         ) -> Result<tree::ChangeReport> {
             let tx = self.db.begin_read()?;
-            let profile = crate::schema::read_profile(&tx)?;
+            self.visit_changes_preflight_at(&tx, before, after, limits, visitor)
+        }
+
+        /// Reuse a pinned read when the caller also needs the changed payloads.
+        pub(crate) fn visit_changes_preflight_at(
+            &self,
+            tx: &redb::ReadTransaction,
+            before: ContentId,
+            after: ContentId,
+            limits: tree::ChangeLimits,
+            visitor: impl FnMut(RecordChangeEvent) -> Result<()>,
+        ) -> Result<tree::ChangeReport> {
+            let profile = crate::schema::read_profile(tx)?;
             let meta = tx.open_table(META)?;
             if meta
                 .get("project")?

@@ -15,6 +15,7 @@ impl NativeRecordSnapshot<'_> {
     /// invented here. This is raw comparison, including for opaque adapters,
     /// not an identity, merge, dependency or semantic-validation certificate.
     ///
+    /// The structural walk and payload reads share one pinned snapshot.
     /// One caller context charges both structural hash/task work and repeated
     /// payload reads/decoding across successive calls. The structural walk's
     /// pending tasks remain separately bounded by ChangeLimits; operation
@@ -38,8 +39,8 @@ impl NativeRecordSnapshot<'_> {
             ));
         }
         let scope = cx.scope();
-        let blob_snapshot = self.repository.db.begin_read()?;
-        let blobs = blob_snapshot.open_table(OBJECTS)?;
+        let snapshot = self.repository.db.begin_read()?;
+        let blobs = snapshot.open_table(OBJECTS)?;
         let read_blob = |snapshot: &NativeRecordSnapshot<'_>,
                          id: Option<ContentId>,
                          cx: &mut OperationContext<'_>| {
@@ -51,7 +52,8 @@ impl NativeRecordSnapshot<'_> {
                 read_bounded_blob(&blobs, id, cap).map(Some)
             })
         };
-        let report = self.repository.visit_changes_preflight(
+        let report = self.repository.visit_changes_preflight_at(
+            &snapshot,
             self.revision,
             after.revision,
             limits,
