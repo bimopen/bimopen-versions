@@ -731,3 +731,36 @@ test("leaving a grouped comparison during its upload discards the candidate", as
   assert.equal(draws(), 0);
   assert.ok(released() > 0);
 });
+
+test("browsing regions loads only the selected block and abandons the previous request", async () => {
+  const { viewer, requests, node } = browser();
+  const near = "a".repeat(64);
+  const far = "b".repeat(64);
+  const nearBounds = { min: [0, 0, 0], max: [1, 1, 0] };
+  const farBounds = { min: [4, 0, 0], max: [5, 1, 0] };
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  node("#model-regions").fire("click");
+  assert.match(requests[1].url, /\/api\/scene-tiles\?revision=saved$/);
+  requests[1].resolve({ ok: true, json: async () => ({
+    version: 1, project: "project", revision: "saved",
+    tiles: { [far]: { bounds: farBounds, mesh_count: 1 }, [near]: { bounds: nearBounds, mesh_count: 1 } },
+  }) });
+  await tick();
+  const regions = node("#model-region");
+  assert.deepEqual(regions.children.map((option) => option.value), ["", near, far]);
+  regions.value = near;
+  regions.fire("change");
+  assert.equal(requests[0].signal.aborted, true);
+  assert.match(requests[2].url, new RegExp(`revision=saved&tile=${near}$`));
+  regions.value = far;
+  regions.fire("change");
+  assert.equal(requests[2].signal.aborted, true);
+  assert.match(requests[3].url, new RegExp(`revision=saved&tile=${far}$`));
+  requests[3].resolve(comparisonScene("saved", [[7, "Far wall", 4, "3 m", "aa"]],
+    { geometry_coverage: "partial", bounds: farBounds }, 3));
+  await tick();
+  assert.equal(node("#model-scene-status").textContent, "Region view");
+  assert.match(node("#model-coverage").textContent, /One layer is missing/);
+  assert.equal(node("#model-object-results").children[0].children[1].children[0].textContent, "Far wall");
+});

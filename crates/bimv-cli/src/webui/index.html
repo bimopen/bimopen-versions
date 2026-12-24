@@ -109,6 +109,11 @@
             </section>
             <p id="model-coverage" class="model-coverage" hidden></p>
             <div id="model-object-controls" class="viewer-controls">
+              <div class="model-regions">
+                <button id="model-regions" class="inline-action" type="button">Browse regions</button>
+                <select id="model-region" aria-label="Model region" hidden></select>
+                <span id="model-region-status" role="status"></span>
+              </div>
               <label for="model-object-search">Find an element</label>
               <input id="model-object-search" type="search" autocomplete="off" placeholder="Element name" disabled>
               <div id="model-object-results" class="viewer-object-results" aria-live="polite"></div>

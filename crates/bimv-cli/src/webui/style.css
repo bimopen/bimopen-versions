@@ -141,6 +141,8 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .viewer-object-results details { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; color: var(--text); font-size: 13px; }
 .viewer-object-results summary { cursor: pointer; }
 .viewer-category-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.model-regions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.model-regions select { max-width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); }
 .model-coverage { padding: 9px 11px; border-left: 3px solid #d59a3d; color: var(--text); background: var(--surface); font-size: 13px; }
 .model-properties-title { margin-top: 20px !important; }
 .model-properties { color: var(--muted); font-size: 13px; }

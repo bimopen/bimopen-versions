@@ -1053,6 +1053,9 @@
     const messageTitle = document.querySelector("#model-view-title");
     const messageText = message.querySelector("p");
     const status = document.querySelector("#model-scene-status");
+    const browseRegions = document.querySelector("#model-regions");
+    const regionSelect = document.querySelector("#model-region");
+    const regionStatus = document.querySelector("#model-region-status");
     const search = document.querySelector("#model-object-search");
     const results = document.querySelector("#model-object-results");
     const description = document.querySelector("#model-scene-description");
@@ -1082,6 +1085,9 @@
     let changePage = 0;
     let project = null;
     let pending = null;
+    let indexRequest = null;
+    let regions = new Map();
+    let region = null;
     let renderer = null;
     let contextLost = false;
     let objects = [];
@@ -1117,9 +1123,71 @@
       description.hidden = true;
     }
 
-    async function readRevision(projectId, revisionId, reader, signal, auto = false) {
+    function sceneTileUrl(revisionId, digest = null) {
+      const address = `${apiPrefix}/api/scene-tiles?revision=${encodeURIComponent(revisionId)}`;
+      return digest ? `${address}&tile=${encodeURIComponent(digest)}` : address;
+    }
+
+    async function discoverRegions() {
+      if (!active || !revision || baseRevision || indexRequest) return;
+      const request = new AbortController();
+      const { signal } = request;
+      indexRequest = request;
+      browseRegions.disabled = true;
+      regionStatus.textContent = "Reading available regions…";
+      try {
+        const response = await fetch(sceneTileUrl(revision), {
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: "omit", cache: "no-store", signal,
+        });
+        if (response.status === 404) throw new Error("No saved regions for this revision.");
+        if (!response.ok) throw new Error("Saved regions could not be read.");
+        const index = await response.json();
+        signal.throwIfAborted();
+        const entries = Object.entries(index.tiles ?? {});
+        if (index.version !== 1 || index.revision !== revision || index.project !== project ||
+            !entries.length || entries.length > 1024 ||
+            !entries.every(([digest, entry]) => /^[0-9a-f]{64}$/.test(digest) &&
+              Number.isSafeInteger(entry?.mesh_count) && entry.mesh_count > 0 &&
+              ["min", "max"].every((corner) => Array.isArray(entry.bounds?.[corner]) &&
+                entry.bounds[corner].length === 3 && entry.bounds[corner].every(Number.isFinite)))) {
+          throw new Error("The saved region index is invalid.");
+        }
+        entries.sort(([, a], [, b]) => a.bounds.min[0] - b.bounds.min[0] ||
+          a.bounds.min[1] - b.bounds.min[1] || a.bounds.min[2] - b.bounds.min[2]);
+        regions = new Map(entries);
+        regionSelect.replaceChildren();
+        const addOption = (value, label) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          regionSelect.append(option);
+        };
+        addOption("", "Whole model");
+        entries.forEach(([digest, entry], index) => {
+          const extent = [0, 1, 2].map((axis) => [entry.bounds.min[axis], entry.bounds.max[axis]]
+            .map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 })).join("–"));
+          addOption(digest, `Region ${index + 1} · X ${extent[0]}, Y ${extent[1]}, Z ${extent[2]}`);
+        });
+        regionSelect.value = region ?? "";
+        regionSelect.hidden = false;
+        browseRegions.hidden = true;
+        regionStatus.textContent = "";
+      } catch (error) {
+        if (!signal.aborted) regionStatus.textContent = error.message;
+      } finally {
+        if (indexRequest === request) {
+          indexRequest = null;
+          browseRegions.disabled = false;
+        }
+      }
+    }
+
+    async function readRevision(projectId, revisionId, reader, signal, auto = false, tile = null) {
       const mode = auto ? "level=auto&" : "";
-      const response = await fetch(`${apiPrefix}/api/scene?${mode}revision=${encodeURIComponent(revisionId)}`, {
+      const url = tile ? sceneTileUrl(revisionId, tile)
+        : `${apiPrefix}/api/scene?${mode}revision=${encodeURIComponent(revisionId)}`;
+      const response = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal,
       });
@@ -1128,8 +1196,8 @@
         const detail = await response.text();
         throw new Error(detail || `Scene request failed (${response.status}).`);
       }
-      const level = response.headers?.get("X-Bimv-Scene-Level") ?? "detail";
-      if (level !== "detail" && !(auto && level === "preview")) {
+      const level = tile ? "tile" : response.headers?.get("X-Bimv-Scene-Level") ?? "detail";
+      if (!tile && level !== "detail" && !(auto && level === "preview")) {
         throw new Error("The service returned an unexpected scene level.");
       }
       const scene = await parseScene(response, projectId, revisionId, {
@@ -1165,6 +1233,7 @@
       const preview = loaded.level === "preview";
       const partial = comparison.some(({ scene }) => scene.descriptor.geometry_coverage !== "complete");
       status.textContent = counts ? (partial ? "Partial comparison" : "3D comparison")
+        : loaded.level === "tile" ? "Region view"
         : preview ? "Coarse preview · Loading detail"
           : loaded.descriptor.geometry_coverage === "complete" ? "Complete scene" : "Partial scene";
       if (counts) {
@@ -1210,7 +1279,22 @@
         let loaded;
         let counts = null;
         let comparison = [];
-        if (base === current) {
+        if (region) {
+          const entry = regions.get(region);
+          loaded = await readRevision(currentProject, current, {
+            budget,
+            onDescriptor(descriptor, version) {
+              if (version !== 3 || descriptor.object_count !== entry.mesh_count ||
+                  descriptor.geometry_coverage !== "partial" ||
+                  ["min", "max"].some((corner) => descriptor.bounds[corner]
+                    .some((value, axis) => value !== entry.bounds[corner][axis]))) {
+                throw new Error("The scene block does not match the selected region.");
+              }
+              prepare(descriptor);
+            },
+            onMesh: (mesh) => candidate.add(mesh),
+          }, signal, false, region);
+        } else if (base === current) {
           loaded = await readRevision(currentProject, current, {
             budget,
             onDescriptor: (descriptor) => prepare(descriptor),
@@ -1297,8 +1381,28 @@
     function reset() {
       pending?.abort();
       pending = null;
+      indexRequest?.abort();
+      indexRequest = null;
+      regions.clear();
+      region = null;
+      browseRegions.hidden = false;
+      browseRegions.disabled = !revision;
+      regionSelect.hidden = true;
+      regionSelect.replaceChildren();
+      regionStatus.textContent = "";
       clear("Choose a revision to view", "The viewer displays geometry supplied by the format adapter for that exact saved revision.", "Waiting");
     }
+
+    browseRegions.addEventListener("click", discoverRegions);
+    regionSelect.addEventListener("change", () => {
+      const tile = regionSelect.value || null;
+      if (!active || baseRevision || tile === region || (tile && !regions.has(tile))) return;
+      pending?.abort();
+      pending = null;
+      region = tile;
+      clear("Loading region…", "Reading the selected geometry.");
+      load();
+    });
 
     function renderMatches() {
       const query = search.value.trim().toLocaleLowerCase();

@@ -334,8 +334,13 @@ retrieve one member as a GBSC file. Both requests require the existing
 viewer session token. The service checks that the tile is indexed, checks
 the digest, verifies the retained adapter declaration, and compares the
 stream bounds and mesh count with the index. Missing sets or members
-return 404. Loading and combining these requests in the viewer, and
-including spatial sets in scene packages and backups, remain pending.
+return 404. In a single-revision view, **Browse regions** lists the
+available regions by their bounds. Selecting one loads only that block,
+cancels any superseded scene request and fits the camera to the block.
+Switching back to **Whole model** uses the existing scene path. The
+viewer currently displays one region at a time. Automatic camera-based
+loading, combining overlapping regions, and inclusion in scene packages
+and backups remain pending.
 
 ### Executed scene handoff check
 
