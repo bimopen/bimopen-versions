@@ -682,3 +682,26 @@ test("grouped comparisons ignore mesh reorder and retain all previous parts of a
   assert.equal(node("#model-selection").textContent, "Selected: Column");
   assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
 });
+
+test("one element row and selection survive refinement with interleaved mesh parts", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectRevision("project", "saved", "main");
+  viewer.setActive(true);
+  requests[0].resolve({
+    ...comparisonScene("saved", [[7, "Coarse wall", 0, "3 m", "aa"]],
+      { geometry_coverage: "partial" }, 3),
+    headers: new Headers({ "X-Bimv-Scene-Level": "preview" }),
+  });
+  await tick();
+  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  requests[1].resolve(comparisonScene("saved", [
+    [1, "Detailed wall", 0, "3 m", "aa"],
+    [7, "Other wall", 2, "3 m", "bb"],
+    [2, "Detailed wall", 4, "3 m", "aa"],
+  ], {}, 3));
+  await tick();
+  const group = node("#model-object-results").children[0];
+  assert.equal(group.children[0].textContent, "Walls (2)");
+  assert.equal(group.children[1].children.length, 2);
+  assert.equal(node("#model-selection").textContent, "Selected: Detailed wall");
+});

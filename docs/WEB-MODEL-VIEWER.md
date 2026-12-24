@@ -49,15 +49,15 @@ JSON frames:
   that base color for shading.
 
 Each presentation payload is limited to 16 KiB, with up to 16 MiB across the
-scene. The writer emits v2 via `write_scene_with_presentation`. New adapters
-producing a 3D scene should emit v2. Both versions use the same completion
-counters and limits for mesh records.
+scene. The writer emits v2 via `write_scene_with_presentation` by default.
+All three versions use the same completion counters and mesh limits.
 
 Version 3 adds a required `element_key` to each element details frame.
 It is a canonical lowercase hex string of 1 to 128 bytes before encoding.
 Several meshes can share this element key. The binary object key remains
-unique per mesh. A viewer can open a version-3 scene, while comparisons
-that depend on matching grouped elements require explicit group support.
+unique per mesh. The viewer lists and selects each element once, even when
+its meshes are interleaved in the stream. Comparisons match the element key
+and ignore mesh ordinals and mesh order within the element.
 The writer and reader reject element keys in version 2 frames.
 
 The complete frame is emitted only after the provider and checked scene sink
@@ -274,11 +274,12 @@ one command invocation. The BIMopen adapter's
 `scene_input::HostSceneInput` reads these JSON responses, checks the
 element mapping and geometry limits, and keeps each host material part
 available for the scene encoder.
-`HostSceneInput::write_wire_scene` writes version 2 frames for the
+`HostSceneInput::write_wire_scene` writes version 3 frames for the
 caller-supplied revision and view scope. The encoder converts BIMopen's
-right-handed Z-up coordinates to right-handed Y-up for the viewer. Multipart elements retain
-their UID in the inspector. Their mesh ordinals are presentation-only,
-so such scenes do not qualify for permanent-identity visual comparison. Selection and 3D view scope must be recorded explicitly. If a
+right-handed Z-up coordinates to right-handed Y-up for the viewer. All
+parts of an element share its host UID. A host that establishes permanent
+identity coverage can use these UIDs in cross-revision comparison. Selection
+and 3D view scope must be recorded explicitly. If a
 part cannot be mapped to an element, the provider must describe incomplete
 coverage or reject the export.
 

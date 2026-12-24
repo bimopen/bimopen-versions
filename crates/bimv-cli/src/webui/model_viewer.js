@@ -317,6 +317,8 @@
       batch.indicesUsed += indices.length;
     }
 
+    const elements = new Map();
+    state.elementCount = 0;
     state.add = (mesh, change, previousDetails, previousMesh) => {
       const { positions, color, indices, label, details } = mesh;
       const firstIndex = state.indexCount + (state.batch?.indicesUsed ?? 0);
@@ -326,12 +328,25 @@
       const context = change === "unchanged" || change === "unknown";
       const category = details?.category || "Uncategorized elements";
       const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
-      state.objects.push({
+      const index = state.objects.length;
+      const elementKey = details?.element_key;
+      const primary = elements.get(elementKey) ?? index;
+      const object = {
+        primary,
         label, details, category, searchText, change, previousDetails, context,
         key: state.retainKeys ? mesh.key : undefined,
         center: change && !context ? objectCenter(positions) : null, count: positions.length / 3,
         firstIndex, indexCount: indices.length,
-      });
+      };
+      if (primary === index) {
+        if (elementKey) elements.set(elementKey, index);
+        state.elementCount += 1;
+      } else {
+        const first = state.objects[primary];
+        first.parts ??= [{ firstIndex: first.firstIndex, indexCount: first.indexCount }];
+        first.parts.push(object);
+      }
+      state.objects.push(object);
       if (previousMesh) {
         state.previous ??= meshBuffers();
         queueMesh(state.previous, previousMesh);
@@ -445,7 +460,7 @@
       let written = 0;
       let used = 0;
       for (let index = 0; index < state.objects.length; index += 1) {
-        const id = index + 1;
+        const id = state.objects[index].primary + 1;
         for (let vertex = 0; vertex < state.objects[index].count; vertex += 1) {
           batch[used++] = id & 255;
           batch[used++] = (id >>> 8) & 255;
@@ -591,13 +606,13 @@
     drawOtherObjects(state, selected, pass.normal);
     // Keep only the nearest selected surface before blending its tint.
     gl.colorMask(false, false, false, false);
-    drawRange(state, pass.normal, selected.firstIndex, selected.indexCount);
+    drawElement(state, selected, pass.normal);
     gl.colorMask(true, true, true, true);
     gl.depthFunc(gl.EQUAL);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    drawRange(state, pass.selection, selected.firstIndex, selected.indexCount);
+    drawElement(state, selected, pass.selection);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.depthFunc(gl.LESS);
@@ -720,10 +735,19 @@
     gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
   }
 
+  function drawElement(state, selected, mode) {
+    for (const part of selected.parts ?? [selected]) {
+      drawRange(state, mode, part.firstIndex, part.indexCount);
+    }
+  }
+
   function drawOtherObjects(state, selected, mode) {
-    const end = selected.firstIndex + selected.indexCount;
-    drawRange(state, mode, 0, selected.firstIndex);
-    drawRange(state, mode, end, state.indexCount - end);
+    let start = 0;
+    for (const part of selected.parts ?? [selected]) {
+      drawRange(state, mode, start, part.firstIndex - start);
+      start = part.firstIndex + part.indexCount;
+    }
+    drawRange(state, mode, start, state.indexCount - start);
   }
 
   function createOutline(gl) {
@@ -813,7 +837,7 @@
       if (selected) {
         if (state.comparison && !selected.context) filterSurfaces(state, 2);
         drawOtherObjects(state, selected, pass.occluder);
-        drawRange(state, pass.mask, selected.firstIndex, selected.indexCount);
+        drawElement(state, selected, pass.mask);
       } else {
         gl.bindVertexArray(state.previous.vao);
         drawRange(state, pass.mask, 0, state.previous.indexCount);
@@ -1006,7 +1030,12 @@
   function matchingSelection(previous, next) {
     if (previous.descriptor.identity_coverage !== "permanent" ||
         next.descriptor.identity_coverage !== "permanent") return -1;
-    const key = previous.objects[previous.selected]?.key;
+    const previousObject = previous.objects[previous.selected];
+    const elementKey = previousObject?.details?.element_key;
+    if (elementKey) {
+      return next.objects.findIndex((object) => object.details?.element_key === elementKey);
+    }
+    const key = previousObject?.key;
     if (!key) return -1;
     let selected = -1;
     for (const [index, object] of next.objects.entries()) {
@@ -1143,8 +1172,8 @@
         coverageMessage.textContent = coverage;
       }
       messageTitle.textContent = objects.length > 0 ? "Model scene ready" : "No geometry in this scene";
-      messageText.textContent = `${objects.length.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
-      description.textContent = `${objects.length.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
+      messageText.textContent = `${next.elementCount.toLocaleString()} elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
+      description.textContent = `${next.elementCount.toLocaleString()} visible elements · ${loaded.descriptor.units} · ${loaded.descriptor.geometry_scope}`;
       description.hidden = false;
       search.disabled = objects.length === 0;
       if (previous?.selected >= 0) selectObject(renderer.selected);
@@ -1182,7 +1211,7 @@
             onDescriptor: (descriptor) => prepare(descriptor),
             onMesh: (mesh) => candidate.add(mesh, "unchanged"),
           }, signal);
-          counts = { added: 0, modified: 0, removed: 0, unchanged: candidate.objects.length, unknown: 0 };
+          counts = { added: 0, modified: 0, removed: 0, unchanged: candidate.elementCount, unknown: 0 };
           partial = loaded.descriptor.geometry_coverage !== "complete";
         } else if (base) {
           let diff;
@@ -1267,6 +1296,7 @@
       const query = search.value.trim().toLocaleLowerCase();
       const groups = new Map();
       for (const [index, object] of objects.entries()) {
+        if (object.primary !== index) continue;
         if (query && !object.searchText.includes(query)) continue;
         if (!groups.has(object.category)) groups.set(object.category, { count: 0, visible: [] });
         const group = groups.get(object.category);
