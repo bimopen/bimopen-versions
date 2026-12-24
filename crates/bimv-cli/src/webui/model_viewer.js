@@ -323,7 +323,7 @@
     const elements = new Map();
     state.elementCount = 0;
     state.changedElements = [];
-    state.add = (mesh, change, previousDetails, previousMesh) => {
+    state.add = (mesh, change, previousDetails, previousMesh, parts) => {
       const { positions, color, indices, label, details } = mesh;
       const firstIndex = state.indexCount + (state.batch?.indicesUsed ?? 0);
       const palette = change ? window.BimvSceneDiff.styles[change].rgba : color;
@@ -339,7 +339,7 @@
         primary,
         label, details, category, searchText, change, previousDetails, context,
         key: state.retainKeys ? mesh.key : undefined,
-        center: change && !context ? objectCenter(positions) : null, count: positions.length / 3,
+        center: change && !context ? objectCenter(parts ?? [mesh]) : null, count: positions.length / 3,
         firstIndex, indexCount: indices.length,
       };
       if (primary === index) {
@@ -359,7 +359,7 @@
     };
 
     state.addGroup = (parts, change, previousDetails, previousParts = []) => {
-      state.add(parts[0], change, previousDetails);
+      state.add(parts[0], change, previousDetails, undefined, parts);
       const object = state.objects.at(-1);
       const palette = window.BimvSceneDiff.styles[change].rgba;
       for (let i = 1; i < parts.length; i += 1) {
@@ -629,13 +629,17 @@
     gl.depthFunc(gl.LESS);
   }
 
-  function objectCenter(vertices) {
+  function objectCenter(parts) {
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < vertices.length; i += 1) {
-      const axis = i % 3;
-      min[axis] = Math.min(min[axis], vertices[i]);
-      max[axis] = Math.max(max[axis], vertices[i]);
+    for (const { positions } of parts) {
+      for (let i = 0; i < positions.length; i += 3) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          const value = positions[i + axis];
+          min[axis] = Math.min(min[axis], value);
+          max[axis] = Math.max(max[axis], value);
+        }
+      }
     }
     return min.map((value, i) => value / 2 + max[i] / 2);
   }
@@ -1176,8 +1180,6 @@
       diffLegend.hidden = true;
       diffPagination.hidden = true;
       diffSearch.disabled = true;
-      diffSearch.value = "";
-      changePage = 0;
       changeMatches = [];
       selection.hidden = true;
       selection.textContent = "";
@@ -1691,6 +1693,8 @@
     }
 
     function reset() {
+      diffSearch.value = "";
+      changePage = 0;
       stopFollowing();
       pending?.abort();
       pending = null;
