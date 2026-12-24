@@ -492,6 +492,32 @@ the action journal intact. The authority floor can advance in the
 account trust store as usual. Approval thresholds, branch protection
 and a writer that applies approved publication remain separate.
 
+## Executed two-replica archive transfer
+
+On Linux x86-64 at source commit `7ba79bb`, two fresh local repositories
+independently archived the same BIMopen 2027 Casa baseline and produced
+the same revision. The sender then archived a previously exported edit
+of that model. Exact archive comparison showed seven changed rows:
+one element, one geometry-cache row, one index row, two metadata rows
+and two type rows.
+
+The portable delta contained 91,958 bytes in 67 chunks. The receiver
+stopped after the first chunk. Early import refused without changing the
+destination storage witness. A separate command received the remaining
+66 chunks, and import then succeeded with the sender artifact and
+manifest removed. The recipient retained the edited revision under its
+received reference, left its main branch at the baseline, and reported
+the same changed addresses and value commitments as the sender.
+An exact retry inserted no objects or references and left the witness
+unchanged.
+
+Exporting the edited revision from the recipient produced a native
+container that the sender reimported with a zero-byte spool as an
+unchanged projection. Neither input file's checksum changed.
+This qualifies the local resumable transfer and record-exact archive
+round trip for this model pair. Native editor capture, permanent
+identity and semantic integration remain open.
+
 ## Full acceptance targets
 
 These are the full workflow targets, not a list of universally completed checks. The executed local subset and remaining platform/durability gates are recorded in implementation status.
