@@ -4,11 +4,12 @@
 
 use super::{
     CacheMaintenanceBudget, DeltaSshArgs, PendingSync, Result, SceneDeliveryReport, SceneFetch,
-    ssh, unpack_cached_scenes,
+    cache_error, remaining, ssh, unpack_cached_scenes,
 };
 #[path = "exchange_watch_retirement.rs"]
 mod retirement;
-use bimv_core::{ContentId, Repository};
+use bimv_core::{ContentId, Error, Repository};
+use bimv_exchange::transfer::Receiver;
 use clap::Args;
 use retirement::Retirement;
 use serde_json::{Value, json};
@@ -108,19 +109,39 @@ impl SceneDelivery<'_> {
         let project = target.project();
         drop(target);
 
-        let download = ssh::fetch(
-            ssh::Endpoint {
-                subsystem: self.subsystem,
-                ..args.endpoint()
-            },
+        let cached = match Receiver::open_existing(
             &args.cache,
             self.manifest,
-            args.max_chunks_per_run,
-            limits,
-            started,
-        )?;
-        if !download.transport_complete {
-            return Ok(Some(json!({"state": "partial", "transfer": download})));
+            remaining(limits, started)?,
+        ) {
+            Ok(receiver) => {
+                let manifest = receiver.manifest();
+                if !manifest.is_scene_set()
+                    || manifest.project != project
+                    || manifest.checksum != self.index
+                {
+                    return Err("unexpected scene set transfer, project or index identity".into());
+                }
+                receiver.has_all_chunk_lengths().map_err(cache_error)?
+            }
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(cache_error(error).into()),
+        };
+        if !cached {
+            let download = ssh::fetch(
+                ssh::Endpoint {
+                    subsystem: self.subsystem,
+                    ..args.endpoint()
+                },
+                &args.cache,
+                self.manifest,
+                args.max_chunks_per_run,
+                limits,
+                started,
+            )?;
+            if !download.transport_complete {
+                return Ok(Some(json!({"state": "partial", "transfer": download})));
+            }
         }
         let package = unpack_cached_scenes(
             &args.cache,

@@ -532,7 +532,15 @@ with a separate transfer deadline. The scene subsystem defaults to
 that the verified package is present in the inbox. The editor or a standalone
 `scene unpack` still checks the adapter bindings when installing it. A scene
 transport failure leaves already received model history retained. Each watcher
-delivers one explicitly pinned scene package in this mode.
+delivers one explicitly pinned scene package in this mode. If that package
+is fully cached, the watcher verifies and delivers it locally after the
+model synchronization pass. An explicit `--resume` with a fully cached
+model delta therefore supports both steps while the source is unavailable.
+
+A Linux run pinned the cached delta and the cached scene package for
+the edited Casa revision, then invoked the watcher with an unavailable
+SSH configuration. It retained the model reference and delivered the
+verified scene package to the inbox with no new model chunks.
 
 To discover scenes for successive received branch tips instead, configure a
 scene subsystem for the same project and publish each prepared directory
