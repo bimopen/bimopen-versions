@@ -606,3 +606,12 @@ destination's model references and storage witness unchanged. This
 covers transport and exact installation of the comparison pair. The
 original browser rendering and partial-geometry coverage are described
 above.
+
+The receiving replica was also opened in headless Chrome with WebGL 2.
+When its local main branch was empty, the project selected the retained
+received revision, showed the model entry and displayed a labeled
+short identifier. The underlying selector retained the full reference.
+A comparison between the local baseline branch and the received revision
+showed one modified element, 58 unchanged elements and the previous
+geometry overlay. The modified element could be selected from the
+change list. Both host scenes remained partial.

@@ -66,6 +66,13 @@
     return response.json();
   }
 
+  function branchDisplayName(name) {
+    const received = /^received\/(closure\/)?([0-9a-f]{64})$/.exec(name);
+    if (!received) return name;
+    const label = received[1] ? "Received revision" : "Received observation";
+    return `${label} · ${received[2].slice(0, 12)}`;
+  }
+
   function showError(error) {
     status.textContent = `Unable to load repository data: ${error.message}`;
     status.classList.add("error");
@@ -106,11 +113,14 @@
       if (branchHeads.has(branch.name)) continue;
       branchHeads.set(branch.name, branch.head);
       const item = el("li");
-      item.dataset.branchName = branch.name.toLocaleLowerCase();
+      const label = branchDisplayName(branch.name);
+      item.dataset.branchName = `${branch.name} ${label}`.toLocaleLowerCase();
       const button = el("button", "branch");
       button.type = "button";
+      button.dataset.branchRef = branch.name;
+      button.title = branch.name;
       button.setAttribute("aria-current", branch.name === selectedBranch ? "page" : "false");
-      button.append(el("span", "branch-name", branch.name));
+      button.append(el("span", "branch-name", label));
       button.append(el("span", "branch-head", branch.head ? "Has saved revisions" : "No saved revision"));
       button.addEventListener("click", () => selectBranch(branch.name));
       item.append(button);
@@ -124,8 +134,9 @@
     }
     contentsBranch.replaceChildren();
     for (const name of branchHeads.keys()) {
-      const option = el("option", "", name);
+      const option = el("option", "", branchDisplayName(name));
       option.value = name;
+      option.title = name;
       contentsBranch.append(option);
     }
     contentsBranch.disabled = branchHeads.size === 0;
@@ -135,9 +146,11 @@
     document.querySelector("#contents-older").hidden = nextBranchAfter === null;
     const count = branchHeads.size;
     const loaded = nextBranchAfter !== null ? " loaded" : "";
-    document.querySelector("#contents-about").textContent = `${count}${loaded} local branch${count === 1 ? "" : "es"}.`;
+    document.querySelector("#contents-about").textContent = `${count}${loaded} branch reference${count === 1 ? "" : "s"}.`;
+    const firstSaved = [...branchHeads].find(([, head]) => head)?.[0];
     const name = branchHeads.has(selectedBranch) ? selectedBranch
-      : branchHeads.has("main") ? "main" : branchHeads.keys().next().value ?? "";
+      : branchHeads.get("main") ? "main"
+      : firstSaved ?? (branchHeads.has("main") ? "main" : branchHeads.keys().next().value ?? "");
     if (append && name === selectedBranch) {
       contentsBranch.value = name;
       refreshComparisonChoices();
@@ -225,7 +238,7 @@
     }
   }
 
-  function openModel(revision, message = "", branchLabel = selectedBranch, returnPanel = "contents") {
+  function openModel(revision, message = "", branchLabel = branchDisplayName(selectedBranch), returnPanel = "contents") {
     if (!revision) return;
     if (documentFile) {
       openDocument(revision, branchLabel, returnPanel);
@@ -350,9 +363,9 @@
     olderButton.hidden = true;
     historyList.replaceChildren();
     for (const button of branchList.querySelectorAll(".branch")) {
-      button.setAttribute("aria-current", button.querySelector(".branch-name").textContent === name ? "page" : "false");
+      button.setAttribute("aria-current", button.dataset.branchRef === name ? "page" : "false");
     }
-    document.querySelector("#history-title").textContent = name || "No branch selected";
+    document.querySelector("#history-title").textContent = branchDisplayName(name) || "No branch selected";
     document.querySelector("#history-count").textContent = "";
     if (!head) historyList.append(el("p", "empty", "This branch has no revisions."));
     if (head && activePanel === "code") loadHistory(0, true);
@@ -400,7 +413,7 @@
       const response = await api(`/api/history-distance?${pair}`);
       if (request !== historyDistanceRequest) return;
       const { left_only, right_only, shared } = response.distance;
-      historyDistanceStatus.textContent = `${beforeBranch}: ${left_only} unique · ${afterBranch}: ${right_only} unique · ${shared} shared`;
+      historyDistanceStatus.textContent = `${branchDisplayName(beforeBranch)}: ${left_only} unique · ${branchDisplayName(afterBranch)}: ${right_only} unique · ${shared} shared`;
     } catch (error) {
       if (request === historyDistanceRequest) historyDistanceStatus.textContent = error.message;
     } finally {
@@ -425,8 +438,9 @@
         return;
       }
       for (const [name] of choices) {
-        const option = el("option", "", name);
+        const option = el("option", "", branchDisplayName(name));
         option.value = name;
+        option.title = name;
         select.append(option);
       }
       select.disabled = false;
@@ -528,7 +542,7 @@
     const before = branchHeads.get(beforeBranch);
     const after = branchHeads.get(afterBranch);
     if (!before || !after || beforeBranch === afterBranch) return;
-    action(before, after, beforeBranch, afterBranch);
+    action(before, after, branchDisplayName(beforeBranch), branchDisplayName(afterBranch));
   }
 
   async function compareRevisions(before, after, beforeLabel, afterLabel) {
@@ -603,7 +617,7 @@
         const actions = el("div", "revision-actions");
         const open = el("button", "inline-action", documentFile ? "View document at this revision" : "View model at this revision");
         open.type = "button";
-        open.addEventListener("click", () => openModel(revision.revision, revision.message, selectedBranch, "code"));
+        open.addEventListener("click", () => openModel(revision.revision, revision.message, branchDisplayName(selectedBranch), "code"));
         actions.append(open);
         if (revision.parents.length > 0) {
           const multipleParents = revision.parents.length > 1;
