@@ -138,10 +138,13 @@ branches in name-ordered pages of at most 64, bounded pages from retained
 revision history, and local review summaries. A review can be opened to inspect
 its observed branch revisions and bounded, newest-first immutable event
 history, including comments and their declared anchors. An open review accepts
-an unattributed local comment. The write route requires the per-run bearer
+an unattributed local comment on the whole project or an exact revision from
+the proposal. A revision-anchored event can open the retained model or file. The write route requires the per-run bearer
 token, an exact same-origin header, JSON content and a bounded request body;
 the core checks the exact review head and transaction ID. Reusing the same
-request after a lost reply is idempotent. Branches, model history and review
+request after a lost reply is idempotent; keep the same text and anchor
+when retrying. A Chrome WebGL2 check on Casa saved a revision-anchored
+comment, opened its exact revision, and returned to the same discussion. Branches, model history and review
 proposals remain read-only in the browser. The home page has a branch selector
 above a single model entry. It reads the exact head's message without
 traversing the revision graph. Selecting the model opens its read-only viewer

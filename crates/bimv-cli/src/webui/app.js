@@ -27,6 +27,7 @@
   let nextReviewEvent = null;
   let nextReviewAfter = null;
   let selectedReviewHead = null;
+  let pendingComment = null;
   let projectId = null;
   let canWriteComments = false;
   let activePanel = "contents";
@@ -932,11 +933,9 @@
 
   async function openReview(review) {
     if (selectedReview !== review.review) {
-      const form = document.querySelector("#comment-form");
-      delete form.dataset.transaction;
-      delete form.dataset.pendingText;
-      delete form.dataset.pendingReview;
-      delete form.dataset.pendingHead;
+      pendingComment = null;
+      document.querySelector("#comment-text").value = "";
+      document.querySelector("#comment-anchor").value = "";
     }
     selectedReview = review.review;
     selectedReviewHead = null;
@@ -992,6 +991,32 @@
     proposal.append(el("strong", "", page.heads_match_proposal ? "Yes" : "No"));
   }
 
+  function setCommentAnchors(proposal) {
+    const select = document.querySelector("#comment-anchor");
+    const previous = select.value;
+    const entries = new Map();
+    for (const [label, revision] of [
+      ["Proposed source", proposal.source],
+      ["Proposed destination", proposal.destination],
+      ["Merge base", proposal.base],
+      ["Recorded candidate", proposal.candidate],
+    ]) {
+      if (!revision) continue;
+      const labelList = entries.get(revision) ?? [];
+      labelList.push(label);
+      entries.set(revision, labelList);
+    }
+    const project = el("option", "", "Whole project");
+    project.value = "";
+    select.replaceChildren(project);
+    for (const [revision, labels] of entries) {
+      const option = el("option", "", `${labels.join(" / ")} · ${revision.slice(0, 12)}`);
+      option.value = revision;
+      select.append(option);
+    }
+    select.value = entries.has(previous) ? previous : "";
+  }
+
   function eventSummary(item) {
     const kind = item.event.kind;
     const data = item.event.data ?? {};
@@ -1020,6 +1045,7 @@
         statusPill.textContent = page.status;
         statusPill.className = `status-pill status-${page.status}`;
         renderReviewProposal(page);
+        setCommentAnchors(page.proposal);
         document.querySelector("#comment-form").hidden = !canWriteComments || page.status !== "open";
       }
       for (const item of page.events) {
@@ -1034,6 +1060,12 @@
           const anchor = item.event.data.anchor;
           const label = anchor.kind === "property" ? `${anchor.kind}: ${anchor.path}` : anchor.kind;
           card.append(el("p", "event-anchor", `Anchor: ${label}`));
+          if (/^[0-9a-f]{64}$/.test(anchor.revision ?? "")) {
+            const open = el("button", "inline-action", "Open anchored revision");
+            open.type = "button";
+            open.addEventListener("click", () => openModel(anchor.revision, "", "Review anchor", "reviews"));
+            card.append(open);
+          }
         }
         events.append(card);
       }
@@ -1058,54 +1090,48 @@
 
   async function addLocalComment(event) {
     event.preventDefault();
-    const form = document.querySelector("#comment-form");
     const submit = document.querySelector("#comment-submit");
-    const text = document.querySelector("#comment-text").value;
+    const textField = document.querySelector("#comment-text");
+    const select = document.querySelector("#comment-anchor");
+    const text = textField.value;
+    const revision = select.value;
     if (!canWriteComments || !selectedReview || !selectedReviewHead || !text.trim()) return;
-    if (form.dataset.transaction && form.dataset.pendingText !== text) {
-      status.textContent = "Retry the unchanged comment after an uncertain reply; reload the review before editing it.";
+    if (pendingComment && (pendingComment.text !== text || (pendingComment.anchor.revision ?? "") !== revision)) {
+      status.textContent = "Retry with the same comment and anchor after an uncertain reply.";
       status.classList.add("error");
       return;
     }
-    if (!form.dataset.transaction) {
+    if (!pendingComment) {
       try {
-        form.dataset.transaction = newTransactionId();
-        form.dataset.pendingText = text;
-        form.dataset.pendingReview = selectedReview;
-        form.dataset.pendingHead = selectedReviewHead;
+        pendingComment = {
+          review: selectedReview,
+          expected_head: selectedReviewHead,
+          transaction: newTransactionId(),
+          anchor: revision ? { kind: "revision", revision } : { kind: "project" },
+          text,
+        };
       } catch {
         status.textContent = "Secure random IDs are unavailable; this browser cannot add a comment.";
         status.classList.add("error");
         return;
       }
     }
+    const request = pendingComment;
     submit.disabled = true;
     try {
       await api("/api/review-comment", {
         method: "POST",
-        body: JSON.stringify({
-          review: form.dataset.pendingReview,
-          expected_head: form.dataset.pendingHead,
-          transaction: form.dataset.transaction,
-          anchor: { kind: "project" },
-          text,
-        }),
+        body: JSON.stringify(request),
       });
-      document.querySelector("#comment-text").value = "";
-      delete form.dataset.transaction;
-      delete form.dataset.pendingText;
-      delete form.dataset.pendingReview;
-      delete form.dataset.pendingHead;
+      if (request !== pendingComment) return;
+      pendingComment = null;
+      textField.value = "";
       status.textContent = "Comment added to the local review without verified user attribution.";
       status.classList.remove("error");
       await loadReviewEvents(null, true);
     } catch (error) {
-      if (error.status && error.status < 500) {
-        delete form.dataset.transaction;
-        delete form.dataset.pendingText;
-        delete form.dataset.pendingReview;
-        delete form.dataset.pendingHead;
-      }
+      if (request !== pendingComment) return;
+      if (error.status && error.status < 500) pendingComment = null;
       status.textContent = `Unable to add local comment: ${error.message}`;
       status.classList.add("error");
     } finally {
