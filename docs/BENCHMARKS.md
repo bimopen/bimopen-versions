@@ -3868,3 +3868,32 @@ objects or creating the reference again. Three exports, from one
 synchronous trial, one background trial and the recovered trial, matched
 the original synthetic file checksum. The working branch head stayed at
 the baseline throughout.
+
+### Status polling without a live head read
+
+At `cdef2ff`, the same release benchmark used the identical
+50,375,833-byte artifact and fresh-replica procedure. On one Linux
+x86-64 build the two host modes alternated: status polling with the
+working head observed at job acceptance, and the same status polling
+with an additional ordinary head read each cycle. Loops slept 5 ms
+between polls. System load (one-minute average 15.07–16.04) was observed,
+not isolated. Status samples below exclude the terminal receipt.
+
+| Mode and trial | Intake elapsed (s) | Running polls | Poll p95 (ms) | Poll max (ms) | Ordinary head max (ms) | Final receipt (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Poll 1 | 1.329 | 256 | 0.161 | 0.224 | | 0.236 |
+| Head 1 | 1.573 | 177 | 0.132 | 0.169 | 594.406 | 0.180 |
+| Head 2 | 1.325 | 175 | 0.141 | 0.198 | 349.278 | 0.224 |
+| Poll 2 | 1.299 | 249 | 0.188 | 0.267 | | 0.270 |
+| Poll 3 | 1.365 | 262 | 0.169 | 0.423 | | 0.275 |
+| Head 3 | 1.280 | 174 | 0.118 | 0.384 | 321.965 | 0.153 |
+
+All start replies reported the expected committed working head; all final
+receipts matched the received revision, and the working head stayed
+unchanged. One restore per mode matched the original file checksum.
+The observed polling tails were below half a millisecond in both
+modes. Ordinary head reads retained isolated stalls during the same
+transactions. The observed head returned at start is a snapshot, while
+the terminal receipt includes the storage-health check. This comparison
+demonstrates responsiveness of the status interface in this workload;
+it does not establish a bound on live repository reads or disk latency.
