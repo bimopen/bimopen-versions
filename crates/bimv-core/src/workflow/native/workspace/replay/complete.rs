@@ -232,7 +232,10 @@ impl StepRequest<'_> {
                 self.model.into(),
                 saved.request,
                 None,
-                Some((store.budget, store.limits.max_object_bytes)),
+                crate::draft_replay::DraftProof::Writer(
+                    store.budget,
+                    store.limits.max_object_bytes,
+                ),
             )?;
         }
         let revision = store.revision(rows.workspace.1)?;

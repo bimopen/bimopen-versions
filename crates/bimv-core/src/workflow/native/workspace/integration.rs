@@ -511,7 +511,7 @@ fn verify_pair(
         model.request,
         model.fingerprint,
         Some(model.additional),
-        Some((budget, limits.max_object_bytes)),
+        crate::draft_replay::DraftProof::Writer(budget, limits.max_object_bytes),
     )?;
     let objects = read.open_table(OBJECTS)?;
     let workspace = verify_workspace_receipt(

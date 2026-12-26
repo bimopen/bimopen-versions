@@ -182,7 +182,14 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for NativeObjects<T
         Err(Error::Invalid("read-only draft inspection".into()))
     }
 }
-struct Overlay<T> {
+pub(crate) enum DraftProof<'a> {
+    Local,
+    Writer(&'a WriterBudget, u64),
+    Cooperative(&'a dyn Fn() -> Result<()>),
+}
+
+struct Overlay<'a, T> {
+    checkpoint: Option<&'a dyn Fn() -> Result<()>>,
     native: NativeObjects<T>,
     objects: BTreeMap<ContentId, Vec<u8>>,
     remaining_reads: usize,
@@ -190,8 +197,9 @@ struct Overlay<T> {
     remaining_bytes: usize,
     retained_charge: u64,
 }
-impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<'_, T> {
     fn get(&mut self, id: ContentId) -> Result<Vec<u8>> {
+        self.checkpoint()?;
         if let Some((budget, _)) = &self.native.bounds {
             budget.delta_work(1)?;
         }
@@ -223,6 +231,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
         }
     }
     fn put(&mut self, bytes: &[u8]) -> Result<ContentId> {
+        self.checkpoint()?;
         self.remaining_puts = self
             .remaining_puts
             .checked_sub(1)
@@ -262,7 +271,11 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Objects for Overlay<T> {
         Ok(id)
     }
 }
-impl<T: ReadableTable<&'static [u8], &'static [u8]>> Overlay<T> {
+impl<T: ReadableTable<&'static [u8], &'static [u8]>> Overlay<'_, T> {
+    fn checkpoint(&self) -> Result<()> {
+        self.checkpoint.map_or(Ok(()), |check| check())
+    }
+
     fn verify_retained(
         &mut self,
         root: Option<ContentId>,
@@ -272,6 +285,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Overlay<T> {
         pending.extend(root);
         let mut seen = BTreeSet::new();
         while let Some(id) = pending.pop() {
+            self.checkpoint()?;
             if !seen.insert(id) {
                 continue;
             }
@@ -539,7 +553,14 @@ impl Repository {
         _limits: Limits,
     ) -> Result<()> {
         let tx = self.db.begin_read()?;
-        self.verify_model_revision_at(&tx, revision_id, request, fingerprint, additional, None)
+        self.verify_model_revision_at(
+            &tx,
+            revision_id,
+            request,
+            fingerprint,
+            additional,
+            DraftProof::Local,
+        )
     }
 
     pub(crate) fn verify_model_revision_at(
@@ -549,8 +570,16 @@ impl Repository {
         request: crate::merge_commit::ModelRequest<'_>,
         fingerprint: ContentId,
         additional: Option<&[ContentId]>,
-        bounds: Option<(&WriterBudget, u64)>,
+        proof: DraftProof<'_>,
     ) -> Result<()> {
+        let (bounds, checkpoint) = match proof {
+            DraftProof::Local => (None, None),
+            DraftProof::Writer(budget, cap) => (Some((budget, cap)), None),
+            DraftProof::Cooperative(check) => (None, Some(check)),
+        };
+        if let Some(check) = checkpoint {
+            check()?;
+        }
         let profile = crate::schema::read_profile(tx)?;
         if profile.base() != crate::schema::Profile::Draft
             || (additional.is_some() && !profile.has_dag())
@@ -620,6 +649,7 @@ impl Repository {
             .and_then(|n| n.checked_add(value_bytes))
             .ok_or(Error::Limit("draft replay scratch bytes"))?;
         let mut store = Overlay {
+            checkpoint,
             native,
             objects: BTreeMap::new(),
             remaining_reads: read_work,
@@ -1108,10 +1138,38 @@ mod tests {
         ));
     }
     #[test]
+    fn retained_replay_checks_deadline_during_reconstruction() {
+        let (_directory, repository, request, revision) = fixture();
+        let fingerprint = repository.bounded_revision(revision).unwrap().request;
+        let tx = repository.db.begin_read().unwrap();
+        let checks = std::cell::Cell::new(0);
+        let check = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                return Err(Error::Limit("test replay deadline"));
+            }
+            Ok(())
+        };
+        assert!(matches!(
+            repository.verify_model_revision_at(
+                &tx,
+                revision,
+                (&request).into(),
+                fingerprint,
+                None,
+                DraftProof::Cooperative(&check),
+            ),
+            Err(Error::Limit("test replay deadline"))
+        ));
+        assert_eq!(checks.get(), 3);
+    }
+
+    #[test]
     fn cached_payload_is_not_cloned_as_a_structural_node() {
         let (_directory, repository, _first, _revision) = fixture();
         let tx = repository.db.begin_read().unwrap();
         let mut overlay = Overlay {
+            checkpoint: None,
             native: NativeObjects {
                 table: tx.open_table(OBJECTS).unwrap(),
                 remaining: 1,

@@ -1110,7 +1110,7 @@ fn recover_record_batch_at_current_storage(
         (&request).into(),
         fingerprint,
         None,
-        None,
+        crate::draft_replay::DraftProof::Cooperative(&|| cx.check()),
     )?;
     cx.check()?;
     Ok(Some(receipt))
