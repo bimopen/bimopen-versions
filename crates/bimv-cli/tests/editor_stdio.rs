@@ -3372,6 +3372,8 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
     let mut miss = second.clone();
     miss["transaction"] = json!(TransactionId::from_bytes([4; 16]));
     restarted.refuse(json!({"op":"recover_edit","batch":miss}), "limit");
+    miss["declaration"] = json!(ContentId::hash(b"incorrect declaration on a miss"));
+    restarted.refuse(json!({"op":"recover_edit","batch":miss}), "invalid");
 
     let mut modified = second.clone();
     modified["message"] = json!("Changed request after lost reply");

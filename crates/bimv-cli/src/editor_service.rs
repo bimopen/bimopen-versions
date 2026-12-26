@@ -1236,6 +1236,17 @@ impl<'repo> Service<'repo> {
                     match recover_retained_record_batch(self.repo, &batch, caps, &mut batch_cx)? {
                         Some(receipt) => Some(receipt),
                         None => {
+                            let (declaration_id, declaration) =
+                                read_revision_declaration(self.repo, batch.base, &mut batch_cx)?
+                                    .ok_or_else(|| {
+                                        invalid("missing generic adapter declaration")
+                                    })?;
+                            if declaration_id != batch.declaration {
+                                return Err(invalid(
+                                    "adapter batch baseline or declaration mismatch",
+                                ));
+                            }
+                            require_incremental(&declaration)?;
                             let mut cx = OperationContext::new(
                                 self.baseline_limits,
                                 &clock,
@@ -1243,7 +1254,6 @@ impl<'repo> Service<'repo> {
                             )?;
                             let snapshot =
                                 NativeRecordSnapshot::open(self.repo, batch.base, &mut cx)?;
-                            require_incremental(snapshot.declaration())?;
                             let request = prepare_record_batch(&snapshot, &batch, &mut batch_cx)?;
                             recover_prepared_record_batch(self.repo, &request, caps, &batch_cx)?
                         }

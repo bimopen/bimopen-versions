@@ -1066,8 +1066,9 @@ native snapshots match the exact expected records, including insertion and
 subsequent deletion of a present empty value. This qualifies the synthetic
 client path; it does not exercise BIMopen document capture.
 
-When the receipt is absent, BIMopen Versions still verifies the complete historical
-baseline under the launch baseline limits before returning a verified miss.
+When the receipt is absent, BIMopen Versions checks the adapter declaration
+at the exact historical revision before scanning the baseline. A verified miss
+still requires the complete scan under the launch baseline limits.
 If the transaction becomes visible during that verification, recovery checks
 the receipt and reconstructs its resulting root in the same pinned read.
 The adapter request deadline applies during receipt reconstruction in both
