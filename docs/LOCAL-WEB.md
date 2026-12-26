@@ -112,6 +112,14 @@ and offers their comparison. These recorded revisions remain available after
 the working branch advances. A 3D comparison requires compatible scenes for
 both revisions, as with other revision comparisons.
 
+A Linux smoke check at source commit `26f7e68` opened a replica with a
+received rebase event in Chrome 159. It opened the event list, selected each
+historical revision and verified the displayed identities. The fixture
+had no scenes, so the 3D view reported them unavailable. Its **Record details**
+action compared the exact pair, and refreshing the history still showed one
+retained event. This check covered navigation and fallback on the received
+event; it did not measure rendering performance.
+
 ## Back up a project with archived scenes
 
 ```sh
