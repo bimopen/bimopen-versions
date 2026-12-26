@@ -34,6 +34,8 @@ pub struct CacheTransfer {
     pub delta_head: Option<ContentId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replica_snapshot: Option<ContentId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ref_event: Option<ContentId>,
     pub total_bytes: u64,
     pub total_chunks: usize,
     pub retained_chunks: usize,
@@ -233,6 +235,13 @@ impl Scan {
         Ok(())
     }
 }
+#[derive(Clone, Copy)]
+enum CacheScope {
+    All,
+    ModelDeltas(ProjectId),
+    RefEvents(ProjectId),
+}
+
 /// Validate the complete bounded cache once, then return an exclusive-ID page.
 pub fn list_cache(
     root: &Path,
@@ -240,7 +249,7 @@ pub fn list_cache(
     l: DiscoveryLimits,
     after: Option<ContentId>,
 ) -> Result<CacheListReport> {
-    list_cache_scope(root, t, l, after, None, &NeverCancelled)
+    list_cache_scope(root, t, l, after, CacheScope::All, &NeverCancelled)
 }
 
 /// Validate the bounded cache and page only model deltas for this project.
@@ -264,7 +273,14 @@ pub fn list_cached_model_deltas_cancellable(
     after: Option<ContentId>,
     cancellation: &dyn Cancellation,
 ) -> Result<CacheListReport> {
-    list_cache_scope(root, t, l, after, Some(project), cancellation)
+    list_cache_scope(
+        root,
+        t,
+        l,
+        after,
+        CacheScope::ModelDeltas(project),
+        cancellation,
+    )
 }
 
 /// Capture all eligible model delta descriptors and release the cache lock.
@@ -280,9 +296,27 @@ pub fn observe_cached_model_deltas(
         root,
         t,
         l,
-        Some(project),
+        CacheScope::ModelDeltas(project),
         cancellation,
         Deadline::new(t.max_duration),
+    )
+}
+
+/// Validate the bounded cache and page explicit reference events for a project.
+pub fn list_cached_ref_events(
+    root: &Path,
+    project: ProjectId,
+    t: Limits,
+    l: DiscoveryLimits,
+    after: Option<ContentId>,
+) -> Result<CacheListReport> {
+    list_cache_scope(
+        root,
+        t,
+        l,
+        after,
+        CacheScope::RefEvents(project),
+        &NeverCancelled,
     )
 }
 
@@ -291,11 +325,11 @@ fn list_cache_scope(
     t: Limits,
     l: DiscoveryLimits,
     after: Option<ContentId>,
-    delta_project: Option<ProjectId>,
+    scope: CacheScope,
     cancellation: &dyn Cancellation,
 ) -> Result<CacheListReport> {
     let deadline = Deadline::new(t.max_duration);
-    let observation = scan_cache_scope(root, t, l, delta_project, cancellation, deadline)?;
+    let observation = scan_cache_scope(root, t, l, scope, cancellation, deadline)?;
     let report = observation.page_with_deadline(after, l.max_output_transfers, deadline)?;
     if cancellation.is_cancelled() {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
@@ -307,7 +341,7 @@ fn scan_cache_scope(
     root: &Path,
     t: Limits,
     l: DiscoveryLimits,
-    delta_project: Option<ProjectId>,
+    scope: CacheScope,
     cancellation: &dyn Cancellation,
     d: Deadline,
 ) -> Result<CacheObservation> {
@@ -467,6 +501,7 @@ fn scan_cache_scope(
             checksum: manifest.checksum,
             delta_head: manifest.is_delta().then_some(manifest.backup_snapshot),
             replica_snapshot: manifest.is_replica().then_some(manifest.backup_snapshot),
+            ref_event: manifest.is_event().then_some(manifest.backup_snapshot),
             total_bytes: manifest.total_bytes,
             total_chunks: manifest.chunks.len(),
             retained_chunks: retained,
@@ -505,14 +540,20 @@ fn scan_cache_scope(
             return Err(invalid("unplanned pending discovery content"));
         }
     }
-    if let Some(project) = delta_project {
-        rows.retain(|row| row.project == project && row.delta_head.is_some());
+    match scope {
+        CacheScope::All => {}
+        CacheScope::ModelDeltas(project) => {
+            rows.retain(|row| row.project == project && row.delta_head.is_some());
+        }
+        CacheScope::RefEvents(project) => {
+            rows.retain(|row| row.project == project && row.ref_event.is_some());
+        }
     }
     rows.sort_by_key(|row| row.id);
     check()?;
     Ok(CacheObservation {
         rows,
-        omitted_pending_transfer: if delta_project.is_none() {
+        omitted_pending_transfer: if matches!(scope, CacheScope::All) {
             omitted
         } else {
             None

@@ -46,7 +46,7 @@ use bimv_exchange::{
     ExchangeLimits,
     transfer::{
         CacheListReport, CacheObservation, DiscoveryLimits, Limits, list_cached_model_deltas,
-        observe_cached_model_deltas,
+        list_cached_ref_events, observe_cached_model_deltas,
     },
 };
 use clap::Args;
@@ -258,6 +258,10 @@ enum Request {
         checksum: ContentId,
         event: ContentId,
     },
+    CachedRefEvents {
+        after: Option<ContentId>,
+        limit: u16,
+    },
     CachedDeltas {
         after: Option<ContentId>,
         limit: u16,
@@ -462,6 +466,9 @@ enum Reply {
         checksum: ContentId,
         received: RefEventImportReport,
     },
+    CachedRefEvents {
+        cache: CacheListReport,
+    },
     CachedDeltas {
         cache: CacheListReport,
     },
@@ -570,6 +577,24 @@ impl Intake {
             ..DiscoveryLimits::default()
         };
         list_cached_model_deltas(&self.cache, project, self.transfer, discovery, after)
+            .map_err(cache_discovery_error)
+    }
+
+    fn list_ref_events(
+        &self,
+        project: ProjectId,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<CacheListReport> {
+        if !(1..=MAX_CACHE_PAGE_ROWS).contains(&limit) {
+            return Err(Error::Limit("cached reference-event page size"));
+        }
+        self.check_cache_location()?;
+        let discovery = DiscoveryLimits {
+            max_output_transfers: usize::from(limit),
+            ..DiscoveryLimits::default()
+        };
+        list_cached_ref_events(&self.cache, project, self.transfer, discovery, after)
             .map_err(cache_discovery_error)
     }
 
@@ -992,6 +1017,17 @@ impl<'repo> Service<'repo> {
                     transfer,
                     checksum,
                     received,
+                })
+            }
+            Request::CachedRefEvents { after, limit } => {
+                let intake = self
+                    .intake
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                if !self.repo.supports_ref_events()? {
+                    return Err(invalid("repository does not retain reference events"));
+                }
+                Ok(Reply::CachedRefEvents {
+                    cache: intake.list_ref_events(self.repo.project(), after, limit)?,
                 })
             }
             Request::CachedDeltas { after, limit } => {
@@ -1482,6 +1518,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);
+    ready["cached_ref_event_pages"] = json!(delta_intake && ref_events);
     ready["background_open_edit"] = json!(branch.is_some());
     ready["background_recover_edit"] = json!(branch.is_some());
     ready["local_revert"] = json!(branch.is_some());

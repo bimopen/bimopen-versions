@@ -490,6 +490,16 @@ requires its declared local bases. This operation concerns one explicitly
 selected event; it does not establish that the source's event history is
 complete or that its origin is authenticated.
 
+With `cached_ref_event_pages`, request `cached_ref_events` with `after`
+(null for the first page) and a `limit` from 1 to 100. Each row for the
+editor's project supplies `id`, `checksum` and `ref_event` for intake, along
+with observed chunk counts and readiness. Pass the page's `next` as the
+exclusive cursor until it is null. A restarted editor can recover those
+identifiers from the cache even when the transfer process lost its reply.
+The Rust client exposes `cached_ref_event_pages_available` and
+`cached_ref_events`. Each page makes a fresh, synchronous bounded scan.
+The existing model-delta listing continues to select only model deltas.
+
 Use `{"op":"cached_deltas","after":null,"limit":32}` to rediscover
 downloads in the configured cache, including after restarting the editor or
 losing the download process's response. Pages contain `result.cache.transfers`

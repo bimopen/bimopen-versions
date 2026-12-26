@@ -399,6 +399,30 @@ struct ImportedDeltaReply {
     delta: ImportedDelta,
 }
 
+/// Read-only observation of a selected reference-event transfer.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CachedRefEvent {
+    pub id: ContentId,
+    pub project: ProjectId,
+    pub checksum: ContentId,
+    pub ref_event: ContentId,
+    pub total_bytes: u64,
+    pub total_chunks: usize,
+    pub retained_chunks: usize,
+    pub missing_chunks: usize,
+    pub transport_complete: bool,
+    pub assembly_present: bool,
+    pub assembly_verified: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CachedRefEventPage {
+    pub transfers: Vec<CachedRefEvent>,
+    #[serde(deserialize_with = "present_option")]
+    pub next: Option<ContentId>,
+    pub pending_maintenance: bool,
+}
+
 /// Identity and counts of the complete retained reference-event capsule.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RefEventCapsule {
@@ -584,6 +608,7 @@ pub struct EditorClient<R, W> {
     delta_offers: bool,
     delta_intake: bool,
     ref_event_intake: bool,
+    cached_ref_event_pages: bool,
     structured_integration: bool,
     local_branch_integration: bool,
     explicit_integration_base: bool,
@@ -734,6 +759,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             ref_event_intake: greeting.ref_event_intake,
+            cached_ref_event_pages: greeting.cached_ref_event_pages,
             structured_integration: greeting.structured_integration,
             local_branch_integration: greeting.local_branch_integration,
             explicit_integration_base: greeting.explicit_integration_base,
@@ -1539,6 +1565,53 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(delta)
     }
 
+    pub fn cached_ref_event_pages_available(&self) -> bool {
+        self.cached_ref_event_pages
+    }
+
+    /// Scan one event page synchronously. Separate calls observe the cache afresh.
+    pub fn cached_ref_events(
+        &mut self,
+        after: Option<ContentId>,
+        limit: u16,
+    ) -> Result<CachedRefEventPage> {
+        if !self.cached_ref_event_pages {
+            return Err(Error::Input(
+                "editor reference-event cache discovery is unavailable",
+            ));
+        }
+        if !(1..=MAX_CACHED_DELTA_ROWS).contains(&limit) {
+            return Err(Error::Input("invalid cached reference-event page size"));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            cache: CachedRefEventPage,
+        }
+        let Reply { cache } = self.request(Request::CachedRefEvents { after, limit })?;
+        let mut previous = after;
+        for row in &cache.transfers {
+            if row.project != self.target.project
+                || previous.is_some_and(|id| row.id <= id)
+                || row.total_bytes == 0
+                || row.total_chunks == 0
+                || row.retained_chunks.checked_add(row.missing_chunks) != Some(row.total_chunks)
+                || row.transport_complete != (row.missing_chunks == 0)
+                || (row.assembly_verified && !row.assembly_present)
+            {
+                return self.protocol_error("invalid cached reference-event row");
+            }
+            previous = Some(row.id);
+        }
+        if cache.transfers.len() > usize::from(limit)
+            || cache.next.is_some_and(|next| {
+                cache.transfers.len() != usize::from(limit) || Some(next) != previous
+            })
+        {
+            return self.protocol_error("invalid cached reference-event pagination");
+        }
+        Ok(cache)
+    }
+
     pub fn ref_event_intake(&self) -> bool {
         self.ref_event_intake
     }
@@ -2219,6 +2292,8 @@ struct Greeting {
     #[serde(default)]
     ref_event_intake: bool,
     #[serde(default)]
+    cached_ref_event_pages: bool,
+    #[serde(default)]
     structured_integration: bool,
     #[serde(default)]
     local_branch_integration: bool,
@@ -2479,6 +2554,10 @@ enum Request<'a> {
         transfer: ContentId,
         checksum: ContentId,
         event: ContentId,
+    },
+    CachedRefEvents {
+        after: Option<ContentId>,
+        limit: u16,
     },
     CachedDeltas {
         after: Option<ContentId>,

@@ -2546,6 +2546,14 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     let import = json!({
         "op":"import_ref_event","transfer":transfer,"checksum":capsule.snapshot,"event":capsule.event
     });
+    let cached = recipient.ok(json!({"op":"cached_ref_events","after":null,"limit":1}));
+    let event = &cached["cache"]["transfers"][0];
+    assert_eq!(event["ref_event"], json!(capsule.event));
+    assert_eq!(event["id"], json!(transfer));
+    assert_eq!(event["transport_complete"], false);
+    assert!(cached["cache"]["next"].is_null());
+    let deltas = recipient.ok(json!({"op":"cached_deltas","after":null,"limit":1}));
+    assert_eq!(deltas["cache"]["transfers"], json!([]));
     let incomplete = recipient.call(import.clone());
     assert_eq!(incomplete["ok"], false, "{incomplete}");
     assert_eq!(
@@ -2623,8 +2631,25 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     )
     .unwrap();
     assert!(client.ref_event_intake());
+    assert!(client.cached_ref_event_pages_available());
+    let first = client.cached_ref_events(None, 1).unwrap();
+    let next = first.next.unwrap();
+    let second = client.cached_ref_events(Some(next), 1).unwrap();
+    assert!(second.next.is_none());
+    assert_eq!(first.transfers.len(), 1);
+    assert_eq!(second.transfers.len(), 1);
+    assert!(first.transfers[0].id < second.transfers[0].id);
+    let descriptor = first
+        .transfers
+        .iter()
+        .chain(&second.transfers)
+        .find(|row| row.id == transfer)
+        .unwrap();
+    assert!(descriptor.transport_complete);
+    assert_eq!(descriptor.checksum, thin.snapshot);
+    assert_eq!(descriptor.ref_event, thin.event);
     let imported = client
-        .import_cached_ref_event(transfer, thin.snapshot, thin.event)
+        .import_cached_ref_event(descriptor.id, descriptor.checksum, descriptor.ref_event)
         .unwrap();
     assert_eq!(imported.checksum, thin.snapshot);
     assert_ne!(imported.checksum, imported.received.capsule.snapshot);

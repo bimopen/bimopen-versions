@@ -7,7 +7,8 @@ mod manifest;
 pub use maintenance::discovery::{
     CacheListReport, CacheObservation, CacheTransfer, DiscoveryLimits, MaintenanceObservation,
     MaintenancePhase, MaintenanceStatus, list_cache, list_cached_model_deltas,
-    list_cached_model_deltas_cancellable, maintenance_status, observe_cached_model_deltas,
+    list_cached_model_deltas_cancellable, list_cached_ref_events, maintenance_status,
+    observe_cached_model_deltas,
 };
 pub use maintenance::{
     MaintenanceAction, MaintenanceLimits, MaintenanceReport, MaintenanceRequest,
