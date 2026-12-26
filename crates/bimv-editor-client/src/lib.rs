@@ -12,9 +12,10 @@ use bimv_core::{
 };
 pub use bimv_core::{DeltaBaseOffer, adapter::projection::ExportedProjection};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     net::{Ipv4Addr, SocketAddrV4},
 };
 
@@ -66,6 +67,8 @@ pub enum Error {
     Protocol(&'static str),
     #[error("could not verify editor declaration: {0}")]
     DeclarationVerification(#[source] bimv_core::Error),
+    #[error("could not write editor batch file: {0}")]
+    BatchFileWrite(#[source] io::Error),
     #[error("editor connection is closed")]
     Closed,
     #[error("editor transport: {0}")]
@@ -2081,24 +2084,48 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     /// Encode exact bytes for the host to publish under the returned filename
     /// in its private inbox. Keep those bytes and their descriptor for recovery.
     pub fn encode_edit_batch_file(&self, batch: &RecordBatch) -> Result<(EditBatchFile, Vec<u8>)> {
+        let mut bytes = Vec::new();
+        let file = self.write_edit_batch_file(batch, &mut bytes)?;
+        Ok((file, bytes))
+    }
+
+    /// Stream exact JSON to an unpublished host-owned output. The host can
+    /// publish it under the returned filename after flushing and syncing
+    /// its storage. On error, discard any partial output.
+    pub fn write_edit_batch_file(
+        &self,
+        batch: &RecordBatch,
+        output: impl Write,
+    ) -> Result<EditBatchFile> {
         self.require_target(batch)?;
         let limits = self
             .edit_batch_file_limits
             .ok_or(Error::Input("editor batch file input is unavailable"))?;
-        let bytes = encode_bounded(
-            &BatchRef::from(batch),
-            limits.max_file_bytes,
-            "editor batch exceeds file size",
-        )?;
-        let file = EditBatchFile {
+        let mut writer = BatchFileWriter {
+            output,
+            hash: Sha256::new(),
+            bytes: 0,
+            maximum: limits.max_file_bytes,
+            exceeds_limit: false,
+        };
+        let written = {
+            let mut buffered = BufWriter::with_capacity(64 << 10, &mut writer);
+            serde_json::to_writer(&mut buffered, &BatchRef::from(batch))
+                .map_err(io::Error::other)
+                .and_then(|()| buffered.flush())
+        };
+        if writer.exceeds_limit {
+            return Err(Error::Input("editor batch exceeds file size"));
+        }
+        written.map_err(Error::BatchFileWrite)?;
+        Ok(EditBatchFile {
             project: batch.project,
             branch: batch.branch.clone(),
             base: batch.base,
             declaration: batch.declaration,
-            digest: ContentId::hash(&bytes),
-            bytes: bytes.len(),
-        };
-        Ok((file, bytes))
+            digest: ContentId::from_bytes(writer.hash.finalize().into()),
+            bytes: writer.bytes,
+        })
     }
 
     /// Prepare a batch whose exact bytes the host has published in the inbox.
@@ -3141,6 +3168,31 @@ struct ChangeRef<'a> {
     key: &'a [u8],
     expected_blob: Option<ContentId>,
     value: Option<&'a [u8]>,
+}
+
+struct BatchFileWriter<W> {
+    output: W,
+    hash: Sha256,
+    bytes: usize,
+    maximum: usize,
+    exceeds_limit: bool,
+}
+
+impl<W: Write> Write for BatchFileWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.maximum - self.bytes {
+            self.exceeds_limit = true;
+            return Err(io::Error::other("editor batch exceeds file size"));
+        }
+        let written = self.output.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        self.bytes += written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
 }
 
 fn read_frame<T: DeserializeOwned>(input: &mut impl Read, maximum: usize) -> Result<T> {

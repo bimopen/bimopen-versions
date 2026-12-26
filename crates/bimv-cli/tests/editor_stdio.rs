@@ -570,9 +570,16 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
         }],
         message: "Save large resource".into(),
     };
-    let (file, bytes) = client.encode_edit_batch_file(&change).unwrap();
+    let mut temporary = tempfile::NamedTempFile::new_in(inbox.path()).unwrap();
+    let file = client
+        .write_edit_batch_file(&change, temporary.as_file_mut())
+        .unwrap();
+    let bytes = fs::read(temporary.path()).unwrap();
     assert!(bytes.len() > 8 << 20);
     assert_eq!(file.digest(), ContentId::hash(&bytes));
+    let (buffered_file, buffered_bytes) = client.encode_edit_batch_file(&change).unwrap();
+    assert_eq!(buffered_file, file);
+    assert_eq!(buffered_bytes, bytes);
     let path = inbox.path().join(file.filename());
     assert!(matches!(
         client.prepare_edit_file(&file),
@@ -589,7 +596,8 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
             ..
         })
     ));
-    fs::write(&path, &bytes).unwrap();
+    fs::remove_file(&path).unwrap();
+    temporary.persist_noclobber(&path).unwrap();
     client.prepare_edit_file(&file).unwrap();
     disconnect.set(true);
     assert!(matches!(
