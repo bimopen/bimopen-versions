@@ -2414,6 +2414,29 @@ run was worse, while the final pair was nearly equal. This experiment
 does not establish the cause of the timing difference or demonstrate
 a speedup. Production timing requires a controlled release-build run.
 
+### Release-build repeat
+
+Independent default release builds of `d831e93` and `c80c268` used the
+same machine, bundle and fresh-replica procedure. The bundle was read
+completely before every timed import. Runs were interleaved old, new,
+new, old, new, old, old, new. One-minute system load at import start
+ranged from 11.50 to 12.89 on a 16-logical-CPU machine. Load and storage
+activity from other processes were not isolated.
+
+| Build | Wall samples (s) | Median wall (s) | Median CPU (s) | Output blocks per run |
+|---|---|---:|---:|---:|
+| Separate payload copy | 2.816, 2.804, 3.024, 2.768 | 2.810 | 2.615 | 702,240 |
+| Bounded reread from the open bundle | 3.060, 2.965, 2.893, 3.183 | 3.013 | 2.546 | 609,424 |
+
+CPU time is child user plus system time. Output blocks use Linux
+`getrusage` accounting. The reduction of 92,816 blocks is approximately
+47.5 MB at 512 bytes per block and was identical for every run. The
+new path used 2.7% less median CPU time and 7.2% more median elapsed
+time. Wall-time ranges overlap. The run confirms lower write traffic
+and does not demonstrate a wall-time improvement. All eight import
+reports were identical, both native round trips preserved 1,417 rows,
+and the original sample checksum was unchanged.
+
 ## Exact catalog preflight across 80 publications (2026-12-01)
 
 Source: [catalog-preflight JSON](benchmarks/catalog-preflight-2026-12-01.json). This release-mode integration scenario runs the actual `publish` API 80 times on one local repository, growing the catalog to 80 advertisements under `max_history_work = 300`. Each publication preflights the exact tree transition in an abort-only writer transaction before durable publication.
