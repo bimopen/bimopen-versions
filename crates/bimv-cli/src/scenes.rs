@@ -85,9 +85,9 @@ pub(crate) enum SceneCommand {
         path: PathBuf,
         revision: ContentId,
         input: PathBuf,
-        /// Name of the captured view or extent.
+        /// Name of the captured view or extent. Required for captures without a scope.
         #[arg(long)]
-        view_scope: String,
+        view_scope: Option<String>,
         /// Archive the geometry as spatial blocks instead of one scene.
         #[arg(long)]
         spatial: bool,
@@ -336,13 +336,12 @@ fn attach_bimopen_capture(
     path: &Path,
     revision: ContentId,
     input: &Path,
-    view_scope: String,
+    view_scope: Option<String>,
     spatial_mesh_limit: Option<usize>,
 ) -> Result<Value> {
-    if view_scope.trim().is_empty()
-        || view_scope.len() > 200
-        || view_scope.chars().any(char::is_control)
-    {
+    if view_scope.as_ref().is_some_and(|scope| {
+        scope.trim().is_empty() || scope.len() > 200 || scope.chars().any(char::is_control)
+    }) {
         return Err(Error::Invalid(
             "capture view scope must contain 1 to 200 printable bytes".into(),
         ));
@@ -383,6 +382,16 @@ fn attach_bimopen_capture(
             "BIMopen scene capture length changed while reading".into(),
         ));
     }
+    let view_scope = match (scene.capture_scope(), view_scope) {
+        (Some(captured), Some(requested)) if captured != requested => {
+            return Err(Error::Invalid(
+                "requested view scope differs from the capture".into(),
+            ));
+        }
+        (Some(captured), _) => captured.to_owned(),
+        (None, Some(requested)) => requested,
+        (None, None) => return Err(Error::Invalid("this capture requires --view-scope".into())),
+    };
     let bounds = scene
         .bounds()
         .ok_or_else(|| Error::Invalid("BIMopen capture contains no mesh geometry".into()))?;

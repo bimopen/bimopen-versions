@@ -49,13 +49,14 @@ pub struct HostPart {
 }
 
 /// One checked pair of query results from the same host invocation.
-/// A scene producer still supplies the view scope and retained revision.
+/// The caller supplies the retained revision.
 pub struct HostSceneInput {
     elements: BTreeMap<u64, HostElement>,
     parts: Vec<HostPart>,
     bounds: Option<Bounds3>,
     element_bounds: BTreeMap<u64, Bounds3>,
     permanent_ids: bool,
+    capture_scope: Option<String>,
 }
 
 impl HostSceneInput {
@@ -91,25 +92,56 @@ impl HostSceneInput {
         limits: SceneLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
-        const MAGIC: &[u8; 8] = b"BIMVQ\0\x01\0";
         let mut header = [0; 24];
         cx.check()?;
         capture
             .read_exact(&mut header)
             .map_err(|_| Error::Invalid("incomplete BIMopen scene query capture header"))?;
-        if &header[..8] != MAGIC {
-            return Err(Error::Invalid("unsupported BIMopen scene query capture"));
-        }
+        let scope_bytes = match &header[..8] {
+            b"BIMVQ\0\x01\0" => None,
+            b"BIMVQ\0\x02\0" => {
+                if limits.max_scene_bytes.min(cx.remaining_input_bytes()) < 26 {
+                    return Err(Error::Limit("scene query capture bytes"));
+                }
+                let mut length = [0; 2];
+                capture.read_exact(&mut length).map_err(|_| {
+                    Error::Invalid("incomplete BIMopen scene query capture scope length")
+                })?;
+                let length = usize::from(u16::from_be_bytes(length));
+                if !(1..=200).contains(&length) {
+                    return Err(Error::Invalid(
+                        "invalid BIMopen scene query capture scope length",
+                    ));
+                }
+                Some(length)
+            }
+            _ => return Err(Error::Invalid("unsupported BIMopen scene query capture")),
+        };
         let element_bytes = u64::from_be_bytes(header[8..16].try_into().unwrap());
         let part_bytes = u64::from_be_bytes(header[16..24].try_into().unwrap());
+        let scope_overhead = scope_bytes.map_or(0, |length| length + 2);
         let total = element_bytes
             .checked_add(part_bytes)
-            .and_then(|size| size.checked_add(header.len() as u64))
+            .and_then(|size| size.checked_add((header.len() + scope_overhead) as u64))
             .ok_or(Error::Limit("scene query capture bytes"))?;
         if total > limits.max_scene_bytes.min(cx.remaining_input_bytes()) as u64 {
             return Err(Error::Limit("scene query capture bytes"));
         }
         cx.charge_input(total as usize)?;
+        let scope = if let Some(length) = scope_bytes {
+            let mut bytes = vec![0; length];
+            capture
+                .read_exact(&mut bytes)
+                .map_err(|_| Error::Invalid("incomplete BIMopen scene query capture scope"))?;
+            let scope = String::from_utf8(bytes)
+                .map_err(|_| Error::Invalid("BIMopen scene query capture scope is not UTF-8"))?;
+            if scope.trim().is_empty() || scope.chars().any(char::is_control) {
+                return Err(Error::Invalid("invalid BIMopen scene query capture scope"));
+            }
+            Some(scope)
+        } else {
+            None
+        };
         let mut elements = capture.by_ref().take(element_bytes);
         let elements_by_id = Self::decode_elements(
             serde_json::Deserializer::from_reader(BufReader::new(&mut elements)),
@@ -121,7 +153,7 @@ impl HostSceneInput {
             ));
         }
         let mut parts = capture.by_ref().take(part_bytes);
-        let scene = Self::decode_parts(
+        let mut scene = Self::decode_parts(
             elements_by_id,
             serde_json::Deserializer::from_reader(BufReader::new(&mut parts)),
             limits,
@@ -143,7 +175,13 @@ impl HostSceneInput {
                 "trailing data in BIMopen scene query capture",
             ));
         }
+        scene.capture_scope = scope;
         Ok(scene)
+    }
+
+    /// View name recorded by the capture producer, when present.
+    pub fn capture_scope(&self) -> Option<&str> {
+        self.capture_scope.as_deref()
     }
 
     /// Decode host query arrays from streams without holding the JSON bodies.
@@ -282,6 +320,7 @@ impl HostSceneInput {
             bounds,
             element_bounds,
             permanent_ids: false,
+            capture_scope: None,
         })
     }
 
@@ -451,6 +490,27 @@ mod tests {
             HostSceneInput::from_plugin_capture(bytes, limits, &mut cx)
         };
         let scene = decode(&capture, limits).unwrap();
+        assert_eq!(scene.capture_scope(), None);
+        let mut named = capture.clone();
+        named[6] = 2;
+        named.splice(24..24, [0, 3, b'3', b' ', b'D']);
+        let named_scene = decode(&named, limits).unwrap();
+        assert_eq!(named_scene.capture_scope(), Some("3 D"));
+        assert_eq!(named_scene.parts().len(), 2);
+        let mut invalid_scope = named.clone();
+        invalid_scope[26] = 0xff;
+        assert!(decode(&invalid_scope, limits).is_err());
+        assert!(decode(&named[..27], limits).is_err());
+        assert!(
+            decode(
+                &named,
+                SceneLimits {
+                    max_scene_bytes: named.len() - 1,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
         assert_eq!(scene.parts().len(), 2);
         assert_eq!(scene.bounds().unwrap().max, [1.0, 1.0, 2.0]);
         assert!(decode(&capture[..capture.len() - 1], limits).is_err());

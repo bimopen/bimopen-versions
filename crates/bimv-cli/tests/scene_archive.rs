@@ -124,11 +124,31 @@ fn attaches_manual_capture_to_a_retained_bimopen_revision() {
             scope,
         ]
     };
+    let automatic = || {
+        [
+            "scene",
+            "attach-bimopen-capture",
+            path.to_str().unwrap(),
+            &revision,
+            input.to_str().unwrap(),
+        ]
+    };
+    assert!(!call(&automatic()).status.success());
     assert!(!call(&attach(&opaque, "Coordination 3D")).status.success());
-    assert!(!path.join("scenes").exists());
-    let first = run(&attach(&revision, "Coordination 3D"));
-    assert_eq!(first, run(&attach(&revision, "Coordination 3D")));
+    bytes[6] = 2;
+    let scope = b"Coordination 3D";
+    bytes.splice(
+        24..24,
+        (scope.len() as u16)
+            .to_be_bytes()
+            .into_iter()
+            .chain(scope.iter().copied()),
+    );
+    fs::write(&input, &bytes).unwrap();
     assert!(!call(&attach(&revision, "Another view")).status.success());
+    assert!(!path.join("scenes").exists());
+    let first = run(&automatic());
+    assert_eq!(first, run(&attach(&revision, "Coordination 3D")));
     let spatial = |max_meshes| {
         [
             attach(&revision, "Coordination 3D").as_slice(),

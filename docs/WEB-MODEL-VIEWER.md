@@ -546,27 +546,30 @@ The host looks for a component filename matching the manifest ID.
 Versions repository or write the BIMopen model.
 
 The capture is bounded to 32 MiB after the host returns the query data.
-Its binary envelope is the eight-byte marker `BIMVQ\0\x01\0`, two
-unsigned big-endian 64-bit lengths, then the original element and part
-JSON arrays. The lengths and input limits are verified by
-`HostSceneInput::from_plugin_capture`. The reader decodes each array in
-sequence, keeping the checked metadata and geometry without buffering the
-raw capture. The CLI hashes the bytes during that same read. It returns representation-only
-query identities unless the host supplies a permanent mapping. The
-capture alone does not bind to a committed revision or certify complete
+Version 2 of the capture envelope starts with the eight-byte marker
+`BIMVQ\0\x02\0`, two unsigned big-endian 64-bit lengths for the query
+arrays, an unsigned big-endian 16-bit view-name length, and that many
+UTF-8 bytes. The original element and part JSON arrays follow. Version 1
+(`BIMVQ\0\x01\0`) has the same array lengths followed directly by the
+arrays. It requires an explicit `--view-scope` at attachment.
+
+`HostSceneInput::from_plugin_capture` decodes the arrays in sequence.
+The CLI hashes the bytes during that same read. The query identities
+are representation-only unless the host supplies a permanent mapping.
+The capture does not bind to a committed revision or certify complete
 geometry. The export dialog offers the default 3D scope and the named
 3D views exposed by BIMopen. For a named view, the plugin passes its
 ID to the host geometry query and suggests
 `model-view-<id>.bimvquery`. The host query applies the saved view's
 visibility rules and may omit parts outside its section box. It does
-not clip triangles against the section faces. The capture envelope does
-not store the view name or ID. Select the matching retained BIMopen
-revision and give the scope used at export when attaching the capture.
-For the default 3D scope:
+not clip triangles against the section faces.
+
+Select the matching retained BIMopen revision. The CLI uses the
+scope recorded by the producer. If supplied, `--view-scope` must match
+the recorded scope:
 
 ```sh
-bimv scene attach-bimopen-capture project.bimv "$REVISION" model.bimvquery \
-  --view-scope "BIMopen default 3D"
+bimv scene attach-bimopen-capture project.bimv "$REVISION" model.bimvquery
 ```
 
 The command verifies the retained adapter declaration, encodes the geometry

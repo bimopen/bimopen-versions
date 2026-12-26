@@ -9,7 +9,7 @@ use exports::bimopen::plugin::command::Guest;
 use serde_json::{Value, json};
 
 const COMMAND: &str = "bimv-export-scene-query";
-const MAGIC: &[u8; 8] = b"BIMVQ\0\x01\0";
+const MAGIC: &[u8; 8] = b"BIMVQ\0\x02\0";
 const MAX_CAPTURE_BYTES: usize = 32 << 20;
 
 struct SceneExport;
@@ -35,14 +35,17 @@ impl Guest for SceneExport {
             Value::Null => None,
             value => Some(value.as_u64().ok_or("Invalid 3D view ID.")?),
         };
-        if let Some(view) = view
-            && !view_choices()?.iter().any(|choice| choice["value"] == view)
-        {
-            return Err("The selected 3D view is no longer available.".into());
-        }
+        let scope = match view {
+            Some(id) => view_choices()?
+                .into_iter()
+                .find(|choice| choice["value"] == id)
+                .and_then(|choice| choice["label"].as_str().map(str::to_owned))
+                .ok_or("The selected 3D view is no longer available.")?,
+            None => "BIMopen default 3D".into(),
+        };
         let elements = document::query("elements", "{}")?;
         let parts = document::query("parts", &json!({ "view": view }).to_string())?;
-        let bytes = capture(&elements, &parts)?;
+        let bytes = capture(&scope, &elements, &parts)?;
         let name = match view {
             Some(id) => format!("model-view-{id}.bimvquery"),
             None => "model.bimvquery".into(),
@@ -80,9 +83,13 @@ fn view_choices() -> Result<Vec<Value>, String> {
     Ok(choices)
 }
 
-fn capture(elements: &str, parts: &str) -> Result<Vec<u8>, String> {
-    let size = 24usize
-        .checked_add(elements.len())
+fn capture(scope: &str, elements: &str, parts: &str) -> Result<Vec<u8>, String> {
+    if scope.trim().is_empty() || scope.len() > 200 || scope.chars().any(char::is_control) {
+        return Err("The 3D view name must contain 1 to 200 printable bytes.".into());
+    }
+    let size = 26usize
+        .checked_add(scope.len())
+        .and_then(|bytes| bytes.checked_add(elements.len()))
         .and_then(|bytes| bytes.checked_add(parts.len()))
         .filter(|&bytes| bytes <= MAX_CAPTURE_BYTES)
         .ok_or("Scene input exceeds 32 MiB.")?;
@@ -93,6 +100,8 @@ fn capture(elements: &str, parts: &str) -> Result<Vec<u8>, String> {
     output.extend_from_slice(MAGIC);
     output.extend_from_slice(&(elements.len() as u64).to_be_bytes());
     output.extend_from_slice(&(parts.len() as u64).to_be_bytes());
+    output.extend_from_slice(&(scope.len() as u16).to_be_bytes());
+    output.extend_from_slice(scope.as_bytes());
     output.extend_from_slice(elements.as_bytes());
     output.extend_from_slice(parts.as_bytes());
     Ok(output)
