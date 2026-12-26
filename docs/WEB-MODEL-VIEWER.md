@@ -532,9 +532,9 @@ cargo build --locked --release --target wasm32-wasip2 \
 
 A locked, offline release build against the WIT from BIMopen revision
 `145c4d540` produced a 75,040-byte WebAssembly component with a component
-header. This qualifies compilation against that host interface. Invoking the
-command in a running BIMopen application and attaching its capture to a
-revision remain to be verified together.
+header. This qualifies compilation against that host interface. The
+headless smoke check below covers loading, invocation and attachment.
+Invoking the command through the desktop save dialog remains to be verified.
 
 In BIMopen's plugin directory, create a `bimopen-versions-scene-export`
 subdirectory. Copy `plugin.json` into it, then copy the built
