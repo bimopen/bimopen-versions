@@ -3178,6 +3178,86 @@ fn integration_workspace_pages_recover_retained_choices_and_scope_by_target() {
     assert!(child.wait().unwrap().success());
 }
 
+#[cfg(unix)]
+#[test]
+fn offered_watch_fetches_into_the_editor_cache_and_observes_updated_offers() {
+    use std::{io::BufRead, os::unix::fs::PermissionsExt};
+
+    let local = Fixture::new(true);
+    let source = Fixture::new(true);
+    assert_eq!(local.base, source.base);
+    let repo = Repository::open(&source.path).unwrap();
+    let remote = conflicting_edit(&repo, "main", source.base, 8);
+    drop(repo);
+
+    let staging = local._directory.path();
+    let cache = staging.join("watch-cache");
+    let offer_file = staging.join("offer.json");
+    let offer_next = staging.join("offer.pending");
+    let wrapper = staging.join("ssh");
+    fs::write(&wrapper, "#!/bin/sh\nexec \"$BIMV_TEST_BIN\" exchange transfer serve-delta \"$BIMV_TEST_SOURCE\" --branch main\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut editor = Editor::start(
+        &local,
+        &[
+            "--edit-branch",
+            "main",
+            "--receive-cache",
+            cache.to_str().unwrap(),
+        ],
+    );
+    let offer = editor.ok(json!({"op":"offer_delta","branches":["main"],"limit":16}));
+    fs::write(&offer_file, serde_json::to_vec(&offer["offer"]).unwrap()).unwrap();
+
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(["exchange", "transfer", "watch-offered-ssh", "test-peer"])
+        .arg(&offer_file)
+        .arg(&cache)
+        .args([
+            "--attempts",
+            "2",
+            "--interval-seconds",
+            "3",
+            "--max-transfer-seconds",
+            "10",
+        ])
+        .env("PATH", staging)
+        .env("BIMV_TEST_BIN", env!("CARGO_BIN_EXE_bimv"))
+        .env("BIMV_TEST_SOURCE", &source.path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(watch.stdout.take().unwrap()).lines();
+    let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(first["result"]["state"], "cached", "{first}");
+    let transfer = &first["result"]["transfer"];
+    assert_eq!(transfer["selection"]["head"], json!(remote));
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(local.base)
+    );
+    let received = editor.ok(json!({
+        "op":"import_delta","transfer":transfer["transfer_id"],"checksum":transfer["bundle_checksum"]
+    }));
+    let alias = received["delta"]["received_ref"].as_str().unwrap();
+    let offer = editor.ok(json!({"op":"offer_delta","branches":["main",alias],"limit":16}));
+    fs::write(&offer_next, serde_json::to_vec(&offer["offer"]).unwrap()).unwrap();
+    fs::rename(&offer_next, &offer_file).unwrap();
+    let second: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(
+        second["result"],
+        json!({"state":"head_in_offer","head":remote}),
+        "{second}"
+    );
+    assert!(lines.next().is_none());
+    assert!(watch.wait().unwrap().success());
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(local.base)
+    );
+    editor.shutdown();
+}
+
 #[test]
 fn receive_a_delta_while_a_local_edit_is_prepared() {
     let fixture = Fixture::new(true);

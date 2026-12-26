@@ -3,8 +3,8 @@
 //! Foreground synchronization with bounded retry and one JSON event per pass.
 
 use super::{
-    CacheMaintenanceBudget, DeltaSshArgs, PendingSync, Result, SceneDeliveryReport, SceneFetch,
-    cache_error, remaining, ssh, unpack_cached_scenes,
+    CacheMaintenanceBudget, DeltaSshArgs, OfferedDeltaSshArgs, OfferedTransfer, PendingSync,
+    Result, SceneDeliveryReport, SceneFetch, cache_error, remaining, ssh, unpack_cached_scenes,
 };
 #[path = "exchange_watch_retirement.rs"]
 mod retirement;
@@ -19,6 +19,123 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(Args)]
+pub(crate) struct OfferedWatchCommand {
+    #[command(flatten)]
+    args: OfferedDeltaSshArgs,
+    /// Delay between successful passes.
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    interval_seconds: u64,
+    /// Maximum delay after consecutive retryable failures.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    max_backoff_seconds: u64,
+    /// Stop at this many consecutive interruptions. Zero keeps retrying.
+    #[arg(long, default_value_t = 8)]
+    max_consecutive_failures: u32,
+    /// Stop after this many passes, including failed attempts.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    attempts: Option<u64>,
+}
+
+pub(super) fn run_offered(command: OfferedWatchCommand) -> Result<()> {
+    let args = &command.args;
+    if command.max_backoff_seconds < command.interval_seconds {
+        return Err("watch maximum backoff must be at least its interval".into());
+    }
+    if args.max_chunks_per_run == 0 {
+        return Err("watch requires a positive payload chunk allowance".into());
+    }
+
+    let read_offer = || -> Result<bimv_core::DeltaBaseOffer> {
+        let offer = super::super::read_delta_offer(&args.offer)?;
+        bimv_exchange::transfer::stream::DeltaRequest {
+            offer: offer.clone(),
+            head: args.expected_head,
+            expected_manifest: None,
+        }
+        .validate()?;
+        Ok(offer)
+    };
+    let initial = read_offer()?;
+    let project = initial.project;
+    let mut pending = OfferedTransfer {
+        offer: initial,
+        resume: args.resume,
+    };
+    let mut attempt = 0u64;
+    let mut failures = 0u32;
+    let mut backoff = command.interval_seconds;
+    let stdout = io::stdout();
+    loop {
+        attempt = attempt.saturating_add(1);
+        let last = command.attempts == Some(attempt);
+        let pass = (|| {
+            if attempt != 1 && pending.resume.is_none() {
+                let offer = read_offer()?;
+                if offer.project != project {
+                    return Err("watch offer project changed".into());
+                }
+                pending.offer = offer;
+            }
+            args.watch_pass(&mut pending)
+        })();
+        let delay = match pass {
+            Ok(result) => {
+                failures = 0;
+                backoff = command.interval_seconds;
+                let result = match result {
+                    ssh::SyncResult::AlreadyRetained(head) => {
+                        json!({"state":"head_in_offer","head":head})
+                    }
+                    ssh::SyncResult::Downloaded(report) => {
+                        let complete = report.transfer.transport_complete;
+                        if complete {
+                            pending.resume = None;
+                        }
+                        json!({"state":if complete {"cached"} else {"partial"},"transfer":report})
+                    }
+                };
+                let delay = (!last).then_some(command.interval_seconds);
+                emit(
+                    &mut stdout.lock(),
+                    &json!({
+                        "api_version":1,"ok":true,"attempt":attempt,"result":result,
+                        "retry_in_seconds":delay,"resume":pending.resume,
+                    }),
+                )?;
+                delay
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                let storage = crate::storage::error_code(error.as_ref());
+                let interrupted = ssh::is_interruption(error.as_ref());
+                let retry = (interrupted || storage == Some("storage_busy"))
+                    && !last
+                    && (command.max_consecutive_failures == 0
+                        || failures < command.max_consecutive_failures);
+                let delay = retry.then_some(backoff);
+                emit(
+                    &mut stdout.lock(),
+                    &json!({
+                        "api_version":1,"ok":false,"attempt":attempt,"error":error.to_string(),
+                        "code":storage.or(interrupted.then_some("ssh_interrupted")),
+                        "retry_in_seconds":delay,"resume":pending.resume,
+                    }),
+                )?;
+                if !retry {
+                    return Err(error);
+                }
+                backoff = backoff.saturating_mul(2).min(command.max_backoff_seconds);
+                delay
+            }
+        };
+        let Some(delay) = delay else {
+            return Ok(());
+        };
+        thread::sleep(Duration::from_secs(delay));
+    }
+}
 
 #[derive(Args)]
 pub(crate) struct WatchArgs {

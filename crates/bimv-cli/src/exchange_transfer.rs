@@ -204,6 +204,8 @@ pub(crate) enum DeltaCacheCommand {
         #[command(flatten)]
         args: OfferedDeltaSshArgs,
     },
+    /// Follow a remote branch into a cache using offers from an active editor.
+    WatchOfferedSsh(Box<watch::OfferedWatchCommand>),
     /// Check one remote branch and retain its verified update for integration.
     SyncSsh {
         #[command(flatten)]
@@ -442,14 +444,34 @@ pub(crate) struct OfferedDeltaSshArgs {
 }
 impl OfferedDeltaSshArgs {
     fn fetch(&self, started: Instant) -> Result<stream::DeltaDownloadReport> {
+        let mut pending = OfferedTransfer {
+            offer: super::read_delta_offer(&self.offer)?,
+            resume: self.resume,
+        };
+        self.fetch_offer(&mut pending, started)
+    }
+
+    fn endpoint(&self) -> ssh::Endpoint<'_> {
+        ssh::Endpoint {
+            host: &self.host,
+            subsystem: &self.subsystem,
+            config: self.ssh_config.as_deref(),
+        }
+    }
+
+    fn fetch_offer(
+        &self,
+        pending: &mut OfferedTransfer,
+        started: Instant,
+    ) -> Result<stream::DeltaDownloadReport> {
         let limits = self.transfer.limits(self.native.exchange());
         let mut request = stream::DeltaRequest {
-            offer: super::read_delta_offer(&self.offer)?,
+            offer: pending.offer.clone(),
             head: self.expected_head,
             expected_manifest: None,
         };
         request.validate()?;
-        if let Some(id) = self.resume {
+        if let Some(id) = pending.resume {
             let receiver = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)
                 .map_err(cache_error)?;
             let selection = receiver.retained_delta_selection().map_err(cache_error)?;
@@ -479,21 +501,52 @@ impl OfferedDeltaSshArgs {
         }
         ssh::fetch_delta(
             ssh::DeltaLink {
-                endpoint: ssh::Endpoint {
-                    host: &self.host,
-                    subsystem: &self.subsystem,
-                    config: self.ssh_config.as_deref(),
-                },
+                endpoint: self.endpoint(),
                 reuse: &mut ssh::Reuse::new(1),
             },
             &self.cache,
             &request,
             self.max_chunks_per_run,
-            remaining(limits, started)?,
+            limits,
             started,
-            |_| {},
+            |id| pending.resume = Some(id),
         )
     }
+
+    fn watch_pass(&self, pending: &mut OfferedTransfer) -> Result<ssh::SyncResult> {
+        let started = Instant::now();
+        if pending.resume.is_some() || self.expected_head.is_some() {
+            return self
+                .fetch_offer(pending, started)
+                .map(ssh::SyncResult::Downloaded);
+        }
+        let limits = self.transfer.limits(self.native.exchange());
+        ssh::sync_delta(
+            ssh::DeltaLink {
+                endpoint: self.endpoint(),
+                reuse: &mut ssh::Reuse::new(1),
+            },
+            ssh::SyncRequest {
+                cache: &self.cache,
+                project: pending.offer.project,
+                dag: pending.offer.dag,
+                offer_limit: 1,
+                max_chunks: self.max_chunks_per_run,
+            },
+            limits,
+            started,
+            |remote| {
+                Ok((!pending.offer.candidates.contains(&remote.candidates[0]))
+                    .then(|| pending.offer.clone()))
+            },
+            |id| pending.resume = Some(id),
+        )
+    }
+}
+
+struct OfferedTransfer {
+    offer: DeltaBaseOffer,
+    resume: Option<ContentId>,
 }
 
 #[derive(Args)]
@@ -1278,7 +1331,9 @@ pub(super) fn owns_stdout(command: &TransferCommand) -> bool {
                 | ArtifactCommand::ServeScenes(_)
                 | ArtifactCommand::ServeReplica { .. }
         ) | TransferCommand::DeltaCache(
-            DeltaCacheCommand::ServeDelta { .. } | DeltaCacheCommand::WatchSsh { .. }
+            DeltaCacheCommand::ServeDelta { .. }
+                | DeltaCacheCommand::WatchSsh { .. }
+                | DeltaCacheCommand::WatchOfferedSsh(_)
         )
     )
 }
@@ -1664,6 +1719,10 @@ fn run_delta_cache(command: DeltaCacheCommand, started: Instant) -> Result<Value
         }
         DeltaCacheCommand::FetchOfferedDeltaSsh { args } => {
             serde_json::to_value(args.fetch(started)?)?
+        }
+        DeltaCacheCommand::WatchOfferedSsh(command) => {
+            watch::run_offered(*command)?;
+            Value::Null
         }
         DeltaCacheCommand::SyncSsh { args } => serde_json::to_value(
             args.sync_once(&mut PendingSync::new(args.resume), &mut ssh::Reuse::new(1))?,

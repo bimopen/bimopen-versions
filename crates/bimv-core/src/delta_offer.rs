@@ -9,7 +9,7 @@ pub const MAX_DELTA_BASE_CANDIDATES: usize = 256;
 
 /// A recipient's revision hints. This is neither proof of possession nor
 /// authorization to transmit data. The importer still verifies native closure.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeltaBaseOffer {
     pub version: u8,

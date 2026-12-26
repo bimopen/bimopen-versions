@@ -478,6 +478,19 @@ later by the transfer process. The greeting advertises `delta_intake` and
    transfer must pass native closure verification against a retained local
    base before it can be used by the editor.
 
+For repeated fetches, run
+`bimv exchange transfer watch-offered-ssh HOST OFFER.json CACHE` with the same
+editor-generated offer and private cache. The watcher emits one JSON line per
+pass, with `cached`, `partial` or `head_in_offer` on successful passes. Import a
+complete transfer through the editor, then regenerate the offer including the
+applicable received branch and replace the old offer file atomically. The
+watcher reloads the offer between transfers and uses the original offer to
+finish a partial transfer. It stops if the offer's project changes. An explicit
+`--resume` can recover a reported partial transfer after restarting the
+watcher, provided the supplied offer still includes the pinned base.
+The watcher has a bounded retry delay for interruptions and cache contention
+and never opens the receiving repository.
+
 An event-enabled draft replica with a receive cache advertises
 `ref_event_intake`. A host can retain one complete cached reference-event
 transfer by sending `import_ref_event` with its exact `transfer` manifest
