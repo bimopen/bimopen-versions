@@ -2384,6 +2384,35 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
     );
 }
 
+fn download_prepared_transfer(
+    artifact: &std::path::Path,
+    manifest: &std::path::Path,
+    transfer: ContentId,
+    cache: &std::path::Path,
+    max_chunks: usize,
+) -> bimv_exchange::transfer::stream::DownloadReport {
+    use bimv_exchange::transfer::{Limits, stream::Download};
+    let mut server = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(["exchange", "transfer", "serve"])
+        .arg(artifact)
+        .arg(manifest)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = Download::connect(
+        server.stdout.take().unwrap(),
+        server.stdin.take().unwrap(),
+        transfer,
+        Limits::default(),
+    )
+    .and_then(|download| download.receive(cache, max_chunks));
+    let exit = server.wait().unwrap();
+    let report = result.unwrap();
+    assert!(exit.success());
+    report
+}
+
 #[test]
 fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     let fixture = Fixture::new(true);
@@ -2479,7 +2508,7 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
 
     use bimv_exchange::{
         ExchangeLimits,
-        transfer::{Limits, Receiver, Sender, build_event_manifest},
+        transfer::{Limits, build_event_manifest},
     };
     let source = Repository::open(&fixture.path).unwrap();
     let target = Fixture::new(true);
@@ -2524,8 +2553,13 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
         builder.mode(0o700);
     }
     builder.create(cache).unwrap();
-    let receiver = Receiver::open(cache, manifest.clone(), limits).unwrap();
-    drop(receiver);
+    let manifest_path = staging.join("event.manifest");
+    fs::write(&manifest_path, manifest.encode(limits).unwrap()).unwrap();
+    let first = download_prepared_transfer(&artifact, &manifest_path, transfer, cache, 1);
+    assert_eq!(first.received_chunks, 1);
+    assert!(first.missing_chunks > 0);
+    assert_eq!(first.bundle_checksum, capsule.snapshot);
+    assert!(!first.transport_complete && first.native_verification_required);
     let mut recipient = Editor::start(
         &target,
         &[
@@ -2561,13 +2595,15 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
         json!(target.base)
     );
 
-    let mut receiver = Receiver::open(cache, manifest.clone(), limits).unwrap();
-    let mut sender = Sender::open(&artifact, manifest, limits).unwrap();
-    for index in receiver.missing().unwrap() {
-        let bytes = sender.read_chunk(index).unwrap();
-        assert!(receiver.receive_chunk(index, &bytes).unwrap());
-    }
-    drop(receiver);
+    assert_eq!(
+        event["retained_chunks"],
+        json!(first.total_chunks - first.missing_chunks)
+    );
+    let resumed =
+        download_prepared_transfer(&artifact, &manifest_path, transfer, cache, usize::MAX);
+    assert_eq!(resumed.transfer_id, first.transfer_id);
+    assert_eq!(resumed.received_chunks, first.missing_chunks);
+    assert!(resumed.transport_complete && resumed.native_verification_required);
     let mut wrong = import.clone();
     wrong["event"] = json!(ContentId::hash(b"incorrect expected event"));
     recipient.refuse(wrong, "invalid");
@@ -2602,16 +2638,12 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     let (manifest, _) =
         build_event_manifest(&thin_path, limits, ExchangeLimits::default()).unwrap();
     let transfer = manifest.id(limits).unwrap();
-    let mut receiver = Receiver::open(cache, manifest.clone(), limits).unwrap();
-    let mut sender = Sender::open(&thin_path, manifest, limits).unwrap();
-    for index in receiver.missing().unwrap() {
-        assert!(
-            receiver
-                .receive_chunk(index, &sender.read_chunk(index).unwrap())
-                .unwrap()
-        );
-    }
-    drop(receiver);
+    let thin_manifest = staging.join("thin.manifest");
+    fs::write(&thin_manifest, manifest.encode(limits).unwrap()).unwrap();
+    let downloaded =
+        download_prepared_transfer(&thin_path, &thin_manifest, transfer, cache, usize::MAX);
+    assert!(downloaded.transport_complete && downloaded.native_verification_required);
+    assert_eq!(downloaded.bundle_checksum, thin.snapshot);
     let mut child = target
         .command(target.project)
         .args([

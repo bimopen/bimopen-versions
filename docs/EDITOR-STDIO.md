@@ -500,6 +500,18 @@ The Rust client exposes `cached_ref_event_pages_available` and
 `cached_ref_events`. Each page makes a fresh, synchronous bounded scan.
 The existing model-delta listing continues to select only model deltas.
 
+To receive a prepared event over SSH, use
+`bimv exchange transfer fetch-ssh HOST CACHE --expected-manifest TRANSFER_ID`
+with the same private cache and a [fixed, read-only endpoint](RESUMABLE-TRANSFER.md#fetch-a-prepared-artifact-over-ssh).
+Repeat with the same manifest ID to resume. After the cache reports
+transport completion, call `import_ref_event` explicitly. The Linux
+editor integration test uses separate `exchange transfer serve` processes
+with this same bounded stream protocol to fetch one chunk, reconnect and
+fetch the remainder while a local edit is prepared. It also downloads a
+thin event through the stream and recovers its identifiers after restarting
+the editor. That test drives the subprocess pipes directly; SSH login and
+deployment are outside its scope.
+
 Use `{"op":"cached_deltas","after":null,"limit":32}` to rediscover
 downloads in the configured cache, including after restarting the editor or
 losing the download process's response. Pages contain `result.cache.transfers`
