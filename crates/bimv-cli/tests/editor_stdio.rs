@@ -508,12 +508,14 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
 #[test]
 fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
     let fixture = Fixture::new(true);
-    let mut builder = tempfile::Builder::new();
+    let builder = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
         builder.permissions(fs::Permissions::from_mode(0o700));
-    }
+        builder
+    };
     let inbox = builder.tempdir_in(fixture._directory.path()).unwrap();
     let options = [
         "--edit-branch",

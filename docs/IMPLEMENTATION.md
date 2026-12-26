@@ -1731,3 +1731,14 @@ exchange, and Rust editor client compiled on
 `wasm32-unknown-unknown` with default features disabled. These
 cross-target results check compilation. This checkpoint has runtime
 evidence on Linux.
+
+The two target-specific test warnings were then removed. The credential
+and editor test targets compiled without warnings on the same five
+native cross-targets, and all 35 selected Linux tests passed. The linked
+Windows x64 GNU executable also passed the large batch file test under
+Wine 11.0 using a preinitialized isolated 64-bit prefix. The test
+staged a payload above the control frame limit, cut the commit response,
+and recovered the exact receipt and record on reconnection. This is
+compatibility-layer runtime evidence for that workflow. Native Windows
+execution, OS credential providers, and power-loss durability still
+require separate qualification.

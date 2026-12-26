@@ -54,7 +54,7 @@ fn failure(output: Output, expected: &str) {
     );
     assert!(output.stdout.is_empty());
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn failure_code(output: Output, expected: &str) {
     assert!(!output.status.success());
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
