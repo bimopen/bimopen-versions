@@ -22,7 +22,7 @@ pub use manifest::{
     REPLICA_BLOCK_BYTES, build_delta_manifest, build_event_manifest, build_manifest,
     build_replica_manifest, build_scene_set_manifest, read_chunk,
 };
-pub use receiver::{DeltaPublishError, MissingPage, Receiver, TransferPublishError};
+pub use receiver::{DeltaPublishError, MissingPage, PreparedDelta, Receiver, TransferPublishError};
 pub use sender::Sender;
 use std::time::Duration;
 

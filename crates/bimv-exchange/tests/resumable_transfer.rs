@@ -989,9 +989,21 @@ fn explicit_model_transfer_from_a_published_rebase_preserves_event_scope() {
     .unwrap();
     receive_all(&mut receiver, &path);
     fs::remove_file(path).unwrap();
-    let received = receiver
-        .publish_delta(&target, delta.checksum, exchange)
+    let prepared = receiver
+        .prepare_delta(target.project(), delta.checksum, exchange)
         .unwrap();
+    assert_eq!(prepared.head(), head);
+    assert!(target.bounded_revision_envelope(head).is_err());
+    let transfer = receiver.id();
+    drop(receiver);
+    let reopened = Receiver::resume_existing(
+        &fixture.directory.path().join("model-cache"),
+        transfer,
+        Limits::default(),
+    )
+    .unwrap();
+    drop(reopened);
+    let received = prepared.publish(&target).unwrap();
     assert_eq!(target.head(&received.received_ref).unwrap(), Some(head));
     assert_eq!(target.head("main").unwrap(), Some(local));
     assert_eq!(

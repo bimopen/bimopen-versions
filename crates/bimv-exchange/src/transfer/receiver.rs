@@ -31,6 +31,57 @@ pub struct Receiver {
     id: ContentId,
 }
 
+/// A privately checked delta file. Holding it does not admit a revision.
+/// Publication applies the native checks using the original budget and the
+/// retained file handle, even after the receiver releases the cache lock.
+pub struct PreparedDelta {
+    file: fs::File,
+    project: ProjectId,
+    head: ContentId,
+    checksum: ContentId,
+    maintenance: MaintenanceLimits,
+    wire: MaintenanceLimits,
+    prepared_at: Instant,
+}
+
+impl PreparedDelta {
+    pub fn head(&self) -> ContentId {
+        self.head
+    }
+
+    pub fn publish(
+        self,
+        target: &Repository,
+    ) -> std::result::Result<DeltaImport, DeltaPublishError> {
+        if target.project() != self.project {
+            return Err(DeltaPublishError::Artifact(invalid(
+                "delta transfer project mismatch",
+            )));
+        }
+        let elapsed = self.prepared_at.elapsed();
+        let remaining = |maintenance| {
+            crate::bundle::remaining_after(
+                ExchangeLimits {
+                    maintenance,
+                    ..ExchangeLimits::default()
+                },
+                elapsed,
+            )
+            .map_err(DeltaPublishError::Artifact)
+        };
+        let maintenance = remaining(self.maintenance)?;
+        let wire = remaining(self.wire)?;
+        target
+            .import_local_delta_with_wire_limits(
+                &mut BufReader::new(self.file),
+                Some(self.checksum),
+                maintenance,
+                wire,
+            )
+            .map_err(DeltaPublishError::Native)
+    }
+}
+
 struct SceneBlocks<'a> {
     receiver: &'a Receiver,
     next: usize,
@@ -635,25 +686,19 @@ impl Receiver {
         expected_checksum: ContentId,
         exchange: ExchangeLimits,
     ) -> std::result::Result<DeltaImport, DeltaPublishError> {
-        let (file, maintenance, wire) = self
-            .checked_delta_input(target.project(), expected_checksum, exchange)
-            .map_err(DeltaPublishError::Artifact)?;
-        target
-            .import_local_delta_with_wire_limits(
-                &mut BufReader::new(file),
-                Some(expected_checksum),
-                maintenance,
-                wire,
-            )
-            .map_err(DeltaPublishError::Native)
+        self.prepare_delta(target.project(), expected_checksum, exchange)
+            .map_err(DeltaPublishError::Artifact)?
+            .publish(target)
     }
 
-    fn checked_delta_input(
+    /// Check cached bytes and framing without opening or modifying a repository.
+    /// Drop the receiver to release its cache lock while retaining the checked file.
+    pub fn prepare_delta(
         &mut self,
         project: ProjectId,
         expected_checksum: ContentId,
         exchange: ExchangeLimits,
-    ) -> Result<(fs::File, MaintenanceLimits, MaintenanceLimits)> {
+    ) -> Result<PreparedDelta> {
         let started = Instant::now();
         self.owner.deadline.check()?;
         if !self.manifest.is_delta() || self.manifest.checksum != expected_checksum {
@@ -683,6 +728,7 @@ impl Receiver {
             ));
         }
         file.rewind()?;
+        let prepared_at = Instant::now();
         let transfer = self.owner.remaining_limits()?;
         let native = native_remaining(started.elapsed())?;
         let wire = super::manifest::delta_wire_limits(native, transfer)?;
@@ -691,7 +737,15 @@ impl Receiver {
         maintenance.max_scratch_bytes = maintenance
             .max_scratch_bytes
             .min(transfer.max_scratch_bytes as u64);
-        Ok((file, maintenance, wire))
+        Ok(PreparedDelta {
+            file,
+            project,
+            head: self.manifest.backup_snapshot,
+            checksum: expected_checksum,
+            maintenance,
+            wire,
+            prepared_at,
+        })
     }
 
     /// Verify a completed event transfer and atomically retain the selected

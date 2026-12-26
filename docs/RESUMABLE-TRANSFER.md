@@ -44,7 +44,11 @@ framing. The target still needs the complete declared base.
 `Receiver::publish_delta` reconstructs the exact artifact, checks
 its inventory against the retained manifest, and verifies the base
 and head closures and exact difference in the native atomic
-importer. It retains a `received/closure/HEAD` reference. A retry
+importer. A native caller can use `Receiver::prepare_delta` to do the
+cache assembly and artifact checks before opening the destination. The
+prepared file can outlive the receiver's cache lock. Explicit publication
+rechecks the wire checksum and applies the same bounded native intake.
+Preparation does not establish that the receiver has the required base. It retains a `received/closure/HEAD` reference. A retry
 against the same received reference does not write another
 checkpoint. Use ordinary archive import for catalog observations
 and full-history intake.
