@@ -613,6 +613,19 @@ manifest becomes visible. A running watcher skips a successfully delivered
 tip. The fixed package mode still supports independent digest pins for both
 the manifest and index.
 
+A Linux loopback run at `52ffd7d` used both OpenSSH subsystems and the
+edited Casa BIMopen 2027 revision. The first watch pass retained the
+91,958-byte model delta and reported that its scene was not yet
+published. After publication under the exact revision ID, the next
+pass reused the model receipt and delivered the scene package. A third
+pass reused the model receipt without requesting the scene again.
+The three passes used one leased model connection and two scene
+connections. Installing the package with an independently supplied
+index and exporting the scene returned the original 755,458 bytes
+exactly. The baseline working head and source fixture bytes stayed
+unchanged. This qualifies discovery, delayed publication and exact
+attachment through the real loopback transport for this model.
+
 The default successful interval is five seconds. SSH interruption
 and storage contention trigger exponential backoff, capped at
 60 seconds by default. Use `--interval-seconds` and
