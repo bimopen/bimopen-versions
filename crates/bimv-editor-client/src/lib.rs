@@ -120,12 +120,19 @@ struct OpeningReply<S = EditOpening> {
     state: S,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BaselineJobKind {
+    Open,
+    Recover,
+    Export { declaration: ContentId },
+}
+
 #[derive(Clone, Copy)]
 struct PendingOpening {
     job: u64,
     revision: ContentId,
     cancelling: bool,
-    recovery: bool,
+    kind: BaselineJobKind,
     verified_records: Option<usize>,
 }
 
@@ -260,6 +267,31 @@ impl ExportedProjection {
             records: self.records,
         }
     }
+
+    fn matches(&self, revision: ContentId, declaration: ContentId) -> bool {
+        self.revision == revision
+            && self.declaration == declaration
+            && self.file == format!("{revision}.bimvprj")
+            && self.bytes >= 20
+            && self.records <= (self.bytes as u64 - 20) / 4
+            && !self.semantically_validated
+    }
+}
+
+/// State of an export to the configured private projection outbox.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProjectionExport {
+    Running,
+    Cancelling,
+    Cancelled,
+    Exported { projection: ExportedProjection },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectionExportProgress {
+    pub state: ProjectionExport,
+    pub verified_records: usize,
 }
 
 /// A read-only observation of the exact working and received revisions.
@@ -669,6 +701,7 @@ pub struct EditorClient<R, W> {
     integration_preview: bool,
     revision_declarations: bool,
     projection_export: bool,
+    background_projection_export: bool,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
@@ -823,6 +856,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             integration_preview: greeting.integration_preview,
             revision_declarations: greeting.revision_declarations,
             projection_export: greeting.projection_export,
+            background_projection_export: greeting.background_projection_export,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
@@ -1004,16 +1038,113 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             revision,
             declaration,
         })?;
-        if exported.revision != revision
-            || exported.declaration != declaration
-            || exported.file != format!("{revision}.bimvprj")
-            || exported.bytes < 20
-            || exported.records > (exported.bytes as u64 - 20) / 4
-            || exported.semantically_validated
-        {
+        if !exported.matches(revision, declaration) {
             return self.protocol_error("invalid editor projection export receipt");
         }
         Ok(exported)
+    }
+
+    pub fn background_projection_export_available(&self) -> bool {
+        self.background_projection_export
+    }
+
+    /// Start writing an exact projection. Poll this job to collect the file
+    /// receipt, including after requesting cancellation.
+    pub fn start_projection_export(
+        &mut self,
+        revision: ContentId,
+        declaration: ContentId,
+    ) -> Result<u64> {
+        if !self.background_projection_export {
+            return Err(Error::Input(
+                "background editor projection export is unavailable",
+            ));
+        }
+        if self.opening.is_some() {
+            return Err(Error::Input(
+                "an editor baseline job is already in progress",
+            ));
+        }
+        let reply: OpeningReply<ProjectionExport> =
+            self.request(Request::ExportProjectionStart {
+                revision,
+                declaration,
+            })?;
+        if reply.job != self.last_id
+            || reply.revision != revision
+            || reply.verified_records.is_none()
+            || reply.state != ProjectionExport::Running
+        {
+            return self.protocol_error("invalid projection export start");
+        }
+        self.opening = Some(PendingOpening {
+            job: reply.job,
+            revision,
+            cancelling: false,
+            kind: BaselineJobKind::Export { declaration },
+            verified_records: reply.verified_records,
+        });
+        Ok(reply.job)
+    }
+
+    pub fn poll_projection_export(&mut self, job: u64) -> Result<ProjectionExportProgress> {
+        let pending = self.projection_job(job)?;
+        let BaselineJobKind::Export { declaration } = pending.kind else {
+            unreachable!("selected projection export job");
+        };
+        let reply: OpeningReply<ProjectionExport> =
+            match self.request(Request::ExportProjectionPoll { job }) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    self.opening = None;
+                    return Err(error);
+                }
+            };
+        let Some(count) = reply.verified_records.filter(|_| pending.accepts(&reply)) else {
+            return self.protocol_error("projection export identity or progress does not match");
+        };
+        match &reply.state {
+            ProjectionExport::Running if !pending.cancelling => {}
+            ProjectionExport::Cancelling if pending.cancelling => {}
+            ProjectionExport::Cancelled if pending.cancelling => self.opening = None,
+            ProjectionExport::Exported { projection }
+                if projection.matches(pending.revision, declaration)
+                    && projection.records == count as u64 =>
+            {
+                self.opening = None;
+            }
+            _ => return self.protocol_error("invalid projection export state"),
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.verified_records = Some(count);
+        }
+        Ok(ProjectionExportProgress {
+            state: reply.state,
+            verified_records: count,
+        })
+    }
+
+    pub fn cancel_projection_export(&mut self, job: u64) -> Result<()> {
+        let pending = self.projection_job(job)?;
+        let reply: OpeningReply<ProjectionExport> =
+            self.request(Request::ExportProjectionCancel { job })?;
+        if !pending.accepts(&reply) || reply.state != ProjectionExport::Cancelling {
+            return self.protocol_error("invalid projection export cancellation");
+        }
+        self.opening = Some(PendingOpening {
+            cancelling: true,
+            verified_records: reply.verified_records,
+            ..pending
+        });
+        Ok(())
+    }
+
+    fn projection_job(&self, job: u64) -> Result<PendingOpening> {
+        self.opening
+            .filter(|pending| {
+                pending.job == job && matches!(pending.kind, BaselineJobKind::Export { .. })
+            })
+            .ok_or(Error::Input("unknown projection export job"))
     }
 
     pub fn received_update_preview_available(&self) -> bool {
@@ -1830,7 +1961,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             job: reply.job,
             revision,
             cancelling: false,
-            recovery: false,
+            kind: BaselineJobKind::Open,
             verified_records: reply.verified_records,
         });
         Ok(reply.job)
@@ -1843,7 +1974,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn poll_open_edit_progress(&mut self, job: u64) -> Result<EditOpeningProgress> {
         let pending = self
             .opening
-            .filter(|pending| pending.job == job && !pending.recovery)
+            .filter(|pending| pending.job == job && pending.kind == BaselineJobKind::Open)
             .ok_or(Error::Input("unknown edit opening job"))?;
         let reply: OpeningReply = match self.request(Request::OpenEditPoll { job }) {
             Ok(reply) => reply,
@@ -1882,7 +2013,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn cancel_open_edit(&mut self, job: u64) -> Result<()> {
         let pending = self
             .opening
-            .filter(|pending| pending.job == job && !pending.recovery)
+            .filter(|pending| pending.job == job && pending.kind == BaselineJobKind::Open)
             .ok_or(Error::Input("unknown edit opening job"))?;
         let reply: OpeningReply = self.request(Request::OpenEditCancel { job })?;
         if !pending.accepts(&reply) || reply.state != EditOpening::Cancelling {
@@ -2008,7 +2139,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             job: reply.job,
             revision: batch.base,
             cancelling: false,
-            recovery: true,
+            kind: BaselineJobKind::Recover,
             verified_records: reply.verified_records,
         });
         Ok(reply.job)
@@ -2017,7 +2148,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn poll_recover_edit(&mut self, job: u64) -> Result<EditRecoveryProgress> {
         let pending = self
             .opening
-            .filter(|pending| pending.job == job && pending.recovery)
+            .filter(|pending| pending.job == job && pending.kind == BaselineJobKind::Recover)
             .ok_or(Error::Input("unknown edit recovery job"))?;
         let reply: OpeningReply<EditRecovery> = match self.request(Request::RecoverEditPoll { job })
         {
@@ -2055,7 +2186,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn cancel_recover_edit(&mut self, job: u64) -> Result<()> {
         let pending = self
             .opening
-            .filter(|pending| pending.job == job && pending.recovery)
+            .filter(|pending| pending.job == job && pending.kind == BaselineJobKind::Recover)
             .ok_or(Error::Input("unknown edit recovery job"))?;
         let reply: OpeningReply<EditRecovery> = self.request(Request::RecoverEditCancel { job })?;
         if !pending.accepts(&reply) || reply.state != EditRecovery::Cancelling {
@@ -2473,6 +2604,8 @@ struct Greeting {
     #[serde(default)]
     projection_export: bool,
     #[serde(default)]
+    background_projection_export: bool,
+    #[serde(default)]
     received_branch_pages: bool,
     #[serde(default)]
     branch_create: bool,
@@ -2580,6 +2713,16 @@ enum Request<'a> {
     ExportProjection {
         revision: ContentId,
         declaration: ContentId,
+    },
+    ExportProjectionStart {
+        revision: ContentId,
+        declaration: ContentId,
+    },
+    ExportProjectionPoll {
+        job: u64,
+    },
+    ExportProjectionCancel {
+        job: u64,
     },
     RevisionDeclaration {
         revision: ContentId,

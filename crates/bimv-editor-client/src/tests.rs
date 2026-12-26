@@ -216,6 +216,69 @@ fn reference_event_receipt_binds_transfer_and_retained_event() {
 }
 
 #[test]
+fn projection_export_checks_late_cancellation_receipt_and_progress() {
+    let target = target();
+    let revision = ContentId::hash(b"projection revision");
+    let declaration = ContentId::hash(b"projection declaration");
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["background_projection_export"] = json!(true);
+    let response = |id, mut result: Value| {
+        result["job"] = json!(1);
+        result["revision"] = json!(revision);
+        json!({"version":1,"id":id,"ok":true,"result":result})
+    };
+    let start = response(1, json!({"state":"running","verified_records":0}));
+    let cancelling = response(2, json!({"state":"cancelling","verified_records":2}));
+    let result = json!({
+        "state":"exported", "verified_records":2, "projection":{
+            "revision":revision, "declaration":declaration, "file":format!("{revision}.bimvprj"),
+            "bytes":200, "records":2, "checksum":ContentId::hash(b"stream"),
+            "semantically_validated":false
+        }
+    });
+    let connect = |end| {
+        EditorClient::connect(
+            frames(&[
+                ready.clone(),
+                start.clone(),
+                cancelling.clone(),
+                response(3, end),
+            ]),
+            Vec::new(),
+            target.clone(),
+        )
+        .unwrap()
+    };
+    let mut client = connect(result.clone());
+    let job = client
+        .start_projection_export(revision, declaration)
+        .unwrap();
+    client.cancel_projection_export(job).unwrap();
+    let progress = client.poll_projection_export(job).unwrap();
+    assert_eq!(progress.verified_records, 2);
+    assert!(matches!(progress.state, ProjectionExport::Exported { .. }));
+
+    for (field, wrong) in [
+        ("file", json!("../other")),
+        ("declaration", json!(ContentId::hash(b"other declaration"))),
+        ("records", json!(1)),
+    ] {
+        let mut bad = result.clone();
+        bad["projection"][field] = wrong;
+        let mut client = connect(bad);
+        let job = client
+            .start_projection_export(revision, declaration)
+            .unwrap();
+        client.cancel_projection_export(job).unwrap();
+        assert!(matches!(
+            client.poll_projection_export(job),
+            Err(Error::Protocol(_))
+        ));
+        assert!(matches!(client.head(), Err(Error::Closed)));
+    }
+}
+
+#[test]
 fn background_recovery_checks_progress_and_requires_an_explicit_result() {
     let target = target();
     let batch = batch(&target);

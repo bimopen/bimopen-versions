@@ -54,6 +54,10 @@ Poll reports the verified record count and ends with `exported` (including
 the projection receipt) or `cancelled`. If cancellation arrives after
 publication, the result still reports the completed export. This job uses
 the same background slot as opening and save recovery.
+Rust hosts can use `background_projection_export_available`,
+`start_projection_export`, `poll_projection_export`, and
+`cancel_projection_export`. The client checks that the completed receipt
+matches the requested revision and declaration and the final record count.
 
 The projection preserves exact record bytes for a host or for
 `import-records`; reconstruction and application to an open BIM document

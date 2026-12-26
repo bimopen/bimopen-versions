@@ -1812,7 +1812,7 @@ fn editor_exports_a_projection_in_the_background_from_a_read_only_session() {
 
 #[test]
 fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_parents() {
-    use bimv_editor_client::{EditTarget, EditorClient, IntegrationEndpoints};
+    use bimv_editor_client::{EditTarget, EditorClient, IntegrationEndpoints, ProjectionExport};
 
     let local = Fixture::new(true);
     let source = Fixture::new(true);
@@ -1903,9 +1903,26 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
             .is_err()
     );
     assert!(fs::read_dir(&outbox).unwrap().next().is_none());
-    let projection = client
-        .export_projection(merged, session.declaration)
+    assert!(client.background_projection_export_available());
+    let job = client
+        .start_projection_export(merged, session.declaration)
         .unwrap();
+    assert_eq!(client.head().unwrap(), Some(merged));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let projection = loop {
+        let progress = client.poll_projection_export(job).unwrap();
+        match progress.state {
+            ProjectionExport::Running => {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ProjectionExport::Exported { projection } => {
+                assert_eq!(projection.records, progress.verified_records as u64);
+                break projection;
+            }
+            state => panic!("unexpected projection state: {state:?}"),
+        }
+    };
     let path = outbox.join(&projection.file);
     let bytes = fs::read(&path).unwrap();
     assert_eq!(projection.records, 2);
