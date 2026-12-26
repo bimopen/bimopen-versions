@@ -723,7 +723,15 @@ query `EditorClient::background_delta_import_available`, call
 `start_prepared_delta_import` with the collected preparation job and
 call `poll_prepared_delta_import` with the returned import job. The
 client checks the receipt against the original cache row before
-returning it.
+returning it. A running poll observes only the worker state and does
+not need to wait for the storage floor lock. Collection of a successful
+receipt still checks storage health. If an edit branch is configured,
+the start response includes `working_head_before_import` with its exact
+committed name and head observed before the job started. Rust hosts can
+retain it using `working_head_before_delta_import` while the job runs.
+This observation does not include newly received references. Ordinary
+head and record reads still use the repository and can wait for its
+durability transition.
 Rust hosts can discover this capability through
 `EditorClient::background_delta_preparation_available` and use
 `start_delta_preparation`, `poll_delta_preparation` and

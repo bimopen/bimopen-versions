@@ -121,6 +121,7 @@ struct OpeningReply<S = EditOpening> {
     job: u64,
     revision: ContentId,
     verified_records: Option<usize>,
+    working_head_before_import: Option<WorkingHeadObservation>,
     #[serde(flatten)]
     state: S,
 }
@@ -443,6 +444,21 @@ pub enum DeltaIntake {
     DeltaImported { delta: Box<ImportedDelta> },
 }
 
+/// The prior committed working head observed when accepting an import.
+/// It is not a new disk read or an observation of received references.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct WorkingHeadObservation {
+    pub branch: String,
+    #[serde(deserialize_with = "present_option")]
+    pub head: Option<ContentId>,
+}
+
+struct PendingDeltaIntake {
+    job: u64,
+    cached: CachedDelta,
+    working_head_before_import: Option<WorkingHeadObservation>,
+}
+
 struct PendingDeltaPreparation {
     job: u64,
     cached: CachedDelta,
@@ -716,7 +732,7 @@ pub struct EditorClient<R, W> {
     delta_intake: bool,
     background_delta_preparation: bool,
     background_delta_import: bool,
-    delta_import: Option<(u64, CachedDelta)>,
+    delta_import: Option<PendingDeltaIntake>,
     delta_preparation: Option<PendingDeltaPreparation>,
     ref_event_intake: bool,
     retained_ref_event_pages: bool,
@@ -1965,22 +1981,42 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             || reply.revision != cached.delta_head
             || reply.verified_records != Some(0)
             || reply.state != DeltaIntake::Running
+            || reply
+                .working_head_before_import
+                .as_ref()
+                .is_some_and(|observation| observation.branch != self.target.branch)
         {
             return self.protocol_error("invalid background delta import start");
         }
         self.delta_preparation = None;
-        self.delta_import = Some((reply.job, cached));
+        self.delta_import = Some(PendingDeltaIntake {
+            job: reply.job,
+            cached,
+            working_head_before_import: reply.working_head_before_import,
+        });
         Ok(reply.job)
     }
 
-    pub fn poll_prepared_delta_import(&mut self, job: u64) -> Result<DeltaIntake> {
+    pub fn working_head_before_delta_import(
+        &self,
+        job: u64,
+    ) -> Result<Option<&WorkingHeadObservation>> {
+        Ok(self
+            .pending_delta_intake(job)?
+            .working_head_before_import
+            .as_ref())
+    }
+
+    fn pending_delta_intake(&self, job: u64) -> Result<&PendingDeltaIntake> {
         self.ensure_open()?;
-        let (_, cached) = self
-            .delta_import
+        self.delta_import
             .as_ref()
-            .filter(|(id, _)| *id == job)
-            .ok_or(Error::Input("unknown background delta import job"))?;
-        let revision = cached.delta_head;
+            .filter(|pending| pending.job == job)
+            .ok_or(Error::Input("unknown background delta import job"))
+    }
+
+    pub fn poll_prepared_delta_import(&mut self, job: u64) -> Result<DeltaIntake> {
+        let revision = self.pending_delta_intake(job)?.cached.delta_head;
         let reply: OpeningReply<DeltaIntake> =
             match self.request(Request::ImportPreparedDeltaPoll { job }) {
                 Ok(reply) => reply,
@@ -1993,8 +2029,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid background delta import progress");
         }
         if let DeltaIntake::DeltaImported { delta } = &reply.state {
-            let (_, cached) = self.delta_import.take().expect("checked delta import job");
-            self.validate_delta_receipt(&cached, delta)?;
+            let pending = self.delta_import.take().expect("checked delta import job");
+            self.validate_delta_receipt(&pending.cached, delta)?;
         }
         Ok(reply.state)
     }

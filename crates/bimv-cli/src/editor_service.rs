@@ -965,6 +965,16 @@ impl<'repo> Service<'repo> {
             return Err(invalid("collect the background delta import result first"));
         }
 
+        // A running-job observation carries no repository data. The worker's
+        // final receipt still passes the storage-health check at collection.
+        if let Request::ImportPreparedDeltaPoll { job } = request {
+            return Ok(Reply::Opening(
+                self.opening
+                    .as_mut()
+                    .ok_or_else(|| invalid("background delta import unavailable"))?
+                    .poll_delta_import(self.repo, job)?,
+            ));
+        }
         self.repo.check_storage_health()?;
         self.comparisons.refresh()?;
         let clock = ProcessClock(Instant::now());
@@ -1331,20 +1341,27 @@ impl<'repo> Service<'repo> {
                 {
                     return Err(invalid("an editor baseline job is already in progress"));
                 }
+                let working_head = self
+                    .edit_branch
+                    .map(|branch| {
+                        self.repo
+                            .head(branch)
+                            .map(|head| opening::WorkingHeadObservation {
+                                branch: branch.into(),
+                                head,
+                            })
+                    })
+                    .transpose()?;
                 let prepared = self.take_prepared_delta(job)?;
-                Ok(Reply::Opening(
-                    self.opening
-                        .as_mut()
-                        .ok_or_else(|| invalid("background delta import unavailable"))?
-                        .start_delta_import(id, prepared)?,
-                ))
-            }
-            Request::ImportPreparedDeltaPoll { job } => Ok(Reply::Opening(
-                self.opening
+                let mut info = self
+                    .opening
                     .as_mut()
                     .ok_or_else(|| invalid("background delta import unavailable"))?
-                    .poll_delta_import(job)?,
-            )),
+                    .start_delta_import(id, prepared)?;
+                info.working_head_before_import = working_head;
+                Ok(Reply::Opening(info))
+            }
+            Request::ImportPreparedDeltaPoll { .. } => unreachable!("polled before storage checks"),
             Request::DiscardPreparedDelta { job } => {
                 self.take_prepared_delta(job)?;
                 Ok(Reply::Done {})

@@ -2802,6 +2802,12 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
     assert!(client.background_delta_import_available());
     let importing = client.start_prepared_delta_import(job).unwrap();
     assert_ne!(job, importing);
+    let observed = client
+        .working_head_before_delta_import(importing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(observed.branch, "main");
+    assert_eq!(observed.head, Some(source_tip));
     assert_eq!(client.head().unwrap(), Some(source_tip));
     let started_import = Instant::now();
     let received = loop {

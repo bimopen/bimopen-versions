@@ -155,10 +155,18 @@ struct Job {
 }
 
 #[derive(Serialize)]
+pub(super) struct WorkingHeadObservation {
+    pub branch: String,
+    pub head: Option<ContentId>,
+}
+
+#[derive(Serialize)]
 pub(super) struct Info {
     job: u64,
     revision: ContentId,
     verified_records: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_head_before_import: Option<WorkingHeadObservation>,
     #[serde(flatten)]
     state: State,
 }
@@ -191,6 +199,7 @@ impl Job {
             job: self.id,
             revision: self.revision,
             verified_records: self.observation.verified_records.load(Ordering::Relaxed),
+            working_head_before_import: None,
             state,
         }
     }
@@ -531,9 +540,10 @@ impl<'repo> Jobs<'repo> {
         Ok(info)
     }
 
-    pub(super) fn poll_delta_import(&mut self, id: u64) -> Result<Info> {
+    pub(super) fn poll_delta_import(&mut self, repo: &Repository, id: u64) -> Result<Info> {
         let (mut info, outcome) = self.collect(id, Kind::DeltaImport)?;
         if let Some(Outcome::DeltaImported(delta)) = outcome {
+            repo.check_storage_health()?;
             info.state = State::DeltaImported { delta };
         } else {
             debug_assert!(outcome.is_none());
