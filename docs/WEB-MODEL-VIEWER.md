@@ -530,6 +530,12 @@ cargo build --locked --release --target wasm32-wasip2 \
   --manifest-path integrations/bimopen-scene-export/Cargo.toml
 ```
 
+A locked, offline release build against the WIT from BIMopen revision
+`145c4d540` produced a 75,040-byte WebAssembly component with a component
+header. This qualifies compilation against that host interface. Invoking the
+command in a running BIMopen application and attaching its capture to a
+revision remain to be verified together.
+
 Package `plugin.json` with the resulting
 `bimopen_versions_scene_export.wasm` under the plugin ID
 `bimopen-versions-scene-export`. **Export Versions scene input** reads
