@@ -145,7 +145,14 @@ returns the same response shape as inline recovery. A Rust host can use
 `EditorClient::edit_batch_file_limits` and `encode_edit_batch_file`, then
 publish the returned bytes under `EditBatchFile::filename` before calling
 `prepare_edit_file`. Keep the descriptor for `recover_edit_file` after
-reconnecting. The host owns file publication and cleanup.
+reconnecting. When the greeting advertises
+`background_recover_edit_file`, the host can send
+`recover_edit_file_start` with the digest and expected base revision or
+call `EditorClient::start_recover_edit_file`. The worker reads the file
+and verifies the receipt while the editor can answer independent
+requests. Use the existing recovery poll and cancel operations.
+Cancellation is cooperative and does not interrupt an active file read.
+The host owns file publication and cleanup.
 
 The current file ceiling is 64 MiB of JSON. The per-record encoded
 limit defaults to 1 MiB. The host can set

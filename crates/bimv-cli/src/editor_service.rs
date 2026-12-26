@@ -373,6 +373,10 @@ enum Request {
     RecoverEditStart {
         batch: WireBatch,
     },
+    RecoverEditFileStart {
+        digest: ContentId,
+        revision: ContentId,
+    },
     RecoverEditPoll {
         job: u64,
     },
@@ -401,6 +405,52 @@ struct WireChange {
     #[serde(deserialize_with = "explicit_option")]
     value: Option<Vec<u8>>,
 }
+impl WireBatch {
+    fn into_batch(self, project: ProjectId, branch: &str) -> RecordBatch {
+        RecordBatch {
+            project,
+            branch: branch.into(),
+            base: self.base,
+            declaration: self.declaration,
+            transaction: self.transaction,
+            changes: self
+                .changes
+                .into_iter()
+                .map(|change| RecordChange {
+                    address: RecordAddress {
+                        namespace: change.namespace,
+                        key: change.key,
+                    },
+                    expected_blob: change.expected_blob,
+                    value: change.value,
+                })
+                .collect(),
+            message: self.message,
+        }
+    }
+}
+
+fn read_batch_file(directory: &std::path::Path, digest: ContentId) -> Result<WireBatch> {
+    let label = "edit batch inbox";
+    let input_error = |error| match error {
+        Error::Io(error) => invalid(&format!("edit batch input: {error}")),
+        error => error,
+    };
+    crate::input::check_private_directory(directory, label).map_err(input_error)?;
+    let bytes = crate::input::read_regular(
+        &directory.join(format!("{digest}.json")),
+        EDIT_BATCH_FILE_BYTES,
+        "edit batch",
+        "edit batch file bytes",
+    )
+    .map_err(input_error)?;
+    if ContentId::hash(&bytes) != digest {
+        return Err(invalid("edit batch file digest mismatch"));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(&format!("invalid edit batch file: {error}")))
+}
+
 fn explicit_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -736,51 +786,17 @@ impl<'repo> Service<'repo> {
     }
 
     fn batch(&self, wire: WireBatch) -> Result<RecordBatch> {
-        Ok(RecordBatch {
-            project: self.repo.project(),
-            branch: self.branch()?.into(),
-            base: wire.base,
-            declaration: wire.declaration,
-            transaction: wire.transaction,
-            changes: wire
-                .changes
-                .into_iter()
-                .map(|change| RecordChange {
-                    address: RecordAddress {
-                        namespace: change.namespace,
-                        key: change.key,
-                    },
-                    expected_blob: change.expected_blob,
-                    value: change.value,
-                })
-                .collect(),
-            message: wire.message,
-        })
+        Ok(wire.into_batch(self.repo.project(), self.branch()?))
+    }
+
+    fn edit_batch_directory(&self) -> Result<&std::path::Path> {
+        self.edit_batch_inbox
+            .as_deref()
+            .ok_or_else(|| invalid("editor was launched without an edit batch inbox"))
     }
 
     fn read_batch_file(&self, digest: ContentId) -> Result<WireBatch> {
-        let directory = self
-            .edit_batch_inbox
-            .as_ref()
-            .ok_or_else(|| invalid("editor was launched without an edit batch inbox"))?;
-        let label = "edit batch inbox";
-        let input_error = |error| match error {
-            Error::Io(error) => invalid(&format!("edit batch input: {error}")),
-            error => error,
-        };
-        crate::input::check_private_directory(directory, label).map_err(input_error)?;
-        let bytes = crate::input::read_regular(
-            &directory.join(format!("{digest}.json")),
-            EDIT_BATCH_FILE_BYTES,
-            "edit batch",
-            "edit batch file bytes",
-        )
-        .map_err(input_error)?;
-        if ContentId::hash(&bytes) != digest {
-            return Err(invalid("edit batch file digest mismatch"));
-        }
-        serde_json::from_slice(&bytes)
-            .map_err(|error| invalid(&format!("invalid edit batch file: {error}")))
+        read_batch_file(self.edit_batch_directory()?, digest)
     }
 
     fn check_branch_deletion(&self, name: &str) -> Result<()> {
@@ -1515,6 +1531,15 @@ impl<'repo> Service<'repo> {
                         .start_recovery(id, batch)?,
                 ))
             }
+            Request::RecoverEditFileStart { digest, revision } => {
+                let directory = self.edit_batch_directory()?.to_path_buf();
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background edit recovery unavailable"))?
+                        .start_file_recovery(id, directory, digest, revision)?,
+                ))
+            }
             Request::RecoverEditPoll { job } => Ok(Reply::Opening(
                 self.opening
                     .as_mut()
@@ -1717,6 +1742,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     });
     ready["edit_batch_file_bytes"] =
         json!(edit_batch_inbox.as_ref().map(|_| EDIT_BATCH_FILE_BYTES));
+    ready["background_recover_edit_file"] = json!(edit_batch_inbox.is_some());
     ready["edit_batch_max_envelope_bytes"] = json!(
         edit_batch_inbox
             .as_ref()

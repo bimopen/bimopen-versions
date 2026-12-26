@@ -12,15 +12,31 @@ use bimv_core::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdout, Command, Output, Stdio},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 #[path = "support/empty_scene.rs"]
 mod scene_fixture;
+
+struct DisconnectReader {
+    input: ChildStdout,
+    disconnect: Rc<Cell<bool>>,
+}
+
+impl Read for DisconnectReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.disconnect.get() {
+            return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+        }
+        self.input.read(bytes)
+    }
+}
 
 struct TestClock;
 impl Clock for TestClock {
@@ -507,7 +523,7 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
         "--edit-batch-max-envelope-bytes",
         "4194304",
     ];
-    use bimv_editor_client::{EditTarget, EditorClient};
+    use bimv_editor_client::{EditRecovery, EditTarget, EditorClient, Error as ClientError};
     let repo = Repository::open(&fixture.path).unwrap();
     let target = EditTarget {
         project: fixture.project,
@@ -525,12 +541,13 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
             .unwrap()
     };
     let mut child = spawn();
-    let mut client = EditorClient::connect(
-        child.stdout.take().unwrap(),
-        child.stdin.take().unwrap(),
-        target.clone(),
-    )
-    .unwrap();
+    let disconnect = Rc::new(Cell::new(false));
+    let input = DisconnectReader {
+        input: child.stdout.take().unwrap(),
+        disconnect: Rc::clone(&disconnect),
+    };
+    let mut client =
+        EditorClient::connect(input, child.stdin.take().unwrap(), target.clone()).unwrap();
     assert_eq!(
         client.edit_batch_file_limits().unwrap().max_envelope_bytes,
         4 << 20
@@ -574,9 +591,18 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
     ));
     fs::write(&path, &bytes).unwrap();
     client.prepare_edit_file(&file).unwrap();
-    let revision = client.commit_edit().unwrap().receipt.revision;
-    client.shutdown().unwrap();
-    assert!(child.wait().unwrap().success());
+    disconnect.set(true);
+    assert!(matches!(
+        client.commit_edit(),
+        Err(ClientError::Transport(_))
+    ));
+    assert!(matches!(client.head(), Err(ClientError::Closed)));
+    drop(client);
+    child.wait().unwrap();
+    let repo = Repository::open(&fixture.path).unwrap();
+    let revision = repo.head("main").unwrap().unwrap();
+    assert_ne!(revision, fixture.base);
+    drop(repo);
 
     let mut child = spawn();
     let mut client = EditorClient::connect(
@@ -585,9 +611,34 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
         target,
     )
     .unwrap();
-    let recovered = client.recover_edit_file(&file).unwrap().receipt.unwrap();
-    assert_eq!(recovered.revision, revision);
-    assert!(recovered.replayed);
+    assert!(client.background_recover_edit_file_available());
+    let job = client.start_recover_edit_file(&file).unwrap();
+    assert_eq!(client.head().unwrap(), Some(revision));
+    let started = Instant::now();
+    loop {
+        match client.poll_recover_edit(job).unwrap().state {
+            EditRecovery::Running => {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            EditRecovery::Recovered(recovered) => {
+                let receipt = recovered.receipt.unwrap();
+                assert_eq!(receipt.revision, revision);
+                assert!(receipt.replayed);
+                break;
+            }
+            other => panic!("unexpected batch file recovery state: {other:?}"),
+        }
+    }
+    assert_eq!(
+        client
+            .recover_edit_file(&file)
+            .unwrap()
+            .receipt
+            .unwrap()
+            .revision,
+        revision,
+    );
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -4550,21 +4601,6 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
         },
     };
     use bimv_editor_client::{EditRecovery, EditTarget, EditorClient, Error as ClientError};
-    use std::{cell::Cell, io, rc::Rc};
-
-    struct Gate {
-        input: ChildStdout,
-        disconnect: Rc<Cell<bool>>,
-    }
-    impl Read for Gate {
-        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-            if self.disconnect.get() {
-                return Err(io::Error::from(io::ErrorKind::ConnectionReset));
-            }
-            self.input.read(bytes)
-        }
-    }
-
     struct HostFixtureAdapter(AdapterDescriptor);
     impl ModelAdapter for HostFixtureAdapter {
         fn descriptor(&self) -> &AdapterDescriptor {
@@ -4632,7 +4668,7 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
 
     let mut child = start();
     let disconnect = Rc::new(Cell::new(false));
-    let input = Gate {
+    let input = DisconnectReader {
         input: child.stdout.take().unwrap(),
         disconnect: disconnect.clone(),
     };

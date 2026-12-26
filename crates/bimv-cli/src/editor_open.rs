@@ -17,6 +17,7 @@ use bimv_core::{
 use serde::Serialize;
 use std::{
     io,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -120,6 +121,11 @@ enum Kind {
 enum Operation {
     Open(ContentId),
     Recover(RecordBatch),
+    RecoverFile {
+        directory: PathBuf,
+        digest: ContentId,
+        revision: ContentId,
+    },
     Export {
         revision: ContentId,
         declaration: ContentId,
@@ -228,6 +234,26 @@ impl<'repo> Jobs<'repo> {
                             recover_edit(repo, &batch, limits, cancel, progress)
                                 .map(Outcome::Recovered)
                         }
+                        Operation::RecoverFile {
+                            directory,
+                            digest,
+                            revision,
+                        } => (|| {
+                            if cancel.is_cancelled() {
+                                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+                            }
+                            let wire = super::read_batch_file(&directory, digest)?;
+                            if wire.base != revision {
+                                return Err(invalid(
+                                    "edit batch file revision differs from recovery request",
+                                ));
+                            }
+                            let branch =
+                                branch.ok_or_else(|| invalid("editor has no working branch"))?;
+                            let batch = wire.into_batch(repo.project(), branch);
+                            recover_edit(repo, &batch, limits, cancel, progress)
+                                .map(Outcome::Recovered)
+                        })(),
                         Operation::Export {
                             revision,
                             declaration,
@@ -267,6 +293,23 @@ impl<'repo> Jobs<'repo> {
         self.start_operation(id, Operation::Recover(batch))
     }
 
+    pub(super) fn start_file_recovery(
+        &mut self,
+        id: u64,
+        directory: PathBuf,
+        digest: ContentId,
+        revision: ContentId,
+    ) -> Result<Info> {
+        self.start_operation(
+            id,
+            Operation::RecoverFile {
+                directory,
+                digest,
+                revision,
+            },
+        )
+    }
+
     pub(super) fn start_export(
         &mut self,
         id: u64,
@@ -291,6 +334,7 @@ impl<'repo> Jobs<'repo> {
         let (revision, kind) = match &operation {
             Operation::Open(revision) => (*revision, Kind::Open),
             Operation::Recover(batch) => (batch.base, Kind::Recover),
+            Operation::RecoverFile { revision, .. } => (*revision, Kind::Recover),
             Operation::Export { revision, .. } => (*revision, Kind::Export),
         };
         let observation = Arc::new(Observation::default());

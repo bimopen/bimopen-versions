@@ -712,6 +712,7 @@ pub struct EditorClient<R, W> {
     local_revert: bool,
     background_open_edit: bool,
     background_recover_edit: bool,
+    background_recover_edit_file: bool,
     opening: Option<PendingOpening>,
     pending: Option<PendingEdit>,
     closed: bool,
@@ -884,6 +885,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             local_revert: greeting.local_revert,
             background_open_edit: greeting.background_open_edit,
             background_recover_edit: greeting.background_recover_edit,
+            background_recover_edit_file: greeting.background_recover_edit_file,
             opening: None,
             pending: None,
             closed: false,
@@ -2050,6 +2052,28 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply.session)
     }
 
+    pub fn background_recover_edit_file_available(&self) -> bool {
+        self.background_recover_edit_file
+    }
+
+    /// Read and verify the retained inbox file on the same worker as
+    /// inline recovery. Collect or cancel it with the recovery job API.
+    pub fn start_recover_edit_file(&mut self, file: &EditBatchFile) -> Result<u64> {
+        self.require_batch_file(file)?;
+        if !self.background_recover_edit_file {
+            return Err(Error::Input(
+                "background batch file recovery is unavailable",
+            ));
+        }
+        self.start_recover_request(
+            Request::RecoverEditFileStart {
+                digest: file.digest,
+                revision: file.base,
+            },
+            file.base,
+        )
+    }
+
     pub fn edit_batch_file_limits(&self) -> Option<EditBatchFileLimits> {
         self.edit_batch_file_limits
     }
@@ -2209,16 +2233,23 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         if !self.background_recover_edit {
             return Err(Error::Input("background edit recovery is unavailable"));
         }
+        self.start_recover_request(
+            Request::RecoverEditStart {
+                batch: batch.into(),
+            },
+            batch.base,
+        )
+    }
+
+    fn start_recover_request(&mut self, request: Request<'_>, revision: ContentId) -> Result<u64> {
         if self.opening.is_some() {
             return Err(Error::Input(
                 "an editor baseline job is already in progress",
             ));
         }
-        let reply: OpeningReply<EditRecovery> = self.request(Request::RecoverEditStart {
-            batch: batch.into(),
-        })?;
+        let reply: OpeningReply<EditRecovery> = self.request(request)?;
         if reply.job != self.last_id
-            || reply.revision != batch.base
+            || reply.revision != revision
             || reply.verified_records.is_none()
             || reply.state != EditRecovery::Running
         {
@@ -2226,7 +2257,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         }
         self.opening = Some(PendingOpening {
             job: reply.job,
-            revision: batch.base,
+            revision,
             cancelling: false,
             kind: BaselineJobKind::Recover,
             verified_records: reply.verified_records,
@@ -2724,6 +2755,8 @@ struct Greeting {
     background_open_edit: bool,
     #[serde(default)]
     background_recover_edit: bool,
+    #[serde(default)]
+    background_recover_edit_file: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -3047,6 +3080,10 @@ enum Request<'a> {
     },
     RecoverEditStart {
         batch: BatchRef<'a>,
+    },
+    RecoverEditFileStart {
+        digest: ContentId,
+        revision: ContentId,
     },
     RecoverEditPoll {
         job: u64,
