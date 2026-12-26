@@ -485,7 +485,7 @@
   }
 
   function openVisualComparison(before, after, beforeLabel, afterLabel, returnPanel = "changes") {
-    visualComparison = { before, after, beforeLabel, afterLabel };
+    visualComparison = { before, after, beforeLabel, afterLabel, returnPanel };
     setViewerBack(modelBack, returnPanel);
     document.querySelector("#model-file-title").textContent = `3D comparison · ${contentsModel.textContent}`;
     modelViewer.selectComparison(projectId, before, after, beforeLabel, afterLabel);
@@ -752,7 +752,7 @@
     comparisonPending = true;
     updateComparisonButton();
     compareResults.hidden = false;
-    compareResults.replaceChildren(el("p", "muted", "Comparing exact branch heads…"));
+    compareResults.replaceChildren(el("p", "muted", "Comparing selected revisions…"));
     try {
       const query = new URLSearchParams({ before, after });
       const data = await api(`/api/compare?${query}`);
@@ -1458,12 +1458,14 @@
     compareRevisions(before, after, beforeLabel, afterLabel);
   });
   document.querySelector("#model-diff-base").addEventListener("click", () => {
-    if (!visualComparison) return;
-    openModel(visualComparison.before, "Base revision", visualComparison.beforeLabel);
+    const comparison = visualComparison;
+    if (!comparison) return;
+    openModel(comparison.before, "Base revision", comparison.beforeLabel, comparison.returnPanel);
   });
   document.querySelector("#model-diff-target").addEventListener("click", () => {
-    if (!visualComparison) return;
-    openModel(visualComparison.after, "Target revision", visualComparison.afterLabel);
+    const comparison = visualComparison;
+    if (!comparison) return;
+    openModel(comparison.after, "Target revision", comparison.afterLabel, comparison.returnPanel);
   });
   contentsBranch.addEventListener("change", () => selectBranch(contentsBranch.value));
   contentsModel.addEventListener("click", () => openModel(branchHeads.get(selectedBranch), latestMessage));

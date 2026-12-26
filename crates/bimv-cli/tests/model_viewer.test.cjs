@@ -45,7 +45,17 @@ function triangleScene(revision, present = false, vertices = 3) {
   ];
 }
 
+const pendingFrames = new Set();
+
 function browser({ clock = performance, defer = setTimeout, cancel = clearTimeout } = {}) {
+  const frames = new Map();
+  let nextFrame = 0;
+  function flushFrame() {
+    pendingFrames.delete(flushFrame);
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(clock.now());
+  }
   const nodes = new Map();
   const requests = [];
   const pickedPixels = [];
@@ -92,10 +102,13 @@ function browser({ clock = performance, defer = setTimeout, cancel = clearTimeou
       const listeners = new Map();
       nodes.set(selector, {
         addEventListener: (event, handler) => listeners.set(event, handler),
-        fire: (event, fields) => listeners.get(event)?.(fields),
+        fire(event, fields) {
+          listeners.get(event)?.(fields);
+          flushFrame();
+        },
         children: [], attributes: new Map(),
         append(...items) { this.children.push(...items); },
-        replaceChildren() { this.children = []; this.textContent = ""; },
+        replaceChildren(...items) { this.children = items; this.textContent = ""; },
         setAttribute(name, value) { this.attributes.set(name, value); },
         setPointerCapture() {},
         querySelectorAll: () => [],
@@ -110,6 +123,13 @@ function browser({ clock = performance, defer = setTimeout, cancel = clearTimeou
   let next = 0;
   vm.runInNewContext(source, {
     AbortController, TextDecoder, window, performance: clock, setTimeout: defer, clearTimeout: cancel,
+    requestAnimationFrame(callback) {
+      const id = ++nextFrame;
+      frames.set(id, callback);
+      pendingFrames.add(flushFrame);
+      return id;
+    },
+    cancelAnimationFrame: (id) => frames.delete(id),
     document: { querySelector: node, createElement: (tag) => node(`${tag}-${next++}`), createTextNode: (text) => text },
     ResizeObserver: class { observe() {} },
     fetch: (url, { signal }) => new Promise((resolve) => requests.push({ signal, resolve, url })),
@@ -121,7 +141,14 @@ function browser({ clock = performance, defer = setTimeout, cancel = clearTimeou
   };
 }
 
-const tick = () => new Promise((resolve) => setImmediate(resolve));
+async function tick() {
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const flush of [...pendingFrames]) flush();
+}
+
+function firstCategory(node) {
+  return node("#model-object-results").children[0].children[0];
+}
 
 test("batched uploads preserve colors, rebased indices and selection across a large mesh", async () => {
   const { viewer, requests, node, draws, uploads, ranges, pickPixel } = browser();
@@ -280,7 +307,7 @@ test("reopening the same verified small scene reuses its buffers, camera and sel
   orientation.value = "left";
   orientation.fire("change");
   node("#model-section").fire("click");
-  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  firstCategory(node).children[1].children[0].fire("click");
   const yaw = camera.get("yaw");
   const drawn = draws();
 
@@ -290,6 +317,7 @@ test("reopening the same verified small scene reuses its buffers, camera and sel
   viewer.selectRevision("project", "saved", "other branch");
   viewer.setActive(true);
   assert.equal(requests.length, 1);
+  await tick();
   assert.ok(draws() > drawn);
   assert.equal(camera.get("yaw"), yaw);
   assert.equal(node("#model-section").attributes.get("aria-pressed"), "true");
@@ -450,7 +478,7 @@ test("adapter details populate categories and properties; section planes affect 
   }) });
   await tick();
   assert.equal(node("#model-coverage").textContent, "Roof omitted");
-  assert.equal(node("#model-object-results").children[0].children[0].textContent, "Walls (1)");
+  assert.equal(firstCategory(node).children[0].textContent, "Walls (1)");
   const box = node("#model-section");
   box.fire("click");
   assert.equal(box.attributes.get("aria-pressed"), "true");
@@ -531,7 +559,7 @@ test("an exact-revision preview remains interactive and refines the selected per
   orientation.fire("change");
   const yaw = camera.get("yaw");
   node("#model-section").fire("click");
-  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  firstCategory(node).children[1].children[0].fire("click");
   assert.equal(node("#model-selection").textContent, "Selected: Coarse wall");
 
   requests[1].resolve(comparisonScene("saved", [[1, "Other wall", 0, "2 m"], [7, "Detailed wall", 2, "3 m"]]));
@@ -746,7 +774,9 @@ test("moved geometry draws the previous mesh with a dashed outline and respects 
   assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
     ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Previous geometry"]);
   assert.equal(node("#model-diff-results").children.length, 1);
-  assert.deepEqual(passes.slice(0, 5), [[7, 0, 1], [7, 0, 1], [8, 0, 0], [8, 0, 0], [7, 0, 2]]);
+  // There are no unchanged objects to draw in the translucent context pass.
+  assert.deepEqual(passes.filter(([mode]) => mode === 7 || mode === 8),
+    [[8, 0, 0], [8, 0, 0], [7, 0, 2]]);
   assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
   node("#model-section").fire("click");
   assert.ok(passes.some(([mode, clip]) => mode === 8 && clip === 1));
@@ -785,14 +815,14 @@ test("one element row and selection survive refinement with interleaved mesh par
     headers: new Headers({ "X-Bimv-Scene-Level": "preview" }),
   });
   await tick();
-  node("#model-object-results").children[0].children[1].children[0].fire("click");
+  firstCategory(node).children[1].children[0].fire("click");
   requests[1].resolve(comparisonScene("saved", [
     [1, "Detailed wall", 0, "3 m", "aa"],
     [7, "Other wall", 2, "3 m", "bb"],
     [2, "Detailed wall", 4, "3 m", "aa"],
   ], {}, 3));
   await tick();
-  const group = node("#model-object-results").children[0];
+  const group = firstCategory(node);
   assert.equal(group.children[0].textContent, "Walls (2)");
   assert.equal(group.children[1].children.length, 2);
   assert.equal(node("#model-selection").textContent, "Selected: Detailed wall");
@@ -880,7 +910,7 @@ test("browsing regions loads only the selected block and abandons the previous r
   await tick();
   assert.equal(node("#model-scene-status").textContent, "Region view");
   assert.match(node("#model-coverage").textContent, /One layer is missing/);
-  assert.equal(node("#model-object-results").children[0].children[1].children[0].textContent, "Far wall");
+  assert.equal(firstCategory(node).children[1].children[0].textContent, "Far wall");
 
   regions.value = "";
   regions.fire("change");
@@ -923,7 +953,7 @@ test("adjacent regions share one copy of each mesh and reject inconsistent overl
       assert.match(node("p").textContent, /Overlapping regions disagree/);
     } else {
       assert.equal(node("#model-scene-status").textContent, "Region view · 2 blocks");
-      const walls = node("#model-object-results").children[0].children[1].children;
+      const walls = firstCategory(node).children[1].children;
       assert.deepEqual(walls.map((row) => row.textContent), ["Left wall", "Shared wall", "Right wall"]);
       assert.match(node("#model-scene-description").textContent, /^3 visible elements/);
     }
