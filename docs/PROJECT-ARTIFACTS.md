@@ -192,7 +192,7 @@ but it must not invent a license when the project has not supplied one.
 
 The core opaque adapter versions, compares and restores exact bytes for
 one file. The local WebUI opens a standalone opaque README, license, text,
-PNG or CSV at an exact saved revision. It supports Markdown source,
+PNG or CSV at an exact saved revision. It supports formatted Markdown with tables and a source view,
 side-by-side PNG comparison, bounded CSV tables and exact downloads for
 opaque files. The project still has a single model or file projection.
 Archive reference rows preserve external paths and metadata as records;

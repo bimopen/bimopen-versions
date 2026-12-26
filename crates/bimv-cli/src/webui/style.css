@@ -121,6 +121,9 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .image-comparison-revision figcaption small { display: block; margin-top: 4px; }
 .document-markdown { white-space: normal; line-height: 1.55; }
 .document-markdown > :first-child { margin-top: 0; }
+.document-markdown table { border-collapse: collapse; margin-block: 1em; }
+.document-markdown th, .document-markdown td { border: 1px solid var(--border); padding: 6px 10px; text-align: start; }
+.document-markdown th { background: var(--surface-raised, var(--surface)); }
 .document-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #document-mode { margin: 0 0 10px; }
 .text-diff { margin: 12px 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }

@@ -227,7 +227,7 @@
 
   function markdownFragment(nodes) {
     const tags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
-      "ul", "ol", "li", "em", "strong", "hr", "br"]);
+      "ul", "ol", "li", "em", "strong", "hr", "br", "table", "thead", "tr", "th", "td"]);
     const output = document.createDocumentFragment();
     const stack = [output];
     for (const node of nodes) {
@@ -235,8 +235,17 @@
       if (node.op === "open" && tags.has(node.tag)) {
         const child = document.createElement(node.tag);
         if (node.tag === "ol" && Number.isSafeInteger(node.start)) child.start = node.start;
-        parent.append(child);
-        stack.push(child);
+        if (node.tag === "thead") {
+          parent.append(child);
+          // The parser emits header cells directly inside the table head.
+          stack.push(child.insertRow());
+        } else {
+          const container = node.tag === "tr" && parent.tagName === "TABLE"
+            ? parent.tBodies[0] || parent.createTBody()
+            : parent;
+          container.append(child);
+          stack.push(child);
+        }
       } else if (node.op === "close" && stack.length > 1) {
         stack.pop();
       } else if (node.op === "text") {
