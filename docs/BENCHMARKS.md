@@ -3386,6 +3386,26 @@ by about 19% on this fixture. The measurement excludes initial import,
 repository opening, editor transport and format-host work. The gain
 at ten million records and on real models remains unmeasured.
 
+## Bounded record decoding
+
+A portable-core release probe on Linux x86-64 (Rust 1.99.0, Intel Core
+i9-9880H) decoded a prebuilt sequence of 100,000 record envelopes ten
+times per run. It alternated the decoder at `e60286a` with the decoder
+that shares the time check for adjacent byte charges and reuses the
+framing reader's field-limit checks. Nine pairs ran in one process
+after warm-up, with a real monotonic clock.
+
+| Decoder | Median (ms) | Range (ms) |
+| --- | ---: | ---: |
+| Baseline | 772.40 | 764.77–882.70 |
+| Combined adjacent checks | 724.18 | 712.95–757.67 |
+
+Both decoders produced the same projected identities, payload checks and
+counters for one million records, 53 million input bytes and 68 million
+work units. The median fell by 6.2% on this decoder-only workload.
+Storage access, editor round trips and complete revision opening are
+outside this measurement.
+
 ## Pinned revision value pages
 
 Independent Linux x86-64 release builds at `f2ebe05` and `eadaaf3`

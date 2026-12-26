@@ -179,8 +179,7 @@ pub fn decode_record_envelope<'a>(
     bytes: &'a [u8],
     cx: &mut OperationContext<'_>,
 ) -> Result<(ElementId, RecordRef<'a>)> {
-    cx.charge_input(bytes.len())?;
-    cx.charge_work(bytes.len())?;
+    cx.charge_input_work(bytes.len())?;
     let limits = cx.limits();
     let mut reader = Reader::new(bytes, RECORD)?;
     let namespace = reader.field(limits.max_namespace_bytes)?;
@@ -188,7 +187,8 @@ pub fn decode_record_envelope<'a>(
     let value = reader.field(limits.max_value_bytes)?;
     reader.finish()?;
     let address = RecordAddressRef { namespace, key };
-    cx.charge_record(namespace.len(), key.len(), value.len())?;
+    // The framing reader has already checked each field's size.
+    cx.charge_record_totals(1, namespace.len(), key.len(), value.len())?;
     cx.charge_work(add(namespace.len(), key.len())?)?;
     let projected = checked_id(address)?;
     cx.check()?;

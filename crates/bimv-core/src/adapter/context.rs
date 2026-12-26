@@ -167,6 +167,16 @@ impl<'a> OperationContext<'a> {
     }
     pub fn charge_input(&mut self, bytes: usize) -> Result<()> {
         self.check()?;
+        self.add_input(bytes)
+    }
+
+    pub(super) fn charge_input_work(&mut self, bytes: usize) -> Result<()> {
+        self.check()?;
+        self.add_input(bytes)?;
+        self.add_work(bytes)
+    }
+
+    fn add_input(&mut self, bytes: usize) -> Result<()> {
         self.work.input_bytes = charged(
             self.work.input_bytes,
             bytes,
@@ -197,6 +207,10 @@ impl<'a> OperationContext<'a> {
     }
     pub fn charge_work(&mut self, units: usize) -> Result<()> {
         self.check()?;
+        self.add_work(units)
+    }
+
+    fn add_work(&mut self, units: usize) -> Result<()> {
         self.work.work = charged(self.work.work, units, self.limits.max_work, "adapter work")?;
         Ok(())
     }
