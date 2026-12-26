@@ -164,7 +164,11 @@ opened another proposal, then returned and retried the same request.
 The discussion retained one comment with its original anchor. A Chrome WebGL2 check on Casa saved a revision-anchored
 comment, opened its exact revision, and returned to the same discussion. The browser can open local review proposals without updating the model branch
 heads. The home page has a branch selector
-above a single model entry. It reads the exact head's message without
+above a single model entry. When opening a project with an empty main,
+the page prefers a saved working branch among the loaded branches, with
+received revisions still accessible in the selector. Refresh retains the
+loaded history when the selected branch and exact head are unchanged.
+The page reads the exact head's message without
 traversing the revision graph. Selecting the model opens its read-only viewer
 at that revision. Branch history allows opening an older revision and
 comparing a revision with its single parent. Saving a model revision does not

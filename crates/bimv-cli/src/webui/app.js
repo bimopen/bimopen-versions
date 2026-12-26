@@ -97,8 +97,12 @@
     status.classList.add("error");
   }
 
+  function isWorkingBranch(name) {
+    return name !== "" && !/^(?:received|exchange|review|workflow|rebase)\//.test(name);
+  }
+
   function updateReceivedComparisons() {
-    const localHead = selectedBranch.startsWith("received/") ? null : branchHeads.get(selectedBranch);
+    const localHead = isWorkingBranch(selectedBranch) ? branchHeads.get(selectedBranch) : null;
     for (const action of branchList.querySelectorAll("[data-received-compare]")) {
       const receivedHead = branchHeads.get(action.dataset.receivedCompare);
       action.hidden = !localHead || !receivedHead || localHead === receivedHead;
@@ -107,7 +111,7 @@
   }
 
   function compareReceivedBranch(receivedBranch) {
-    if (selectedBranch.startsWith("received/")) return;
+    if (!isWorkingBranch(selectedBranch)) return;
     const before = branchHeads.get(selectedBranch);
     const after = branchHeads.get(receivedBranch);
     if (!before || !after || before === after) return;
@@ -154,6 +158,7 @@
       }
       document.querySelector("#model-file-title").textContent = project.model_name;
     }
+    const previousHead = branchHeads.get(selectedBranch);
     if (!append) {
       branchList.replaceChildren();
       branchHeads.clear();
@@ -204,11 +209,12 @@
     const count = branchHeads.size;
     const loaded = nextBranchAfter !== null ? " loaded" : "";
     document.querySelector("#contents-about").textContent = `${count}${loaded} branch reference${count === 1 ? "" : "s"}.`;
-    const firstSaved = [...branchHeads].find(([, head]) => head)?.[0];
+    const saved = [...branchHeads].filter(([, head]) => head);
+    const firstWorking = saved.find(([name]) => isWorkingBranch(name))?.[0];
     const name = branchHeads.has(selectedBranch) ? selectedBranch
       : branchHeads.get("main") ? "main"
-      : firstSaved ?? (branchHeads.has("main") ? "main" : branchHeads.keys().next().value ?? "");
-    if (append && name === selectedBranch) {
+      : firstWorking ?? saved[0]?.[0] ?? (branchHeads.has("main") ? "main" : branchHeads.keys().next().value ?? "");
+    if (name === selectedBranch && branchHeads.has(name) && branchHeads.get(name) === previousHead) {
       contentsBranch.value = name;
       refreshComparisonChoices();
       updateReceivedComparisons();
