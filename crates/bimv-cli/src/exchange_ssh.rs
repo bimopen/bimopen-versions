@@ -358,8 +358,14 @@ impl std::fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
-fn ssh_pipe_error(error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), Interrupted(error.to_string()))
+fn ssh_pipe_error(action: &str, error: io::Error) -> io::Error {
+    let kind = error.kind();
+    let message = if kind == io::ErrorKind::UnexpectedEof {
+        format!("SSH subsystem closed its output before completing the transfer: {error}")
+    } else {
+        format!("could not {action} the SSH subsystem stream: {error}")
+    };
+    io::Error::new(kind, Interrupted(message))
 }
 
 pub(super) fn is_interruption(mut error: &(dyn std::error::Error + 'static)) -> bool {
@@ -383,25 +389,35 @@ struct SshPipe<T>(T);
 
 impl<T: Read> Read for SshPipe<T> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.0.read(bytes).map_err(ssh_pipe_error)
+        self.0
+            .read(bytes)
+            .map_err(|error| ssh_pipe_error("read from", error))
     }
 
     fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
-        self.0.read_exact(bytes).map_err(ssh_pipe_error)
+        self.0
+            .read_exact(bytes)
+            .map_err(|error| ssh_pipe_error("read from", error))
     }
 }
 
 impl<T: Write> Write for SshPipe<T> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes).map_err(ssh_pipe_error)
+        self.0
+            .write(bytes)
+            .map_err(|error| ssh_pipe_error("write to", error))
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.write_all(bytes).map_err(ssh_pipe_error)
+        self.0
+            .write_all(bytes)
+            .map_err(|error| ssh_pipe_error("write to", error))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush().map_err(ssh_pipe_error)
+        self.0
+            .flush()
+            .map_err(|error| ssh_pipe_error("write to", error))
     }
 }
 
@@ -536,9 +552,23 @@ fn with_ssh<T>(
     operation: impl FnOnce(SshInput, SshOutput) -> Result<T>,
 ) -> Result<T> {
     let (input, output, mut monitor) = start_ssh(endpoint, limits, started)?;
-    let result = operation(input, output);
-    monitor.complete(result.is_ok())?;
-    result
+    match operation(input, output) {
+        Ok(value) => {
+            monitor.complete(true)?;
+            Ok(value)
+        }
+        Err(error) => {
+            // An error while joining or aborting SSH cannot replace a local
+            // validation or storage error that caused the stream to stop.
+            if let Err(cleanup) = monitor.complete(false)
+                && is_interruption(error.as_ref())
+                && is_interruption(cleanup.as_ref())
+            {
+                return Err(cleanup);
+            }
+            Err(error)
+        }
+    }
 }
 
 fn start_ssh(
@@ -650,4 +680,23 @@ fn wait_ssh(
         io::ErrorKind::TimedOut,
         Interrupted("SSH transfer duration exceeded".into()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_ssh_reply_explains_the_interruption_and_remains_retryable() {
+        let mut input = SshPipe(&b"partial"[..]);
+        let error = input.read_exact(&mut [0; 8]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(is_interruption(&error));
+        assert!(
+            error
+                .to_string()
+                .contains("SSH subsystem closed its output")
+        );
+        assert!(!is_interruption(&Error::Invalid("wrong project".into())));
+    }
 }
