@@ -2607,6 +2607,8 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     let mut wrong = import.clone();
     wrong["event"] = json!(ContentId::hash(b"incorrect expected event"));
     recipient.refuse(wrong, "invalid");
+    let observed = recipient.ok(json!({"op":"retained_ref_events","after":null,"limit":1}));
+    assert_eq!(observed["events"], json!([]));
     let received = recipient.ok(import.clone());
     assert_eq!(
         received["received"]["capsule"]["event"],
@@ -2687,6 +2689,32 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     assert_ne!(imported.checksum, imported.received.capsule.snapshot);
     assert_eq!(imported.received.capsule.snapshot, capsule.snapshot);
     assert!(imported.received.replayed);
+    assert!(client.retained_ref_event_pages_available());
+    let retained = client.retained_ref_events(None, 1).unwrap();
+    assert_eq!(retained.events.len(), 1);
+    let event = &retained.events[0];
+    assert_eq!(event.event, descriptor.ref_event);
+    assert_eq!(event.transaction, imported.received.capsule.transaction);
+    assert_eq!(event.source, "main");
+    assert_eq!(
+        event.expected_source,
+        bimv_core::ref_event::RefState::Present(source_tip)
+    );
+    let mapped: ContentId =
+        serde_json::from_value(published["replay"]["state"]["mapped_tip"].clone()).unwrap();
+    assert_eq!(
+        event.replacement_source,
+        bimv_core::ref_event::RefState::Present(mapped)
+    );
+    assert_ne!(Some(mapped), local_head);
+    assert!(retained.next.is_none());
+    assert!(
+        client
+            .retained_ref_events(Some(event.transaction), 1)
+            .unwrap()
+            .events
+            .is_empty()
+    );
     assert_eq!(client.head().unwrap(), local_head);
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());

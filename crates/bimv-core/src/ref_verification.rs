@@ -4,13 +4,17 @@
 //! No event is executed, no current reference is consulted, and a successful
 //! diagnostic result is not native validity, ownership, freshness or authority.
 use crate::{
-    ContentId, Error, MaintenanceLimits, ProjectId, RebaseAuditReport, Result, TransactionId,
+    ContentId, Error, MaintenanceLimits, ProjectId, RebaseAuditReport, Repository, Result,
+    TransactionId,
     adapter::{Clock, NeverCancelled, OperationContext, OperationLimits},
     rebase_verification::{RebaseAudit, WorkspaceRequestMode},
     rebase_writer_limits::WriterBudget,
-    ref_event::{MAX_REF_UPDATE_EVENT_BYTES, RefGuard, RefState, RefUpdateEvent},
+    ref_event::{
+        MAX_REF_UPDATE_EVENT_BYTES, MAX_RETAINED_REF_EVENT_ROWS, RefGuard, RefState,
+        RefUpdateEvent, RetainedRefEvent,
+    },
     ref_namespace,
-    repository::TRANSACTIONS,
+    repository::{META, TRANSACTIONS},
     schema::{self, Profile, REF_EVENTS},
     verification::VerifiedGenericSnapshot,
 };
@@ -34,6 +38,67 @@ fn invalid(message: &'static str) -> Error {
 fn checked_add(a: u64, b: u64) -> Result<u64> {
     a.checked_add(b)
         .ok_or(Error::Limit("reference event bytes"))
+}
+
+impl Repository {
+    /// Observe compact event metadata in transaction-ID order from a single
+    /// read. This checks stored framing and namespacing. Complete closure
+    /// verification is a separate repository check.
+    pub fn retained_ref_events(
+        &self,
+        after: Option<TransactionId>,
+        limit: u16,
+    ) -> Result<(Vec<RetainedRefEvent>, Option<TransactionId>)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        if !(1..=MAX_RETAINED_REF_EVENT_ROWS).contains(&limit) {
+            return Err(Error::Limit("retained reference-event page size"));
+        }
+        let tx = self.db.begin_read()?;
+        crate::merge_store::project(&tx.open_table(META)?, self)?;
+        let profile = schema::read_profile(&tx)?;
+        if !profile.has_ref_events() {
+            return Err(Error::Invalid(
+                "repository does not retain reference events".into(),
+            ));
+        }
+        let table = tx.open_table(REF_EVENTS)?;
+        let mut rows = match &after {
+            Some(after) => {
+                table.range::<&[u8]>((Excluded(after.as_bytes().as_slice()), Unbounded))?
+            }
+            None => table.iter()?,
+        };
+        let mut events = Vec::with_capacity(usize::from(limit));
+        for row in rows.by_ref().take(usize::from(limit)) {
+            let (key, value) = row?;
+            let transaction = TransactionId::from_bytes(
+                key.value()
+                    .try_into()
+                    .map_err(|_| invalid("invalid reference-event key"))?,
+            );
+            let bytes = value.value();
+            let event = RefUpdateEvent::decode(bytes)?;
+            if event.canonical_bytes()?.as_slice() != bytes {
+                return Err(invalid("noncanonical retained reference event"));
+            }
+            check_event_namespace(&tx, self.project(), profile, transaction, &event)?;
+            let id = event.id()?;
+            events.push(RetainedRefEvent {
+                transaction,
+                event: id,
+                source: event.request.source,
+                expected_source: event.request.expected_source,
+                replacement_source: event.request.replacement_source,
+            });
+        }
+        let next = if rows.next().transpose()?.is_some() {
+            events.last().map(|event| event.transaction)
+        } else {
+            None
+        };
+        Ok((events, next))
+    }
 }
 
 /// The private generic proof must belong to this exact ReadTransaction and

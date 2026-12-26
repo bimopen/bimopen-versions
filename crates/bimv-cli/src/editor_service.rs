@@ -258,6 +258,10 @@ enum Request {
         checksum: ContentId,
         event: ContentId,
     },
+    RetainedRefEvents {
+        after: Option<TransactionId>,
+        limit: u16,
+    },
     CachedRefEvents {
         after: Option<ContentId>,
         limit: u16,
@@ -465,6 +469,10 @@ enum Reply {
         transfer: ContentId,
         checksum: ContentId,
         received: RefEventImportReport,
+    },
+    RetainedRefEvents {
+        events: Vec<bimv_core::ref_event::RetainedRefEvent>,
+        next: Option<TransactionId>,
     },
     CachedRefEvents {
         cache: CacheListReport,
@@ -1019,6 +1027,10 @@ impl<'repo> Service<'repo> {
                     received,
                 })
             }
+            Request::RetainedRefEvents { after, limit } => {
+                let (events, next) = self.repo.retained_ref_events(after, limit)?;
+                Ok(Reply::RetainedRefEvents { events, next })
+            }
             Request::CachedRefEvents { after, limit } => {
                 let intake = self
                     .intake
@@ -1517,6 +1529,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
+    ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);
     ready["cached_ref_event_pages"] = json!(delta_intake && ref_events);
     ready["background_open_edit"] = json!(branch.is_some());

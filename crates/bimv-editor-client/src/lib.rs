@@ -399,6 +399,13 @@ struct ImportedDeltaReply {
     delta: ImportedDelta,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RetainedRefEventPage {
+    pub events: Vec<bimv_core::ref_event::RetainedRefEvent>,
+    #[serde(deserialize_with = "present_option")]
+    pub next: Option<TransactionId>,
+}
+
 /// Read-only observation of a selected reference-event transfer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CachedRefEvent {
@@ -608,6 +615,7 @@ pub struct EditorClient<R, W> {
     delta_offers: bool,
     delta_intake: bool,
     ref_event_intake: bool,
+    retained_ref_event_pages: bool,
     cached_ref_event_pages: bool,
     structured_integration: bool,
     local_branch_integration: bool,
@@ -759,6 +767,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             ref_event_intake: greeting.ref_event_intake,
+            retained_ref_event_pages: greeting.retained_ref_event_pages,
             cached_ref_event_pages: greeting.cached_ref_event_pages,
             structured_integration: greeting.structured_integration,
             local_branch_integration: greeting.local_branch_integration,
@@ -1565,6 +1574,46 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(delta)
     }
 
+    pub fn retained_ref_event_pages_available(&self) -> bool {
+        self.retained_ref_event_pages
+    }
+
+    /// List immutable event metadata already retained by the local repository.
+    pub fn retained_ref_events(
+        &mut self,
+        after: Option<TransactionId>,
+        limit: u16,
+    ) -> Result<RetainedRefEventPage> {
+        if !self.retained_ref_event_pages {
+            return Err(Error::Input(
+                "editor retained reference-event pages are unavailable",
+            ));
+        }
+        if !(1..=bimv_core::ref_event::MAX_RETAINED_REF_EVENT_ROWS).contains(&limit) {
+            return Err(Error::Input("invalid retained reference-event page size"));
+        }
+        let result: RetainedRefEventPage =
+            self.request(Request::RetainedRefEvents { after, limit })?;
+        let mut previous = after;
+        for row in &result.events {
+            if previous.is_some_and(|id| row.transaction <= id)
+                || row.source.is_empty()
+                || row.source.len() > 128
+            {
+                return self.protocol_error("invalid retained reference-event row");
+            }
+            previous = Some(row.transaction);
+        }
+        if result.events.len() > usize::from(limit)
+            || result.next.is_some_and(|next| {
+                result.events.len() != usize::from(limit) || Some(next) != previous
+            })
+        {
+            return self.protocol_error("invalid retained reference-event pagination");
+        }
+        Ok(result)
+    }
+
     pub fn cached_ref_event_pages_available(&self) -> bool {
         self.cached_ref_event_pages
     }
@@ -2292,6 +2341,8 @@ struct Greeting {
     #[serde(default)]
     ref_event_intake: bool,
     #[serde(default)]
+    retained_ref_event_pages: bool,
+    #[serde(default)]
     cached_ref_event_pages: bool,
     #[serde(default)]
     structured_integration: bool,
@@ -2554,6 +2605,10 @@ enum Request<'a> {
         transfer: ContentId,
         checksum: ContentId,
         event: ContentId,
+    },
+    RetainedRefEvents {
+        after: Option<TransactionId>,
+        limit: u16,
     },
     CachedRefEvents {
         after: Option<ContentId>,

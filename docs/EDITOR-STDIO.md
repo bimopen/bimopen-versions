@@ -512,6 +512,17 @@ thin event through the stream and recovers its identifiers after restarting
 the editor. That test drives the subprocess pipes directly; SSH login and
 deployment are outside its scope.
 
+The `retained_ref_event_pages` capability enables `retained_ref_events`
+with `limit` from 1 to 64 and `after` set to null or an exclusive
+transaction ID. The response provides `events` and an optional `next`
+cursor. Entries name the event and the historical source branch with its
+before and after states. These states belong to the recorded operation and
+can differ from the recipient's current branch head. The Rust host can call
+`EditorClient::retained_ref_events` even when the editor has no receive
+cache. Each call observes the local event table in one read, checking
+framing and namespace; it provides no remote completeness claim or fresh
+closure audit.
+
 Use `{"op":"cached_deltas","after":null,"limit":32}` to rediscover
 downloads in the configured cache, including after restarting the editor or
 losing the download process's response. Pages contain `result.cache.transfers`

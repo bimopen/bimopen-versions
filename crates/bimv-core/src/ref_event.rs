@@ -70,6 +70,20 @@ pub struct RefUpdateRequest {
 pub struct RefUpdateEvent {
     pub request: RefUpdateRequest,
 }
+pub const MAX_RETAINED_REF_EVENT_ROWS: u16 = 64;
+
+/// Immutable metadata for an event retained in a local replica. The source
+/// states describe the historical operation rather than any current branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedRefEvent {
+    pub transaction: TransactionId,
+    pub event: ContentId,
+    pub source: String,
+    pub expected_source: RefState,
+    pub replacement_source: RefState,
+}
+
 #[derive(Clone, Copy)]
 struct Guard<'a> {
     branch: &'a str,
