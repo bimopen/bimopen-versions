@@ -120,18 +120,18 @@ impl Cache {
 struct Placement {
     lower: Option<ElementId>,
     upper: Option<ElementId>,
-    parent: Option<ElementId>,
+    parent: Option<tree::Rank>,
     depth: usize,
 }
 
 impl Placement {
-    fn check(self, root: ElementId, min: ElementId, max: ElementId, height: usize) -> Result<()> {
+    fn check(self, rank: tree::Rank, min: ElementId, max: ElementId, height: usize) -> Result<()> {
         if self.depth + height > tree::MAX_DEPTH {
             return Err(Error::Limit("persistent tree depth"));
         }
         if self.lower.is_some_and(|key| min <= key)
             || self.upper.is_some_and(|key| max >= key)
-            || self.parent.is_some_and(|key| !tree::above(key, root))
+            || self.parent.is_some_and(|parent| parent >= rank)
         {
             return Err(Error::Integrity("invalid persistent tree order".into()));
         }
@@ -226,7 +226,7 @@ impl Scan<'_, '_> {
         let Some(id) = root else { return Ok(None) };
         if let Some(hit) = self.cache.get(id) {
             self.cx.charge_work(tree::MAX_NODE_BYTES + 1)?;
-            placement.check(hit.root, hit.min, hit.max, hit.height)?;
+            placement.check(tree::rank(hit.root), hit.min, hit.max, hit.height)?;
             hit.totals.charge(self.cx)?;
             return Ok(Some(hit));
         }
@@ -234,9 +234,10 @@ impl Scan<'_, '_> {
             return Err(Error::Limit("persistent tree depth"));
         }
         let node = self.node(id)?;
-        placement.check(node.key, node.key, node.key, 0)?;
+        let rank = tree::rank(node.key);
+        placement.check(rank, node.key, node.key, 0)?;
         let child = Placement {
-            parent: Some(node.key),
+            parent: Some(rank),
             depth: placement.depth + 1,
             ..placement
         };

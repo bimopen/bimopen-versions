@@ -180,8 +180,14 @@ fn priority(key: ElementId) -> [u8; 32] {
     h.update(key.as_bytes());
     h.finalize().into()
 }
+pub(crate) type Rank = ([u8; 32], ElementId);
+
+pub(crate) fn rank(key: ElementId) -> Rank {
+    (priority(key), key)
+}
+
 pub(crate) fn above(a: ElementId, b: ElementId) -> bool {
-    (priority(a), a) < (priority(b), b)
+    rank(a) < rank(b)
 }
 fn bounded(depth: usize) -> Result<()> {
     if depth > MAX_DEPTH {
@@ -590,13 +596,13 @@ pub(crate) fn visit_in_order_report_with<O>(
             root: Option<ContentId>,
             lower: Option<ElementId>,
             upper: Option<ElementId>,
-            parent: Option<([u8; 32], ElementId)>,
+            parent: Option<Rank>,
             depth: usize,
         ) -> Result<()> {
             let Some(id) = root else { return Ok(()) };
             bounded(depth)?;
             let node = (self.load)(self.store, id)?;
-            let rank = (priority(node.key), node.key);
+            let rank = rank(node.key);
             if lower.is_some_and(|key| node.key <= key)
                 || upper.is_some_and(|key| node.key >= key)
                 || parent.is_some_and(|parent_rank| parent_rank >= rank)

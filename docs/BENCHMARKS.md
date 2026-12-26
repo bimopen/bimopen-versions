@@ -3406,6 +3406,28 @@ work units. The median fell by 6.2% on this decoder-only workload.
 Storage access, editor round trips and complete revision opening are
 outside this measurement.
 
+## Treap rank reuse during paired snapshot opening
+
+A Linux x86-64 release probe (Rust 1.99.0, Intel Core i9-9880H) opened
+two retained model revisions with 100,000 synthetic records each and
+sparse, divergent edits. The probe ran the paired scanner at `556ce8f`
+and a scanner that carries the computed parent rank down the active path.
+It alternated order over eleven measured pairs after warm-up inside one
+process. Both scans read the same repository.
+
+| Paired scanner | Median (ms) | Range (ms) |
+| --- | ---: | ---: |
+| Baseline | 381.42 | 374.80–386.79 |
+| Reuse parent ranks | 364.14 | 351.39–366.88 |
+
+Revision and declaration IDs, record summaries and all operation
+counters matched, including 15,400,314 input bytes, 29,759,051 work units,
+and 4,718,765 peak staging bytes. The paired opening median fell by
+4.5%. An earlier variant that kept ranks in cached subtrees was
+discarded after it increased the peak staging allowance without a
+clear timing benefit. These observations cover paired opening with
+shared native subtrees, without merge planning, writing or editor transport.
+
 ## Pinned revision value pages
 
 Independent Linux x86-64 release builds at `f2ebe05` and `eadaaf3`

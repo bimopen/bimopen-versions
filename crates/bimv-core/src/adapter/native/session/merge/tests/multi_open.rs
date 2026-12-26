@@ -259,38 +259,44 @@ fn reused_subtree_rejects_a_different_invalid_placement() {
         let row = table.get(root.as_bytes().as_slice()).unwrap().unwrap();
         Node::decode(row.value()).unwrap()
     };
-    // First validate the whole root as the base. The next tree grafts that
-    // verified subtree as a right child with a duplicate parent key.
-    let graft = Node {
-        left: None,
-        right: Some(root),
-        ..old
+    // First validate the whole root as the base. Graft that cached subtree
+    // under either a duplicate key or a higher-ranked parent that leaves
+    // all child keys below its upper bound.
+    let upper = ElementId::from_bytes([0xff; 16]);
+    assert!(old.key < upper && crate::tree::above(old.key, upper));
+    for (key, left, right) in [(old.key, None, Some(root)), (upper, Some(root), None)] {
+        let graft = Node {
+            key,
+            left,
+            right,
+            ..old.clone()
+        }
+        .encode();
+        let graft_id = ContentId::hash(&graft);
+        let revision = Revision {
+            root: Some(graft_id),
+            ..repo.bounded_revision(model.ours).unwrap()
+        }
+        .encode();
+        model.ours = ContentId::hash(&revision);
+        let write = repo.db.raw_write_for_test().unwrap();
+        {
+            let mut objects = write.open_table(OBJECTS).unwrap();
+            objects
+                .insert(graft_id.as_bytes().as_slice(), graft.as_slice())
+                .unwrap();
+            objects
+                .insert(model.ours.as_bytes().as_slice(), revision.as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        context(OperationLimits::default(), |cx| {
+            assert!(
+                matches!(open(repo, model, cx), Err(Error::Integrity(text)) if text.contains("invalid persistent tree order"))
+            );
+            assert_eq!(cx.work().staging_bytes, 0);
+        });
     }
-    .encode();
-    let graft_id = ContentId::hash(&graft);
-    let revision = Revision {
-        root: Some(graft_id),
-        ..repo.bounded_revision(model.ours).unwrap()
-    }
-    .encode();
-    model.ours = ContentId::hash(&revision);
-    let write = repo.db.raw_write_for_test().unwrap();
-    {
-        let mut objects = write.open_table(OBJECTS).unwrap();
-        objects
-            .insert(graft_id.as_bytes().as_slice(), graft.as_slice())
-            .unwrap();
-        objects
-            .insert(model.ours.as_bytes().as_slice(), revision.as_slice())
-            .unwrap();
-    }
-    write.commit().unwrap();
-    context(OperationLimits::default(), |cx| {
-        assert!(
-            matches!(open(repo, model, cx), Err(Error::Integrity(text)) if text.contains("invalid persistent tree order"))
-        );
-        assert_eq!(cx.work().staging_bytes, 0);
-    });
 }
 
 #[test]
