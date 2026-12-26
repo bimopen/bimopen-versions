@@ -1742,6 +1742,107 @@ fn conflicting_edit(repo: &Repository, branch: &str, base: ContentId, mark: u8) 
 }
 
 #[test]
+fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_parents() {
+    use bimv_editor_client::{EditTarget, EditorClient, IntegrationEndpoints};
+
+    let local = Fixture::new(true);
+    let source = Fixture::new(true);
+    assert_eq!(local.base, source.base);
+    let remote = Repository::open(&source.path).unwrap();
+    let intermediate = conflicting_edit(&remote, "main", source.base, 3);
+    let theirs = conflicting_edit(&remote, "main", intermediate, 4);
+    let mut bytes = Vec::new();
+    let exported = remote
+        .export_local_delta("main", source.base, theirs, &mut bytes, Default::default())
+        .unwrap();
+    let repository = Repository::open(&local.path).unwrap();
+    repository.upgrade_merge_dag(Default::default()).unwrap();
+    let received = repository
+        .import_local_delta(
+            &mut bytes.as_slice(),
+            Some(exported.checksum),
+            Default::default(),
+        )
+        .unwrap();
+    let target = EditTarget {
+        project: local.project,
+        replica: repository.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repository);
+
+    let start = || {
+        let mut child = local
+            .command(local.project)
+            .args(["--edit-branch", "main"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let client = EditorClient::connect(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+            target.clone(),
+        )
+        .unwrap();
+        (child, client)
+    };
+    let (mut child, mut client) = start();
+    let preview = client.preview_received_update(local.base, theirs).unwrap();
+    assert!(preview.working_is_ancestor());
+    assert_eq!(preview.distance.right_only, 2);
+    assert!(preview.matching_adapter_declaration && !preview.prepared_edit);
+    client.open_edit(local.base).unwrap();
+    let draft = client
+        .start_received_integration_with_base(
+            WorkflowOperationId::from_bytes([61; 16]),
+            IntegrationEndpoints {
+                base: local.base,
+                ours: local.base,
+                theirs,
+            },
+            TransactionId::from_bytes([62; 16]),
+        )
+        .unwrap();
+    assert_eq!(client.head().unwrap(), Some(local.base));
+    let proposed = client.integration_preview(draft.workspace, 0, 100).unwrap();
+    assert_eq!(proposed.counts.unresolved, 0);
+    let model_tx = TransactionId::from_bytes([63; 16]);
+    let workspace_tx = TransactionId::from_bytes([64; 16]);
+    let message = "Integrate the received descendant";
+    let confirmed = client
+        .finalize_integration(draft.workspace, model_tx, workspace_tx, message, true)
+        .unwrap();
+    assert!(!confirmed.model_receipt.replayed);
+    assert!(confirmed.edit_session_closed);
+    let merged = confirmed.model_receipt.revision;
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let (mut child, mut client) = start();
+    assert_eq!(client.head().unwrap(), Some(merged));
+    let retried = client
+        .finalize_integration(draft.workspace, model_tx, workspace_tx, message, true)
+        .unwrap();
+    assert_eq!(retried.model_receipt.revision, merged);
+    assert!(retried.model_receipt.replayed);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let repository = Repository::open(&local.path).unwrap();
+    let result = repository.bounded_revision_envelope(merged).unwrap();
+    let source = remote.bounded_revision_envelope(theirs).unwrap();
+    assert_eq!(result.parents(), &[local.base, theirs]);
+    assert_eq!(result.root(), source.root());
+    assert_eq!(
+        repository.head(&received.received_ref).unwrap(),
+        Some(theirs)
+    );
+    assert_ne!(merged, theirs);
+    repository.verify(Default::default()).unwrap();
+}
+
+#[test]
 fn rust_client_resolves_and_finalizes_received_integration() {
     use bimv_editor_client::{EditTarget, EditorClient, IntegrationChoice};
     let fixture = Fixture::new(true);

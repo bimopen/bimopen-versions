@@ -511,6 +511,15 @@ token is already prepared. The Rust client exposes this through
 observation for the selected revisions and does not apply the update or
 verify unsaved host-side changes. Integration remains an explicit decision.
 
+A Linux test imports two successive revisions from a separate replica while
+the recipient remains at their common base. The Rust client previews the
+received head, starts integration with the working revision as the base, and
+explicitly finalizes the conflict-free draft. The resulting revision has the
+exact model record root of the received head and retains both parents. The
+received reference stays in place. After restarting the owner, the same
+finalization identifiers recover the original receipt. This path records
+the integration as a separate merge revision.
+
 An event-enabled draft replica with a receive cache advertises
 `ref_event_intake`. A host can retain one complete cached reference-event
 transfer by sending `import_ref_event` with its exact `transfer` manifest
