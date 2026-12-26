@@ -3404,9 +3404,10 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
 
 #[test]
 fn rust_client_can_cancel_background_open_and_collect_a_fresh_session() {
-    use bimv_editor_client::{EditOpening, EditTarget, EditorClient};
+    use bimv_editor_client::{EditOpening, EditTarget, EditorClient, Error, RevertSelection};
     let fixture = Fixture::new(true);
     let repository = Repository::open(&fixture.path).unwrap();
+    let revision = conflicting_edit(&repository, "main", fixture.base, 2);
     let target = EditTarget {
         project: fixture.project,
         replica: repository.physical_replica_id().unwrap(),
@@ -3428,9 +3429,9 @@ fn rust_client_can_cancel_background_open_and_collect_a_fresh_session() {
     .unwrap();
     assert!(client.background_open_edit_available());
 
-    let job = client.start_open_edit(fixture.base).unwrap();
-    assert_eq!(client.head().unwrap(), Some(fixture.base));
-    assert!(client.open_edit(fixture.base).is_err());
+    let job = client.start_open_edit(revision).unwrap();
+    assert_eq!(client.head().unwrap(), Some(revision));
+    assert!(client.open_edit(revision).is_err());
     client.cancel_open_edit(job).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -3444,8 +3445,40 @@ fn rust_client_can_cancel_background_open_and_collect_a_fresh_session() {
         }
     }
 
-    let job = client.start_open_edit(fixture.base).unwrap();
-    assert_eq!(client.head().unwrap(), Some(fixture.base));
+    let job = client.start_open_edit(revision).unwrap();
+    let compensation = client
+        .apply_revert(
+            RevertSelection {
+                revision,
+                expected_head: revision,
+                mainline: None,
+            },
+            TransactionId::from_bytes([7; 16]),
+            "Advance the working branch during an opening",
+            true,
+        )
+        .unwrap();
+    let new_head = compensation.receipt.revision;
+    assert_ne!(new_head, revision);
+    assert!(!compensation.edit_session_closed);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match client.poll_open_edit(job) {
+            Ok(EditOpening::Running) => {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(Error::Remote {
+                code,
+                terminal: false,
+                ..
+            }) if code == "head_changed" => break,
+            state => panic!("unexpected opening state after the head moved: {state:?}"),
+        }
+    }
+
+    let job = client.start_open_edit(new_head).unwrap();
+    assert_eq!(client.head().unwrap(), Some(new_head));
     let deadline = Instant::now() + Duration::from_secs(10);
     let session = loop {
         match client.poll_open_edit(job).unwrap() {
@@ -3457,9 +3490,9 @@ fn rust_client_can_cancel_background_open_and_collect_a_fresh_session() {
             state => panic!("unexpected opening state: {state:?}"),
         }
     };
-    assert_eq!(session.revision, fixture.base);
+    assert_eq!(session.revision, new_head);
     assert_eq!(session.records, 1);
-    assert!(client.start_open_edit(fixture.base).is_err());
+    assert!(client.start_open_edit(new_head).is_err());
     client.close_edit().unwrap();
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
