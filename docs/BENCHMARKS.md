@@ -3275,6 +3275,38 @@ reports commitments; its timer excludes the separate payload request.
 These synthetic timings do not qualify real ten-million-object geometry,
 network collaboration or the BIMopen plugin.
 
+### End-to-end rerun at ten million records
+
+The same `editor_save_scale` harness ran on Linux x86-64 at signed source
+`fc6f218` with release builds. It repeated 36 saves, recovered the exact
+first receipt after reconnecting and checked every final projected record.
+The 13,212 distinct modified records and all other record values matched
+the independent expected values.
+
+| Operation | Earlier run, engine `ad7a2fa` | Rerun, engine `fc6f218` |
+| --- | ---: | ---: |
+| Initial import | 408.21 s | 378.59 s |
+| Open edit session | 109.62 s | 112.07 s |
+| Exact final verification | 93.97 s | 112.03 s |
+| Save 1 record | 9.57 ms | 14.51 ms |
+| Save 100 records | 82.09 ms | 167.70 ms |
+| Save 1,000 records | 604.51 ms | 1,183.12 ms |
+| Compare 32 selected addresses | 4.26 ms | 8.33 ms |
+| Read 32 selected values | 1.91 ms | 3.69 ms |
+| Compare 256 selected addresses | 32.15 ms | 60.90 ms |
+| Read 256 selected values | 14.53 ms | 27.30 ms |
+
+The one-off import, open and verification times are single observations.
+Save and selection figures are medians of 12 observations per size and
+include the local editor round trip. The two runs were performed
+separately. Their timing differences do not isolate an implementation
+change. The rerun qualifies functional behavior for the synthetic model
+size and leaves the isolated 100,000-record opening improvement
+unconfirmed at ten million records.
+
+Rerun CLI SHA-256 `e533f532a2c998a8b4de19671270986cf99a18ed9731aeb621d54b3ef5dd9189`.
+Harness SHA-256 `5f8caf20b46b9ac25bd089920ccb7ee852407dc0c5ba17ebfe3c2e180bae9b85`.
+
 ## Native revision scan without per-node copies
 
 Independent Linux x86-64 release builds at `3d472b3` and `8320097`
