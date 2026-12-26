@@ -19,7 +19,10 @@ const DECLARATION: &[u8; 4] = b"GBAD";
 const RECORD: &[u8; 4] = b"GBAR";
 const PROFILE: u16 = 1;
 const RECORD_ID_DOMAIN: &[u8] = b"bimv/adapter-record-id/v1\0";
-const MANIFEST_ID_DOMAIN: &[u8] = b"bimv/adapter-manifest-id/v1\0";
+// First 16 bytes of SHA-256("bimv/adapter-manifest-id/v1\0").
+const MANIFEST_ID: ElementId = ElementId::from_bytes([
+    0xd0, 0x29, 0x75, 0x68, 0x7b, 0x87, 0xf3, 0x86, 0x2f, 0xbd, 0x17, 0x9b, 0xf8, 0xb3, 0x92, 0x04,
+]);
 
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
@@ -74,13 +77,8 @@ fn checked_id(address: RecordAddressRef<'_>) -> Result<ElementId> {
 }
 /// Reserved core row for the declaration of a generic model root.
 /// Existing non-generic projection formats retain their original reserved rows.
-pub fn manifest_id() -> ElementId {
-    let digest = ContentId::hash(MANIFEST_ID_DOMAIN);
-    ElementId::from_bytes(
-        digest.as_bytes()[..16]
-            .try_into()
-            .expect("fixed SHA-256 prefix"),
-    )
+pub const fn manifest_id() -> ElementId {
+    MANIFEST_ID
 }
 /// Deterministic profile-1 projection of the complete namespaced address.
 /// A truncated ID alone is insufficient. Callers must decode existing rows and
@@ -529,6 +527,8 @@ mod tests {
             manifest_id().to_string(),
             "d02975687b87f3862fbd179bf8b39204"
         );
+        let manifest_digest = ContentId::hash(b"bimv/adapter-manifest-id/v1\0");
+        assert_eq!(manifest_id().as_bytes(), &manifest_digest.as_bytes()[..16]);
         let borrowed = decode_record(id, &bytes, &mut cx).unwrap();
         assert_eq!(borrowed.address.namespace, &[255, 0]);
         assert_eq!(borrowed.address.key, &[0, 127]);

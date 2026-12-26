@@ -3296,6 +3296,27 @@ respectively, with overlapping observed ranges. The timers exclude
 repository opening, editor transport and host integration. This run
 does not establish the gain at ten million records.
 
+## Native snapshot opening with a fixed declaration address
+
+Two Linux x86-64 release builds (Rust 1.99.0, Intel Core i9-9880H) opened
+the same retained model of 100,000 synthetic records. Keys and raw values
+were eight bytes each. The baseline was `5645edf`. Both versions use the
+same canonical declaration address. The candidate uses its fixed value
+during record verification. Seven measured pairs alternated build order
+after one warm-up pair. Timing starts after each process opens the native
+repository.
+
+| Implementation | Median (ms) | Range (ms) |
+| --- | ---: | ---: |
+| Baseline | 988.21 | 957.59–1,148.15 |
+| Reuse canonical declaration address | 803.08 | 739.97–852.60 |
+
+Every run found the same declaration identity, 100,000 records,
+2,300,000 logical record bytes and 24,404,861 work units. The median fell
+by about 19% on this fixture. The measurement excludes initial import,
+repository opening, editor transport and format-host work. The gain
+at ten million records and on real models remains unmeasured.
+
 ## Pinned revision value pages
 
 Independent Linux x86-64 release builds at `f2ebe05` and `eadaaf3`
