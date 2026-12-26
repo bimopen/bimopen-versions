@@ -475,6 +475,17 @@ later by the transfer process. The greeting advertises `delta_intake` and
    transfer must pass native closure verification against a retained local
    base before it can be used by the editor.
 
+An event-enabled draft replica with a receive cache advertises
+`ref_event_intake`. A host can retain one complete cached reference-event
+transfer by sending `import_ref_event` with its exact `transfer` manifest
+ID, `checksum` and `event` ID. The `received` response identifies the
+retained capsule, including its transaction and whether intake replayed an
+existing receipt. Intake verifies the selected event and its closure. It
+preserves working branches and any prepared local edit. A thin event also
+requires its declared local bases. This operation concerns one explicitly
+selected event; it does not establish that the source's event history is
+complete or that its origin is authenticated.
+
 Use `{"op":"cached_deltas","after":null,"limit":32}` to rediscover
 downloads in the configured cache, including after restarting the editor or
 losing the download process's response. Pages contain `result.cache.transfers`

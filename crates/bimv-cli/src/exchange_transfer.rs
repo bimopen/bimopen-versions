@@ -1090,6 +1090,49 @@ pub(crate) fn receive_cached_delta(
         })
 }
 
+pub(crate) fn receive_cached_event(
+    target: &Repository,
+    cache: &Path,
+    transfer_id: ContentId,
+    expected: (ContentId, ContentId),
+    native: ExchangeLimits,
+    limits: Limits,
+    started: Instant,
+) -> bimv_core::Result<bimv_core::RefEventImportReport> {
+    use bimv_exchange::transfer::TransferPublishError;
+    let (checksum, event) = expected;
+    let mut receiver = Receiver::resume_existing(cache, transfer_id, remaining(limits, started)?)
+        .map_err(cached_event_error)?;
+    let staging = tempfile::Builder::new().prefix("bimv-event-").tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(staging.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+
+    receiver
+        .publish_event_classified(
+            target,
+            staging.path(),
+            checksum,
+            event,
+            native_remaining(native, started.elapsed())?,
+        )
+        .map_err(|failure| match failure {
+            TransferPublishError::Artifact(error) => cached_event_error(error),
+            TransferPublishError::Native(error) => error,
+        })
+}
+
+fn cached_event_error(error: bimv_core::Error) -> bimv_core::Error {
+    match error {
+        bimv_core::Error::Integrity(detail) => {
+            bimv_core::Error::Invalid(format!("cached reference event integrity: {detail}"))
+        }
+        error => error,
+    }
+}
+
 fn cache_error(error: bimv_core::Error) -> bimv_core::Error {
     match error {
         bimv_core::Error::Integrity(detail) => {

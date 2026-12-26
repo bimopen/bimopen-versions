@@ -16,7 +16,7 @@ mod opening;
 #[path = "editor_replay.rs"]
 mod replay;
 use crate::{
-    exchange::{ExchangeBudget, TransferBudget, receive_cached_delta},
+    exchange::{ExchangeBudget, TransferBudget, receive_cached_delta, receive_cached_event},
     scenes::{
         EDITOR_SCENE_PACKAGE_BYTES, EDITOR_SCENE_PACKAGE_SECONDS,
         MAX_FILE_BYTES as SCENE_FILE_BYTES, MAX_PREVIEW_BYTES, SCENE_PACKAGE_REVISION_LIMIT,
@@ -26,9 +26,9 @@ use crate::{
 };
 use bimv_core::{
     ContentId, DeltaBaseOffer, DeltaImport, ElementId, Error, MAX_BRANCH_PAGE_ROWS,
-    MAX_VALUE_PAGE_ROWS, MaintenanceLimits, PreparedLocalRevert, ProjectId, Receipt, Repository,
-    RepositoryProfile, Result, RevertLimits, RevertPlan, RevertRequest, RevertSelection,
-    SelectedValue, TransactionId,
+    MAX_VALUE_PAGE_ROWS, MaintenanceLimits, PreparedLocalRevert, ProjectId, Receipt,
+    RefEventImportReport, Repository, RepositoryProfile, Result, RevertLimits, RevertPlan,
+    RevertRequest, RevertSelection, SelectedValue, TransactionId,
     adapter::{
         AdapterDeclaration, Cancellation, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
@@ -253,6 +253,11 @@ enum Request {
         transfer: ContentId,
         checksum: ContentId,
     },
+    ImportRefEvent {
+        transfer: ContentId,
+        checksum: ContentId,
+        event: ContentId,
+    },
     CachedDeltas {
         after: Option<ContentId>,
         limit: u16,
@@ -451,6 +456,9 @@ enum Reply {
     },
     Imported {
         delta: Box<DeltaImport>,
+    },
+    RefEventImported {
+        received: RefEventImportReport,
     },
     CachedDeltas {
         cache: CacheListReport,
@@ -956,6 +964,30 @@ impl<'repo> Service<'repo> {
                     delta: Box::new(delta),
                 })
             }
+            Request::ImportRefEvent {
+                transfer,
+                checksum,
+                event,
+            } => {
+                let intake = self
+                    .intake
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                if !self.repo.supports_ref_events()? {
+                    return Err(invalid("repository does not retain reference events"));
+                }
+                let started = Instant::now();
+                intake.check_cache_location()?;
+                let received = receive_cached_event(
+                    self.repo,
+                    &intake.cache,
+                    transfer,
+                    (checksum, event),
+                    intake.native,
+                    intake.transfer,
+                    started,
+                )?;
+                Ok(Reply::RefEventImported { received })
+            }
             Request::CachedDeltas { after, limit } => {
                 let intake = self
                     .intake
@@ -1401,7 +1433,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         .map(|outbox| SceneOutbox::open(&args.path, outbox, args.transfer.limits(native)))
         .transpose()?;
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
-    let structured_replay = branch.is_some() && repo.supports_ref_events()?;
+    let ref_events = repo.supports_ref_events()?;
+    let structured_replay = branch.is_some() && ref_events;
     let preview = args
         .web_preview
         .then(|| EditorPreview::start(&args.path, Arc::clone(&repo)))
@@ -1442,6 +1475,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
+    ready["ref_event_intake"] = json!(delta_intake && ref_events);
     ready["background_open_edit"] = json!(branch.is_some());
     ready["background_recover_edit"] = json!(branch.is_some());
     ready["local_revert"] = json!(branch.is_some());

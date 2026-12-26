@@ -2476,6 +2476,102 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
     );
     editor.ok(json!({"op":"prepare_edit","batch":edit}));
     editor.shutdown();
+
+    use bimv_exchange::{
+        ExchangeLimits,
+        transfer::{Limits, Receiver, Sender, build_event_manifest},
+    };
+    let source = Repository::open(&fixture.path).unwrap();
+    let target = Fixture::new(true);
+    assert_eq!(target.base, fixture.base);
+    let replica = Repository::open(&target.path).unwrap();
+    replica.upgrade_merge_dag(Default::default()).unwrap();
+    replica.upgrade_ref_events(Default::default()).unwrap();
+    drop(replica);
+
+    let staging = target._directory.path();
+    let artifact = staging.join("event.gbback");
+    let capsule = source
+        .export_ref_event_capsule(
+            &artifact,
+            staging,
+            TransactionId::from_bytes([85; 16]),
+            Default::default(),
+        )
+        .unwrap();
+    drop(source);
+    let limits = Limits::default();
+    let (manifest, _) = build_event_manifest(&artifact, limits, ExchangeLimits::default()).unwrap();
+    let transfer = manifest.id(limits).unwrap();
+    let cache_path = staging.join("event-cache");
+    let cache = cache_path.as_path();
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(cache).unwrap();
+    let receiver = Receiver::open(cache, manifest.clone(), limits).unwrap();
+    drop(receiver);
+    let mut recipient = Editor::start(
+        &target,
+        &[
+            "--edit-branch",
+            "main",
+            "--receive-cache",
+            cache.to_str().unwrap(),
+        ],
+    );
+    let opened = recipient.ok(json!({"op":"open_edit","revision":target.base}));
+    let edit = batch(
+        json!(target.base),
+        &opened["session"]["declaration"],
+        b"local-after-event",
+        90,
+    );
+    let prepared = recipient.ok(json!({"op":"prepare_edit","batch":edit}));
+    let import = json!({
+        "op":"import_ref_event","transfer":transfer,"checksum":capsule.snapshot,"event":capsule.event
+    });
+    let incomplete = recipient.call(import.clone());
+    assert_eq!(incomplete["ok"], false, "{incomplete}");
+    assert_eq!(
+        recipient.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(target.base)
+    );
+
+    let mut receiver = Receiver::open(cache, manifest.clone(), limits).unwrap();
+    let mut sender = Sender::open(&artifact, manifest, limits).unwrap();
+    for index in receiver.missing().unwrap() {
+        let bytes = sender.read_chunk(index).unwrap();
+        assert!(receiver.receive_chunk(index, &bytes).unwrap());
+    }
+    drop(receiver);
+    let mut wrong = import.clone();
+    wrong["event"] = json!(ContentId::hash(b"incorrect expected event"));
+    recipient.refuse(wrong, "invalid");
+    let received = recipient.ok(import.clone());
+    assert_eq!(
+        received["received"]["capsule"]["event"],
+        json!(capsule.event)
+    );
+    assert_eq!(received["received"]["replayed"], false);
+    assert_eq!(recipient.ok(import)["received"]["replayed"], true);
+    assert_eq!(
+        recipient.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(target.base)
+    );
+    let local = recipient.ok(json!({"op":"commit_edit","token":prepared["token"]}));
+    recipient.shutdown();
+    let replica = Repository::open(&target.path).unwrap();
+    assert_eq!(replica.verify(Default::default()).unwrap().ref_events, 1);
+    assert_eq!(
+        json!(replica.head("main").unwrap()),
+        local["receipt"]["revision"]
+    );
 }
 
 #[test]

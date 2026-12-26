@@ -65,10 +65,13 @@ impl Read for SceneBlocks<'_> {
 
 /// Separate artifact rejection from a failure returned by the native owner.
 #[derive(Debug)]
-pub enum DeltaPublishError {
+pub enum TransferPublishError {
     Artifact(Error),
     Native(Error),
 }
+
+/// Compatibility name for the classified model-delta publisher.
+pub type DeltaPublishError = TransferPublishError;
 
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
@@ -702,6 +705,60 @@ impl Receiver {
         expected_event: ContentId,
         exchange: ExchangeLimits,
     ) -> Result<bimv_core::RefEventImportReport> {
+        self.publish_event_classified(target, staging, expected_checksum, expected_event, exchange)
+            .map_err(|failure| match failure {
+                TransferPublishError::Artifact(error) | TransferPublishError::Native(error) => {
+                    error
+                }
+            })
+    }
+
+    /// Retain the selected event and distinguish cache rejection from a
+    /// failure reported by the native repository.
+    pub fn publish_event_classified(
+        &mut self,
+        target: &Repository,
+        staging: &Path,
+        expected_checksum: ContentId,
+        expected_event: ContentId,
+        exchange: ExchangeLimits,
+    ) -> std::result::Result<bimv_core::RefEventImportReport, TransferPublishError> {
+        let (path, kind, maintenance) = self
+            .checked_event_input(
+                target.project(),
+                expected_checksum,
+                expected_event,
+                exchange,
+            )
+            .map_err(TransferPublishError::Artifact)?;
+        match kind {
+            bimv_core::RefEventArtifactKind::Complete => target.import_ref_event_capsule(
+                &path,
+                staging,
+                expected_checksum,
+                expected_event,
+                maintenance,
+            ),
+            bimv_core::RefEventArtifactKind::Thin => target
+                .import_ref_event_delta(
+                    &path,
+                    staging,
+                    expected_checksum,
+                    expected_event,
+                    maintenance,
+                )
+                .map(|(_, report)| report),
+        }
+        .map_err(TransferPublishError::Native)
+    }
+
+    fn checked_event_input(
+        &mut self,
+        project: ProjectId,
+        expected_checksum: ContentId,
+        expected_event: ContentId,
+        exchange: ExchangeLimits,
+    ) -> Result<(PathBuf, bimv_core::RefEventArtifactKind, MaintenanceLimits)> {
         let started = Instant::now();
         self.owner.deadline.check()?;
         if !self.manifest.is_event()
@@ -712,7 +769,7 @@ impl Receiver {
                 "publication requires an exact reference event manifest and checksum",
             ));
         }
-        if self.manifest.project != target.project() {
+        if self.manifest.project != project {
             return Err(invalid("reference event transfer project mismatch"));
         }
         let path = self.reconstruct()?;
@@ -737,23 +794,6 @@ impl Receiver {
             .rebase_audit
             .max_scratch_bytes
             .min(remaining.max_scratch_bytes as u64);
-        match artifact.kind {
-            bimv_core::RefEventArtifactKind::Complete => target.import_ref_event_capsule(
-                &path,
-                staging,
-                expected_checksum,
-                expected_event,
-                maintenance,
-            ),
-            bimv_core::RefEventArtifactKind::Thin => target
-                .import_ref_event_delta(
-                    &path,
-                    staging,
-                    expected_checksum,
-                    expected_event,
-                    maintenance,
-                )
-                .map(|(_, report)| report),
-        }
+        Ok((path, artifact.kind, maintenance))
     }
 }
