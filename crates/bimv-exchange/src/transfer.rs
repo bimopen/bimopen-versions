@@ -185,6 +185,13 @@ impl Deadline {
     }
 }
 
+fn check_cancelled(cancellation: &dyn bimv_core::adapter::Cancellation) -> bimv_core::Result<()> {
+    if cancellation.is_cancelled() {
+        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+    }
+    Ok(())
+}
+
 // A concurrent test worker's fork can retain another thread's flock descriptor
 // until exec closes it. Only quiescent fixtures retry that exact transient busy
 // result; production ownership and intentional busy-refusal tests are unchanged.

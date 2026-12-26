@@ -275,7 +275,8 @@ impl<'repo> Jobs<'repo> {
                             let intake = intake.ok_or_else(|| {
                                 invalid("editor was launched without a receive cache")
                             })?;
-                            let prepared = intake.prepare(repo.project(), transfer, checksum)?;
+                            let prepared =
+                                intake.prepare(repo.project(), transfer, checksum, cancel)?;
                             if prepared.head() != revision {
                                 return Err(invalid(
                                     "cached delta revision differs from preparation request",

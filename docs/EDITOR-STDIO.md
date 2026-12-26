@@ -697,7 +697,10 @@ With `background_delta_preparation`, a supervising host can send
 worker used by baseline opening, recovery and projection export.
 Use `prepare_delta_poll` with its `job` to collect `delta_ready`, or
 `prepare_delta_cancel` followed by polling to discard the result.
-Cancellation can wait for the bounded cache operation to finish.
+Cancellation is checked between assembly and verification blocks. The
+initial cache open and any individual filesystem call may still finish
+before the worker reports cancellation. A cancelled assembly does not
+remove received chunks.
 Preparation releases the cache lock and does not create a repository
 reference. One collected delta is held until `import_prepared_delta`
 or `discard_prepared_delta` with the same job. The original duration

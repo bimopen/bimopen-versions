@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit-profile archive inventory. Content commitments do not authenticate peers.
-use super::{Chunk, ChunkKind, Deadline, Limits, Manifest, Sender, bounded_exchange};
+use super::{
+    Chunk, ChunkKind, Deadline, Limits, Manifest, Sender, bounded_exchange, check_cancelled,
+};
 use crate::{BundleReport, ExchangeLimits, stage_bundle};
+use bimv_core::adapter::{Cancellation, NeverCancelled};
 use bimv_core::{
     ContentId, DeltaExport, Error, MaintenanceLimits, ProjectId, Result,
     inspect_draft_backup_header, inspect_local_delta,
@@ -10,7 +13,7 @@ use bimv_core::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -445,10 +448,36 @@ pub fn build_delta_manifest(
     delta_manifest_from_file(&mut file, limits, exchange)
 }
 
+struct DeltaInventoryReader<'a> {
+    input: BufReader<&'a mut File>,
+    cancellation: &'a dyn Cancellation,
+}
+
+impl Read for DeltaInventoryReader<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.cancellation.is_cancelled() {
+            // read_exact retries Interrupted errors, so stop with a
+            // non-retryable I/O error at this Read boundary.
+            return Err(io::Error::other("delta inventory cancelled"));
+        }
+        let count = bytes.len().min(64 << 10);
+        self.input.read(&mut bytes[..count])
+    }
+}
+
 pub(super) fn delta_manifest_from_file(
     file: &mut std::fs::File,
     limits: Limits,
     exchange: ExchangeLimits,
+) -> Result<(Manifest, DeltaExport)> {
+    delta_manifest_from_file_cancellable(file, limits, exchange, &NeverCancelled)
+}
+
+pub(super) fn delta_manifest_from_file_cancellable(
+    file: &mut std::fs::File,
+    limits: Limits,
+    exchange: ExchangeLimits,
+    cancellation: &dyn Cancellation,
 ) -> Result<(Manifest, DeltaExport)> {
     use std::io::{Seek, SeekFrom};
     let deadline = Deadline::new(limits.max_duration.min(exchange.maintenance.max_duration));
@@ -459,9 +488,13 @@ pub(super) fn delta_manifest_from_file(
         return Err(Error::Limit("delta bundle bytes"));
     }
     wire.max_duration = deadline.remaining()?;
-    let mut input = BufReader::new(file);
+    let mut input = DeltaInventoryReader {
+        input: BufReader::new(file),
+        cancellation,
+    };
     let mut chunks = Vec::new();
     let report = inspect_local_delta(&mut input, wire, |frame| {
+        check_cancelled(cancellation)?;
         deadline.check()?;
         let kind = if frame.object.is_some() {
             ChunkKind::Object
@@ -482,7 +515,8 @@ pub(super) fn delta_manifest_from_file(
         });
         Ok(())
     })?;
-    if report.bundle_bytes != total_bytes || input.get_ref().metadata()?.len() != total_bytes {
+    if report.bundle_bytes != total_bytes || input.input.get_ref().metadata()?.len() != total_bytes
+    {
         return Err(invalid("delta transfer source length changed"));
     }
     let manifest = Manifest {
@@ -495,6 +529,7 @@ pub(super) fn delta_manifest_from_file(
         chunks,
     };
     manifest.validated_id(limits, deadline)?;
+    check_cancelled(cancellation)?;
     Ok((manifest, report))
 }
 

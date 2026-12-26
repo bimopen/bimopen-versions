@@ -989,6 +989,23 @@ fn explicit_model_transfer_from_a_published_rebase_preserves_event_scope() {
     .unwrap();
     receive_all(&mut receiver, &path);
     fs::remove_file(path).unwrap();
+    struct CancelAfter(std::cell::Cell<usize>);
+    impl bimv_core::adapter::Cancellation for CancelAfter {
+        fn is_cancelled(&self) -> bool {
+            let checkpoints = self.0.get().saturating_sub(1);
+            self.0.set(checkpoints);
+            checkpoints == 0
+        }
+    }
+    let root = fixture.directory.path().join("model-cache");
+    let before_cancel = files(&root);
+    let cancel = CancelAfter(std::cell::Cell::new(receiver.manifest().chunks.len() + 5));
+    assert!(matches!(
+        receiver.prepare_delta_cancellable(target.project(), delta.checksum, exchange, &cancel),
+        Err(bimv_core::Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted
+    ));
+    assert_eq!(files(&root), before_cancel);
+    assert!(target.bounded_revision_envelope(head).is_err());
     let prepared = receiver
         .prepare_delta(target.project(), delta.checksum, exchange)
         .unwrap();

@@ -785,17 +785,18 @@ impl Intake {
         project: ProjectId,
         transfer: ContentId,
         checksum: ContentId,
+        cancellation: &dyn Cancellation,
     ) -> Result<PreparedDelta> {
         let started = Instant::now();
         self.check_cache_location()?;
         prepare_cached_delta(
             project,
             &self.cache,
-            transfer,
-            checksum,
+            (transfer, checksum),
             self.native,
             self.transfer,
             started,
+            cancellation,
         )
     }
 

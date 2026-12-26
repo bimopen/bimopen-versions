@@ -1120,19 +1120,21 @@ fn publish_cached_delta(
 pub(crate) fn prepare_cached_delta(
     project: ProjectId,
     cache: &Path,
-    transfer_id: ContentId,
-    checksum: ContentId,
+    expected: (ContentId, ContentId),
     native: ExchangeLimits,
     limits: Limits,
     started: Instant,
+    cancellation: &dyn bimv_core::adapter::Cancellation,
 ) -> bimv_core::Result<bimv_exchange::transfer::PreparedDelta> {
+    let (transfer_id, checksum) = expected;
     let mut receiver =
         open_cached_delta(cache, transfer_id, checksum, limits, started).map_err(cache_error)?;
     receiver
-        .prepare_delta(
+        .prepare_delta_cancellable(
             project,
             checksum,
             native_remaining(native, started.elapsed())?,
+            cancellation,
         )
         .map_err(cache_error)
 }
@@ -1149,11 +1151,11 @@ pub(crate) fn receive_cached_delta(
     let prepared = prepare_cached_delta(
         target.project(),
         cache,
-        transfer_id,
-        checksum,
+        (transfer_id, checksum),
         native,
         limits,
         started,
+        &bimv_core::adapter::NeverCancelled,
     )?;
     publish_prepared_delta(prepared, target)
 }

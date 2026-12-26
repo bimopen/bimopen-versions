@@ -4,8 +4,9 @@
 //! checkpoints are transport observations, never native admission proofs.
 #[path = "receiver_cache.rs"]
 pub(super) mod cache;
-use super::{Deadline, Limits, Manifest, TransferImportReport};
+use super::{Deadline, Limits, Manifest, TransferImportReport, check_cancelled};
 use crate::{BundleReport, ExchangeLimits, ImportRequest};
+use bimv_core::adapter::{Cancellation, NeverCancelled};
 use bimv_core::{ContentId, DeltaImport, Error, MaintenanceLimits, ProjectId, Repository, Result};
 use cache::{CacheOwner, directory, open_file, regular, sync_directory};
 use sha2::{Digest, Sha256};
@@ -434,7 +435,8 @@ impl Receiver {
             }
         }
     }
-    fn verify_assembled(&self, path: &Path) -> Result<()> {
+    fn verify_assembled(&self, path: &Path, cancellation: &dyn Cancellation) -> Result<()> {
+        check_cancelled(cancellation)?;
         self.owner.deadline.check()?;
         if regular(path)? != Some(self.manifest.total_bytes) {
             return Err(Error::Integrity("assembled length mismatch".into()));
@@ -442,10 +444,12 @@ impl Receiver {
         let mut file = open_file(path, false)?;
         let mut buffer = [0; BLOCK];
         for chunk in &self.manifest.chunks {
+            check_cancelled(cancellation)?;
             self.owner.deadline.check()?;
             let mut left = chunk.length;
             let mut hash = Sha256::new();
             while left > 0 {
+                check_cancelled(cancellation)?;
                 self.owner.deadline.check()?;
                 let count = usize::try_from(left.min(BLOCK as u64)).expect("bounded buffer");
                 file.read_exact(&mut buffer[..count])?;
@@ -460,22 +464,30 @@ impl Receiver {
         if file.read(&mut extra)? != 0 {
             return Err(Error::Integrity("assembled trailing bytes".into()));
         }
+        check_cancelled(cancellation)?;
         self.owner.deadline.check()
     }
     pub fn reconstruct(&mut self) -> Result<PathBuf> {
+        self.reconstruct_cancellable(&NeverCancelled)
+    }
+
+    fn reconstruct_cancellable(&mut self, cancellation: &dyn Cancellation) -> Result<PathBuf> {
+        check_cancelled(cancellation)?;
         self.owner.deadline.check()?;
         directory(&self.transfer)?;
         let path = self.transfer.join("assembled.bundle");
         if regular(&path)?.is_some() {
-            self.verify_assembled(&path)?;
+            self.verify_assembled(&path, cancellation)?;
             open_file(&path, true)?.sync_all()?;
             sync_directory(&self.transfer)?;
+            check_cancelled(cancellation)?;
             self.owner.deadline.check()?;
             return Ok(path);
         }
         // Reject incomplete caches before writing a potentially large
         // assembly. Verify the copied bytes on disk below, before publishing.
         for (index, chunk) in self.manifest.chunks.iter().enumerate() {
+            check_cancelled(cancellation)?;
             self.owner.deadline.check()?;
             match regular(&self.chunk_path(index)?)? {
                 None => return Err(invalid("transfer is incomplete")),
@@ -488,11 +500,13 @@ impl Receiver {
         let mut temp = temporary(&self.transfer.join(".assembled.partial"))?;
         let mut buffer = [0u8; BLOCK];
         for index in 0..self.manifest.chunks.len() {
+            check_cancelled(cancellation)?;
             self.owner.deadline.check()?;
             let length = self.manifest.chunks[index].length;
             let mut input = open_file(&self.chunk_path(index)?, false)?;
             let mut left = length;
             while left > 0 {
+                check_cancelled(cancellation)?;
                 self.owner.deadline.check()?;
                 let count = usize::try_from(left.min(BLOCK as u64)).expect("bounded copy");
                 input.read_exact(&mut buffer[..count])?;
@@ -505,19 +519,20 @@ impl Receiver {
             }
         }
         temp.as_file().sync_all()?;
-        self.verify_assembled(temp.path())?;
+        self.verify_assembled(temp.path(), cancellation)?;
         match temp.persist_noclobber(&path) {
             Ok(file) => {
                 file.sync_all()?;
                 sync_directory(&self.transfer)?;
             }
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.verify_assembled(&path)?;
+                self.verify_assembled(&path, cancellation)?;
                 open_file(&path, true)?.sync_all()?;
                 sync_directory(&self.transfer)?;
             }
             Err(error) => return Err(error.error.into()),
         }
+        check_cancelled(cancellation)?;
         self.owner.deadline.check()?;
         Ok(path)
     }
@@ -699,6 +714,18 @@ impl Receiver {
         expected_checksum: ContentId,
         exchange: ExchangeLimits,
     ) -> Result<PreparedDelta> {
+        self.prepare_delta_cancellable(project, expected_checksum, exchange, &NeverCancelled)
+    }
+
+    /// Check for cancellation between assembly and verification blocks.
+    pub fn prepare_delta_cancellable(
+        &mut self,
+        project: ProjectId,
+        expected_checksum: ContentId,
+        exchange: ExchangeLimits,
+        cancellation: &dyn Cancellation,
+    ) -> Result<PreparedDelta> {
+        check_cancelled(cancellation)?;
         let started = Instant::now();
         self.owner.deadline.check()?;
         if !self.manifest.is_delta() || self.manifest.checksum != expected_checksum {
@@ -709,7 +736,7 @@ impl Receiver {
         if self.manifest.project != project {
             return Err(invalid("delta transfer project mismatch"));
         }
-        let path = self.reconstruct()?;
+        let path = self.reconstruct_cancellable(cancellation)?;
         let native_remaining = |elapsed| -> Result<ExchangeLimits> {
             Ok(ExchangeLimits {
                 maintenance: crate::bundle::remaining_after(exchange, elapsed)?,
@@ -717,16 +744,18 @@ impl Receiver {
             })
         };
         let mut file = open_file(&path, false)?;
-        let (actual, _) = super::manifest::delta_manifest_from_file(
+        let (actual, _) = super::manifest::delta_manifest_from_file_cancellable(
             &mut file,
             self.owner.remaining_limits()?,
             native_remaining(started.elapsed())?,
+            cancellation,
         )?;
         if actual != self.manifest {
             return Err(Error::Integrity(
                 "verified delta inventory differs from manifest".into(),
             ));
         }
+        check_cancelled(cancellation)?;
         file.rewind()?;
         let prepared_at = Instant::now();
         let transfer = self.owner.remaining_limits()?;
