@@ -358,20 +358,32 @@
       }
     };
 
-    state.addGroup = (parts, change, previousDetails, previousParts = []) => {
+    state.addGroup = (parts, change, previousDetails, previousParts = [], pause) => {
       state.add(parts[0], change, previousDetails, undefined, parts);
       const object = state.objects.at(-1);
       const palette = window.BimvSceneDiff.styles[change].rgba;
-      for (let i = 1; i < parts.length; i += 1) {
-        const mesh = parts[i];
-        queueMesh(state, mesh, palette);
-        object.count += mesh.positions.length / 3;
-        object.indexCount += mesh.indices.length;
+      const total = parts.length + previousParts.length;
+      let next = 1;
+      function uploadParts() {
+        while (next < total) {
+          if (next < parts.length) {
+            const mesh = parts[next];
+            queueMesh(state, mesh, palette);
+            object.count += mesh.positions.length / 3;
+            object.indexCount += mesh.indices.length;
+          } else {
+            state.previous ??= meshBuffers();
+            queueMesh(state.previous, previousParts[next - parts.length]);
+          }
+          next += 1;
+          if (next % 32 === 0) {
+            const pending = pause();
+            if (pending) return pending.then(uploadParts);
+          }
+        }
+        return undefined;
       }
-      for (const mesh of previousParts) {
-        state.previous ??= meshBuffers();
-        queueMesh(state.previous, mesh);
-      }
+      return uploadParts();
     };
 
     state.finish = () => {

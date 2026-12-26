@@ -170,9 +170,9 @@
       };
     }
 
-    function output(parts, kind, before, ghost) {
+    function output(parts, kind, before, ghost, pause) {
       counts[kind] += 1;
-      emit(parts, kind, before?.[0].details, ghost);
+      return emit(parts, kind, before?.[0].details, ghost, pause);
     }
 
     return {
@@ -192,28 +192,34 @@
           deadline = performance.now() + sliceMs;
         }
 
+        function pause() {
+          if (performance.now() >= deadline) return yieldToBrowser();
+        }
+
         signal.throwIfAborted();
         try {
           for (const [element, parts] of target) {
             target.delete(element);
             const before = base.get(element);
             base.delete(element);
+            let upload;
             if (!before) {
-              output(parts, complete ? "added" : "unknown");
+              upload = output(parts, complete ? "added" : "unknown", undefined, undefined, pause);
             } else {
               const { geometryChanged, presentationChanged } = compareElement(before, parts);
               if (geometryChanged || presentationChanged) {
-                output(parts, "modified", before, geometryChanged ? before : undefined);
+                upload = output(parts, "modified", before, geometryChanged ? before : undefined, pause);
               } else {
-                output(parts, "unchanged");
+                upload = output(parts, "unchanged", undefined, undefined, pause);
               }
             }
-            if (performance.now() >= deadline) await yieldToBrowser();
+            const pending = upload ?? pause();
+            if (pending) await pending;
           }
           for (const [element, parts] of base) {
             base.delete(element);
-            output(parts, complete ? "removed" : "unknown");
-            if (performance.now() >= deadline) await yieldToBrowser();
+            const pending = output(parts, complete ? "removed" : "unknown", undefined, undefined, pause) ?? pause();
+            if (pending) await pending;
           }
         } finally {
           target.clear();

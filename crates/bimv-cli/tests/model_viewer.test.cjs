@@ -852,6 +852,39 @@ test("leaving a grouped comparison during its upload discards the candidate", as
   assert.ok(released() > 0);
 });
 
+test("a single element with many parts yields before all its comparison uploads", async () => {
+  let now = 0;
+  const deferred = [];
+  const { viewer, requests, draws, released } = browser({
+    clock: { now: () => (now += 10) },
+    defer: (resume) => deferred.push(resume),
+  });
+  const scene = Array.from({ length: 96 }, (_, i) => [i, "Wall", i % 8, "3 m", "aa"]);
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", scene, {}, 3));
+  await tick();
+  const moved = scene.map(([key, name, x, height, element]) => [key, name, x + 1, height, element]);
+  requests[1].resolve(comparisonScene("after", moved, {}, 3));
+  await tick();
+
+  // The target and previous geometry share one element. Yield again
+  // before that element completes, rather than only after all its parts.
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(deferred.length, 1);
+    assert.equal(draws(), 0);
+    deferred.shift()();
+    await tick();
+  }
+  assert.equal(deferred.length, 1);
+  viewer.setActive(false);
+  assert.equal(requests[1].signal.aborted, true);
+  deferred.shift()();
+  await tick();
+  assert.equal(draws(), 0);
+  assert.ok(released() > 0);
+});
+
 test("opening a spatial-only revision loads the central region first", async () => {
   const { viewer, requests, node } = browser({ defer: () => 1, cancel: () => {} });
   const left = "a".repeat(64), center = "b".repeat(64), right = "c".repeat(64);
