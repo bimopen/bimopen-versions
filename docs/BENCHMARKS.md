@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Consolidated benchmark results
 
 <!-- SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev> -->
@@ -3067,6 +3069,14 @@ CLI process as measured by GNU time. These single observations describe
 archive behavior and development-build resource use on one machine.
 The garden's roughly 64 MiB container also illustrates why row count
 alone is insufficient to characterize the workload.
+
+A later Linux regression check repeated the archive round trip with the
+distributed Garden and Villa Aurora samples. Independent read-only
+comparison matched every table, key and record value byte for both
+samples (15 tables and 1,417 records for Garden, 21 tables and 1,904
+records for Villa Aurora). The original file checksums matched after the
+run. This check covered the archive and reconstruction path without
+measuring rendering or visual comparison.
 
 ### Distribution samples in release mode
 

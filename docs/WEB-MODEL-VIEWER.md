@@ -580,17 +580,18 @@ outside this check.
    this handoff from the plugin require coordination with the host.
 2. Qualify visual comparison using production plugin output and representative
    revisions with stable identities and complete scope coverage.
-3. Bound geometry by spatial blocks and levels of detail. Load a coarse view
-   first, then refine what is visible or selected. Keep element GUIDs stable
-   across levels and make missing or pending coverage explicit. The current
-   preview and detail archive support the first coarse view. Spatial tile
-   requests and view-dependent refinement remain open.
-4. Measure representative villa and condominium projects using fixed,
-   recorded revision pairs. Record geometry generation time, time to first
-   usable view, time to selected detail, transfer size, peak browser and
-   host memory, and pan/orbit and selection latency. Include cold and warm
-   runs and state the model sizes, hardware, browser and coverage. Publish
-   the measurements before making capacity claims.
+3. Implement and qualify multi-resolution spatial sets. Archived preview and detail
+   support whole-model refinement, and the spatial viewer chooses blocks
+   from the current viewport. A region can currently supply one geometry
+   level per archived block. Add switching between coarse and fine
+   geometry for visible or selected regions, including stable element
+   selection across levels and explicit coverage while detail is pending.
+4. Extend the single-revision checks on Garden and Villa Aurora to fixed
+   revision pairs, and include a representative condominium. Record host
+   geometry generation time, time to first usable view and selected detail,
+   transfer size, peak browser and host memory, and pan/orbit and selection
+   latency. Include cold and warm runs with model size, hardware, browser
+   and coverage before making capacity claims.
 
 The BIMopen provider and any shared cross-format viewer format still require
 host coordination. Supporting one scene representation does not establish
