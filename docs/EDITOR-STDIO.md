@@ -466,7 +466,10 @@ later by the transfer process. The greeting advertises `delta_intake` and
    An interrupted transfer can be resumed with `--resume MANIFEST_ID` using
    the original offer. The retained base, project and optional
    `--expected-head` must match the cached selection. The original manifest
-   remains pinned even if the remote branch advances.
+   remains pinned even if the remote branch advances. If all chunks are
+   already cached, an explicit resume rechecks their content and returns the
+   pinned download report locally. It still requires native intake by the
+   editor and does not require the remote host to be reachable.
 3. Once `transport_complete` is true, send `import_delta` with `transfer`
    from the download's `transfer_id` and `checksum` from
    `bundle_checksum`. The response's `delta` contains the exact received

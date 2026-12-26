@@ -450,8 +450,9 @@ impl OfferedDeltaSshArgs {
         };
         request.validate()?;
         if let Some(id) = self.resume {
-            let selection = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)?
-                .retained_delta_selection()?;
+            let receiver = Receiver::open_existing(&self.cache, id, remaining(limits, started)?)
+                .map_err(cache_error)?;
+            let selection = receiver.retained_delta_selection().map_err(cache_error)?;
             if selection.project != request.offer.project
                 || (selection.dag && !request.offer.dag)
                 || !request.offer.candidates.contains(&selection.base)
@@ -462,6 +463,15 @@ impl OfferedDeltaSshArgs {
                 return Err(
                     "retained delta selection does not match the offer and head pin".into(),
                 );
+            }
+            if receiver.has_all_chunk_lengths().map_err(cache_error)?
+                && receiver
+                    .missing_page(None, 0)
+                    .map_err(cache_error)?
+                    .total_missing
+                    == 0
+            {
+                return Ok(completed_delta_report(&receiver, selection));
             }
             request.offer.candidates = vec![selection.base];
             request.head = Some(selection.head);
@@ -479,7 +489,7 @@ impl OfferedDeltaSshArgs {
             &self.cache,
             &request,
             self.max_chunks_per_run,
-            limits,
+            remaining(limits, started)?,
             started,
             |_| {},
         )
@@ -606,20 +616,7 @@ impl DeltaSshArgs {
             return Ok(None);
         }
         let selection = receiver.retained_delta_selection().map_err(cache_error)?;
-        let manifest = receiver.manifest();
-        Ok(Some(stream::DeltaDownloadReport {
-            selection,
-            transfer: stream::DownloadReport {
-                transfer_id: id,
-                project: manifest.project,
-                bundle_checksum: manifest.checksum,
-                received_chunks: 0,
-                missing_chunks: 0,
-                total_chunks: manifest.chunks.len(),
-                transport_complete: true,
-                native_verification_required: true,
-            },
-        }))
+        Ok(Some(completed_delta_report(&receiver, selection)))
     }
 
     fn sync(
@@ -1130,6 +1127,26 @@ fn cached_event_error(error: bimv_core::Error) -> bimv_core::Error {
             bimv_core::Error::Invalid(format!("cached reference event integrity: {detail}"))
         }
         error => error,
+    }
+}
+
+fn completed_delta_report(
+    receiver: &Receiver,
+    selection: bimv_core::DeltaSelection,
+) -> stream::DeltaDownloadReport {
+    let manifest = receiver.manifest();
+    stream::DeltaDownloadReport {
+        selection,
+        transfer: stream::DownloadReport {
+            transfer_id: receiver.id(),
+            project: manifest.project,
+            bundle_checksum: manifest.checksum,
+            received_chunks: 0,
+            missing_chunks: 0,
+            total_chunks: manifest.chunks.len(),
+            transport_complete: true,
+            native_verification_required: true,
+        },
     }
 }
 

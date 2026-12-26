@@ -3304,6 +3304,8 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     let offer = editor.ok(json!({"op":"offer_delta","branches":["main"],"limit":16}));
     assert_eq!(offer["offer"]["project"], json!(fixture.project));
     assert_eq!(offer["offer"]["candidates"], json!([fixture.base]));
+    let offer_file = directory.join("offer.json");
+    fs::write(&offer_file, serde_json::to_vec(&offer["offer"]).unwrap()).unwrap();
     let state = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
     let local = batch(
         json!(fixture.base),
@@ -3365,19 +3367,52 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     editor.refuse(json!({"op":"head","branch":alias}), "missing_branch");
 
     transfer(&receive);
+    let absent_config = directory.join("no-ssh-config");
+    let resume = [
+        "fetch-offered-delta-ssh",
+        "offline.invalid",
+        offer_file.to_str().unwrap(),
+        cache,
+        "--resume",
+        id,
+        "--ssh-config",
+        absent_config.to_str().unwrap(),
+        "--expected-head",
+    ];
+    let failed_resume = |head: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bimv"))
+            .args(["exchange", "transfer"])
+            .args(resume)
+            .arg(head)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(
+        failed_resume(&fixture.base.to_string()).contains("does not match the offer and head pin")
+    );
+    let resumed = transfer(&[resume.as_slice(), &[&remote_id]].concat());
+    assert_eq!(resumed["transfer_id"], id);
+    assert_eq!(resumed["bundle_checksum"], checksum);
+    assert_eq!(resumed["received_chunks"], 0);
+    assert_eq!(resumed["transport_complete"], true);
+    assert_eq!(resumed["native_verification_required"], true);
+    assert_eq!(resumed["selection"]["head"], json!(remote));
     let mut wrong = import.clone();
     wrong["checksum"] = json!(ContentId::hash(b"different artifact"));
     editor.refuse(wrong, "invalid");
-    let chunk = fs::read_dir(std::path::Path::new(cache).join("chunks"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let manifest =
+        bimv_exchange::transfer::Manifest::decode(&fs::read(manifest).unwrap(), Default::default())
+            .unwrap();
+    let chunk = std::path::Path::new(cache)
+        .join("chunks")
+        .join(manifest.chunks[1].hash.to_string());
     let bytes = fs::read(&chunk).unwrap();
     let mut damaged = bytes.clone();
     damaged[0] ^= 1;
     fs::write(&chunk, damaged).unwrap();
+    assert!(failed_resume(&remote_id).contains("cached delta integrity"));
     editor.refuse(cached.clone(), "invalid");
     editor.refuse(import.clone(), "invalid");
     fs::write(&chunk, bytes).unwrap();
