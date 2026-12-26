@@ -490,6 +490,68 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
 }
 
 #[test]
+fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
+    let fixture = Fixture::new(true);
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let inbox = builder.tempdir_in(fixture._directory.path()).unwrap();
+    let options = [
+        "--edit-branch",
+        "main",
+        "--edit-batch-inbox",
+        inbox.path().to_str().unwrap(),
+        "--edit-batch-max-envelope-bytes",
+        "4194304",
+    ];
+    let mut editor = Editor::start(&fixture, &options);
+    let session = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
+    let mut change = batch(
+        json!(fixture.base),
+        &session["session"]["declaration"],
+        b"large-resource",
+        55,
+    );
+    let payload = vec![0xA7u8; 3 << 20];
+    change["changes"][0]["value"] = json!(payload);
+    let bytes = serde_json::to_vec(&change).unwrap();
+    assert!(bytes.len() > 8 << 20);
+    let digest = ContentId::hash(&bytes);
+    let path = inbox.path().join(format!("{digest}.json"));
+    let prepare = json!({"op":"prepare_edit_file", "digest":digest});
+    editor.refuse(prepare.clone(), "invalid");
+    fs::write(&path, b"wrong bytes").unwrap();
+    editor.refuse(prepare.clone(), "invalid");
+    fs::write(&path, &bytes).unwrap();
+    let token = editor.ok(prepare)["token"].clone();
+    let committed = editor.ok(json!({"op":"commit_edit","token":token}));
+    let revision: ContentId =
+        serde_json::from_value(committed["receipt"]["revision"].clone()).unwrap();
+    editor.shutdown();
+
+    let mut editor = Editor::start(&fixture, &options);
+    let recovered = editor.ok(json!({"op":"recover_edit_file","digest":digest}));
+    assert_eq!(recovered["receipt"]["revision"], json!(revision));
+    assert_eq!(recovered["receipt"]["replayed"], true);
+    editor.shutdown();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    let repo = Repository::open(&fixture.path).unwrap();
+    let id = codec::record_id(address(b"large-resource"), &mut context()).unwrap();
+    let expected = codec::encode_record(
+        RecordRef {
+            address: address(b"large-resource"),
+            value: &payload,
+        },
+        &mut context(),
+    )
+    .unwrap();
+    assert_eq!(repo.value(revision, id).unwrap(), Some(expected));
+}
+
+#[test]
 fn staged_initial_import_flushes_multiple_disk_index_batches() {
     let fixture = Fixture::new(true);
     let repo = Repository::open(&fixture.path).unwrap();

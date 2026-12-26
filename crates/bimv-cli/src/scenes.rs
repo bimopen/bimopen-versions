@@ -581,31 +581,7 @@ impl SceneOutbox {
 }
 
 fn check_inbox(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() {
-        return Err(Error::Invalid(
-            "scene inbox must be a non-symlink directory".into(),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(Error::Invalid(
-                "scene inbox permissions must be private".into(),
-            ));
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(Error::Invalid(
-                "scene inbox reparse points are unsupported".into(),
-            ));
-        }
-    }
-    Ok(())
+    crate::input::check_private_directory(path, "scene inbox")
 }
 
 fn read_export(path: &Path, maximum: usize) -> Result<Vec<u8>> {

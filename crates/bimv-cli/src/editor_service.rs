@@ -65,6 +65,7 @@ use std::{
 const VERSION: u8 = 1;
 const FRAME_BYTES: usize = 8 << 20;
 const VALUE_BYTES: usize = 1 << 20;
+const EDIT_BATCH_FILE_BYTES: usize = 64 << 20;
 const PENDING_BYTES: usize = 16 << 20;
 const BASELINE_WORK: usize = 2_000_000_000;
 
@@ -77,6 +78,12 @@ pub(crate) struct ServiceArgs {
     /// Authorize record batches on this one existing working branch.
     #[arg(long)]
     edit_branch: Option<String>,
+    /// Read exact edit batches from a separate private host directory.
+    #[arg(long, requires = "edit_branch")]
+    edit_batch_inbox: Option<PathBuf>,
+    /// Override the per-record encoded size limit for this editor owner.
+    #[arg(long, requires = "edit_batch_inbox")]
+    edit_batch_max_envelope_bytes: Option<usize>,
     /// Allow explicit creation of ordinary local branches from retained revisions.
     #[arg(long)]
     allow_branch_create: bool,
@@ -347,6 +354,9 @@ enum Request {
     PrepareEdit {
         batch: WireBatch,
     },
+    PrepareEditFile {
+        digest: ContentId,
+    },
     CommitEdit {
         token: u64,
     },
@@ -356,6 +366,9 @@ enum Request {
     CloseEdit,
     RecoverEdit {
         batch: WireBatch,
+    },
+    RecoverEditFile {
+        digest: ContentId,
     },
     RecoverEditStart {
         batch: WireBatch,
@@ -562,6 +575,7 @@ struct Service<'repo> {
     allow_branch_delete: bool,
     intake: Option<&'repo Intake>,
     cache_jobs: Option<cache_jobs::Jobs>,
+    edit_batch_inbox: Option<PathBuf>,
     scene_inbox: Option<SceneInbox>,
     scene_attachment_limits: crate::scenes::SceneAttachmentLimits,
     projection_outbox: Option<projection::Outbox>,
@@ -742,6 +756,31 @@ impl<'repo> Service<'repo> {
                 .collect(),
             message: wire.message,
         })
+    }
+
+    fn read_batch_file(&self, digest: ContentId) -> Result<WireBatch> {
+        let directory = self
+            .edit_batch_inbox
+            .as_ref()
+            .ok_or_else(|| invalid("editor was launched without an edit batch inbox"))?;
+        let label = "edit batch inbox";
+        let input_error = |error| match error {
+            Error::Io(error) => invalid(&format!("edit batch input: {error}")),
+            error => error,
+        };
+        crate::input::check_private_directory(directory, label).map_err(input_error)?;
+        let bytes = crate::input::read_regular(
+            &directory.join(format!("{digest}.json")),
+            EDIT_BATCH_FILE_BYTES,
+            "edit batch",
+            "edit batch file bytes",
+        )
+        .map_err(input_error)?;
+        if ContentId::hash(&bytes) != digest {
+            return Err(invalid("edit batch file digest mismatch"));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|error| invalid(&format!("invalid edit batch file: {error}")))
     }
 
     fn check_branch_deletion(&self, name: &str) -> Result<()> {
@@ -1374,7 +1413,7 @@ impl<'repo> Service<'repo> {
                     .ok_or_else(|| invalid("background edit opening unavailable"))?
                     .cancel(job)?,
             )),
-            Request::PrepareEdit { batch } => {
+            request @ (Request::PrepareEdit { .. } | Request::PrepareEditFile { .. }) => {
                 if self.pending.is_some() {
                     return Err(invalid(
                         "discard the retained token before preparing another batch",
@@ -1386,6 +1425,11 @@ impl<'repo> Service<'repo> {
                     .ok_or_else(|| invalid("no edit session is open"))?;
                 let mut cx =
                     OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                let batch = match request {
+                    Request::PrepareEdit { batch } => batch,
+                    Request::PrepareEditFile { digest } => self.read_batch_file(digest)?,
+                    _ => unreachable!("matched edit preparation"),
+                };
                 let prepared = session.prepare(&self.batch(batch)?, &mut cx)?;
                 self.pending = Some((id, prepared));
                 Ok(Reply::Prepared { token: id })
@@ -1436,7 +1480,7 @@ impl<'repo> Service<'repo> {
                 self.session = None;
                 Ok(Reply::Done {})
             }
-            Request::RecoverEdit { batch } => {
+            request @ (Request::RecoverEdit { .. } | Request::RecoverEditFile { .. }) => {
                 if self
                     .opening
                     .as_ref()
@@ -1444,6 +1488,11 @@ impl<'repo> Service<'repo> {
                 {
                     return Err(invalid("an editor baseline job is already in progress"));
                 }
+                let batch = match request {
+                    Request::RecoverEdit { batch } => batch,
+                    Request::RecoverEditFile { digest } => self.read_batch_file(digest)?,
+                    _ => unreachable!("matched edit recovery"),
+                };
                 let batch = self.batch(batch)?;
                 let receipt = opening::recover_edit(
                     self.repo,
@@ -1558,7 +1607,16 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     if let Some(branch) = branch {
         require_working_branch(branch)?;
     }
-    let repo = Arc::new(Repository::open(&args.path)?);
+    let mut repo = Repository::open(&args.path)?;
+    if let Some(maximum) = args.edit_batch_max_envelope_bytes {
+        if !(1..=PENDING_BYTES).contains(&maximum) {
+            return Err(Error::Limit("editor projected envelope bytes").into());
+        }
+        let mut limits = repo.draft_limits();
+        limits.max_value_bytes = maximum;
+        repo.set_limits(limits)?;
+    }
+    let repo = Arc::new(repo);
     if repo.project() != args.project || repo.profile()? != RepositoryProfile::LocalDraft {
         return Err(invalid("expected project with the LocalDraft profile").into());
     }
@@ -1591,6 +1649,19 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         args.scene_attachment_bytes,
         args.scene_attachment_seconds,
     )?;
+    let edit_batch_inbox = args
+        .edit_batch_inbox
+        .as_deref()
+        .map(|directory| {
+            crate::input::check_private_directory(directory, "edit batch inbox")?;
+            let repository = args.path.canonicalize()?;
+            let directory = directory.canonicalize()?;
+            if directory.starts_with(&repository) || repository.starts_with(&directory) {
+                return Err(invalid("edit batch inbox and repository must be separate"));
+            }
+            Ok(directory)
+        })
+        .transpose()?;
     let scene_inbox = args
         .scene_inbox
         .as_deref()
@@ -1644,6 +1715,13 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                       "baseline_input_bytes":args.baseline_input_bytes,"baseline_work":args.baseline_work,
                       "baseline_seconds":args.baseline_seconds}
     });
+    ready["edit_batch_file_bytes"] =
+        json!(edit_batch_inbox.as_ref().map(|_| EDIT_BATCH_FILE_BYTES));
+    ready["edit_batch_max_envelope_bytes"] = json!(
+        edit_batch_inbox
+            .as_ref()
+            .map(|_| repo.draft_limits().max_value_bytes)
+    );
     ready["explicit_integration_base"] = json!(structured_integration);
     ready["replay_workspace_pages"] = json!(structured_replay);
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
@@ -1684,6 +1762,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                 .map(|intake| cache_jobs::Jobs::open(scope, intake, repo.project()))
                 .transpose()?,
             projection_outbox,
+            edit_batch_inbox,
             scene_inbox,
             scene_attachment_limits,
             scene_outbox,

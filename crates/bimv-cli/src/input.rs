@@ -7,6 +7,34 @@ use std::{
     path::Path,
 };
 
+pub(crate) fn check_private_directory(path: &Path, label: &str) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(Error::Invalid(format!(
+            "{label} must be a non-symlink directory"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(Error::Invalid(format!(
+                "{label} permissions must be private"
+            )));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(Error::Invalid(format!(
+                "{label} reparse points are unsupported"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn read_regular(
     path: &Path,
     maximum: usize,

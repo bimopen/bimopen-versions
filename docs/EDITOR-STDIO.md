@@ -130,6 +130,31 @@ its depth-bounded right spine. The host must close the write end of BIMopen Vers
 stdin pipe after sending the last byte so BIMopen Versions can verify EOF. A blocked stdin
 read may hold the repository lock beyond the cooperative deadline.
 
+## Submit an edit batch through a private file
+
+A native host may start `serve-stdio` with `--edit-batch-inbox PATH`
+and an explicit working branch. Use an existing private directory
+separate from the repository. When the greeting reports a non-null
+`edit_batch_file_bytes`, write the same JSON object used as the inline
+`batch` to `DIGEST.json`, where `DIGEST` is the lowercase hexadecimal
+SHA-256 of the entire file. Publish the completed file before sending
+`prepare_edit_file` with `digest`. Use the ordinary preparation token and
+`commit_edit` request. Retain the exact batch and file until the receipt
+is resolved. After reconnecting, `recover_edit_file` with the same digest
+returns the same response shape as inline recovery. The host owns cleanup.
+
+The current file ceiling is 64 MiB of JSON. The per-record encoded
+limit defaults to 1 MiB. The host can set
+`--edit-batch-max-envelope-bytes` for this owner up to 16 MiB and read
+the effective value in the greeting. The existing logical pending batch
+and commit limits, edit validation, exact base, transaction and
+declaration checks still apply. The private file path does not change the edit
+authority or increase the wire frame limit. A missing, altered or
+invalid batch is refused without preparing or committing a replacement.
+The host must protect the directory and its ancestors from external
+writers. The server reads the batch synchronously under its existing
+local editor ownership.
+
 ## Framing
 
 Each frame has a four-byte unsigned big-endian byte count followed by one
