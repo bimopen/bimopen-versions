@@ -218,6 +218,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .branch-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .branch-technical { padding: 0 10px 6px; color: var(--muted); font-size: 11px; }
 .branch-technical .full-id { display: block; margin: 5px 0 2px; }
+.branch-comparison { margin: 0 10px 8px; overflow-wrap: anywhere; }
 .branch { width: 100%; display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .branch:hover, .branch[aria-current="page"] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .branch-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }

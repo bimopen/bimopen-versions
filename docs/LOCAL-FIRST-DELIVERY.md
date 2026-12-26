@@ -159,6 +159,13 @@ the updated heads.
 
 ## Compare two branch histories
 
+In the local browser History view, select your working branch. Each loaded
+received reference with a different tip offers **Compare with** that
+working branch. The action passes both exact displayed revisions to the
+viewer without selecting or advancing the received branch. Refresh the
+project to load imports made since the last observation.
+
+
 Resolve each branch with `bimv head`, then compare the exact saved tips:
 
 ```sh

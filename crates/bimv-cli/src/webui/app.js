@@ -97,6 +97,27 @@
     status.classList.add("error");
   }
 
+  function updateReceivedComparisons() {
+    const localHead = selectedBranch.startsWith("received/") ? null : branchHeads.get(selectedBranch);
+    for (const action of branchList.querySelectorAll("[data-received-compare]")) {
+      const receivedHead = branchHeads.get(action.dataset.receivedCompare);
+      action.hidden = !localHead || !receivedHead || localHead === receivedHead;
+      if (!action.hidden) action.textContent = `Compare with ${branchDisplayName(selectedBranch)}`;
+    }
+  }
+
+  function compareReceivedBranch(receivedBranch) {
+    if (selectedBranch.startsWith("received/")) return;
+    const before = branchHeads.get(selectedBranch);
+    const after = branchHeads.get(receivedBranch);
+    if (!before || !after || before === after) return;
+    const beforeLabel = branchDisplayName(selectedBranch);
+    const afterLabel = branchDisplayName(receivedBranch);
+    if (pngFile) compareImages(before, after, beforeLabel, afterLabel);
+    else if (documentFile) compareText(before, after, beforeLabel, afterLabel);
+    else openVisualComparison(before, after, beforeLabel, afterLabel, "code");
+  }
+
   async function loadBranches(after = null, append = false) {
     const request = ++branchRequest;
     const query = new URLSearchParams({ limit: "64" });
@@ -157,6 +178,14 @@
         technical.append(el("summary", "", "Current revision ID"));
         technical.append(el("code", "full-id", branch.head));
         item.append(technical);
+        if (branch.name.startsWith("received/")) {
+          const compare = el("button", "inline-action branch-comparison");
+          compare.type = "button";
+          compare.hidden = true;
+          compare.dataset.receivedCompare = branch.name;
+          compare.addEventListener("click", () => compareReceivedBranch(branch.name));
+          item.append(compare);
+        }
       }
       branchList.append(item);
     }
@@ -182,6 +211,7 @@
     if (append && name === selectedBranch) {
       contentsBranch.value = name;
       refreshComparisonChoices();
+      updateReceivedComparisons();
     } else {
       selectBranch(name);
     }
@@ -554,6 +584,7 @@
     latestRevisionDetails = null;
     selectedBranch = name;
     contentsBranch.value = name;
+    updateReceivedComparisons();
     const head = branchHeads.get(name);
     document.querySelector("#project-model-entry").hidden = !head;
     document.querySelector("#contents-empty").hidden = Boolean(head);
