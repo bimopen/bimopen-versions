@@ -3802,3 +3802,34 @@ Native record counts exclude the table inventory record. This check compares
 the retained archive content and inventory. The rebuilt container layout and
 file size depend on database storage, and the measurements cover one debug
 run per sample.
+
+## Editor responsiveness during preparation of a 48 MiB delta
+
+At `a694b62`, a Linux x86-64 release build received a complete
+50,375,833-byte portable delta for a synthetic opaque file. The source
+changed a small baseline to 48 MiB of seeded bytes. Each trial used a
+fresh receiver with the same baseline, a private copy of the complete
+cache, and no existing assembled artifact. The sender and the original
+transport files were unavailable during intake. The order was sync,
+background, background, sync, with two trials per path.
+
+| Trial | Synchronous import (s) | Background preparation (s) | Explicit import (s) | Head queries during preparation | Head p95 (ms) | Head max (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Sync 1 | 5.224 | | | | | |
+| Background 1 | | 2.829 | 2.945 | 413 | 2.922 | 5.459 |
+| Background 2 | | 2.292 | 3.224 | 358 | 3.899 | 7.243 |
+| Sync 2 | 5.202 | | | | | |
+
+An immediate cancellation returned a terminal state in 0.386 ms.
+This cancellation sample does not establish a bound for an active
+filesystem call. During both background preparations the working head
+was readable and no received reference existed before explicit import.
+Neither path moved the working head. An export from one run of each path
+matched the synthetic file checksum.
+
+The background path kept the editor responsive during preparation and
+left approximately 3 seconds of blocking native intake. Its combined
+time was 5.52–5.77 seconds in this run. The synchronous path took
+5.20–5.22 seconds. The measurement does not qualify network latency,
+structured model semantics, or native intake responsiveness on larger
+histories. The head sample includes local pipe and JSON handling.
