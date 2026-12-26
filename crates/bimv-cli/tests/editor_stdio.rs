@@ -3340,6 +3340,43 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
     second["changes"][0]["expected_blob"] = json!(Repository::blob_id(&expected));
     second["changes"][0]["value"] = json!([9, 10]);
     assert!(editor.ok(json!({"op":"recover_edit","batch":second}))["receipt"].is_null());
+    let started = editor.ok(json!({"op":"recover_edit_start","batch":second}));
+    let job = &started["job"];
+    assert_eq!(&started["revision"], revision);
+    editor.refuse(json!({"op":"open_edit_poll","job":job}), "invalid");
+    assert_eq!(
+        &editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        revision
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let reply = editor.ok(json!({"op":"recover_edit_poll","job":job}));
+        if reply["state"] == "recovered" {
+            assert!(reply["receipt"].is_null());
+            assert_eq!(reply["semantically_validated"], false);
+            assert!(reply["verified_records"].as_u64().unwrap() > 0);
+            break;
+        }
+        assert_eq!(reply["state"], "running");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let started = editor.ok(json!({"op":"recover_edit_start","batch":second}));
+    let job = &started["job"];
+    assert_eq!(
+        editor.ok(json!({"op":"recover_edit_cancel","job":job}))["state"],
+        "cancelling"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let reply = editor.ok(json!({"op":"recover_edit_poll","job":job}));
+        if reply["state"] == "cancelled" {
+            break;
+        }
+        assert_eq!(reply["state"], "cancelling");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let token = editor.ok(json!({"op":"prepare_edit","batch":second}))["token"].clone();
     // Close the response pipe first to guarantee that the child cannot
     // acknowledge this request, then deliver the complete commit frame.
@@ -3365,6 +3402,20 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
     let recovered = restarted.ok(json!({"op":"recover_edit","batch":second}));
     assert_eq!(recovered["receipt"]["replayed"], true);
     assert_eq!(recovered["semantically_validated"], false);
+    let started = restarted.ok(json!({"op":"recover_edit_start","batch":second}));
+    let job = &started["job"];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let reply = restarted.ok(json!({"op":"recover_edit_poll","job":job}));
+        if reply["state"] == "recovered" {
+            assert_eq!(reply["receipt"], recovered["receipt"]);
+            assert_eq!(reply["verified_records"], 0);
+            break;
+        }
+        assert_eq!(reply["state"], "running");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let head = &recovered["receipt"]["revision"];
     assert_ne!(head, revision);
     restarted.refuse(json!({"op":"open_edit","revision":head}), "limit");

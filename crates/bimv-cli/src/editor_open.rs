@@ -3,10 +3,14 @@
 //! One cancellable baseline verification per editor connection.
 use super::{EditState, PENDING_BYTES, ProcessClock, invalid, require_incremental};
 use bimv_core::{
-    ContentId, Error, Repository, Result,
+    ContentId, Error, Receipt, Repository, Result,
     adapter::{
-        Cancellation, Clock, OperationContext, OperationLimits,
-        native::{RecordEditSession, read_revision_declaration},
+        Cancellation, Clock, OperationContext, OperationLimits, RecordBatch,
+        native::{
+            NativeRecordSnapshot, RecordEditSession, prepare_record_batch,
+            read_revision_declaration, recover_prepared_record_batch,
+            recover_retained_record_batch,
+        },
         session::SessionPendingLimits,
     },
 };
@@ -69,6 +73,31 @@ pub(super) fn open_edit<'repo>(
     Ok(session)
 }
 
+pub(super) fn recover_edit(
+    repo: &Repository,
+    batch: &RecordBatch,
+    baseline_limits: OperationLimits,
+    cancellation: &dyn Cancellation,
+    progress: impl FnMut(usize),
+) -> Result<Option<Receipt>> {
+    let clock = ProcessClock(Instant::now());
+    let caps = repo.local_draft_capabilities()?;
+    let mut batch_cx = OperationContext::new(OperationLimits::default(), &clock, cancellation)?;
+    if let Some(receipt) = recover_retained_record_batch(repo, batch, caps, &mut batch_cx)? {
+        return Ok(Some(receipt));
+    }
+    let (declaration_id, declaration) = read_revision_declaration(repo, batch.base, &mut batch_cx)?
+        .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+    if declaration_id != batch.declaration {
+        return Err(invalid("adapter batch baseline or declaration mismatch"));
+    }
+    require_incremental(&declaration)?;
+    let mut cx = OperationContext::new(baseline_limits, &clock, cancellation)?;
+    let snapshot = NativeRecordSnapshot::open_with_progress(repo, batch.base, &mut cx, progress)?;
+    let request = prepare_record_batch(&snapshot, batch, &mut batch_cx)?;
+    recover_prepared_record_batch(repo, &request, caps, &batch_cx)
+}
+
 #[derive(Default)]
 struct Observation {
     cancelled: AtomicBool,
@@ -81,14 +110,21 @@ impl Cancellation for Observation {
     }
 }
 
+enum Operation {
+    Open(ContentId),
+    Recover(RecordBatch),
+}
+
 struct Work {
-    revision: ContentId,
+    operation: Operation,
     observation: Arc<Observation>,
 }
 
 struct Job {
     id: u64,
-    work: Work,
+    revision: ContentId,
+    recovery: bool,
+    observation: Arc<Observation>,
 }
 
 #[derive(Serialize)]
@@ -106,25 +142,27 @@ enum State {
     Running,
     Cancelling,
     Cancelled,
-    Opened { session: EditState },
+    Opened {
+        session: EditState,
+    },
+    Recovered {
+        receipt: Option<Receipt>,
+        semantically_validated: bool,
+    },
 }
 
 impl Job {
     fn info(&self, state: State) -> Info {
         Info {
             job: self.id,
-            revision: self.work.revision,
-            verified_records: self
-                .work
-                .observation
-                .verified_records
-                .load(Ordering::Relaxed),
+            revision: self.revision,
+            verified_records: self.observation.verified_records.load(Ordering::Relaxed),
             state,
         }
     }
 
     fn in_progress(&self) -> Info {
-        self.info(if self.work.observation.is_cancelled() {
+        self.info(if self.observation.is_cancelled() {
             State::Cancelling
         } else {
             State::Running
@@ -132,11 +170,14 @@ impl Job {
     }
 }
 
-type Outcome<'repo> = Result<RecordEditSession<'repo>>;
+enum Outcome<'repo> {
+    Opened(Box<RecordEditSession<'repo>>),
+    Recovered(Option<Receipt>),
+}
 
 pub(super) struct Jobs<'repo> {
     send: SyncSender<Work>,
-    receive: Receiver<Outcome<'repo>>,
+    receive: Receiver<Result<Outcome<'repo>>>,
     current: Option<Job>,
 }
 
@@ -153,18 +194,23 @@ impl<'repo> Jobs<'repo> {
             .name("bimv-editor-open".into())
             .spawn_scoped(scope, move || {
                 while let Ok(work) = requests.recv() {
-                    let result = open_edit(
-                        repo,
-                        branch,
-                        work.revision,
-                        limits,
-                        &*work.observation,
-                        |records| {
-                            work.observation
-                                .verified_records
-                                .store(records, Ordering::Relaxed);
-                        },
-                    );
+                    let progress = |records| {
+                        work.observation
+                            .verified_records
+                            .store(records, Ordering::Relaxed);
+                    };
+                    let cancel = &*work.observation;
+                    let result = match work.operation {
+                        Operation::Open(revision) => {
+                            open_edit(repo, branch, revision, limits, cancel, progress)
+                                .map(Box::new)
+                                .map(Outcome::Opened)
+                        }
+                        Operation::Recover(batch) => {
+                            recover_edit(repo, &batch, limits, cancel, progress)
+                                .map(Outcome::Recovered)
+                        }
+                    };
                     if completed.send(result).is_err() {
                         break;
                     }
@@ -182,42 +228,74 @@ impl<'repo> Jobs<'repo> {
     }
 
     pub(super) fn start(&mut self, id: u64, revision: ContentId) -> Result<Info> {
+        self.start_operation(id, Operation::Open(revision))
+    }
+
+    pub(super) fn start_recovery(&mut self, id: u64, batch: RecordBatch) -> Result<Info> {
+        self.start_operation(id, Operation::Recover(batch))
+    }
+
+    fn start_operation(&mut self, id: u64, operation: Operation) -> Result<Info> {
         if self.in_progress() {
-            return Err(invalid("an edit opening is already in progress"));
+            return Err(invalid("an editor baseline job is already in progress"));
         }
+        let (revision, recovery) = match &operation {
+            Operation::Open(revision) => (*revision, false),
+            Operation::Recover(batch) => (batch.base, true),
+        };
         let observation = Arc::new(Observation::default());
         self.send
             .try_send(Work {
-                revision,
+                operation,
                 observation: observation.clone(),
             })
-            .map_err(|_| invalid("editor opening worker unavailable"))?;
+            .map_err(|_| invalid("editor baseline worker unavailable"))?;
         Ok(self
             .current
             .insert(Job {
                 id,
-                work: Work {
-                    revision,
-                    observation,
-                },
+                revision,
+                recovery,
+                observation,
             })
             .in_progress())
     }
 
-    fn job(&self, id: u64) -> Result<&Job> {
+    fn job(&self, id: u64, recovery: bool) -> Result<&Job> {
         self.current
             .as_ref()
-            .filter(|job| job.id == id)
-            .ok_or_else(|| invalid("unknown edit opening job"))
+            .filter(|job| job.id == id && job.recovery == recovery)
+            .ok_or_else(|| invalid("unknown editor baseline job"))
     }
 
     pub(super) fn cancel(&self, id: u64) -> Result<Info> {
-        let job = self.job(id)?;
-        job.work
-            .observation
-            .cancelled
-            .store(true, Ordering::Relaxed);
+        self.cancel_job(id, false)
+    }
+
+    pub(super) fn cancel_recovery(&self, id: u64) -> Result<Info> {
+        self.cancel_job(id, true)
+    }
+
+    fn cancel_job(&self, id: u64, recovery: bool) -> Result<Info> {
+        let job = self.job(id, recovery)?;
+        job.observation.cancelled.store(true, Ordering::Relaxed);
         Ok(job.in_progress())
+    }
+
+    fn collect(&mut self, id: u64, recovery: bool) -> Result<(Info, Option<Outcome<'repo>>)> {
+        let job = self.job(id, recovery)?;
+        let outcome = match self.receive.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return Ok((job.in_progress(), None)),
+            Err(TryRecvError::Disconnected) => Err(invalid("editor baseline worker disconnected")),
+        };
+        let job = self.current.take().expect("selected baseline job");
+        match outcome {
+            Err(error) if super::terminal_error(&error) => Err(error),
+            _ if job.observation.is_cancelled() => Ok((job.info(State::Cancelled), None)),
+            Ok(outcome) => Ok((job.in_progress(), Some(outcome))),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn poll(
@@ -227,39 +305,42 @@ impl<'repo> Jobs<'repo> {
         id: u64,
         active: &mut Option<RecordEditSession<'repo>>,
     ) -> Result<Info> {
-        let job = self.job(id)?;
-        let outcome = match self.receive.try_recv() {
-            Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return Ok(job.in_progress()),
-            Err(TryRecvError::Disconnected) => Err(invalid("editor opening worker disconnected")),
+        let (mut info, outcome) = self.collect(id, false)?;
+        let Some(Outcome::Opened(session)) = outcome else {
+            debug_assert!(outcome.is_none());
+            return Ok(info);
         };
-        let job = self.current.take().expect("selected opening job");
-        let cancelled = job.work.observation.is_cancelled();
-        let session = match outcome {
-            Err(error) if super::terminal_error(&error) => return Err(error),
-            _ if cancelled => return Ok(job.info(State::Cancelled)),
-            Ok(session) => session,
-            Err(error) => return Err(error),
-        };
-        if repo.head(branch)? != Some(job.work.revision) {
+        if repo.head(branch)? != Some(info.revision) {
             return Err(Error::HeadChanged);
         }
         if active.is_some() {
             return Err(invalid("an edit session is already open"));
         }
-        let state = EditState::new(&session);
-        *active = Some(session);
-        Ok(job.info(State::Opened { session: state }))
+        info.state = State::Opened {
+            session: EditState::new(&session),
+        };
+        *active = Some(*session);
+        Ok(info)
+    }
+
+    pub(super) fn poll_recovery(&mut self, id: u64) -> Result<Info> {
+        let (mut info, outcome) = self.collect(id, true)?;
+        if let Some(Outcome::Recovered(receipt)) = outcome {
+            info.state = State::Recovered {
+                receipt,
+                semantically_validated: false,
+            };
+        } else {
+            debug_assert!(outcome.is_none());
+        }
+        Ok(info)
     }
 }
 
 impl Drop for Jobs<'_> {
     fn drop(&mut self) {
         if let Some(job) = &self.current {
-            job.work
-                .observation
-                .cancelled
-                .store(true, Ordering::Relaxed);
+            job.observation.cancelled.store(true, Ordering::Relaxed);
         }
     }
 }

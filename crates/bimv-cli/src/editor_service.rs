@@ -33,10 +33,9 @@ use bimv_core::{
         AdapterDeclaration, Cancellation, Clock, NeverCancelled, OperationContext, OperationLimits,
         ReconstructionKind, RecordAddress, RecordBatch, RecordChange,
         native::{
-            MAX_RECORD_SELECTION, NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession,
-            SelectedRecordChange, SnapshotSummary, check_record_comparison_declarations,
-            compare_record_selection, prepare_record_batch, read_revision_declaration,
-            recover_prepared_record_batch, recover_retained_record_batch,
+            MAX_RECORD_SELECTION, PreparedRecordBatch, RecordEditSession, SelectedRecordChange,
+            SnapshotSummary, check_record_comparison_declarations, compare_record_selection,
+            read_revision_declaration,
         },
     },
     record_history_data::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryPage},
@@ -321,6 +320,15 @@ enum Request {
     CloseEdit,
     RecoverEdit {
         batch: WireBatch,
+    },
+    RecoverEditStart {
+        batch: WireBatch,
+    },
+    RecoverEditPoll {
+        job: u64,
+    },
+    RecoverEditCancel {
+        job: u64,
     },
     Shutdown,
 }
@@ -1216,7 +1224,7 @@ impl<'repo> Service<'repo> {
                     .is_some_and(opening::Jobs::in_progress)
                 {
                     return Err(invalid(
-                        "cancel or collect the background edit opening first",
+                        "cancel or collect the background editor baseline job first",
                     ));
                 }
                 if self.pending.is_some() {
@@ -1228,41 +1236,47 @@ impl<'repo> Service<'repo> {
                 Ok(Reply::Done {})
             }
             Request::RecoverEdit { batch } => {
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(opening::Jobs::in_progress)
+                {
+                    return Err(invalid("an editor baseline job is already in progress"));
+                }
                 let batch = self.batch(batch)?;
-                let caps = self.repo.local_draft_capabilities()?;
-                let mut batch_cx =
-                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
-                let receipt =
-                    match recover_retained_record_batch(self.repo, &batch, caps, &mut batch_cx)? {
-                        Some(receipt) => Some(receipt),
-                        None => {
-                            let (declaration_id, declaration) =
-                                read_revision_declaration(self.repo, batch.base, &mut batch_cx)?
-                                    .ok_or_else(|| {
-                                        invalid("missing generic adapter declaration")
-                                    })?;
-                            if declaration_id != batch.declaration {
-                                return Err(invalid(
-                                    "adapter batch baseline or declaration mismatch",
-                                ));
-                            }
-                            require_incremental(&declaration)?;
-                            let mut cx = OperationContext::new(
-                                self.baseline_limits,
-                                &clock,
-                                &NeverCancelled,
-                            )?;
-                            let snapshot =
-                                NativeRecordSnapshot::open(self.repo, batch.base, &mut cx)?;
-                            let request = prepare_record_batch(&snapshot, &batch, &mut batch_cx)?;
-                            recover_prepared_record_batch(self.repo, &request, caps, &batch_cx)?
-                        }
-                    };
+                let receipt = opening::recover_edit(
+                    self.repo,
+                    &batch,
+                    self.baseline_limits,
+                    &NeverCancelled,
+                    |_| {},
+                )?;
                 Ok(Reply::Recovered {
                     receipt,
                     semantically_validated: false,
                 })
             }
+            Request::RecoverEditStart { batch } => {
+                let batch = self.batch(batch)?;
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background edit recovery unavailable"))?
+                        .start_recovery(id, batch)?,
+                ))
+            }
+            Request::RecoverEditPoll { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_mut()
+                    .ok_or_else(|| invalid("background edit recovery unavailable"))?
+                    .poll_recovery(job)?,
+            )),
+            Request::RecoverEditCancel { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_ref()
+                    .ok_or_else(|| invalid("background edit recovery unavailable"))?
+                    .cancel_recovery(job)?,
+            )),
             Request::Shutdown => Ok(Reply::Done {}),
         }
     }
@@ -1429,6 +1443,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
     ready["background_open_edit"] = json!(branch.is_some());
+    ready["background_recover_edit"] = json!(branch.is_some());
     ready["local_revert"] = json!(branch.is_some());
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);

@@ -1081,6 +1081,16 @@ still match. If recovery refuses because storage requires attention, use the
 [storage recovery procedure](MODEL-HISTORY-DURABILITY.md) before attempting
 another write.
 
+When the greeting advertises `background_recover_edit`, the host can send
+`recover_edit_start` with that same `batch`, then send `recover_edit_poll` or
+`recover_edit_cancel` with the returned `job`. Responses include `revision`
+(the historical base), `verified_records` (complete-baseline scan progress),
+and `state` (`running`, `cancelling`, `cancelled`, or `recovered`).
+Only `recovered` supplies the receipt or verified miss and
+`semantically_validated: false`. A fast retained receipt may complete with
+zero scanned records. Recovery and edit opening share a single background
+slot. Polling a recovery job does not activate or replace an edit session.
+
 Complete baseline verification uses separate limits for record count
 (`--baseline-records`, one million), logical record data
 (`--baseline-bytes`, 512 MiB), encoded input (`--baseline-input-bytes`, 1 GiB),

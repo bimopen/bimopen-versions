@@ -336,7 +336,10 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         Self::open_with_progress(repository, revision, cx, |_| {})
     }
 
-    fn open_with_progress(
+    /// Verify a complete historical snapshot, reporting the number of records
+    /// verified so far. The final count can be reported before a caller's
+    /// additional operation checks complete.
+    pub fn open_with_progress(
         repository: &'repo Repository,
         revision: ContentId,
         cx: &mut OperationContext<'_>,
