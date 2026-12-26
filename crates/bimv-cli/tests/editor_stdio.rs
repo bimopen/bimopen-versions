@@ -3549,6 +3549,15 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     assert_eq!(delta["head"], json!(remote));
     assert_eq!(delta["received_ref"], alias);
     assert_eq!(delta["ref_created"], true);
+    let preview = editor.ok(json!({
+        "op":"preview_received_update","working_head":fixture.base,"received_head":remote
+    }));
+    assert_eq!(
+        preview["distance"],
+        json!({"left_only":0,"right_only":1,"shared":1})
+    );
+    assert_eq!(preview["matching_adapter_declaration"], true);
+    assert_eq!(preview["prepared_edit"], true);
     let assembled = PathBuf::from(cache)
         .join("transfers")
         .join(id)
@@ -3670,6 +3679,19 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     assert!(after_last.transfers.is_empty() && after_last.next.is_none());
     let typed_offer = client.offer_delta_bases(&["main", &alias], 16).unwrap();
     assert_eq!(json!(typed_offer), offer["offer"]);
+    let local_head = client.head().unwrap().unwrap();
+    assert!(client.received_update_preview_available());
+    assert!(
+        client
+            .preview_received_update(fixture.base, remote)
+            .is_err()
+    );
+    let preview = client.preview_received_update(local_head, remote).unwrap();
+    assert_eq!(preview.distance.left_only, 1);
+    assert_eq!(preview.distance.right_only, 1);
+    assert!(!preview.working_is_ancestor());
+    assert!(preview.matching_adapter_declaration);
+    assert!(!preview.prepared_edit);
 
     assert!(client.cached_delta_cancellation_available());
     let cancelled_job = client.start_cached_delta_page(None, 1).unwrap();

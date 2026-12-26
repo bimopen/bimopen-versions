@@ -162,6 +162,10 @@ enum Request {
         offset: usize,
         limit: u16,
     },
+    PreviewReceivedUpdate {
+        working_head: ContentId,
+        received_head: ContentId,
+    },
     HistoryDistance {
         left: ContentId,
         right: ContentId,
@@ -411,6 +415,13 @@ enum Reply {
     },
     History {
         history: history::Page,
+    },
+    ReceivedUpdatePreview {
+        working_head: ContentId,
+        received_head: ContentId,
+        distance: bimv_core::revision_graph::RevisionDistance,
+        matching_adapter_declaration: bool,
+        prepared_edit: bool,
     },
     HistoryDistance {
         left: ContentId,
@@ -815,6 +826,43 @@ impl<'repo> Service<'repo> {
             Request::History { tip, offset, limit } => Ok(Reply::History {
                 history: self.history.page(self.repo, tip, offset, limit)?,
             }),
+            Request::PreviewReceivedUpdate {
+                working_head,
+                received_head,
+            } => {
+                let branch = self.branch()?;
+                if self.repo.head(branch)? != Some(working_head) {
+                    return Err(Error::HeadChanged);
+                }
+                if self.repo.first_received_delta(&[received_head])? != Some(received_head) {
+                    return Err(invalid("revision has no exact received delta receipt"));
+                }
+                let distance = self
+                    .repo
+                    .revision_distance(
+                        working_head,
+                        received_head,
+                        crate::workflow::graph_limits(self.maintenance),
+                    )?
+                    .value;
+                let mut cx =
+                    OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+                let working = read_revision_declaration(self.repo, working_head, &mut cx)?;
+                let received = read_revision_declaration(self.repo, received_head, &mut cx)?;
+                let matching_adapter_declaration = working
+                    .as_ref()
+                    .is_some_and(|(id, _)| received.as_ref().is_some_and(|(other, _)| id == other));
+                if self.repo.head(branch)? != Some(working_head) {
+                    return Err(Error::HeadChanged);
+                }
+                Ok(Reply::ReceivedUpdatePreview {
+                    working_head,
+                    received_head,
+                    distance,
+                    matching_adapter_declaration,
+                    prepared_edit: self.pending.is_some(),
+                })
+            }
             Request::HistoryDistance { left, right } => {
                 let result = self
                     .repo
@@ -1529,6 +1577,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
+    ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);
     ready["cached_ref_event_pages"] = json!(delta_intake && ref_events);

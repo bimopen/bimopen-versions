@@ -500,6 +500,17 @@ the advanced source tip on the new base. The local working head remains at
 its own save. This test exercises the stream and process handoff; network
 and SSH deployment remain separate.
 
+Before deciding how to apply a received revision, the host can use
+`preview_received_update` with its exact `working_head` and `received_head`.
+The owner checks that the working head still matches and that the other
+revision has a retained delta receipt. The response includes all-parent
+history distance, exact adapter-declaration equality, and whether an edit
+token is already prepared. The Rust client exposes this through
+`EditorClient::preview_received_update`. A zero `left_only` with positive
+`right_only` means the working revision is an ancestor. This is a topology
+observation for the selected revisions and does not apply the update or
+verify unsaved host-side changes. Integration remains an explicit decision.
+
 An event-enabled draft replica with a receive cache advertises
 `ref_event_intake`. A host can retain one complete cached reference-event
 transfer by sending `import_ref_event` with its exact `transfer` manifest

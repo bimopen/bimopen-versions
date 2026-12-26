@@ -238,6 +238,24 @@ struct BranchCapabilities {
     delete_merged: bool,
 }
 
+/// A read-only observation of the exact working and received revisions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ReceivedUpdatePreview {
+    pub working_head: ContentId,
+    pub received_head: ContentId,
+    pub distance: bimv_core::revision_graph::RevisionDistance,
+    pub matching_adapter_declaration: bool,
+    pub prepared_edit: bool,
+}
+
+impl ReceivedUpdatePreview {
+    /// Whether the working tip is an ancestor of a different received tip.
+    /// This concerns graph topology only.
+    pub fn working_is_ancestor(&self) -> bool {
+        self.distance.left_only == 0 && self.distance.right_only > 0
+    }
+}
+
 /// Metadata for a retained revision in child-before-parent order.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct HistoryRevision {
@@ -602,6 +620,7 @@ pub struct EditorClient<R, W> {
     branches: BranchCapabilities,
     history_page_rows: u16,
     history_distance: bool,
+    received_update_preview: bool,
     merge_bases: bool,
     record_history_limits: Option<RecordHistoryLimits>,
     value_page_limits: Option<ValuePageLimits>,
@@ -745,6 +764,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             maximum_frame,
             history_page_rows,
             history_distance: greeting.history_distance,
+            received_update_preview: greeting.received_update_preview,
             merge_bases: greeting.merge_bases,
             record_history_limits,
             branches: BranchCapabilities {
@@ -938,6 +958,38 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid editor branch deletion acknowledgement");
         }
         Ok(())
+    }
+
+    pub fn received_update_preview_available(&self) -> bool {
+        self.received_update_preview
+    }
+
+    /// Observe how an exact received head relates to the current working branch.
+    /// A preview is not authority to replace any host state.
+    pub fn preview_received_update(
+        &mut self,
+        working_head: ContentId,
+        received_head: ContentId,
+    ) -> Result<ReceivedUpdatePreview> {
+        if !self.received_update_preview {
+            return Err(Error::Input(
+                "editor received update preview is unavailable",
+            ));
+        }
+        let preview: ReceivedUpdatePreview = self.request(Request::PreviewReceivedUpdate {
+            working_head,
+            received_head,
+        })?;
+        let distance = preview.distance;
+        if preview.working_head != working_head
+            || preview.received_head != received_head
+            || (working_head == received_head)
+                != (distance.left_only == 0 && distance.right_only == 0)
+            || (distance.shared == 0 && (distance.left_only == 0 || distance.right_only == 0))
+        {
+            return self.protocol_error("invalid received update preview");
+        }
+        Ok(preview)
     }
 
     /// Count revisions unique to either exact tip and shared by both.
@@ -2323,6 +2375,8 @@ struct Greeting {
     #[serde(default)]
     history_distance: bool,
     #[serde(default)]
+    received_update_preview: bool,
+    #[serde(default)]
     merge_bases: bool,
     #[serde(default)]
     guarded_overlay_comparison: bool,
@@ -2514,6 +2568,10 @@ enum Request<'a> {
         expected_head: ContentId,
         target: &'a str,
         expected_target_head: ContentId,
+    },
+    PreviewReceivedUpdate {
+        working_head: ContentId,
+        received_head: ContentId,
     },
     HistoryDistance {
         left: ContentId,
