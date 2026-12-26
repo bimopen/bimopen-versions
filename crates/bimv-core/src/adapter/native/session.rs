@@ -78,9 +78,20 @@ impl<'repo> RecordEditSession<'repo> {
         pending: SessionPendingLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
+        Self::open_with_progress(repository, branch, revision, pending, cx, |_| {})
+    }
+
+    fn open_with_progress(
+        repository: &'repo Repository,
+        branch: String,
+        revision: ContentId,
+        pending: SessionPendingLimits,
+        cx: &mut OperationContext<'_>,
+        progress: impl FnMut(usize),
+    ) -> Result<Self> {
         cx.check()?;
         let owner = SessionOwner::capture(repository, branch, pending)?;
-        let current = NativeRecordSnapshot::open(repository, revision, cx)?;
+        let current = NativeRecordSnapshot::open_with_progress(repository, revision, cx, progress)?;
         owner.ready()?;
         if current.capabilities != owner.capabilities() {
             return Err(Error::Invalid(
@@ -99,10 +110,25 @@ impl<'repo> RecordEditSession<'repo> {
         pending: SessionPendingLimits,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
+        Self::open_head_with_progress(repository, branch, revision, pending, cx, |_| {})
+    }
+
+    /// Report the number of decoded records at cooperative checkpoints.
+    /// Observations are provisional until opening succeeds. The callback
+    /// runs inside the pinned read and should return without blocking.
+    pub fn open_head_with_progress(
+        repository: &'repo Repository,
+        branch: String,
+        revision: ContentId,
+        pending: SessionPendingLimits,
+        cx: &mut OperationContext<'_>,
+        progress: impl FnMut(usize),
+    ) -> Result<Self> {
         if repository.head(&branch)? != Some(revision) {
             return Err(Error::HeadChanged);
         }
-        let session = Self::open(repository, branch, revision, pending, cx)?;
+        let session =
+            Self::open_with_progress(repository, branch, revision, pending, cx, progress)?;
         if repository.head(session.owner.branch())? != Some(revision) {
             return Err(Error::HeadChanged);
         }

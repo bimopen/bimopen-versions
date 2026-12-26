@@ -965,8 +965,12 @@ working head. There can be only one opening job and no active edit
 session while it verifies the baseline.
 
 Poll `open_edit_poll` with that `job`. A `running` reply means there is
-still no session. Once verification completes, a successful poll rechecks
-the branch head and returns `opened` with the usual `session` object.
+still no session. The reply's `verified_records` counts decoded model
+records, excluding the adapter declaration. It advances in checkpoints of
+1,024 during verification. The count is provisional and may stop early if
+verification fails or is cancelled. Once verification completes, a
+successful poll rechecks the branch head and returns `opened` with the
+usual `session` object and its exact record count.
 Only this poll installs the session. If the branch advances during the scan
 or before collection, the opening refuses and the host can select the
 new head. The ordinary expected-head guard still applies to future saves.
@@ -980,8 +984,9 @@ This keeps the editor protocol responsive during baseline verification;
 a cancellation is observed at a verification checkpoint.
 
 Rust hosts can use `background_open_edit_available`, `start_open_edit`,
-`poll_open_edit` and `cancel_open_edit`. The synchronous `open_edit`
-remains available to existing clients.
+`poll_open_edit_progress` and `cancel_open_edit`. Older services can omit
+the progress counter. `poll_open_edit` still returns the state alone, and
+the synchronous `open_edit` remains available to existing clients.
 
 ## Save and recover
 

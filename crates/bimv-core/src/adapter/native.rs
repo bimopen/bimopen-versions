@@ -333,6 +333,16 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         revision: ContentId,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
+        Self::open_with_progress(repository, revision, cx, |_| {})
+    }
+
+    fn open_with_progress(
+        repository: &'repo Repository,
+        revision: ContentId,
+        cx: &mut OperationContext<'_>,
+        mut progress: impl FnMut(usize),
+    ) -> Result<Self> {
+        const PROGRESS_INTERVAL: usize = 1024;
         cx.check()?;
         repository.check_storage_health()?;
         let capabilities = repository.local_draft_capabilities()?;
@@ -350,6 +360,9 @@ impl<'repo> NativeRecordSnapshot<'repo> {
                 declaration = Some((decoded, ContentId::hash(bytes)));
             } else {
                 summary.observe(codec::decode_record(id, bytes, cx)?)?;
+                if summary.records.is_multiple_of(PROGRESS_INTERVAL) {
+                    progress(summary.records);
+                }
             }
             Ok(())
         })?;
@@ -358,6 +371,9 @@ impl<'repo> NativeRecordSnapshot<'repo> {
         repository.check_local_draft_capabilities(capabilities)?;
         repository.check_storage_health()?;
         cx.check()?;
+        if !summary.records.is_multiple_of(PROGRESS_INTERVAL) {
+            progress(summary.records);
+        }
         Ok(Self {
             repository,
             revision,

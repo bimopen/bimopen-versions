@@ -100,6 +100,32 @@ fn logical(work: OperationWork) -> [usize; 6] {
 }
 
 #[test]
+fn edit_open_reports_bounded_record_checkpoints_and_exact_completion() {
+    let fixture = Fixture::new();
+    let model = wide(&fixture);
+    context(OperationLimits::default(), |cx| {
+        let mut observed = Vec::new();
+        let session = RecordEditSession::open_head_with_progress(
+            &fixture.repository,
+            "wide/ours".into(),
+            model.ours,
+            SessionPendingLimits::default(),
+            cx,
+            |records| observed.push(records),
+        )
+        .unwrap();
+        let exact = session.summary().records;
+        assert!(exact > 4096);
+        assert!(
+            observed
+                .iter()
+                .copied()
+                .eq((1024..exact).step_by(1024).chain(std::iter::once(exact)))
+        );
+    });
+}
+
+#[test]
 fn shared_open_preserves_summaries_and_logical_limits_with_less_verification_work() {
     let fixture = Fixture::new();
     let model = wide(&fixture);

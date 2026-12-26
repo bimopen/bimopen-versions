@@ -104,10 +104,18 @@ pub enum EditOpening {
     Opened { session: EditSession },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditOpeningProgress {
+    pub state: EditOpening,
+    /// Provisional record count. Older editor services omit it.
+    pub verified_records: Option<usize>,
+}
+
 #[derive(Deserialize)]
 struct OpeningReply {
     job: u64,
     revision: ContentId,
+    verified_records: Option<usize>,
     #[serde(flatten)]
     state: EditOpening,
 }
@@ -117,6 +125,19 @@ struct PendingOpening {
     job: u64,
     revision: ContentId,
     cancelling: bool,
+    verified_records: Option<usize>,
+}
+
+impl PendingOpening {
+    fn accepts(self, reply: &OpeningReply) -> bool {
+        reply.job == self.job
+            && reply.revision == self.revision
+            && self.verified_records.is_none_or(|previous| {
+                reply
+                    .verified_records
+                    .is_some_and(|records| records >= previous)
+            })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -1480,11 +1501,16 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             job: reply.job,
             revision,
             cancelling: false,
+            verified_records: reply.verified_records,
         });
         Ok(reply.job)
     }
 
     pub fn poll_open_edit(&mut self, job: u64) -> Result<EditOpening> {
+        Ok(self.poll_open_edit_progress(job)?.state)
+    }
+
+    pub fn poll_open_edit_progress(&mut self, job: u64) -> Result<EditOpeningProgress> {
         let pending = self
             .opening
             .filter(|pending| pending.job == job)
@@ -1496,21 +1522,31 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 return Err(error);
             }
         };
-        if reply.job != job || reply.revision != pending.revision {
-            return self.protocol_error("edit opening does not match the request");
+        if !pending.accepts(&reply) {
+            return self.protocol_error("edit opening identity or progress does not match");
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.verified_records = reply.verified_records;
         }
         match &reply.state {
             EditOpening::Running if !pending.cancelling => {}
             EditOpening::Cancelling if pending.cancelling => {}
             EditOpening::Cancelled if pending.cancelling => self.opening = None,
             EditOpening::Opened { session }
-                if !pending.cancelling && session.revision == pending.revision =>
+                if !pending.cancelling
+                    && session.revision == pending.revision
+                    && reply
+                        .verified_records
+                        .is_none_or(|count| count == session.records) =>
             {
                 self.opening = None;
             }
             _ => return self.protocol_error("invalid edit opening state"),
         }
-        Ok(reply.state)
+        Ok(EditOpeningProgress {
+            state: reply.state,
+            verified_records: reply.verified_records,
+        })
     }
 
     pub fn cancel_open_edit(&mut self, job: u64) -> Result<()> {
@@ -1519,14 +1555,12 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             .filter(|pending| pending.job == job)
             .ok_or(Error::Input("unknown edit opening job"))?;
         let reply: OpeningReply = self.request(Request::OpenEditCancel { job })?;
-        if reply.job != job
-            || reply.revision != pending.revision
-            || reply.state != EditOpening::Cancelling
-        {
+        if !pending.accepts(&reply) || reply.state != EditOpening::Cancelling {
             return self.protocol_error("invalid edit opening cancellation");
         }
         self.opening = Some(PendingOpening {
             cancelling: true,
+            verified_records: reply.verified_records,
             ..pending
         });
         Ok(())

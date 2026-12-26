@@ -3481,12 +3481,18 @@ fn rust_client_can_cancel_background_open_and_collect_a_fresh_session() {
     assert_eq!(client.head().unwrap(), Some(new_head));
     let deadline = Instant::now() + Duration::from_secs(10);
     let session = loop {
-        match client.poll_open_edit(job).unwrap() {
+        let progress = client.poll_open_edit_progress(job).unwrap();
+        let verified = progress.verified_records.expect("editor record count");
+        match progress.state {
             EditOpening::Running => {
+                assert!(verified <= 1);
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(5));
             }
-            EditOpening::Opened { session } => break session,
+            EditOpening::Opened { session } => {
+                assert_eq!(verified, session.records);
+                break session;
+            }
             state => panic!("unexpected opening state: {state:?}"),
         }
     };

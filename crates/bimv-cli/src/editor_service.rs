@@ -1129,6 +1129,7 @@ impl<'repo> Service<'repo> {
                     revision,
                     self.baseline_limits,
                     &NeverCancelled,
+                    |_| {},
                 )?;
                 let state = EditState::new(&session);
                 self.session = Some(session);

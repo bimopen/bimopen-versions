@@ -15,7 +15,7 @@ use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
     thread::{self, Scope},
@@ -28,6 +28,7 @@ pub(super) fn open_edit<'repo>(
     revision: ContentId,
     mut limits: OperationLimits,
     cancellation: &dyn Cancellation,
+    progress: impl FnMut(usize),
 ) -> Result<RecordEditSession<'repo>> {
     let clock = ProcessClock(Instant::now());
     if repo.head(branch)? != Some(revision) {
@@ -49,7 +50,7 @@ pub(super) fn open_edit<'repo>(
         .checked_sub(clock.now())
         .ok_or(Error::Limit("adapter duration"))?;
     let mut cx = OperationContext::new(limits, &clock, cancellation)?;
-    let session = RecordEditSession::open_head(
+    let session = RecordEditSession::open_head_with_progress(
         repo,
         branch.into(),
         revision,
@@ -58,6 +59,7 @@ pub(super) fn open_edit<'repo>(
             max_bytes: PENDING_BYTES,
         },
         &mut cx,
+        progress,
     )?;
     if session.declaration_id() != expected {
         return Err(Error::Integrity(
@@ -68,17 +70,20 @@ pub(super) fn open_edit<'repo>(
 }
 
 #[derive(Default)]
-struct Cancel(AtomicBool);
+struct Observation {
+    cancelled: AtomicBool,
+    verified_records: AtomicUsize,
+}
 
-impl Cancellation for Cancel {
+impl Cancellation for Observation {
     fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Relaxed)
     }
 }
 
 struct Work {
     revision: ContentId,
-    cancel: Arc<Cancel>,
+    observation: Arc<Observation>,
 }
 
 struct Job {
@@ -90,6 +95,7 @@ struct Job {
 pub(super) struct Info {
     job: u64,
     revision: ContentId,
+    verified_records: usize,
     #[serde(flatten)]
     state: State,
 }
@@ -108,12 +114,17 @@ impl Job {
         Info {
             job: self.id,
             revision: self.work.revision,
+            verified_records: self
+                .work
+                .observation
+                .verified_records
+                .load(Ordering::Relaxed),
             state,
         }
     }
 
     fn in_progress(&self) -> Info {
-        self.info(if self.work.cancel.is_cancelled() {
+        self.info(if self.work.observation.is_cancelled() {
             State::Cancelling
         } else {
             State::Running
@@ -142,7 +153,18 @@ impl<'repo> Jobs<'repo> {
             .name("bimv-editor-open".into())
             .spawn_scoped(scope, move || {
                 while let Ok(work) = requests.recv() {
-                    let result = open_edit(repo, branch, work.revision, limits, &*work.cancel);
+                    let result = open_edit(
+                        repo,
+                        branch,
+                        work.revision,
+                        limits,
+                        &*work.observation,
+                        |records| {
+                            work.observation
+                                .verified_records
+                                .store(records, Ordering::Relaxed);
+                        },
+                    );
                     if completed.send(result).is_err() {
                         break;
                     }
@@ -163,18 +185,21 @@ impl<'repo> Jobs<'repo> {
         if self.in_progress() {
             return Err(invalid("an edit opening is already in progress"));
         }
-        let cancel = Arc::new(Cancel::default());
+        let observation = Arc::new(Observation::default());
         self.send
             .try_send(Work {
                 revision,
-                cancel: cancel.clone(),
+                observation: observation.clone(),
             })
             .map_err(|_| invalid("editor opening worker unavailable"))?;
         Ok(self
             .current
             .insert(Job {
                 id,
-                work: Work { revision, cancel },
+                work: Work {
+                    revision,
+                    observation,
+                },
             })
             .in_progress())
     }
@@ -188,7 +213,10 @@ impl<'repo> Jobs<'repo> {
 
     pub(super) fn cancel(&self, id: u64) -> Result<Info> {
         let job = self.job(id)?;
-        job.work.cancel.0.store(true, Ordering::Relaxed);
+        job.work
+            .observation
+            .cancelled
+            .store(true, Ordering::Relaxed);
         Ok(job.in_progress())
     }
 
@@ -206,7 +234,7 @@ impl<'repo> Jobs<'repo> {
             Err(TryRecvError::Disconnected) => Err(invalid("editor opening worker disconnected")),
         };
         let job = self.current.take().expect("selected opening job");
-        let cancelled = job.work.cancel.is_cancelled();
+        let cancelled = job.work.observation.is_cancelled();
         let session = match outcome {
             Err(error) if super::terminal_error(&error) => return Err(error),
             _ if cancelled => return Ok(job.info(State::Cancelled)),
@@ -228,7 +256,10 @@ impl<'repo> Jobs<'repo> {
 impl Drop for Jobs<'_> {
     fn drop(&mut self) {
         if let Some(job) = &self.current {
-            job.work.cancel.0.store(true, Ordering::Relaxed);
+            job.work
+                .observation
+                .cancelled
+                .store(true, Ordering::Relaxed);
         }
     }
 }

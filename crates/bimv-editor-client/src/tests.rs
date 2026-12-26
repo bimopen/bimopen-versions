@@ -918,3 +918,62 @@ fn merge_bases_rejects_an_inconsistent_cursor() {
     ));
     assert!(matches!(client.head(), Err(Error::Closed)));
 }
+
+#[test]
+fn edit_open_progress_is_optional_but_cannot_regress_or_mismatch_completion() {
+    let target = target();
+    let revision = ContentId::hash(b"opening baseline");
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["background_open_edit"] = json!(true);
+    let response = |id, mut result: Value| {
+        result["job"] = json!(1);
+        result["revision"] = json!(revision);
+        json!({"version":1,"id":id,"ok":true,"result":result})
+    };
+    let start = response(1, json!({"state":"running"}));
+    let opened = json!({
+        "state":"opened",
+        "session":{"revision":revision,"declaration":ContentId::hash(b"declaration"),
+                   "records":2048,"record_bytes":65536}
+    });
+    let mut old = EditorClient::connect(
+        frames(&[ready.clone(), start.clone(), response(2, opened.clone())]),
+        Vec::new(),
+        target.clone(),
+    )
+    .unwrap();
+    let job = old.start_open_edit(revision).unwrap();
+    let progress = old.poll_open_edit_progress(job).unwrap();
+    assert_eq!(progress.verified_records, None);
+    assert!(matches!(progress.state, EditOpening::Opened { .. }));
+
+    let mut wrong_total = opened;
+    wrong_total["verified_records"] = json!(1536);
+    for invalid in [json!({"state":"running","verified_records":3}), wrong_total] {
+        let checkpoint = response(2, json!({"state":"running","verified_records":1024}));
+        let mut client = EditorClient::connect(
+            frames(&[
+                ready.clone(),
+                start.clone(),
+                checkpoint,
+                response(3, invalid),
+            ]),
+            Vec::new(),
+            target.clone(),
+        )
+        .unwrap();
+        let job = client.start_open_edit(revision).unwrap();
+        assert_eq!(
+            client
+                .poll_open_edit_progress(job)
+                .unwrap()
+                .verified_records,
+            Some(1024)
+        );
+        assert!(matches!(
+            client.poll_open_edit_progress(job),
+            Err(Error::Protocol(_))
+        ));
+        assert!(matches!(client.head(), Err(Error::Closed)));
+    }
+}
