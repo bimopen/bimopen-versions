@@ -1090,6 +1090,10 @@ Only `recovered` supplies the receipt or verified miss and
 `semantically_validated: false`. A fast retained receipt may complete with
 zero scanned records. Recovery and edit opening share a single background
 slot. Polling a recovery job does not activate or replace an edit session.
+The Rust client exposes this flow through `background_recover_edit_available`,
+`start_recover_edit`, `poll_recover_edit`, and `cancel_recover_edit`. The client
+checks the job identity, baseline, record progress, and explicit receipt or
+miss before returning a completed result to the host.
 
 Complete baseline verification uses separate limits for record count
 (`--baseline-records`, one million), logical record data

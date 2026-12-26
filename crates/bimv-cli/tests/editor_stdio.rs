@@ -3641,7 +3641,7 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
             check_incremental_equivalence_case, check_source_case,
         },
     };
-    use bimv_editor_client::{EditTarget, EditorClient, Error as ClientError};
+    use bimv_editor_client::{EditRecovery, EditTarget, EditorClient, Error as ClientError};
     use std::{cell::Cell, io, rc::Rc};
 
     struct Gate {
@@ -3775,7 +3775,21 @@ fn rust_host_client_recovers_an_unread_acknowledgement_and_saves_again() {
         target.clone(),
     )
     .unwrap();
-    let recovered = client.recover_edit(&first).unwrap();
+    assert!(client.background_recover_edit_available());
+    let job = client.start_recover_edit(&first).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let recovered = loop {
+        let progress = client.poll_recover_edit(job).unwrap();
+        assert_eq!(progress.verified_records, 0);
+        match progress.state {
+            EditRecovery::Recovered(receipt) => break receipt,
+            EditRecovery::Running => {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            state => panic!("unexpected recovery state: {state:?}"),
+        }
+    };
     assert!(!recovered.semantically_validated);
     let first_receipt = recovered.receipt.unwrap();
     assert!(first_receipt.replayed);

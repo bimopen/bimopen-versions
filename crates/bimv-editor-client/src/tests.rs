@@ -155,6 +155,74 @@ fn invalid_batch_input_writes_nothing_and_does_not_consume_a_request_id() {
 }
 
 #[test]
+fn background_recovery_checks_progress_and_requires_an_explicit_result() {
+    let target = target();
+    let batch = batch(&target);
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["background_recover_edit"] = json!(true);
+    let response = |id, mut result: Value| {
+        result["job"] = json!(1);
+        result["revision"] = json!(batch.base);
+        json!({"version":1,"id":id,"ok":true,"result":result})
+    };
+    let start = response(1, json!({"state":"running","verified_records":0}));
+    let checkpoint = response(2, json!({"state":"running","verified_records":1024}));
+    for invalid in [
+        json!({"state":"running","verified_records":3}),
+        json!({"state":"recovered","verified_records":1024,"semantically_validated":false}),
+        json!({"state":"recovered","verified_records":1024,
+               "semantically_validated":true,"receipt":null}),
+    ] {
+        let mut client = EditorClient::connect(
+            frames(&[
+                ready.clone(),
+                start.clone(),
+                checkpoint.clone(),
+                response(3, invalid),
+            ]),
+            Vec::new(),
+            target.clone(),
+        )
+        .unwrap();
+        let job = client.start_recover_edit(&batch).unwrap();
+        assert!(matches!(client.poll_open_edit(job), Err(Error::Input(_))));
+        assert_eq!(
+            client.poll_recover_edit(job).unwrap(),
+            EditRecoveryProgress {
+                state: EditRecovery::Running,
+                verified_records: 1024
+            },
+        );
+        assert!(matches!(
+            client.poll_recover_edit(job),
+            Err(Error::Protocol(_))
+        ));
+        assert!(matches!(client.head(), Err(Error::Closed)));
+    }
+    let mut client = EditorClient::connect(
+        frames(&[
+            ready,
+            start,
+            response(2, json!({"state":"cancelling","verified_records":1024})),
+            response(3, json!({"state":"cancelled","verified_records":1024})),
+        ]),
+        Vec::new(),
+        target,
+    )
+    .unwrap();
+    let job = client.start_recover_edit(&batch).unwrap();
+    client.cancel_recover_edit(job).unwrap();
+    assert_eq!(
+        client.poll_recover_edit(job).unwrap().state,
+        EditRecovery::Cancelled,
+    );
+    assert!(matches!(
+        client.poll_recover_edit(job),
+        Err(Error::Input(_))
+    ));
+}
+
+#[test]
 fn only_an_explicit_recovery_miss_keeps_the_connection_usable() {
     let target = target();
     let ready = greeting(&target, MAX_FRAME_BYTES);

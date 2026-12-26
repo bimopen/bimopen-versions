@@ -112,12 +112,12 @@ pub struct EditOpeningProgress {
 }
 
 #[derive(Deserialize)]
-struct OpeningReply {
+struct OpeningReply<S = EditOpening> {
     job: u64,
     revision: ContentId,
     verified_records: Option<usize>,
     #[serde(flatten)]
-    state: EditOpening,
+    state: S,
 }
 
 #[derive(Clone, Copy)]
@@ -125,11 +125,12 @@ struct PendingOpening {
     job: u64,
     revision: ContentId,
     cancelling: bool,
+    recovery: bool,
     verified_records: Option<usize>,
 }
 
 impl PendingOpening {
-    fn accepts(self, reply: &OpeningReply) -> bool {
+    fn accepts<S>(self, reply: &OpeningReply<S>) -> bool {
         reply.job == self.job
             && reply.revision == self.revision
             && self.verified_records.is_none_or(|previous| {
@@ -168,6 +169,34 @@ pub struct RecoveredEdit {
     #[serde(deserialize_with = "present_option")]
     pub receipt: Option<DraftReceipt>,
     pub semantically_validated: bool,
+}
+
+impl RecoveredEdit {
+    fn is_valid_for(&self, base: ContentId) -> bool {
+        !self.semantically_validated
+            && self
+                .receipt
+                .as_ref()
+                .is_none_or(|receipt| receipt.replayed && receipt.is_local_draft_for(base))
+    }
+}
+
+/// State of a read-only background recovery job.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EditRecovery {
+    Running,
+    Cancelling,
+    Cancelled,
+    Recovered(RecoveredEdit),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditRecoveryProgress {
+    pub state: EditRecovery,
+    /// Records verified in a complete historical baseline scan. A retained
+    /// receipt can be verified without such a scan.
+    pub verified_records: usize,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -544,6 +573,7 @@ pub struct EditorClient<R, W> {
     last_id: u64,
     local_revert: bool,
     background_open_edit: bool,
+    background_recover_edit: bool,
     opening: Option<PendingOpening>,
     pending: Option<PendingEdit>,
     closed: bool,
@@ -692,6 +722,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             last_id: 0,
             local_revert: greeting.local_revert,
             background_open_edit: greeting.background_open_edit,
+            background_recover_edit: greeting.background_recover_edit,
             opening: None,
             pending: None,
             closed: false,
@@ -1501,6 +1532,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             job: reply.job,
             revision,
             cancelling: false,
+            recovery: false,
             verified_records: reply.verified_records,
         });
         Ok(reply.job)
@@ -1513,7 +1545,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn poll_open_edit_progress(&mut self, job: u64) -> Result<EditOpeningProgress> {
         let pending = self
             .opening
-            .filter(|pending| pending.job == job)
+            .filter(|pending| pending.job == job && !pending.recovery)
             .ok_or(Error::Input("unknown edit opening job"))?;
         let reply: OpeningReply = match self.request(Request::OpenEditPoll { job }) {
             Ok(reply) => reply,
@@ -1552,7 +1584,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn cancel_open_edit(&mut self, job: u64) -> Result<()> {
         let pending = self
             .opening
-            .filter(|pending| pending.job == job)
+            .filter(|pending| pending.job == job && !pending.recovery)
             .ok_or(Error::Input("unknown edit opening job"))?;
         let reply: OpeningReply = self.request(Request::OpenEditCancel { job })?;
         if !pending.accepts(&reply) || reply.state != EditOpening::Cancelling {
@@ -1642,15 +1674,101 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         let reply: RecoveredEdit = self.request(Request::RecoverEdit {
             batch: batch.into(),
         })?;
-        if reply.semantically_validated
-            || reply
-                .receipt
-                .as_ref()
-                .is_some_and(|receipt| !receipt.replayed || !receipt.is_local_draft_for(batch.base))
-        {
+        if !reply.is_valid_for(batch.base) {
             return self.protocol_error("invalid local edit recovery acknowledgement");
         }
         Ok(reply)
+    }
+
+    pub fn background_recover_edit_available(&self) -> bool {
+        self.background_recover_edit
+    }
+
+    /// Start verification without blocking other editor requests. Collect the
+    /// result with `poll_recover_edit`, including after asking to cancel.
+    pub fn start_recover_edit(&mut self, batch: &RecordBatch) -> Result<u64> {
+        self.require_target(batch)?;
+        if !self.background_recover_edit {
+            return Err(Error::Input("background edit recovery is unavailable"));
+        }
+        if self.opening.is_some() {
+            return Err(Error::Input(
+                "an editor baseline job is already in progress",
+            ));
+        }
+        let reply: OpeningReply<EditRecovery> = self.request(Request::RecoverEditStart {
+            batch: batch.into(),
+        })?;
+        if reply.job != self.last_id
+            || reply.revision != batch.base
+            || reply.verified_records.is_none()
+            || reply.state != EditRecovery::Running
+        {
+            return self.protocol_error("invalid edit recovery start");
+        }
+        self.opening = Some(PendingOpening {
+            job: reply.job,
+            revision: batch.base,
+            cancelling: false,
+            recovery: true,
+            verified_records: reply.verified_records,
+        });
+        Ok(reply.job)
+    }
+
+    pub fn poll_recover_edit(&mut self, job: u64) -> Result<EditRecoveryProgress> {
+        let pending = self
+            .opening
+            .filter(|pending| pending.job == job && pending.recovery)
+            .ok_or(Error::Input("unknown edit recovery job"))?;
+        let reply: OpeningReply<EditRecovery> = match self.request(Request::RecoverEditPoll { job })
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.opening = None;
+                return Err(error);
+            }
+        };
+        if !pending.accepts(&reply) {
+            return self.protocol_error("edit recovery identity or progress does not match");
+        }
+        match &reply.state {
+            EditRecovery::Running if !pending.cancelling => {}
+            EditRecovery::Cancelling if pending.cancelling => {}
+            EditRecovery::Cancelled if pending.cancelling => self.opening = None,
+            EditRecovery::Recovered(receipt)
+                if !pending.cancelling && receipt.is_valid_for(pending.revision) =>
+            {
+                self.opening = None;
+            }
+            _ => return self.protocol_error("invalid edit recovery state"),
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.verified_records = reply.verified_records;
+        }
+        Ok(EditRecoveryProgress {
+            state: reply.state,
+            verified_records: reply
+                .verified_records
+                .expect("validated recovery record count"),
+        })
+    }
+
+    pub fn cancel_recover_edit(&mut self, job: u64) -> Result<()> {
+        let pending = self
+            .opening
+            .filter(|pending| pending.job == job && pending.recovery)
+            .ok_or(Error::Input("unknown edit recovery job"))?;
+        let reply: OpeningReply<EditRecovery> = self.request(Request::RecoverEditCancel { job })?;
+        if !pending.accepts(&reply) || reply.state != EditRecovery::Cancelling {
+            return self.protocol_error("invalid edit recovery cancellation");
+        }
+        self.opening = Some(PendingOpening {
+            cancelling: true,
+            verified_records: reply.verified_records,
+            ..pending
+        });
+        Ok(())
     }
 
     /// Private loopback URL advertised by a child launched with preview enabled.
@@ -2058,6 +2176,8 @@ struct Greeting {
     local_revert: bool,
     #[serde(default)]
     background_open_edit: bool,
+    #[serde(default)]
+    background_recover_edit: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -2328,6 +2448,15 @@ enum Request<'a> {
     CloseEdit,
     RecoverEdit {
         batch: BatchRef<'a>,
+    },
+    RecoverEditStart {
+        batch: BatchRef<'a>,
+    },
+    RecoverEditPoll {
+        job: u64,
+    },
+    RecoverEditCancel {
+        job: u64,
     },
     Shutdown,
 }
