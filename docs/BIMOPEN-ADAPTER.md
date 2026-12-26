@@ -149,6 +149,12 @@ bimv bimopen archive materialize PROJECTION OUTPUT.bpr \
 The command stages the native file, checks the exact projection receipt and
 record stream, and publishes only a complete file at a new path. It preserves
 the archive's native table records and inventory, including empty tables.
+For detached transfers, pass `--expected-revision REVISION` and
+`--expected-checksum CHECKSUM` from the supervising host or another
+trusted record of the transfer. The revision is a receipt field. The
+stream checksum binds the projection bytes, and the expected checksum
+can be checked against a value supplied separately from both files.
+A projection and receipt alone do not authenticate the sender.
 It does not establish permanent element identity or enable editing a live
 document. See [editor projection export](EDITOR-STDIO.md#export-an-exact-projection-to-the-host).
 

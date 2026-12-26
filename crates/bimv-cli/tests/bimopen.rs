@@ -822,6 +822,30 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
             "--project",
             PROJECT,
         ];
+        let unexpected = bimv_core::ContentId::hash(b"unexpected detached transfer").to_string();
+        fail(
+            &[
+                materialize.as_slice(),
+                &["--expected-revision", &unexpected],
+            ]
+            .concat(),
+            "expected revision",
+        );
+        fail(
+            &[
+                materialize.as_slice(),
+                &["--expected-checksum", &unexpected],
+            ]
+            .concat(),
+            "expected checksum",
+        );
+        assert!(!detached.exists());
+        let checksum = projection.checksum.to_string();
+        let materialize = [
+            materialize.as_slice(),
+            &["--expected-revision", id, "--expected-checksum", &checksum],
+        ]
+        .concat();
         if cache {
             let bytes = std::fs::read(&projection_path).unwrap();
             let position = bytes

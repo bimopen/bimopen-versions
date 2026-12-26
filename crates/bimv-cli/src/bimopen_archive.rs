@@ -100,6 +100,12 @@ pub(crate) struct MaterializeArgs {
     /// Independently expected project identity.
     #[arg(long)]
     project: ProjectId,
+    /// Revision selected independently of the detached receipt.
+    #[arg(long)]
+    expected_revision: Option<ContentId>,
+    /// Projection checksum obtained independently of the detached receipt.
+    #[arg(long)]
+    expected_checksum: Option<ContentId>,
     #[command(flatten)]
     limits: NativeLimits,
 }
@@ -283,6 +289,8 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                 output,
                 receipt,
                 project,
+                expected_revision,
+                expected_checksum,
                 limits,
             } = *args;
             let limits = limits.adapter();
@@ -297,6 +305,16 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                 "projection receipt bytes",
             )?;
             let receipt: ExportedProjection = serde_json::from_slice(&receipt)?;
+            if expected_revision.is_some_and(|expected| expected != receipt.revision) {
+                return Err(
+                    "projection receipt revision differs from the expected revision".into(),
+                );
+            }
+            if expected_checksum.is_some_and(|expected| expected != receipt.checksum) {
+                return Err(
+                    "projection receipt checksum differs from the expected checksum".into(),
+                );
+            }
             let (file, bytes) = crate::input::open_regular(
                 &projection,
                 maximum,
