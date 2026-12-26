@@ -2388,6 +2388,32 @@ The final import inserts zero objects, transactions or refs and creates no catal
 
 One exploratory synthetic run, ordinary caches, short histories and small payloads do not establish native BIM capacity, geometry/semantic correctness, sender authentication, network synchronization, power-loss durability or 10M exchange performance. The separate two-record smoke run passed. Full source/executable hashes, exact phase reports, verification counts, configured limits and timing boundaries are retained in the JSON.
 
+## Garden bundle import without a payload copy
+
+Two independent Rust 1.99.0 debug builds compared source commits
+`d831e93` and `c80c268` on Linux x86-64, Intel Core i9-9880H and ext4.
+The input was the same 47,519,996-byte portable bundle containing the
+same Garden revision. Each timed CLI import began with a fresh project
+replica and empty exchange catalog, with a matching expected checksum
+and a 32 MiB object cap. The sender directory was moved before intake.
+Runs were interleaved old, new, new, old, old, new. System load and
+filesystem cache state were not controlled.
+
+| Build | Import samples (s) | Median (s) |
+|---|---|---:|
+| Separate payload copy | 30.20, 28.29, 27.70 | 28.29 |
+| Bounded reread from the open bundle | 50.74, 43.43, 27.56 | 43.43 |
+
+Complete JSON import results matched for all six runs. For each build,
+repository verification passed and a native re-export reimported with
+all 1,417 rows unchanged. The original sample checksum was unchanged.
+
+The new path removes a 47,519,538-byte temporary payload file and
+its logical write on each import. The elapsed-time median in this
+run was worse, while the final pair was nearly equal. This experiment
+does not establish the cause of the timing difference or demonstrate
+a speedup. Production timing requires a controlled release-build run.
+
 ## Exact catalog preflight across 80 publications (2026-12-01)
 
 Source: [catalog-preflight JSON](benchmarks/catalog-preflight-2026-12-01.json). This release-mode integration scenario runs the actual `publish` API 80 times on one local repository, growing the catalog to 80 advertisements under `max_history_work = 300`. Each publication preflights the exact tree transition in an abort-only writer transaction before durable publication.
