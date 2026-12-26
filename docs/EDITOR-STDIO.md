@@ -718,7 +718,12 @@ including commit requests for an already prepared edit. The write job
 does not support cancellation after acceptance. Shutdown closes the
 connection and joins the worker; it is not an import receipt. If the
 connection ends before the receipt arrives, the host reconciles the
-outcome from the original cached transfer when it reconnects.
+outcome from the original cached transfer when it reconnects. Rust hosts can
+query `EditorClient::background_delta_import_available`, call
+`start_prepared_delta_import` with the collected preparation job and
+call `poll_prepared_delta_import` with the returned import job. The
+client checks the receipt against the original cache row before
+returning it.
 Rust hosts can discover this capability through
 `EditorClient::background_delta_preparation_available` and use
 `start_delta_preparation`, `poll_delta_preparation` and

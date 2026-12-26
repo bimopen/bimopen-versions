@@ -2799,7 +2799,21 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
             .branches
             .is_empty()
     );
-    let received = client.import_prepared_delta(job).unwrap();
+    assert!(client.background_delta_import_available());
+    let importing = client.start_prepared_delta_import(job).unwrap();
+    assert_ne!(job, importing);
+    assert_eq!(client.head().unwrap(), Some(source_tip));
+    let started_import = Instant::now();
+    let received = loop {
+        use bimv_editor_client::DeltaIntake;
+        match client.poll_prepared_delta_import(importing).unwrap() {
+            DeltaIntake::DeltaImported { delta } => break *delta,
+            DeltaIntake::Running => {
+                assert!(started_import.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
     let retry = client.import_cached_delta(row).unwrap();
     assert!(!retry.ref_created);
     assert_eq!(retry.objects_inserted, 0);

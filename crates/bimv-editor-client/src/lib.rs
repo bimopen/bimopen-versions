@@ -435,6 +435,14 @@ pub enum DeltaPreparation {
     DeltaReady,
 }
 
+/// Result of an explicitly started native delta intake.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DeltaIntake {
+    Running,
+    DeltaImported { delta: Box<ImportedDelta> },
+}
+
 struct PendingDeltaPreparation {
     job: u64,
     cached: CachedDelta,
@@ -707,6 +715,8 @@ pub struct EditorClient<R, W> {
     delta_offers: bool,
     delta_intake: bool,
     background_delta_preparation: bool,
+    background_delta_import: bool,
+    delta_import: Option<(u64, CachedDelta)>,
     delta_preparation: Option<PendingDeltaPreparation>,
     ref_event_intake: bool,
     retained_ref_event_pages: bool,
@@ -883,6 +893,10 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_intake: greeting.delta_intake,
             background_delta_preparation: greeting.background_delta_preparation
                 && greeting.delta_intake,
+            background_delta_import: greeting.background_delta_import
+                && greeting.background_delta_preparation
+                && greeting.delta_intake,
+            delta_import: None,
             delta_preparation: None,
             ref_event_intake: greeting.ref_event_intake,
             retained_ref_event_pages: greeting.retained_ref_event_pages,
@@ -1925,7 +1939,64 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         let cached = self.prepared_delta(job)?.cached.clone();
         let reply = self.request(Request::ImportPreparedDelta { job });
         self.delta_preparation = None;
-        self.validate_delta_receipt(&cached, reply?)
+        let ImportedDeltaReply { delta } = reply?;
+        self.validate_delta_receipt(&cached, &delta)?;
+        Ok(delta)
+    }
+
+    pub fn background_delta_import_available(&self) -> bool {
+        self.background_delta_import
+    }
+
+    /// Consume the collected preparation and start atomic intake. Keep the
+    /// original cache row to reconcile an unknown outcome after reconnection.
+    pub fn start_prepared_delta_import(&mut self, job: u64) -> Result<u64> {
+        if !self.background_delta_import {
+            return Err(Error::Input("background delta import is unavailable"));
+        }
+        let cached = self.prepared_delta(job)?.cached.clone();
+        if self.opening.is_some() || self.delta_import.is_some() {
+            return Err(Error::Input("finish the current editor job first"));
+        }
+        let reply: OpeningReply<DeltaIntake> =
+            self.request(Request::ImportPreparedDeltaStart { job })?;
+        if reply.job != self.last_id
+            || reply.job == job
+            || reply.revision != cached.delta_head
+            || reply.verified_records != Some(0)
+            || reply.state != DeltaIntake::Running
+        {
+            return self.protocol_error("invalid background delta import start");
+        }
+        self.delta_preparation = None;
+        self.delta_import = Some((reply.job, cached));
+        Ok(reply.job)
+    }
+
+    pub fn poll_prepared_delta_import(&mut self, job: u64) -> Result<DeltaIntake> {
+        self.ensure_open()?;
+        let (_, cached) = self
+            .delta_import
+            .as_ref()
+            .filter(|(id, _)| *id == job)
+            .ok_or(Error::Input("unknown background delta import job"))?;
+        let revision = cached.delta_head;
+        let reply: OpeningReply<DeltaIntake> =
+            match self.request(Request::ImportPreparedDeltaPoll { job }) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    self.delta_import = None;
+                    return Err(error);
+                }
+            };
+        if reply.job != job || reply.revision != revision || reply.verified_records != Some(0) {
+            return self.protocol_error("invalid background delta import progress");
+        }
+        if let DeltaIntake::DeltaImported { delta } = &reply.state {
+            let (_, cached) = self.delta_import.take().expect("checked delta import job");
+            self.validate_delta_receipt(&cached, delta)?;
+        }
+        Ok(reply.state)
     }
 
     pub fn discard_prepared_delta(&mut self, job: u64) -> Result<()> {
@@ -1955,11 +2026,12 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     /// by repeating the same request. The server verifies the artifact again.
     pub fn import_cached_delta(&mut self, cached: &CachedDelta) -> Result<ImportedDelta> {
         self.require_complete_delta(cached)?;
-        let reply = self.request(Request::ImportDelta {
+        let ImportedDeltaReply { delta } = self.request(Request::ImportDelta {
             transfer: cached.id,
             checksum: cached.checksum,
         })?;
-        self.validate_delta_receipt(cached, reply)
+        self.validate_delta_receipt(cached, &delta)?;
+        Ok(delta)
     }
 
     fn require_complete_delta(&self, cached: &CachedDelta) -> Result<()> {
@@ -1983,9 +2055,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     fn validate_delta_receipt(
         &mut self,
         cached: &CachedDelta,
-        reply: ImportedDeltaReply,
-    ) -> Result<ImportedDelta> {
-        let ImportedDeltaReply { delta } = reply;
+        delta: &ImportedDelta,
+    ) -> Result<()> {
         if delta.project != cached.project
             || delta.head != cached.delta_head
             || delta.checksum != cached.checksum
@@ -1995,7 +2066,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         {
             return self.protocol_error("invalid cached delta import receipt");
         }
-        Ok(delta)
+        Ok(())
     }
 
     pub fn retained_ref_event_pages_available(&self) -> bool {
@@ -2910,6 +2981,8 @@ struct Greeting {
     #[serde(default)]
     background_delta_preparation: bool,
     #[serde(default)]
+    background_delta_import: bool,
+    #[serde(default)]
     ref_event_intake: bool,
     #[serde(default)]
     retained_ref_event_pages: bool,
@@ -3221,6 +3294,12 @@ enum Request<'a> {
         job: u64,
     },
     ImportPreparedDelta {
+        job: u64,
+    },
+    ImportPreparedDeltaStart {
+        job: u64,
+    },
+    ImportPreparedDeltaPoll {
         job: u64,
     },
     DiscardPreparedDelta {
