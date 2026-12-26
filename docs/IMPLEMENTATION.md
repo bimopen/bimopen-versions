@@ -1677,3 +1677,22 @@ The SPDX headers of the 17 changed source and documentation files since
 `d9dd3b0` were checked directly. The standalone REUSE checker was
 unavailable. The local browser qualification for the changed comparison
 paths is recorded in [the viewer guide](WEB-MODEL-VIEWER.md).
+
+## Linux workspace qualification after editor recovery changes
+
+At source commit `7fe9e8c`, the locked offline Linux x86-64 workspace
+suite with Rust 1.99.0 and the default test-thread stack passed **1,823
+tests**, with **22 ignored** and no failures across 119 test groups.
+Strict workspace Clippy across all targets and Rust formatting passed.
+All 29 Node viewer tests passed, and the four web JavaScript modules
+passed syntax checks. The SPDX headers of all 69 changed source and
+documentation files since `444d548` were checked directly. The standalone
+REUSE checker was unavailable.
+
+The editor tests cover opening an edit in the background, reporting verified
+records, and recovering a receipt after restarting the service. Targeted
+core tests also cover the deadline during proof reconstruction and a
+transaction that becomes visible between the initial probe and the final
+receipt check. This qualification covers Linux and the local editor protocol.
+The production host plugin, runtime checks on other operating systems and
+physical power-loss scenarios require separate evidence.
