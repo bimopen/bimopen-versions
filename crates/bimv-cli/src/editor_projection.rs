@@ -5,7 +5,7 @@ use super::{ProcessClock, invalid, require_incremental};
 use bimv_core::{
     ContentId, Error, Repository, Result,
     adapter::{
-        NeverCancelled, OperationContext, OperationLimits, codec,
+        Cancellation, NeverCancelled, OperationContext, OperationLimits, codec,
         native::{read_revision_declaration, stream_encoded_revision_records},
         projection::{MAGIC, MAX_ENVELOPE_BYTES},
     },
@@ -19,6 +19,7 @@ use std::{
     time::Instant,
 };
 
+#[derive(Clone)]
 pub(super) struct Outbox(PathBuf);
 
 #[derive(Serialize)]
@@ -50,9 +51,21 @@ impl Outbox {
         declaration: ContentId,
         limits: OperationLimits,
     ) -> Result<Exported> {
+        self.export_cancellable(repo, revision, declaration, limits, &NeverCancelled, |_| {})
+    }
+
+    pub(super) fn export_cancellable(
+        &self,
+        repo: &Repository,
+        revision: ContentId,
+        declaration: ContentId,
+        limits: OperationLimits,
+        cancellation: &dyn Cancellation,
+        mut progress: impl FnMut(usize),
+    ) -> Result<Exported> {
         private_directory(&self.0)?;
         let clock = ProcessClock(Instant::now());
-        let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
+        let mut cx = OperationContext::new(limits, &clock, cancellation)?;
         let (actual, adapter) = read_revision_declaration(repo, revision, &mut cx)?
             .ok_or_else(|| invalid("missing generic adapter declaration"))?;
         if actual != declaration {
@@ -73,7 +86,7 @@ impl Outbox {
         write_envelope(&mut output, &encoded, &mut cx)?;
         let count_offset = output.stream_position()?;
         output.write_all(&[0; 8])?;
-        let mut records = 0u64;
+        let mut records = 0usize;
         stream_encoded_revision_records(
             repo,
             revision,
@@ -83,9 +96,14 @@ impl Outbox {
                 cx.charge_output(bytes.len())?;
                 write_envelope(&mut output, bytes, cx)?;
                 records += 1;
+                if records.is_multiple_of(1024) {
+                    progress(records);
+                }
                 Ok(())
             },
         )?;
+        progress(records);
+        let records = records as u64;
         output.seek(std::io::SeekFrom::Start(count_offset))?;
         output.write_all(&records.to_be_bytes())?;
         output.flush()?;

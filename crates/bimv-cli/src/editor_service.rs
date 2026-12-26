@@ -196,6 +196,16 @@ enum Request {
         revision: ContentId,
         declaration: ContentId,
     },
+    ExportProjectionStart {
+        revision: ContentId,
+        declaration: ContentId,
+    },
+    ExportProjectionPoll {
+        job: u64,
+    },
+    ExportProjectionCancel {
+        job: u64,
+    },
     RevisionDeclaration {
         revision: ContentId,
     },
@@ -913,6 +923,13 @@ impl<'repo> Service<'repo> {
                 revision,
                 declaration,
             } => {
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(opening::Jobs::in_progress)
+                {
+                    return Err(invalid("an editor baseline job is already in progress"));
+                }
                 let outbox = self
                     .projection_outbox
                     .as_ref()
@@ -921,6 +938,33 @@ impl<'repo> Service<'repo> {
                     outbox.export(self.repo, revision, declaration, self.baseline_limits)?;
                 Ok(Reply::Projection(exported))
             }
+            Request::ExportProjectionStart {
+                revision,
+                declaration,
+            } => {
+                let outbox = self
+                    .projection_outbox
+                    .as_ref()
+                    .ok_or_else(|| invalid("editor was launched without a projection outbox"))?;
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background projection export unavailable"))?
+                        .start_export(id, revision, declaration, outbox.clone())?,
+                ))
+            }
+            Request::ExportProjectionPoll { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_mut()
+                    .ok_or_else(|| invalid("background projection export unavailable"))?
+                    .poll_export(job)?,
+            )),
+            Request::ExportProjectionCancel { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_ref()
+                    .ok_or_else(|| invalid("background projection export unavailable"))?
+                    .cancel_export(job)?,
+            )),
             Request::RevisionDeclaration { revision } => {
                 let mut cx =
                     OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
@@ -1605,7 +1649,9 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
-    ready["projection_export"] = json!(projection_outbox.is_some());
+    let background_projection_export = projection_outbox.is_some();
+    ready["projection_export"] = json!(background_projection_export);
+    ready["background_projection_export"] = json!(background_projection_export);
     ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);
@@ -1649,8 +1695,8 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             integration_models: crate::workflow::ModelCache::new(&repo),
             revert_plan: None,
             session: None,
-            opening: branch
-                .map(|branch| opening::Jobs::new(scope, &repo, branch, baseline_limits))
+            opening: (branch.is_some() || background_projection_export)
+                .then(|| opening::Jobs::new(scope, &repo, branch, baseline_limits))
                 .transpose()?,
             pending: None,
         };

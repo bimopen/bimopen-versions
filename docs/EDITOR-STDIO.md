@@ -46,7 +46,15 @@ reader returns success. The host owns the files' lifecycle.
 
 Repeating the export compares an existing file against the regenerated
 projection. The owner refuses mismatched files and leaves them in place.
-The baseline scan and output limits apply and the call runs synchronously.
+The baseline scan and output limits apply. The synchronous operation remains
+available. When `background_projection_export` is advertised, send
+`export_projection_start` with the same revision and declaration, then
+`export_projection_poll` or `export_projection_cancel` with the returned job.
+Poll reports the verified record count and ends with `exported` (including
+the projection receipt) or `cancelled`. If cancellation arrives after
+publication, the result still reports the completed export. This job uses
+the same background slot as opening and save recovery.
+
 The projection preserves exact record bytes for a host or for
 `import-records`; reconstruction and application to an open BIM document
 remain host operations.

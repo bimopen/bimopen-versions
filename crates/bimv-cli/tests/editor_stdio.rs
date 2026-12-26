@@ -1742,6 +1742,75 @@ fn conflicting_edit(repo: &Repository, branch: &str, base: ContentId, mark: u8) 
 }
 
 #[test]
+fn editor_exports_a_projection_in_the_background_from_a_read_only_session() {
+    let fixture = Fixture::new(true);
+    let outbox = fixture._directory.path().join("projection-outbox");
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&outbox).unwrap();
+    let mut editor = Editor::start(&fixture, &["--projection-outbox", outbox.to_str().unwrap()]);
+    let details = editor.ok(json!({"op":"revision_declaration","revision":fixture.base}));
+    let declaration = details["declaration_id"].clone();
+    assert!(declaration.is_string(), "{details}");
+    let request = json!({
+        "op":"export_projection_start","revision":fixture.base,"declaration":declaration
+    });
+    let started = editor.ok(request.clone());
+    let job = &started["job"];
+    assert_eq!(started["state"], "running");
+    editor.refuse(json!({"op":"open_edit_poll","job":job}), "invalid");
+    editor.refuse(
+        json!({
+            "op":"export_projection","revision":fixture.base,"declaration":declaration
+        }),
+        "invalid",
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    assert_eq!(
+        editor.ok(json!({"op":"export_projection_cancel","job":job}))["state"],
+        "cancelling"
+    );
+    let poll = |editor: &mut Editor, job: &Value, waiting: &str| {
+        let start = Instant::now();
+        loop {
+            let reply = editor.ok(json!({"op":"export_projection_poll","job":job}));
+            if reply["state"] != waiting {
+                return reply;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let cancelled = poll(&mut editor, job, "cancelling");
+    match cancelled["state"].as_str() {
+        Some("cancelled") => assert!(fs::read_dir(&outbox).unwrap().next().is_none()),
+        Some("exported") => assert_eq!(cancelled["projection"]["revision"], json!(fixture.base)),
+        _ => panic!("unexpected export cancellation outcome: {cancelled}"),
+    }
+    let started = editor.ok(request);
+    let result = poll(&mut editor, &started["job"], "running");
+    assert_eq!(result["state"], "exported");
+    assert_eq!(result["verified_records"], result["projection"]["records"]);
+    assert_eq!(result["projection"]["declaration"], declaration);
+    let file = outbox.join(result["projection"]["file"].as_str().unwrap());
+    assert_eq!(
+        result["projection"]["checksum"],
+        json!(ContentId::hash(&fs::read(file).unwrap()))
+    );
+    assert_eq!(fs::read_dir(&outbox).unwrap().count(), 1);
+    editor.shutdown();
+}
+
+#[test]
 fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_parents() {
     use bimv_editor_client::{EditTarget, EditorClient, IntegrationEndpoints};
 

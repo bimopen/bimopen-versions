@@ -110,9 +110,21 @@ impl Cancellation for Observation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Open,
+    Recover,
+    Export,
+}
+
 enum Operation {
     Open(ContentId),
     Recover(RecordBatch),
+    Export {
+        revision: ContentId,
+        declaration: ContentId,
+        outbox: super::projection::Outbox,
+    },
 }
 
 struct Work {
@@ -123,7 +135,7 @@ struct Work {
 struct Job {
     id: u64,
     revision: ContentId,
-    recovery: bool,
+    kind: Kind,
     observation: Arc<Observation>,
 }
 
@@ -149,6 +161,9 @@ enum State {
         receipt: Option<Receipt>,
         semantically_validated: bool,
     },
+    Exported {
+        projection: super::projection::Exported,
+    },
 }
 
 impl Job {
@@ -173,6 +188,7 @@ impl Job {
 enum Outcome<'repo> {
     Opened(Box<RecordEditSession<'repo>>),
     Recovered(Option<Receipt>),
+    Exported(super::projection::Exported),
 }
 
 pub(super) struct Jobs<'repo> {
@@ -185,7 +201,7 @@ impl<'repo> Jobs<'repo> {
     pub(super) fn new<'scope>(
         scope: &'scope Scope<'scope, 'repo>,
         repo: &'repo Repository,
-        branch: &'repo str,
+        branch: Option<&'repo str>,
         limits: OperationLimits,
     ) -> io::Result<Self> {
         let (send, requests) = sync_channel::<Work>(1);
@@ -201,15 +217,31 @@ impl<'repo> Jobs<'repo> {
                     };
                     let cancel = &*work.observation;
                     let result = match work.operation {
-                        Operation::Open(revision) => {
-                            open_edit(repo, branch, revision, limits, cancel, progress)
-                                .map(Box::new)
-                                .map(Outcome::Opened)
-                        }
+                        Operation::Open(revision) => branch
+                            .ok_or_else(|| invalid("editor has no working branch"))
+                            .and_then(|branch| {
+                                open_edit(repo, branch, revision, limits, cancel, progress)
+                            })
+                            .map(Box::new)
+                            .map(Outcome::Opened),
                         Operation::Recover(batch) => {
                             recover_edit(repo, &batch, limits, cancel, progress)
                                 .map(Outcome::Recovered)
                         }
+                        Operation::Export {
+                            revision,
+                            declaration,
+                            outbox,
+                        } => outbox
+                            .export_cancellable(
+                                repo,
+                                revision,
+                                declaration,
+                                limits,
+                                cancel,
+                                progress,
+                            )
+                            .map(Outcome::Exported),
                     };
                     if completed.send(result).is_err() {
                         break;
@@ -235,13 +267,31 @@ impl<'repo> Jobs<'repo> {
         self.start_operation(id, Operation::Recover(batch))
     }
 
+    pub(super) fn start_export(
+        &mut self,
+        id: u64,
+        revision: ContentId,
+        declaration: ContentId,
+        outbox: super::projection::Outbox,
+    ) -> Result<Info> {
+        self.start_operation(
+            id,
+            Operation::Export {
+                revision,
+                declaration,
+                outbox,
+            },
+        )
+    }
+
     fn start_operation(&mut self, id: u64, operation: Operation) -> Result<Info> {
         if self.in_progress() {
             return Err(invalid("an editor baseline job is already in progress"));
         }
-        let (revision, recovery) = match &operation {
-            Operation::Open(revision) => (*revision, false),
-            Operation::Recover(batch) => (batch.base, true),
+        let (revision, kind) = match &operation {
+            Operation::Open(revision) => (*revision, Kind::Open),
+            Operation::Recover(batch) => (batch.base, Kind::Recover),
+            Operation::Export { revision, .. } => (*revision, Kind::Export),
         };
         let observation = Arc::new(Observation::default());
         self.send
@@ -255,35 +305,39 @@ impl<'repo> Jobs<'repo> {
             .insert(Job {
                 id,
                 revision,
-                recovery,
+                kind,
                 observation,
             })
             .in_progress())
     }
 
-    fn job(&self, id: u64, recovery: bool) -> Result<&Job> {
+    fn job(&self, id: u64, kind: Kind) -> Result<&Job> {
         self.current
             .as_ref()
-            .filter(|job| job.id == id && job.recovery == recovery)
+            .filter(|job| job.id == id && job.kind == kind)
             .ok_or_else(|| invalid("unknown editor baseline job"))
     }
 
     pub(super) fn cancel(&self, id: u64) -> Result<Info> {
-        self.cancel_job(id, false)
+        self.cancel_job(id, Kind::Open)
     }
 
     pub(super) fn cancel_recovery(&self, id: u64) -> Result<Info> {
-        self.cancel_job(id, true)
+        self.cancel_job(id, Kind::Recover)
     }
 
-    fn cancel_job(&self, id: u64, recovery: bool) -> Result<Info> {
-        let job = self.job(id, recovery)?;
+    pub(super) fn cancel_export(&self, id: u64) -> Result<Info> {
+        self.cancel_job(id, Kind::Export)
+    }
+
+    fn cancel_job(&self, id: u64, kind: Kind) -> Result<Info> {
+        let job = self.job(id, kind)?;
         job.observation.cancelled.store(true, Ordering::Relaxed);
         Ok(job.in_progress())
     }
 
-    fn collect(&mut self, id: u64, recovery: bool) -> Result<(Info, Option<Outcome<'repo>>)> {
-        let job = self.job(id, recovery)?;
+    fn collect(&mut self, id: u64, kind: Kind) -> Result<(Info, Option<Outcome<'repo>>)> {
+        let job = self.job(id, kind)?;
         let outcome = match self.receive.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return Ok((job.in_progress(), None)),
@@ -292,6 +346,9 @@ impl<'repo> Jobs<'repo> {
         let job = self.current.take().expect("selected baseline job");
         match outcome {
             Err(error) if super::terminal_error(&error) => Err(error),
+            // Once the file was published, a late cancellation must still
+            // report its receipt so the host can track the output.
+            Ok(outcome @ Outcome::Exported(_)) => Ok((job.in_progress(), Some(outcome))),
             _ if job.observation.is_cancelled() => Ok((job.info(State::Cancelled), None)),
             Ok(outcome) => Ok((job.in_progress(), Some(outcome))),
             Err(error) => Err(error),
@@ -305,7 +362,7 @@ impl<'repo> Jobs<'repo> {
         id: u64,
         active: &mut Option<RecordEditSession<'repo>>,
     ) -> Result<Info> {
-        let (mut info, outcome) = self.collect(id, false)?;
+        let (mut info, outcome) = self.collect(id, Kind::Open)?;
         let Some(Outcome::Opened(session)) = outcome else {
             debug_assert!(outcome.is_none());
             return Ok(info);
@@ -324,12 +381,21 @@ impl<'repo> Jobs<'repo> {
     }
 
     pub(super) fn poll_recovery(&mut self, id: u64) -> Result<Info> {
-        let (mut info, outcome) = self.collect(id, true)?;
+        let (mut info, outcome) = self.collect(id, Kind::Recover)?;
         if let Some(Outcome::Recovered(receipt)) = outcome {
             info.state = State::Recovered {
                 receipt,
                 semantically_validated: false,
             };
+        } else {
+            debug_assert!(outcome.is_none());
+        }
+        Ok(info)
+    }
+    pub(super) fn poll_export(&mut self, id: u64) -> Result<Info> {
+        let (mut info, outcome) = self.collect(id, Kind::Export)?;
+        if let Some(Outcome::Exported(projection)) = outcome {
+            info.state = State::Exported { projection };
         } else {
             debug_assert!(outcome.is_none());
         }
