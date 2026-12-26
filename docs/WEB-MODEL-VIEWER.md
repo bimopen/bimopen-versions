@@ -627,8 +627,21 @@ default and saved 3D choices, omitted a plan view, sent the chosen
 numeric ID to `parts`, and returned a single correctly named file
 effect for each successful choice. A plan view ID, a stale ID and a
 string ID each returned an error with no save effect. This check covers
-the component protocol. It does not exercise the desktop widgets or
-compare actual geometry between saved views.
+the component protocol. A separate Linux run used the actual host
+query bridge on Garden and Villa Aurora. For each model it created two
+named 3D views in memory and hid one element in the second view. Both
+choices were offered, and the geometric parts for the selected element
+were omitted only from the filtered capture. Element metadata remained
+identical across the two captures, and both source files were
+byte-identical after the run.
+
+| Model | Full view parts | Filtered view parts |
+| --- | ---: | ---: |
+| Garden | 302 | 298 |
+| Villa Aurora | 597 | 594 |
+
+The desktop dialog and attachment of these named-view captures were
+outside this run.
 
 ## Next delivery steps
 
