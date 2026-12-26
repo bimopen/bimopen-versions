@@ -161,7 +161,11 @@ document. See [editor projection export](EDITOR-STDIO.md#export-an-exact-project
 
 ## Input and preservation boundary
 
-Supply a quiescent exported copy. Closing the editor or using a qualified consistent export is necessary; copying a file while another process changes it does not establish a valid snapshot. Keep the original separately.
+Supply a quiescent exported copy. Close the editor or use a consistent
+export. Copying a file while another process changes it cannot establish a
+valid snapshot. If the read-only database reports that recovery is required,
+prepare a clean copy through BIMopen before importing it. Versions does
+not repair or write to the source file.
 
 `native::read_exported_copy(path, limits)` opens the copy through redb's read-only backend and reads all records within one pinned transaction. It never opens the native editor's project abstraction, runs migrations, discards the journal, or retries a failed read with writable access. Files needing database repair are refused.
 

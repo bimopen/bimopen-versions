@@ -14,8 +14,8 @@ use bimv_core::{
     },
 };
 use redb::{
-    Database, ReadOnlyDatabase, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
-    Table, TableDefinition, WriteTransaction,
+    Database, DatabaseError, ReadOnlyDatabase, ReadOnlyTable, ReadTransaction, ReadableDatabase,
+    ReadableTable, Table, TableDefinition, WriteTransaction,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -250,6 +250,13 @@ pub struct ArchiveSource {
     limits: AdapterLimits,
     _database: ReadOnlyDatabase,
 }
+fn archive_open_error(error: DatabaseError) -> Error {
+    match error {
+        DatabaseError::RepairAborted => Error::NativeArchiveNeedsRecovery,
+        other => storage(other),
+    }
+}
+
 impl ArchiveSource {
     pub fn open(path: impl AsRef<Path>, limits: AdapterLimits) -> Result<Self> {
         let path = path.as_ref();
@@ -264,7 +271,7 @@ impl ArchiveSource {
         }
         let mut builder = Database::builder();
         builder.set_cache_size(CACHE_BYTES);
-        let database = builder.open_read_only(path).map_err(storage)?;
+        let database = builder.open_read_only(path).map_err(archive_open_error)?;
         let read = database.begin_read().map_err(storage)?;
         check_meta(&read.open_table(text("meta")).map_err(storage)?)?;
         if read
@@ -595,4 +602,21 @@ fn export_records(
         visit(&mut output)?;
         output.finish(tx)
     })
+}
+
+#[cfg(test)]
+mod archive_open_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_repair_refusal_has_a_distinct_diagnostic() {
+        assert!(matches!(
+            archive_open_error(DatabaseError::RepairAborted),
+            Error::NativeArchiveNeedsRecovery
+        ));
+        assert!(matches!(
+            archive_open_error(DatabaseError::DatabaseAlreadyOpen),
+            Error::Storage(_)
+        ));
+    }
 }

@@ -3925,3 +3925,25 @@ busy replies per try-head run. Those busy replies did not supply a
 live head. This experiment measures local responsiveness and the
 availability tradeoff. It establishes neither a bound on storage
 latency nor a speedup of native intake.
+
+### Explicit recovery of the Garden native archive
+
+At `194ed01`, a Linux x86-64 release run imported the Garden BIMopen
+2027 sample into a new replica and injected `ENOSPC` while publishing
+the completed witness. The native database contained the proposed
+archive. The two measured CLI calls used the same explicit 32 MiB
+per-object allowance.
+
+| Native input bytes | Restored records | Repository database bytes | Inspect elapsed (s) | Inspect peak RSS (MiB) | Recover elapsed (s) | Recover peak RSS (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 67,112,960 | 1,417 | 159,420,416 | 2.76 | 132.47 | 7.07 | 172.72 |
+
+Recovery revalidates the candidate before publishing, so its time
+includes a second preparation. Initial import, fault injection,
+independent comparison, and final export are outside the measured
+calls. The source database, witness and archive checksums stayed
+unchanged. Reimporting the restored archive against the independent
+control revision reported canonical record equality. This was one
+trial. The Villa Aurora input available for the next trial required
+database recovery before read-only import, so the intended paired
+series did not complete.

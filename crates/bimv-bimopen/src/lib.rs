@@ -46,6 +46,10 @@ pub enum Error {
     UnsupportedVersion(u32),
     #[error("unsupported native 2027 table: {0:?}")]
     UnsupportedArchiveTable(String),
+    #[error(
+        "native archive requires database recovery before read-only import; close BIMopen and provide a clean, consistent copy"
+    )]
+    NativeArchiveNeedsRecovery,
     #[error("native storage: {0}")]
     Storage(String),
     #[error(transparent)]
