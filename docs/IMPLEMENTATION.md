@@ -1696,3 +1696,18 @@ transaction that becomes visible between the initial probe and the final
 receipt check. This qualification covers Linux and the local editor protocol.
 The production host plugin, runtime checks on other operating systems and
 physical power-loss scenarios require separate evidence.
+
+## Workspace qualification after detached archive materialization
+
+At source commit `b4c9515`, the locked offline Linux x86-64 workspace
+suite with Rust 1.99.0 passed **1,829 tests**, with **22 ignored** and
+no failures across 119 test groups. Strict workspace Clippy with all
+targets, Rust formatting, all 29 Node viewer tests, and web JavaScript
+syntax checks passed. Changed source and documentation SPDX headers
+were checked directly. The standalone REUSE checker was unavailable.
+
+The same source passed locked offline workspace compilation checks for
+Android ARM64, Windows x64 GNU and MSVC, and macOS ARM64. On
+`wasm32-unknown-unknown`, the core, BIMopen adapter, exchange, and Rust
+editor client passed with default features disabled. These were
+compilation checks. Runtime evidence for this checkpoint is Linux-only.
