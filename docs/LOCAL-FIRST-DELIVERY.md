@@ -518,6 +518,33 @@ This qualifies the local resumable transfer and record-exact archive
 round trip for this model pair. Native editor capture, permanent
 identity and semantic integration remain open.
 
+## Executed offline bootstrap from a Garden bundle
+
+On Linux x86-64 at source commit `f46222c`, a sender archived the
+BIMopen 2027 Garden sample and published its exact head. A separate
+recipient initialized the same project and an empty catalog without
+importing a model or sharing a baseline. The sender created a
+47,519,996-byte full-history bundle. With the sender repository moved
+out of its original location, the recipient imported the bundle against
+its expected catalog head and the checksum reported by the sender.
+
+The recipient acquired one received reference and 2,844 objects without
+moving an ordinary model branch. The identical import retry reused its
+receipt and inserted zero objects, references or transactions. Repository
+verification passed. A single-pass native export reconstructed all
+1,417 native rows from the received revision. Reimport of that file
+against the received revision on an explicit local branch reported no
+changes. The original Garden file retained its SHA-256 checksum.
+
+The default exchange export refused this sample with
+`inspection object bytes` and published no file. The largest native row
+is 25,880,624 bytes, above the default maintenance limit of 16 MiB plus
+framing. A reviewed `--max-object-bytes 33554432` on `exchange export`,
+`exchange import` and `verify` was sufficient for this archive.
+Choose a limit appropriate to the largest encoded object in the project.
+The import was from a local file and did not verify an SSH connection or
+a two-user live editing workflow.
+
 ## Executed replay onto an offline received branch
 
 An editor-service regression uses two independent native repositories
