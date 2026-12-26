@@ -983,8 +983,12 @@ the host adapter's responsibility.
 1. Call `open_edit` with the current branch `revision`. The result contains
    `session` with `revision`, `declaration`, `records`, and `record_bytes`.
    The baseline must use the generic adapter projection with exact-record
-   reconstruction and declared incremental batch support. The opening
-   verifies every structural node and record in a pinned read. Native
+   reconstruction and declared incremental batch support. A bounded
+   declaration lookup checks those capabilities before scanning the
+   baseline. A compatible baseline still verifies every structural node
+   and record in a pinned read and matches the scanned declaration to the
+   preliminary observation. The lookup and scan share the configured
+   opening time budget. Native
    node decoding borrows the checked bytes, and the walk reuses the parent
    rank when checking child placement. The service checks the working head
    again after baseline verification and refuses to open the session if it

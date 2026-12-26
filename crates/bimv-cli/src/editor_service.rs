@@ -1099,7 +1099,27 @@ impl<'repo> Service<'repo> {
                     return Err(invalid("an edit session is already open"));
                 }
                 let branch = self.branch()?;
-                let mut cx = OperationContext::new(self.baseline_limits, &clock, &NeverCancelled)?;
+                if self.repo.head(branch)? != Some(revision) {
+                    return Err(Error::HeadChanged);
+                }
+                let mut limits = self.baseline_limits;
+                let expected = {
+                    let probe_limits = OperationLimits {
+                        max_duration: limits.max_duration,
+                        ..OperationLimits::default()
+                    };
+                    let mut probe = OperationContext::new(probe_limits, &clock, &NeverCancelled)?;
+                    let (id, declaration) =
+                        read_revision_declaration(self.repo, revision, &mut probe)?
+                            .ok_or_else(|| invalid("missing generic adapter declaration"))?;
+                    require_incremental(&declaration)?;
+                    id
+                };
+                limits.max_duration = limits
+                    .max_duration
+                    .checked_sub(clock.now())
+                    .ok_or(Error::Limit("adapter duration"))?;
+                let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
                 let session = RecordEditSession::open_head(
                     self.repo,
                     branch.into(),
@@ -1110,7 +1130,11 @@ impl<'repo> Service<'repo> {
                     },
                     &mut cx,
                 )?;
-                require_incremental(session.declaration())?;
+                if session.declaration_id() != expected {
+                    return Err(Error::Integrity(
+                        "baseline adapter declaration changed".into(),
+                    ));
+                }
                 let state = EditState::new(&session);
                 self.session = Some(session);
                 Ok(Reply::Opened { session: state })

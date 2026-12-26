@@ -3422,7 +3422,9 @@ fn project_and_incremental_branch_permissions_are_explicit() {
     );
     editor.shutdown();
 
-    let mut editor = Editor::start(&fixture, &["--edit-branch", "main"]);
+    // The full scan would exhaust this work budget before reaching any row.
+    let edit_args = ["--edit-branch", "main", "--baseline-work", "1"];
+    let mut editor = Editor::start(&fixture, &edit_args);
     let reply = editor.call(json!({"op":"open_edit","revision":fixture.base}));
     assert_eq!(reply["ok"], false);
     assert!(
@@ -3431,6 +3433,11 @@ fn project_and_incremental_branch_permissions_are_explicit() {
             .unwrap()
             .contains("incremental structured adapter")
     );
+    editor.shutdown();
+
+    let supported = Fixture::new(true);
+    let mut editor = Editor::start(&supported, &edit_args);
+    editor.refuse(json!({"op":"open_edit","revision":supported.base}), "limit");
     editor.shutdown();
 }
 
