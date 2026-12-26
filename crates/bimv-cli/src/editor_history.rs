@@ -7,13 +7,14 @@ use bimv_core::{
     revision_graph::{GraphLimits, GraphReport, GraphResult},
 };
 use serde::Serialize;
-use std::ops::Range;
+use std::{ops::Range, time::Instant};
 
 pub(super) const PAGE_ROWS: u16 = 128;
 
 #[derive(Default)]
 pub(super) struct History {
     recent: [Option<Selection>; 2],
+    limits: GraphLimits,
 }
 
 struct Selection {
@@ -57,7 +58,7 @@ impl History {
             } else {
                 let selected = Selection {
                     tip,
-                    graph: repo.topological_log(&[tip], GraphLimits::default())?,
+                    graph: repo.topological_log(&[tip], self.limits)?,
                 };
                 self.recent[1] = self.recent[0].replace(selected);
             }
@@ -124,14 +125,16 @@ impl History {
         {
             return Err(Error::Limit("editor record history page size"));
         }
+        let started = Instant::now();
+        let budget = self.limits.max_duration;
         let (selected, range) = self.select(repo, tip, offset, usize::from(scan_limit))?;
         let total = selected.graph.value.len();
-        let scan = repo.scan_record_history(
-            element,
-            &selected.graph.value[range],
-            limit,
-            GraphLimits::default().max_duration,
-        )?;
+        let remaining = budget
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero())
+            .ok_or(Error::Limit("record history duration"))?;
+        let scan =
+            repo.scan_record_history(element, &selected.graph.value[range], limit, remaining)?;
         let end = offset + scan.scanned;
         Ok(RecordHistoryPage {
             tip,
@@ -141,5 +144,43 @@ impl History {
             total_revisions: total,
             scan,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bimv_core::ProjectId;
+    use std::time::Duration;
+
+    #[test]
+    fn cached_history_selection_does_not_restart_the_record_page_budget() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("repo"),
+            ProjectId::from_bytes([1; 16]),
+        )
+        .unwrap();
+        let tip = ContentId::hash(b"selected tip");
+        let mut history = History {
+            recent: [
+                Some(Selection {
+                    tip,
+                    graph: GraphResult {
+                        value: vec![tip],
+                        report: GraphReport::default(),
+                    },
+                }),
+                None,
+            ],
+            limits: GraphLimits {
+                max_duration: Duration::ZERO,
+                ..GraphLimits::default()
+            },
+        };
+        assert!(matches!(
+            history.record_page(&repo, tip, ElementId::from_bytes([1; 16]), 0, 1, 1),
+            Err(Error::Limit("record history duration"))
+        ));
     }
 }

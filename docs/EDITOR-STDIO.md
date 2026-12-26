@@ -429,7 +429,8 @@ nodes within the page. Shared path suffixes reuse the cached result.
 They still count toward the logical path depth and page work limits.
 The page reports `scanned`, `revision_reads`, `node_reads` for actual
 node reads and `tree_steps` for logical path steps. It allows up to one
-million tree steps and 30 seconds of cooperative scan time.
+million tree steps and one 30-second cooperative time budget across graph
+selection and record scanning.
 To see the actual bytes, call `read_value` with the revision and element.
 Rust hosts can call `EditorClient::record_history_limits` and
 `EditorClient::record_history`. The client checks the selected tip and
