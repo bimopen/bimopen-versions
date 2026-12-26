@@ -11,7 +11,7 @@ use bimv_core::{
         native::{ImportModel, StagedRecordSave, stream_revision_records},
     },
 };
-use bimv_editor_client::{EditTarget, EditorClient};
+use bimv_editor_client::{EditOpening, EditSession, EditTarget, EditorClient};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -19,6 +19,7 @@ use std::{
     env,
     path::Path,
     process::{ChildStdin, ChildStdout, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -180,8 +181,64 @@ struct Sample {
     discard_seconds: f64,
 }
 
+#[derive(Serialize)]
+struct BackgroundOpening {
+    start_seconds: f64,
+    cancel_seconds: f64,
+    head_seconds: Vec<f64>,
+    poll_seconds: Vec<f64>,
+}
+
+fn open_background(
+    client: &mut Client,
+    initial: ContentId,
+) -> Result<(EditSession, f64, BackgroundOpening)> {
+    if !client.background_open_edit_available() {
+        return Err("editor does not advertise background opening".into());
+    }
+    let job = client.start_open_edit(initial)?;
+    thread::sleep(Duration::from_millis(50));
+    let cancelled = Instant::now();
+    client.cancel_open_edit(job)?;
+    loop {
+        match client.poll_open_edit(job)? {
+            EditOpening::Cancelling => thread::sleep(Duration::from_millis(5)),
+            EditOpening::Cancelled => break,
+            state => return Err(format!("unexpected cancellation state: {state:?}").into()),
+        }
+    }
+    let cancel_seconds = cancelled.elapsed().as_secs_f64();
+
+    let started = Instant::now();
+    let job = client.start_open_edit(initial)?;
+    let mut sample = BackgroundOpening {
+        start_seconds: started.elapsed().as_secs_f64(),
+        cancel_seconds,
+        head_seconds: Vec::new(),
+        poll_seconds: Vec::new(),
+    };
+    loop {
+        let start = Instant::now();
+        assert_eq!(client.head()?, Some(initial));
+        let head_seconds = start.elapsed().as_secs_f64();
+        let start = Instant::now();
+        match client.poll_open_edit(job)? {
+            EditOpening::Running => {
+                sample.head_seconds.push(head_seconds);
+                sample.poll_seconds.push(start.elapsed().as_secs_f64());
+                thread::sleep(Duration::from_millis(10));
+            }
+            EditOpening::Opened { session } => {
+                return Ok((session, started.elapsed().as_secs_f64(), sample));
+            }
+            state => return Err(format!("unexpected opening state: {state:?}").into()),
+        }
+    }
+}
+
 struct Edited {
     open_seconds: f64,
+    background_open: Option<BackgroundOpening>,
     samples: Vec<Sample>,
     first_batch: RecordBatch,
     first_revision: ContentId,
@@ -194,10 +251,16 @@ fn save_batches(
     target: &EditTarget,
     count: usize,
     initial: ContentId,
+    use_background: bool,
 ) -> Result<Edited> {
-    let started = Instant::now();
-    let session = client.open_edit(initial)?;
-    let open_seconds = started.elapsed().as_secs_f64();
+    let (session, open_seconds, background_open) = if use_background {
+        let (session, seconds, sample) = open_background(client, initial)?;
+        (session, seconds, Some(sample))
+    } else {
+        let started = Instant::now();
+        let session = client.open_edit(initial)?;
+        (session, started.elapsed().as_secs_f64(), None)
+    };
     assert_eq!(session.records, count);
     let mut base = initial;
     let mut samples = Vec::new();
@@ -264,6 +327,7 @@ fn save_batches(
     let (first_batch, first_revision) = first.ok_or("missing first acknowledgement")?;
     Ok(Edited {
         open_seconds,
+        background_open,
         samples,
         first_batch,
         first_revision,
@@ -379,8 +443,18 @@ fn main() -> Result<()> {
         .to_str()
         .ok_or("invalid record count")?
         .parse()?;
-    if arguments.next().is_some() || !matches!(count, 100_000 | 500_000 | 1_000_000 | 10_000_000) {
-        return Err("usage: editor_save_scale BIMV {100000|500000|1000000|10000000}".into());
+    let mode = arguments.next();
+    let use_background = mode
+        .as_deref()
+        .is_some_and(|mode| mode == "--background-open");
+    if (mode.is_some() && !use_background)
+        || arguments.next().is_some()
+        || !matches!(count, 100_000 | 500_000 | 1_000_000 | 10_000_000)
+    {
+        return Err(
+            "usage: editor_save_scale BIMV {100000|500000|1000000|10000000} [--background-open]"
+                .into(),
+        );
     }
     let binary = Path::new(&binary);
     let temporary = tempfile::tempdir()?;
@@ -392,7 +466,7 @@ fn main() -> Result<()> {
     let initial_seconds = start.elapsed().as_secs_f64();
     eprintln!("phase=editor_save records={count}");
     let (edited, connect_seconds) = use_editor(binary, &path, &target, count, |client| {
-        save_batches(client, &target, count, initial)
+        save_batches(client, &target, count, initial, use_background)
     })?;
     let ((recovery_seconds, selection_samples), reconnect_seconds) =
         use_editor(binary, &path, &target, count, |client| {
@@ -434,6 +508,7 @@ fn main() -> Result<()> {
             "initial_import_seconds": initial_seconds,
             "connect_seconds": connect_seconds,
             "open_edit_seconds": edited.open_seconds,
+            "background_open": edited.background_open,
             "samples": edited.samples,
             "selection_samples": selection_samples,
             "reconnect_seconds": reconnect_seconds,

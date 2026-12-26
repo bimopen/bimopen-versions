@@ -3344,6 +3344,36 @@ scalability under paired conditions.
 Older CLI SHA-256 `6399cf9911aa1ef1cb9b30b3acbf64ea609d98df91ddce1124627ccb73a3003f`.
 Current CLI and harness hashes match the preceding rerun.
 
+### Editor responsiveness during a background opening
+
+The `editor_save_scale` release harness ran synchronously and with
+`--background-open` on Linux x86-64 at engine commit `0d97d46`.
+Both runs seeded a separate repository from the same one-million-record
+fixture, made 36 saves, recovered the first receipt and verified every
+final record. The initial, historical and final revisions were identical.
+
+The background run cancelled and collected an initial opening after
+waiting 50 ms, then started a fresh opening. During verification the
+editor client alternated a branch-head request and a job poll every
+10 ms. The command-line tool was otherwise idle.
+
+| Observation | Result |
+| --- | ---: |
+| Synchronous opening, one run | 4.940 s |
+| Background opening collected, one run | 5.096 s |
+| Start request | 0.252 ms |
+| Cancellation request through terminal cancellation observed | 0.316 ms |
+| Branch head while opening, 485 requests | 0.283 ms median, 0.375 ms p95, 0.466 ms maximum |
+| Poll returning running, 485 requests | 0.141 ms median, 0.183 ms p95, 0.218 ms maximum |
+
+These observations measure the supervised local pipe. The verification
+still scans the complete model. The observed cancellation concerns this
+one request on a local disk; blocked filesystem I/O and simultaneous
+large jobs were not measured.
+
+CLI SHA-256 `4dad7e68dc87485c465696fd47bffc9b09830ee38acdf05b4a08194fef370458`.
+Harness SHA-256 `3284b19a031a217ab2a6e9d7e0c0981c4cf2d36327935b3a1fc270c7781cb6ba`.
+
 ## Native revision scan without per-node copies
 
 Independent Linux x86-64 release builds at `3d472b3` and `8320097`
