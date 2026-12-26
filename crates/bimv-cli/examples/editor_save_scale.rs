@@ -9,14 +9,19 @@ use bimv_core::{
         OperationContext, OperationLimits, ReconstructionKind, RecordAddress, RecordAddressRef,
         RecordBatch, RecordChange, RecordRef, RecordSink, ReferenceCoverage, codec,
         native::{ImportModel, StagedRecordSave, stream_revision_records},
+        projection::ProjectionReader,
     },
 };
-use bimv_editor_client::{EditOpening, EditRecovery, EditSession, EditTarget, EditorClient};
+use bimv_editor_client::{
+    EditOpening, EditRecovery, EditSession, EditTarget, EditorClient, ProjectionExport,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::BTreeSet,
     env,
+    fs::{self, File},
+    io::BufReader,
     path::Path,
     process::{ChildStdin, ChildStdout, Command, Stdio},
     thread,
@@ -126,11 +131,13 @@ fn use_editor<T>(
     path: &Path,
     target: &EditTarget,
     count: usize,
+    projection_outbox: Option<&Path>,
     action: impl FnOnce(&mut Client) -> Result<T>,
 ) -> Result<(T, f64)> {
     let arguments = limits(count);
     let start = Instant::now();
-    let mut process = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("serve-stdio")
         .arg(path)
         .args([
@@ -151,8 +158,11 @@ fn use_editor<T>(
             &arguments.max_duration.as_secs().to_string(),
         ])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+        .stdout(Stdio::piped());
+    if let Some(outbox) = projection_outbox {
+        command.arg("--projection-outbox").arg(outbox);
+    }
+    let mut process = command.spawn()?;
     let result = (|| {
         let mut client = EditorClient::connect(
             process.stdout.take().ok_or("missing child stdout")?,
@@ -486,6 +496,7 @@ struct ExactRows<'a> {
     count: usize,
     modified: &'a BTreeSet<u64>,
     verified: usize,
+    seen: Option<Vec<bool>>,
 }
 impl RecordSink for ExactRows<'_> {
     fn record(
@@ -496,6 +507,11 @@ impl RecordSink for ExactRows<'_> {
         assert_eq!(record.address.namespace, NAMESPACE);
         let index = u64::from_be_bytes(record.address.key.try_into().expect("eight-byte key"));
         assert!(index < self.count as u64);
+        if let Some(seen) = &mut self.seen {
+            let item = &mut seen[index as usize];
+            assert!(!*item);
+            *item = true;
+        }
         let expected = if self.modified.contains(&index) {
             index ^ 1
         } else {
@@ -505,6 +521,108 @@ impl RecordSink for ExactRows<'_> {
         self.verified += 1;
         Ok(())
     }
+}
+
+#[derive(Serialize)]
+struct ProjectionMeasurement {
+    synchronous_seconds: f64,
+    background_seconds: f64,
+    cancellation_seconds: f64,
+    bytes: usize,
+    verified_records: usize,
+    verify_seconds: f64,
+    head_seconds: Vec<f64>,
+    poll_seconds: Vec<f64>,
+}
+
+fn measure_projection(
+    client: &mut Client,
+    directory: &Path,
+    target: &EditTarget,
+    edited: &Edited,
+    count: usize,
+) -> Result<ProjectionMeasurement> {
+    let revision = edited.last_revision;
+    let declaration = edited.first_batch.declaration;
+    let start = Instant::now();
+    let synchronous = client.export_projection(revision, declaration)?;
+    let synchronous_seconds = start.elapsed().as_secs_f64();
+    let path = directory.join(&synchronous.file);
+    fs::remove_file(&path)?;
+
+    let job = client.start_projection_export(revision, declaration)?;
+    thread::sleep(Duration::from_millis(50));
+    let cancelled = Instant::now();
+    client.cancel_projection_export(job)?;
+    loop {
+        match client.poll_projection_export(job)?.state {
+            ProjectionExport::Cancelling => thread::sleep(Duration::from_millis(5)),
+            ProjectionExport::Cancelled => break,
+            state => {
+                return Err(format!("unexpected projection cancellation state: {state:?}").into());
+            }
+        }
+    }
+    let cancellation_seconds = cancelled.elapsed().as_secs_f64();
+    assert!(fs::read_dir(directory)?.next().is_none());
+
+    let start = Instant::now();
+    let job = client.start_projection_export(revision, declaration)?;
+    let mut head_seconds = Vec::new();
+    let mut poll_seconds = Vec::new();
+    let exported = loop {
+        let request = Instant::now();
+        assert_eq!(client.head()?, Some(revision));
+        let head = request.elapsed().as_secs_f64();
+        let request = Instant::now();
+        let reply = client.poll_projection_export(job)?;
+        match reply.state {
+            ProjectionExport::Running => {
+                head_seconds.push(head);
+                poll_seconds.push(request.elapsed().as_secs_f64());
+                thread::sleep(Duration::from_millis(10));
+            }
+            ProjectionExport::Exported { projection } => {
+                assert_eq!(reply.verified_records, count);
+                break projection;
+            }
+            state => return Err(format!("unexpected projection export state: {state:?}").into()),
+        }
+    };
+    let background_seconds = start.elapsed().as_secs_f64();
+    assert_eq!(exported, synchronous);
+
+    let start = Instant::now();
+    let clock = MeasureClock(start);
+    let mut cx = OperationContext::new(limits(count), &clock, &NeverCancelled)?;
+    let mut rows = ExactRows {
+        count,
+        modified: &edited.modified,
+        verified: 0,
+        seen: Some(vec![false; count]),
+    };
+    ProjectionReader::open(
+        BufReader::new(File::open(&path)?),
+        target.project,
+        count,
+        cx.limits().max_input_bytes,
+        Some(exported.expectation()),
+        &mut cx,
+    )?
+    .visit(&mut rows, &mut cx)?;
+    assert_eq!(rows.verified, count);
+    assert!(rows.seen.as_ref().unwrap().iter().all(|seen| *seen));
+    let verify_seconds = start.elapsed().as_secs_f64();
+    Ok(ProjectionMeasurement {
+        synchronous_seconds,
+        background_seconds,
+        cancellation_seconds,
+        bytes: exported.bytes,
+        verified_records: rows.verified,
+        verify_seconds,
+        head_seconds,
+        poll_seconds,
+    })
 }
 
 fn main() -> Result<()> {
@@ -523,29 +641,45 @@ fn main() -> Result<()> {
     let measure_recovery = mode
         .as_deref()
         .is_some_and(|mode| mode == "--background-recover");
-    if (mode.is_some() && !use_background && !measure_recovery)
+    let measure_export = mode
+        .as_deref()
+        .is_some_and(|mode| mode == "--projection-export");
+    if (mode.is_some() && !use_background && !measure_recovery && !measure_export)
         || arguments.next().is_some()
         || !matches!(count, 100_000 | 500_000 | 1_000_000 | 10_000_000)
     {
         return Err(
-            "usage: editor_save_scale BIMV {100000|500000|1000000|10000000} [--background-open|--background-recover]"
+            "usage: editor_save_scale BIMV {100000|500000|1000000|10000000} [--background-open|--background-recover|--projection-export]"
                 .into(),
         );
     }
     let binary = Path::new(&binary);
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("repository");
+    let outbox = temporary.path().join("projection-outbox");
+    if measure_export {
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let mut builder = builder;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&outbox)?;
+    }
+    let projection_outbox = measure_export.then_some(outbox.as_path());
     let declaration = fixture_declaration(ProjectId::from_bytes([8; 16]));
     eprintln!("phase=initial_import records={count}");
     let start = Instant::now();
     let (target, initial) = seed(&path, &declaration, count)?;
     let initial_seconds = start.elapsed().as_secs_f64();
     eprintln!("phase=editor_save records={count}");
-    let (edited, connect_seconds) = use_editor(binary, &path, &target, count, |client| {
+    let (edited, connect_seconds) = use_editor(binary, &path, &target, count, None, |client| {
         save_batches(client, &target, count, initial, use_background)
     })?;
-    let ((recovery_seconds, selection_samples, background_recovery), reconnect_seconds) =
-        use_editor(binary, &path, &target, count, |client| {
+    let ((recovery_seconds, selection_samples, background_recovery, projection), reconnect_seconds) =
+        use_editor(binary, &path, &target, count, projection_outbox, |client| {
             let start = Instant::now();
             let recovered = client.recover_edit(&edited.first_batch)?;
             let seconds = start.elapsed().as_secs_f64();
@@ -557,7 +691,10 @@ fn main() -> Result<()> {
             let background = measure_recovery
                 .then(|| measure_background_recovery(client, &edited, count))
                 .transpose()?;
-            Ok((seconds, selection, background))
+            let projection = projection_outbox
+                .map(|outbox| measure_projection(client, outbox, &target, &edited, count))
+                .transpose()?;
+            Ok((seconds, selection, background, projection))
         })?;
     eprintln!("phase=verify_exact_rows records={count}");
     let start = Instant::now();
@@ -566,6 +703,7 @@ fn main() -> Result<()> {
         count,
         modified: &edited.modified,
         verified: 0,
+        seen: None,
     };
     let clock = MeasureClock(Instant::now());
     let mut cx = OperationContext::new(limits(count), &clock, &NeverCancelled)?;
@@ -589,6 +727,7 @@ fn main() -> Result<()> {
             "open_edit_seconds": edited.open_seconds,
             "background_open": edited.background_open,
             "background_recovery": background_recovery,
+            "projection_export": projection,
             "samples": edited.samples,
             "selection_samples": selection_samples,
             "reconnect_seconds": reconnect_seconds,

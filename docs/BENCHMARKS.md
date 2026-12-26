@@ -3673,3 +3673,39 @@ rendering were outside the run.
 
 CLI SHA-256 `43af2677957df2e334ade43f2c62917a32ae9a36915fd8129acd30d30beb3631`.
 Harness SHA-256 `d0658f4efe2fe26868866f0ddf5b90eecea492b782058668d0db0d08e44d93aa`.
+
+## Exact projection export at one million records
+
+The release `editor_save_scale` harness used `--projection-export` with
+engine commit `7855df6` on Linux x86-64, Rust 1.99.0, an Intel Core
+i9-9880H and local ext4. The synthetic fixture contained one million
+records with eight-byte payloads. The client made 36 saves, touching
+13,212 distinct records, then reconnected and exported its exact final
+revision. It deleted the first export in the temporary outbox before
+timing a fresh background export of the same revision.
+
+| Observation | Result |
+| --- | ---: |
+| Synchronous export | 6.185 s |
+| Background export through receipt collection | 9.368 s |
+| Cancellation through observed terminal state | 0.411 ms |
+| Branch head while running, 854 requests | 0.373 ms median, 1.821 ms p95, 7.671 ms maximum |
+| Poll returning running, 854 requests | 0.157 ms median, 0.719 ms p95, 6.026 ms maximum |
+| Projection size | 58,000,181 bytes |
+| Portable read, checksum and per-record verification | 2.361 s |
+
+The cancellation probe waited 50 ms before cancelling and left no output.
+The background run alternated a branch-head request and a job poll with
+a 10 ms pause after each running response. Both completed exports returned
+the same checksum. The portable reader verified the final projection using
+that receipt and checked every expected key and payload, including
+uniqueness. An independent native scan also matched all one million records.
+
+One run per mode cannot isolate the cost of background execution from
+system load, cache state or polling overhead. The measured outcome is that
+the editor continued to answer while exporting a complete projection.
+This does not measure document reconstruction, host rendering, network
+transfer or blocked filesystem I/O.
+
+CLI SHA-256 `d033a0ad585ed90c9b175ac4cd196906d8962bae76de0664f0b7070c30a8f814`.
+Harness SHA-256 `54acf838c94490aecfa5437cc02012bdb49b7d0ac33cf6e3aafd5b13b8a2bd74`.
