@@ -495,6 +495,30 @@ returning to history preserved the expanded revision. This run exercised
 the single-parent history action on real retained scenes; the multi-parent
 chooser was verified separately with simulated responses.
 
+### Distribution samples with command-capture identities
+
+A Linux probe loaded the distributed Garden and Villa Aurora models through
+BIMopen and translated one element by 0.5 m along both horizontal axes.
+It saved each changed model to a separate file and reopened the saved state.
+The host command query returned exactly one changed geometry group in each
+pair, matching the translated element. Both originals retained their
+checksums.
+
+| Sample | Translated local element | Mesh parts per revision | Archived scene bytes per revision |
+| --- | ---: | ---: | ---: |
+| Garden | 274 | 302 | 373,601 |
+| Villa Aurora | 332 | 573 | 1,166,610 |
+
+Each original and edited copy was archived as consecutive native revisions.
+The command-capture attachment accepted all four scenes. Chrome opened each
+pair from revision history and displayed the permanent-identity requirement
+before drawing a comparison. The target model opened separately in WebGL 2
+with the capture coverage notice. The probe used built-in host geometry
+and the version-1 command capture envelope. This verifies the comparison
+guard and fallback with real model pairs. Color classification and the
+previous geometry overlay for these samples still require permanent keys
+from the host.
+
 ## Manual export from the BIMopen command plugin
 
 The optional source in `integrations/bimopen-scene-export` targets the
