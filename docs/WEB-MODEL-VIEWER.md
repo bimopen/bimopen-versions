@@ -554,11 +554,15 @@ sequence, keeping the checked metadata and geometry without buffering the
 raw capture. The CLI hashes the bytes during that same read. It returns representation-only
 query identities unless the host supplies a permanent mapping. The
 capture alone does not bind to a committed revision or certify complete
-geometry. This command queries `parts` without a view ID, so BIMopen
-uses its default 3D query scope. The active desktop view, its visibility
-overrides and its section box are not passed to that query. Select the
-matching retained BIMopen revision and use the default 3D scope when
-attaching this capture:
+geometry. The export dialog offers the default 3D scope and the named
+3D views exposed by BIMopen. For a named view, the plugin passes its
+ID to the host geometry query and suggests
+`model-view-<id>.bimvquery`. The host query applies the saved view's
+visibility rules and may omit parts outside its section box. It does
+not clip triangles against the section faces. The capture envelope does
+not store the view name or ID. Select the matching retained BIMopen
+revision and give the scope used at export when attaching the capture.
+For the default 3D scope:
 
 ```sh
 bimv scene attach-bimopen-capture project.bimv "$REVISION" model.bimvquery \

@@ -6,6 +6,7 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 use bimopen::plugin::document;
 use exports::bimopen::plugin::command::Guest;
+use serde_json::{Value, json};
 
 const COMMAND: &str = "bimv-export-scene-query";
 const MAGIC: &[u8; 8] = b"BIMVQ\0\x01\0";
@@ -17,26 +18,66 @@ impl Guest for SceneExport {
     fn manifest() -> String {
         r#"{"panel":{"label":"BIMopen Versions"},"commands":[{
             "id":"bimv-export-scene-query","label":"Export Versions scene input",
-            "tip":"Saves default 3D geometry and element descriptions from the open project.",
-            "place":"export","ok":"Export"
+            "tip":"Saves 3D geometry and element descriptions from the open project.",
+            "place":"export","ok":"Export","dialog":[
+                {"key":"view","label":"3D view","kind":"choice","choices_from":true,"default":null}
+            ]
         }]}"#
             .into()
     }
 
-    fn run(id: String, _args: String) -> Result<String, String> {
+    fn run(id: String, args: String) -> Result<String, String> {
         if id != COMMAND {
             return Err("Unknown BIMopen Versions command.".into());
         }
+        let args: Value = serde_json::from_str(&args).map_err(|error| error.to_string())?;
+        let view = match &args["view"] {
+            Value::Null => None,
+            value => Some(value.as_u64().ok_or("Invalid 3D view ID.")?),
+        };
+        if let Some(view) = view
+            && !view_choices()?.iter().any(|choice| choice["value"] == view)
+        {
+            return Err("The selected 3D view is no longer available.".into());
+        }
         let elements = document::query("elements", "{}")?;
-        let parts = document::query("parts", "{}")?;
+        let parts = document::query("parts", &json!({ "view": view }).to_string())?;
         let bytes = capture(&elements, &parts)?;
-        document::save_file("model.bimvquery", &bytes);
+        let name = match view {
+            Some(id) => format!("model-view-{id}.bimvquery"),
+            None => "model.bimvquery".into(),
+        };
+        document::save_file(&name, &bytes);
         Ok("Scene input is ready to save.".into())
     }
 
-    fn preview(_id: String, _args: String) -> String {
-        "Export default 3D geometry and element descriptions from the open project.".into()
+    fn preview(_id: String, args: String) -> String {
+        if serde_json::from_str::<Value>(&args).is_ok_and(|args| args["choices"] == "view") {
+            return match view_choices() {
+                Ok(choices) => json!(choices).to_string(),
+                Err(_) => json!([default_view_choice()]).to_string(),
+            };
+        }
+        "Export geometry and element descriptions from the open project.".into()
     }
+}
+
+fn default_view_choice() -> Value {
+    json!({ "value": null, "label": "Default 3D" })
+}
+
+fn view_choices() -> Result<Vec<Value>, String> {
+    let views = document::query("views", "{}")?;
+    let views: Vec<Value> = serde_json::from_str(&views).map_err(|error| error.to_string())?;
+    let mut choices = vec![default_view_choice()];
+    for view in views {
+        if view["kind"] == "View3D"
+            && let (Some(id), Some(name)) = (view["id"].as_u64(), view["name"].as_str())
+        {
+            choices.push(json!({ "value": id, "label": name }));
+        }
+    }
+    Ok(choices)
 }
 
 fn capture(elements: &str, parts: &str) -> Result<Vec<u8>, String> {
