@@ -163,13 +163,18 @@ impl<R: Read> Decoder<R> {
         Ok(u64::from_be_bytes(self.array()?))
     }
     fn field(&mut self, max: u64) -> Result<Vec<u8>> {
+        self.field_with_limit(max, "backup field bytes")
+    }
+    fn field_with_limit(&mut self, max: u64, limit_name: &'static str) -> Result<Vec<u8>> {
         let length = self.integer()?;
-        if length > max
-            || self
-                .bytes
-                .checked_add(length)
-                .and_then(|n| n.checked_add(32))
-                .is_none_or(|n| n > self.limits.max_bytes)
+        if length > max {
+            return Err(Error::Limit(limit_name));
+        }
+        if self
+            .bytes
+            .checked_add(length)
+            .and_then(|n| n.checked_add(32))
+            .is_none_or(|n| n > self.limits.max_bytes)
         {
             return Err(Error::Limit("backup field bytes"));
         }
@@ -701,7 +706,8 @@ impl Repository {
                     return Err(Error::Integrity("backup object order or duplicate".into()));
                 }
                 previous = Some(id);
-                let value = decoder.field(limits.max_object_bytes)?;
+                let value =
+                    decoder.field_with_limit(limits.max_object_bytes, "backup object bytes")?;
                 if ContentId::hash(&value) != id {
                     return Err(Error::Integrity("backup object hash mismatch".into()));
                 }

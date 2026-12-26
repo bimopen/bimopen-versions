@@ -90,6 +90,72 @@ fn import(repo: &Path, file: &Path, n: u128) -> Value {
     ])
 }
 #[test]
+fn bundle_object_limit_identifies_the_explicit_budget_without_publishing() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = init(temp.path(), "a", 900);
+    let b = init(temp.path(), "b", 901);
+    let request = temp.path().join("commit.json");
+    std::fs::write(
+        &request,
+        serde_json::to_vec(&json!({
+            "branch": "main", "transaction": tx(1), "expected_head": null,
+            "message": "Large object",
+            "changes": [{"element": tx(1), "expected": null, "value": vec![0u8; 4096]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let committed = ok(&["commit", p(&a), "--request", p(&request)]);
+    let head = committed["revision"].as_str().unwrap();
+    publish(&a, "main", ORIGIN_A, head, 910);
+    let file = temp.path().join("transfer.bundle");
+
+    let export_error = fail(&[
+        "exchange",
+        "export",
+        p(&a),
+        p(&file),
+        "--max-object-bytes",
+        "2048",
+    ]);
+    assert!(
+        export_error["error"]
+            .as_str()
+            .unwrap()
+            .contains("2048 bytes (--max-object-bytes)"),
+        "{export_error}"
+    );
+    assert!(!file.exists());
+    export(&a, &file);
+
+    let before = catalog(&b);
+    let import_error = fail(&[
+        "exchange",
+        "import",
+        p(&b),
+        p(&file),
+        "--expected-catalog-head",
+        &catalog_head(&b),
+        "--transaction",
+        &tx(920),
+        "--max-object-bytes",
+        "2048",
+    ]);
+    assert!(
+        import_error["error"]
+            .as_str()
+            .unwrap()
+            .contains("2048 bytes (--max-object-bytes)"),
+        "{import_error}"
+    );
+    assert_eq!(catalog(&b), before);
+    assert_eq!(
+        import(&b, &file, 920)["exchange"]["advertisements_added"],
+        1
+    );
+}
+
+#[test]
 fn two_replicas_forward_stable_advertisements_without_moving_model_heads() {
     let temp = tempfile::tempdir().unwrap();
     let a = init(temp.path(), "a", 900);

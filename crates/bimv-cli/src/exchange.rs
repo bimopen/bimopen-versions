@@ -23,6 +23,16 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 const MAX_PUBLICATION_BATCH_BYTES: usize = 4 << 20;
 
+fn bundle_error(error: bimv_core::Error, object_limit: u64) -> Box<dyn std::error::Error> {
+    match error {
+        bimv_core::Error::Limit("inspection object bytes" | "backup object bytes") => format!(
+            "{error}; an encoded object exceeded the configured limit of {object_limit} bytes (--max-object-bytes)"
+        )
+        .into(),
+        _ => error.into(),
+    }
+}
+
 pub(crate) fn owns_stdout(command: &ExchangeCommand) -> bool {
     matches!(command, ExchangeCommand::Transfer { command } if transfer::owns_stdout(command))
 }
@@ -563,8 +573,9 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
         } => {
             let mut repo = Repository::open(path)?;
             let staging = staging(staging_directory)?;
-            let bundle =
-                bimv_exchange::export(&mut repo, &output, staging.path(), limits.exchange())?;
+            let limits = limits.exchange();
+            let bundle = bimv_exchange::export(&mut repo, &output, staging.path(), limits)
+                .map_err(|error| bundle_error(error, limits.maintenance.max_object_bytes))?;
             json!({"bundle":bundle,"model_branches_updated":false,"verified_user_identity":false})
         }
         ExchangeCommand::Import {
@@ -578,6 +589,7 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
         } => {
             let mut repo = Repository::open(path)?;
             let staging = staging(staging_directory)?;
+            let limits = limits.exchange();
             let exchange = bimv_exchange::import(
                 &mut repo,
                 &bundle,
@@ -587,8 +599,9 @@ pub(crate) fn run(command: ExchangeCommand) -> Result<Value> {
                     expected_catalog_head,
                     expected_bundle,
                 },
-                limits.exchange(),
-            )?;
+                limits,
+            )
+            .map_err(|error| bundle_error(error, limits.maintenance.max_object_bytes))?;
             json!({"exchange":exchange,"model_branches_updated":false,"verified_user_identity":false})
         }
         ExchangeCommand::List {
