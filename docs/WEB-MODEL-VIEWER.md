@@ -536,9 +536,11 @@ header. This qualifies compilation against that host interface. Invoking the
 command in a running BIMopen application and attaching its capture to a
 revision remain to be verified together.
 
-Package `plugin.json` with the resulting
-`bimopen_versions_scene_export.wasm` under the plugin ID
-`bimopen-versions-scene-export`. **Export Versions scene input** reads
+In BIMopen's plugin directory, create a `bimopen-versions-scene-export`
+subdirectory. Copy `plugin.json` into it, then copy the built
+`bimopen_versions_scene_export.wasm` as `bimopen-versions-scene-export.wasm`.
+The host looks for a component filename matching the manifest ID.
+**Export Versions scene input** reads
 `elements` and `parts` in one command invocation and offers a
 `.bimvquery` file through the host's save interface. It does not open a
 Versions repository or write the BIMopen model.
