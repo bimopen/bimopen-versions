@@ -621,6 +621,15 @@ These counts describe the host query at that revision. This run checked
 capture generation and framing. The attachment and scene export evidence
 above comes from the earlier run.
 
+The saved-view dialog protocol was exercised separately using the same
+host loader with controlled query answers. The plugin offered the
+default and saved 3D choices, omitted a plan view, sent the chosen
+numeric ID to `parts`, and returned a single correctly named file
+effect for each successful choice. A plan view ID, a stale ID and a
+string ID each returned an error with no save effect. This check covers
+the component protocol. It does not exercise the desktop widgets or
+compare actual geometry between saved views.
+
 ## Next delivery steps
 
 1. Define the handoff for a headless BIMopen run that generates meshes from
