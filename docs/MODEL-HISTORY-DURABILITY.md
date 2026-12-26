@@ -121,3 +121,21 @@ Rollback of the database together with every independent newer floor cannot be d
 - Extend the measured 100k/1M/10M opaque-record guarded commits to repeated, heterogeneous native-model and long-history workloads; no full-model scan per ordinary edit. Qualify actual persistence and recovery independently on each supported platform. See the source-bound [protected-storage measurements](benchmarks/guarded-storage-2026-10-23.json).
 
 See [open contracts](OPEN-QUESTIONS.md), [implementation status](IMPLEMENTATION.md) and the [local storage profile](LOCAL-STORE-PROFILE.md). No completed shared-collaboration or stable-storage claim follows from this experimental layer.
+
+## Linux file growth refusal during a save
+
+At `aaeaa16`, a Linux probe saved a 96 KiB opaque baseline and attempted
+an 8 MiB update with a per-process `RLIMIT_FSIZE` of 2 MiB. The limit
+applied only to the saving subprocess. Its file-size signal was ignored
+so the CLI could report the kernel's `EFBIG` error normally. The initial
+repository database was 266,240 bytes. The update returned an error
+without a success receipt. On reopening, the independent witness
+digest and exact branch head matched their pre-attempt values, and
+the baseline export matched its original bytes.
+
+Removing the limit and retrying the original transaction admitted it
+once. A second retry replayed the receipt and the 8 MiB export matched
+the original bytes. This checks an operating-system file-growth
+refusal in the tested save path. Volume-wide `ENOSPC`, late failure
+during durable publication, power-loss behavior and other filesystems
+require separate qualification.
