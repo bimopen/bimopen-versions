@@ -531,7 +531,7 @@ impl Repository {
         limits: MaintenanceLimits,
     ) -> Result<(Self, BackupReport)> {
         Self::restore_backup_checked(
-            source.as_ref(),
+            || open_backup_input(source.as_ref(), limits),
             destination.as_ref(),
             expected_snapshot,
             None,
@@ -548,7 +548,32 @@ impl Repository {
         snapshot: ContentId,
         limits: MaintenanceLimits,
     ) -> Result<(Self, BackupReport)> {
-        Self::restore_backup_checked(source, destination, Some(snapshot), Some(project), limits)
+        Self::restore_backup_checked(
+            || open_backup_input(source, limits),
+            destination,
+            Some(snapshot),
+            Some(project),
+            limits,
+        )
+    }
+
+    /// Restore one bounded LocalDraft backup stream into a new repository.
+    /// The caller provides a reader ending exactly at the backup boundary.
+    /// Both the expected checkpoint and project are verified before publication.
+    pub fn restore_draft_backup_from_reader(
+        input: impl Read,
+        destination: &Path,
+        project: ProjectId,
+        snapshot: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<(Self, BackupReport)> {
+        Self::restore_backup_checked(
+            || Ok(input),
+            destination,
+            Some(snapshot),
+            Some(project),
+            limits,
+        )
     }
 
     /// Restore a backup and one derived-data directory under the same staging
@@ -573,8 +598,13 @@ impl Repository {
                 "invalid backup attachment directory name".into(),
             ));
         }
-        let (repo, staging, report) =
-            Self::stage_backup_restore(source, destination, expected_snapshot, None, limits)?;
+        let (repo, staging, report) = Self::stage_backup_restore(
+            || open_backup_input(source, limits),
+            destination,
+            expected_snapshot,
+            None,
+            limits,
+        )?;
         let attachment = staging.path().join("attachment");
         let prepared = prepare(&repo, &attachment, &report);
         drop(repo);
@@ -593,15 +623,15 @@ impl Repository {
         Ok((Repository::open(destination)?, report, prepared))
     }
 
-    fn restore_backup_checked(
-        source: &Path,
+    fn restore_backup_checked<R: Read>(
+        open_input: impl FnOnce() -> Result<R>,
         destination: &Path,
         expected_snapshot: Option<ContentId>,
         expected_project: Option<ProjectId>,
         limits: MaintenanceLimits,
     ) -> Result<(Self, BackupReport)> {
         let (repo, staging, report) = Self::stage_backup_restore(
-            source,
+            open_input,
             destination,
             expected_snapshot,
             expected_project,
@@ -612,8 +642,8 @@ impl Repository {
         Ok((Repository::open(destination)?, report))
     }
 
-    fn stage_backup_restore(
-        source: &Path,
+    fn stage_backup_restore<R: Read>(
+        open_input: impl FnOnce() -> Result<R>,
         destination: &Path,
         expected_snapshot: Option<ContentId>,
         expected_project: Option<ProjectId>,
@@ -627,18 +657,9 @@ impl Repository {
                 "restore destination already exists",
             )));
         }
-        let input = File::open(source)?;
-        let metadata = input.metadata()?;
-        if !metadata.is_file() {
-            return Err(Error::Invalid(
-                "backup source must be a regular file".into(),
-            ));
-        }
-        if metadata.len() > limits.max_bytes {
-            return Err(Error::Limit("backup bytes"));
-        }
+        let input = open_input()?;
         let mut decoder = Decoder {
-            inner: BufReader::new(input),
+            inner: input,
             hash: Sha256::new(),
             bytes: 0,
             limits,
@@ -940,6 +961,20 @@ impl Repository {
             },
         ))
     }
+}
+
+fn open_backup_input(source: &Path, limits: MaintenanceLimits) -> Result<BufReader<File>> {
+    let input = File::open(source)?;
+    let metadata = input.metadata()?;
+    if !metadata.is_file() {
+        return Err(Error::Invalid(
+            "backup source must be a regular file".into(),
+        ));
+    }
+    if metadata.len() > limits.max_bytes {
+        return Err(Error::Limit("backup bytes"));
+    }
+    Ok(BufReader::new(input))
 }
 
 /// Publish a closed, complete container without replacing any destination.

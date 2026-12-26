@@ -9,8 +9,8 @@ use bimv_core::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
-    io::{BufReader, BufWriter, Read, Write},
+    fs::File,
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -433,26 +433,15 @@ pub(crate) fn stage_bundle_checked(
     if expected_project.is_some_and(|project| project != header.project) {
         return Err(Error::Invalid("exchange project mismatch".into()));
     }
-    let work = tempfile::Builder::new()
-        .prefix(".bimv-exchange-intake-")
-        .tempdir_in(staging)?;
-    let payload = work.path().join("payload.backup");
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&payload)?;
     let mut buffer = [0u8; CHUNK];
     let mut left = header.payload_bytes;
     while left != 0 {
         remaining(limits, start)?;
         let count = usize::try_from(left.min(CHUNK as u64)).expect("bounded chunk");
         input.read_exact(&mut buffer[..count])?;
-        output.write_all(&buffer[..count])?;
         hash.update(&buffer[..count]);
         left -= count as u64;
     }
-    output.flush()?;
-    drop(output);
     let mut trailer = [0u8; 32];
     input.read_exact(&mut trailer)?;
     let checksum = ContentId::from_bytes(hash.finalize().into());
@@ -468,12 +457,22 @@ pub(crate) fn stage_bundle_checked(
             "unexpected exchange bundle checksum".into(),
         ));
     }
-    let (repository, backup) = Repository::restore_backup(
-        &payload,
-        work.path().join("repository"),
-        Some(header.backup_snapshot),
+    let work = tempfile::Builder::new()
+        .prefix(".bimv-exchange-intake-")
+        .tempdir_in(staging)?;
+    // Reuse the open file and bound the read to the verified payload. Native
+    // restore checks its checkpoint again, including if bytes changed in place.
+    input.seek(SeekFrom::Start(16 + length as u64))?;
+    let (repository, backup) = Repository::restore_draft_backup_from_reader(
+        input.take(header.payload_bytes),
+        &work.path().join("repository"),
+        header.project,
+        header.backup_snapshot,
         remaining(limits, start)?,
     )?;
+    if backup.bytes != header.payload_bytes {
+        return Err(Error::Integrity("exchange backup length mismatch".into()));
+    }
     validate_source(&repository, &header, limits, start)?;
     remaining(limits, start)?;
     let ref_event_audit = backup.verification.ref_event_audit;

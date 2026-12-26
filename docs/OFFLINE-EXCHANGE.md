@@ -360,6 +360,13 @@ Model objects, source revisions and workflow decision bytes can all be retained 
 
 ## Bounds and cost
 
+Import verifies the bundle checksum before restoring its native backup.
+It then rereads the bounded backup directly from the same open bundle file
+and verifies the embedded snapshot during restore. The private restored
+repository is still required. There is no separate payload-sized temporary
+backup copy on intake. This removes one payload-sized write and temporary
+file; it does not remove either verification pass.
+
 `ExchangeLimits` combines `CatalogLimits`, `MaintenanceLimits`, a bundle-size cap and a metadata-size cap. The default catalog bounds are 10,000 advertisements, 32 MiB of current catalog values and 2,048 bytes per catalog record. They are capacity ceilings, not promised interactive workloads.
 
 | CLI limit | Default |
