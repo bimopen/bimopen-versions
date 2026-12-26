@@ -3833,3 +3833,38 @@ time was 5.52–5.77 seconds in this run. The synchronous path took
 5.20–5.22 seconds. The measurement does not qualify network latency,
 structured model semantics, or native intake responsiveness on larger
 histories. The head sample includes local pipe and JSON handling.
+
+### Background native intake of the same 48 MiB delta
+
+At `555a407`, a Linux x86-64 release run used the same deterministic
+50,375,833-byte artifact and fresh-replica procedure. This time both
+preparation and explicit native intake ran in the worker. From the
+editor's point of view each phase starts with a request and ends with
+polling its terminal result. Between polls the host requested the current
+working head through the same pipe. Trials were interleaved sync,
+background, background, sync, background, sync.
+
+| Trial | Sync total (s) | Background prepare (s) | Background intake (s) | Intake head samples | Intake head p95 (ms) | Intake head max (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Sync 1 | 2.851 | | | | | |
+| Background 1 | | 1.205 | 1.297 | 175 | 0.357 | 316.16 |
+| Background 2 | | 1.148 | 1.287 | 174 | 0.373 | 315.68 |
+| Sync 2 | 2.560 | | | | | |
+| Background 3 | | 1.376 | 1.666 | 227 | 0.395 | 413.98 |
+| Sync 3 | 2.458 | | | | | |
+
+During preparation the working-head p95 was 0.335–0.367 ms across
+219, 211 and 252 samples. The maximum in that phase was 0.519 ms.
+The native intake path allows reads during the job, with a much longer
+observed tail than preparation. The experiment did not isolate the phase
+responsible for those stalls. Background totals (2.43–3.04 s) overlap
+the same-run synchronous totals (2.46–2.85 s). System load and cache
+state were not isolated from other processes.
+
+An additional trial closed the editor after starting the native
+transaction without collecting its receipt. Reopening and retrying the
+original cache artifact returned the same revision without inserting
+objects or creating the reference again. Three exports, from one
+synchronous trial, one background trial and the recovered trial, matched
+the original synthetic file checksum. The working branch head stayed at
+the baseline throughout.
