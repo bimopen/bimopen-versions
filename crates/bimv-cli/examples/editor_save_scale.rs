@@ -11,7 +11,7 @@ use bimv_core::{
         native::{ImportModel, StagedRecordSave, stream_revision_records},
     },
 };
-use bimv_editor_client::{EditOpening, EditSession, EditTarget, EditorClient};
+use bimv_editor_client::{EditOpening, EditRecovery, EditSession, EditTarget, EditorClient};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -236,6 +236,79 @@ fn open_background(
     }
 }
 
+#[derive(Serialize, Default)]
+struct BackgroundRecovery {
+    sync_miss_seconds: Vec<f64>,
+    background_miss_seconds: Vec<f64>,
+    start_seconds: Vec<f64>,
+    cancel_seconds: Vec<f64>,
+    head_seconds: Vec<f64>,
+    poll_seconds: Vec<f64>,
+    verified_records: Vec<usize>,
+}
+
+fn measure_background_recovery(
+    client: &mut Client,
+    edited: &Edited,
+    count: usize,
+) -> Result<BackgroundRecovery> {
+    let mut batch = edited.first_batch.clone();
+    batch.transaction = TransactionId::from_bytes([254; 16]);
+    assert!(client.background_recover_edit_available());
+    let mut sample = BackgroundRecovery::default();
+    for pair in 0..3 {
+        let job = client.start_recover_edit(&batch)?;
+        thread::sleep(Duration::from_millis(50));
+        let cancelled = Instant::now();
+        client.cancel_recover_edit(job)?;
+        loop {
+            match client.poll_recover_edit(job)?.state {
+                EditRecovery::Cancelling => thread::sleep(Duration::from_millis(5)),
+                EditRecovery::Cancelled => break,
+                state => return Err(format!("unexpected cancellation state: {state:?}").into()),
+            }
+        }
+        sample
+            .cancel_seconds
+            .push(cancelled.elapsed().as_secs_f64());
+        for background in [pair % 2 != 0, pair % 2 == 0] {
+            let start = Instant::now();
+            if !background {
+                assert!(client.recover_edit(&batch)?.receipt.is_none());
+                sample.sync_miss_seconds.push(start.elapsed().as_secs_f64());
+                continue;
+            }
+            let job = client.start_recover_edit(&batch)?;
+            sample.start_seconds.push(start.elapsed().as_secs_f64());
+            loop {
+                let request = Instant::now();
+                assert_eq!(client.head()?, Some(edited.last_revision));
+                let head = request.elapsed().as_secs_f64();
+                let request = Instant::now();
+                let progress = client.poll_recover_edit(job)?;
+                match progress.state {
+                    EditRecovery::Running => {
+                        sample.head_seconds.push(head);
+                        sample.poll_seconds.push(request.elapsed().as_secs_f64());
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    EditRecovery::Recovered(recovery) => {
+                        assert!(recovery.receipt.is_none() && !recovery.semantically_validated);
+                        assert_eq!(progress.verified_records, count);
+                        sample
+                            .background_miss_seconds
+                            .push(start.elapsed().as_secs_f64());
+                        sample.verified_records.push(progress.verified_records);
+                        break;
+                    }
+                    state => return Err(format!("unexpected recovery state: {state:?}").into()),
+                }
+            }
+        }
+    }
+    Ok(sample)
+}
+
 struct Edited {
     open_seconds: f64,
     background_open: Option<BackgroundOpening>,
@@ -447,12 +520,15 @@ fn main() -> Result<()> {
     let use_background = mode
         .as_deref()
         .is_some_and(|mode| mode == "--background-open");
-    if (mode.is_some() && !use_background)
+    let measure_recovery = mode
+        .as_deref()
+        .is_some_and(|mode| mode == "--background-recover");
+    if (mode.is_some() && !use_background && !measure_recovery)
         || arguments.next().is_some()
         || !matches!(count, 100_000 | 500_000 | 1_000_000 | 10_000_000)
     {
         return Err(
-            "usage: editor_save_scale BIMV {100000|500000|1000000|10000000} [--background-open]"
+            "usage: editor_save_scale BIMV {100000|500000|1000000|10000000} [--background-open|--background-recover]"
                 .into(),
         );
     }
@@ -468,7 +544,7 @@ fn main() -> Result<()> {
     let (edited, connect_seconds) = use_editor(binary, &path, &target, count, |client| {
         save_batches(client, &target, count, initial, use_background)
     })?;
-    let ((recovery_seconds, selection_samples), reconnect_seconds) =
+    let ((recovery_seconds, selection_samples, background_recovery), reconnect_seconds) =
         use_editor(binary, &path, &target, count, |client| {
             let start = Instant::now();
             let recovered = client.recover_edit(&edited.first_batch)?;
@@ -478,7 +554,10 @@ fn main() -> Result<()> {
             assert_eq!(receipt.revision, edited.first_revision);
             assert_eq!(client.head()?, Some(edited.last_revision));
             let selection = sample_selection(client, initial, &edited, count)?;
-            Ok((seconds, selection))
+            let background = measure_recovery
+                .then(|| measure_background_recovery(client, &edited, count))
+                .transpose()?;
+            Ok((seconds, selection, background))
         })?;
     eprintln!("phase=verify_exact_rows records={count}");
     let start = Instant::now();
@@ -509,6 +588,7 @@ fn main() -> Result<()> {
             "connect_seconds": connect_seconds,
             "open_edit_seconds": edited.open_seconds,
             "background_open": edited.background_open,
+            "background_recovery": background_recovery,
             "samples": edited.samples,
             "selection_samples": selection_samples,
             "reconnect_seconds": reconnect_seconds,

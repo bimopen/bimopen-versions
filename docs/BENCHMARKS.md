@@ -3636,3 +3636,40 @@ database access, transport and rendering.
 | --- | --- |
 | Baseline | 397.787, 383.248, 418.022, 402.011, 498.453, 401.732, 406.341, 378.699, 385.331, 393.140 |
 | Updated | 297.035, 299.331, 317.215, 301.826, 366.495, 343.326, 438.681, 301.765, 292.742, 304.239 |
+
+## Background recovery responsiveness on one million records
+
+The release `editor_save_scale` harness used `--background-recover` with
+engine commit `ffc3c5a` on Linux x86-64, Rust 1.99.0, an Intel Core
+i9-9880H and local ext4. The synthetic fixture contained one million
+records with eight-byte payloads. The client made 36 saves, touching
+13,212 distinct records, then reconnected under the same branch and
+recovered the first saved receipt in 0.844 ms.
+
+A new transaction identifier on the same first batch forced a verified
+miss against the unchanged historical base. Three pairs alternated the
+order of synchronous and background recovery in the same child process.
+Each pair first started a separate background recovery, waited 50 ms,
+then requested and collected cancellation. While the measured background
+recoveries ran, the client alternated a branch-head request and a job
+poll, with a 10 ms pause after each running response.
+
+| Observation | Result |
+| --- | ---: |
+| Synchronous verified miss, seconds in pair order | 5.616, 8.844, 8.763 |
+| Background verified miss, seconds in pair order | 6.114, 6.573, 9.071 |
+| Background start, milliseconds | 0.181, 0.179, 0.223 |
+| Cancellation through observed terminal state, milliseconds | 0.367, 0.321, 5.943 |
+| Branch head while running, 1,996 requests | 0.356 ms median, 1.450 ms p95, 22.359 ms maximum |
+| Poll returning running, 1,996 requests | 0.152 ms median, 0.330 ms p95, 7.320 ms maximum |
+
+Each background miss reported exactly 1,000,000 verified records. All
+observed branch heads matched the last saved revision, and the final
+verification matched every expected record. Timings overlap and the
+sample does not establish a scan speedup. It measures continued local
+editor responsiveness during the scan. Filesystem caches were left in
+their normal state. Network collaboration, blocked disk I/O, and host UI
+rendering were outside the run.
+
+CLI SHA-256 `43af2677957df2e334ade43f2c62917a32ae9a36915fd8129acd30d30beb3631`.
+Harness SHA-256 `d0658f4efe2fe26868866f0ddf5b90eecea492b782058668d0db0d08e44d93aa`.
