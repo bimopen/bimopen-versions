@@ -2651,6 +2651,7 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
         .args([
             "--edit-branch",
             "main",
+            "--web-preview",
             "--receive-cache",
             cache.to_str().unwrap(),
         ])
@@ -2714,6 +2715,49 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
             .unwrap()
             .events
             .is_empty()
+    );
+    let (host, token) = client
+        .web_preview_url()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once("/#")
+        .unwrap();
+    let get = |path: &str, auth: bool| {
+        let address = host.parse::<std::net::SocketAddr>().unwrap();
+        let mut connection =
+            std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        write!(connection, "GET {path} HTTP/1.1\r\nHost: {host}\r\n").unwrap();
+        if auth {
+            write!(connection, "Authorization: Bearer {token}\r\n").unwrap();
+        }
+        write!(connection, "\r\n").unwrap();
+        let mut response = String::new();
+        connection.read_to_string(&mut response).unwrap();
+        response
+    };
+    let get_json = |path: &str| {
+        let response = get(path, true);
+        assert!(response.starts_with("HTTP/1.1 200"));
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert_eq!(get_json("/api/project")["reference_events"], true);
+    assert!(get("/api/reference-events?limit=1", false).starts_with("HTTP/1.1 403"));
+    assert!(get("/api/reference-events?limit=65", true).starts_with("HTTP/1.1 400"));
+    assert!(get("/api/reference-events?limit=1&limit=2", true).starts_with("HTTP/1.1 400"));
+    assert_eq!(
+        get_json("/api/reference-events?limit=1")["events"],
+        json!([event])
+    );
+    assert_eq!(
+        get_json(&format!(
+            "/api/reference-events?after={}&limit=1",
+            event.transaction
+        ))["events"],
+        json!([])
     );
     assert_eq!(client.head().unwrap(), local_head);
     client.shutdown().unwrap();

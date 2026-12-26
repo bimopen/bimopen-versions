@@ -8,6 +8,12 @@
   const branchFilter = document.querySelector("#branch-filter");
   const branchFilterEmpty = document.querySelector("#branch-filter-empty");
   const historyList = document.querySelector("#history");
+  const referenceEvents = document.querySelector("#reference-events");
+  const referenceEventList = document.querySelector("#reference-event-list");
+  const referenceEventsMore = document.querySelector("#reference-events-more");
+  let nextReferenceEvent = null;
+  let referenceEventsLoaded = false;
+  let referenceEventsRequest = 0;
   const olderButton = document.querySelector("#older");
   const compareBefore = document.querySelector("#compare-before");
   const compareAfter = document.querySelector("#compare-after");
@@ -104,6 +110,7 @@
       projectId = project.project;
       canWriteComments = project.write_comments === true;
       canOpenReviews = project.open_reviews === true;
+      referenceEvents.hidden = project.reference_events !== true;
       document.title = `${project.title} · BIMopen Versions`;
       document.querySelector("#project-title").textContent = project.title;
       document.querySelector("#project-id").textContent = projectId;
@@ -800,6 +807,60 @@
     }
   }
 
+  async function loadReferenceEvents(after = null) {
+    const request = ++referenceEventsRequest;
+    const query = new URLSearchParams({ limit: "30" });
+    if (after) query.set("after", after);
+    referenceEventsMore.hidden = true;
+    if (!after) referenceEventList.replaceChildren(el("p", "empty", "Loading rebase history…"));
+    try {
+      const page = await api(`/api/reference-events?${query}`);
+      if (request !== referenceEventsRequest) return;
+      if (!after) referenceEventList.replaceChildren();
+      for (const event of page.events) {
+        const row = el("article", "revision");
+        const branch = branchDisplayName(event.source);
+        row.append(el("h3", "revision-heading revision-message", branch));
+        const actions = el("div", "revision-actions");
+        const before = event.expected_source.revision;
+        const after = event.replacement_source.revision;
+        for (const [revision, phase] of [[before, "Before rebase"], [after, "After rebase"]]) {
+          if (!revision) continue;
+          const view = el("button", "inline-action", phase);
+          view.type = "button";
+          view.addEventListener("click", () => openModel(revision, phase, branch, "code"));
+          actions.append(view);
+        }
+        if (before && after && before !== after) {
+          const compare = el("button", "inline-action", "Compare revisions");
+          compare.type = "button";
+          compare.addEventListener("click", () => {
+            if (pngFile) compareImages(before, after, "Before rebase", "After rebase");
+            else if (documentFile) compareText(before, after, "Before rebase", "After rebase");
+            else openVisualComparison(before, after, "Before rebase", "After rebase", "code");
+          });
+          actions.append(compare);
+        }
+        row.append(actions);
+        const details = el("details", "revision-technical");
+        details.append(el("summary", "", "Event details"));
+        details.append(el("code", "full-id", event.event));
+        row.append(details);
+        referenceEventList.append(row);
+      }
+      if (!after && page.events.length === 0) {
+        referenceEventList.append(el("p", "empty", "This replica has no retained rebase events."));
+      }
+      referenceEventsLoaded = true;
+      nextReferenceEvent = page.next;
+      referenceEventsMore.hidden = nextReferenceEvent === null;
+    } catch (error) {
+      if (request !== referenceEventsRequest) return;
+      referenceEventsLoaded = false;
+      referenceEventList.replaceChildren(el("p", "error", `Unable to read rebase history: ${error.message}`));
+    }
+  }
+
   async function loadHistory(offset, replace) {
     const request = ++historyRequest;
     const head = branchHeads.get(selectedBranch);
@@ -1430,7 +1491,17 @@
     }
   }
 
-  document.querySelector("#refresh").addEventListener("click", () => loadBranches().catch(showError));
+  document.querySelector("#refresh").addEventListener("click", () => {
+    loadBranches().catch(showError);
+    if (!referenceEvents.hidden && referenceEvents.open) loadReferenceEvents();
+    else referenceEventsLoaded = false;
+  });
+  referenceEvents.addEventListener("toggle", () => {
+    if (referenceEvents.open && !referenceEventsLoaded) loadReferenceEvents();
+  });
+  referenceEventsMore.addEventListener("click", () => {
+    if (nextReferenceEvent !== null) loadReferenceEvents(nextReferenceEvent);
+  });
   document.querySelector("#comment-form").addEventListener("submit", addLocalComment);
   document.querySelector("#review-new").addEventListener("click", () => {
     updateReviewBranches();

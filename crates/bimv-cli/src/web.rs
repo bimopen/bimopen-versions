@@ -14,6 +14,7 @@ use bimv_core::{
             wire::{SCENE_WIRE_GROUPED_VERSION, SCENE_WIRE_PRESENTATION_VERSION, write_scene},
         },
     },
+    ref_event::MAX_RETAINED_REF_EVENT_ROWS,
     review::{Anchor, Proposal, ReplacementRequest},
     revision_graph::GraphLimits,
 };
@@ -651,6 +652,9 @@ impl WebService {
             _ if request.target.starts_with("/api/history-distance?") => {
                 self.history_distance(&request.target)
             }
+            _ if request.target.starts_with("/api/reference-events?") => {
+                self.reference_events(&request.target)
+            }
             _ if request.target.starts_with("/api/history?") => self.history(&request.target),
             _ => return Response::text(404, "Not found"),
         };
@@ -665,6 +669,7 @@ impl WebService {
             "project": self.repo.project(),
             "write_comments": self.allow_review_writes,
             "open_reviews": self.allow_review_writes,
+            "reference_events": self.repo.supports_ref_events().map_err(|error| error.to_string())?,
             "title": self.presentation.title.as_deref().unwrap_or("Local model project"),
             "model_name": self.presentation.model_name.as_deref().unwrap_or("Project model"),
         }))
@@ -863,6 +868,16 @@ impl WebService {
             &serde_json::json!({"before":before,"after":after,"distance":result.value}),
         )
         .map_err(|error| error.to_string())
+    }
+
+    fn reference_events(&self, target: &str) -> Result<Vec<u8>, String> {
+        let (after, limit) = reference_events_query(target)?;
+        let (events, next) = self
+            .repo
+            .retained_ref_events(after, limit)
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&serde_json::json!({"events":events,"next":next}))
+            .map_err(|error| error.to_string())
     }
 
     fn history(&mut self, target: &str) -> Result<Vec<u8>, String> {
@@ -1122,6 +1137,32 @@ fn history_query(target: &str) -> Result<(String, usize, u16), String> {
         return Err("invalid branch name".into());
     }
     Ok((branch, offset, limit))
+}
+
+fn reference_events_query(target: &str) -> Result<(Option<TransactionId>, u16), String> {
+    let (_, query) = target
+        .split_once('?')
+        .ok_or("reference event query is missing")?;
+    let (mut after, mut limit) = (None, None);
+    for entry in query.split('&') {
+        let (name, value) = entry
+            .split_once('=')
+            .ok_or("invalid reference event query")?;
+        match name {
+            "after" if after.is_none() => {
+                after = Some(value.parse().map_err(|_| "invalid event cursor")?);
+            }
+            "limit" if limit.is_none() => {
+                limit = Some(value.parse().map_err(|_| "invalid event page size")?);
+            }
+            _ => return Err("unknown reference event query field".into()),
+        }
+    }
+    let limit = limit.unwrap_or(30);
+    if !(1..=MAX_RETAINED_REF_EVENT_ROWS).contains(&limit) {
+        return Err("reference event limit must be from 1 to 64".into());
+    }
+    Ok((after, limit))
 }
 
 fn review_history_query(target: &str) -> Result<(TransactionId, Option<ContentId>, u16), String> {

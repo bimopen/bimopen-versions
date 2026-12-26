@@ -223,6 +223,9 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .branch-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .branch-head, .muted, .revision-meta { color: var(--muted); font-size: 12px; }
 .history-list { min-height: 160px; }
+.history-events { margin-top: 20px; border-top: 1px solid var(--border); }
+.history-events > summary { cursor: pointer; font-weight: 650; padding: 14px 16px; }
+.history-events .revision-heading { margin-bottom: 8px; }
 .revision { padding: 14px 16px; border-bottom: 1px solid var(--border); }
 .revision-summary { cursor: pointer; list-style: none; }
 .revision-summary::-webkit-details-marker { display: none; }

@@ -106,6 +106,12 @@ time, including an editor service started with `serve-stdio`. A host using
 that service can [deliver a scene through the editor session](EDITOR-STDIO.md#archive-a-host-generated-scene). It can also
 [open a read-only preview in the same process](EDITOR-STDIO.md#preview-the-project-while-editing).
 
+On event-enabled replicas, **Branch history** includes **Rebase history across
+branches**. Each retained event opens the exact before and after revisions
+and offers their comparison. These recorded revisions remain available after
+the working branch advances. A 3D comparison requires compatible scenes for
+both revisions, as with other revision comparisons.
+
 ## Back up a project with archived scenes
 
 ```sh
