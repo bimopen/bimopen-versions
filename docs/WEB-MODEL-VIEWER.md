@@ -643,8 +643,17 @@ byte-identical after the run.
 | Garden | 302 | 298 |
 | Villa Aurora | 597 | 594 |
 
-The desktop dialog and attachment of these named-view captures were
-outside this run.
+In a subsequent Linux run, BIMopen saved and reopened a temporary Garden
+copy with the named view `Garden coordination`. The plugin generated a
+646,966-byte version 2 capture from that reopened document. Versions
+imported the same model copy, refused an explicit scope that disagreed
+with the capture, and attached the capture to the exact imported
+revision using the embedded scope. Repeating the attachment with its
+matching explicit scope produced the same receipt. Export returned a
+373,605-byte archived scene for that revision. The source sample was
+byte-identical afterward. This run exercised the host command and CLI.
+The desktop widgets and browser rendering of this particular scene
+remain outside this run.
 
 ## Next delivery steps
 
