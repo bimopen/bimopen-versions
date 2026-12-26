@@ -716,6 +716,18 @@ and the receiver's working head remained unchanged. This check covers
 leased watch over loopback with explicit local integration still
 separate. It does not qualify shared admission or network latency.
 
+A second loopback run at `f661332` used the retained before-and-after
+Casa BIMopen 2027 archives. The watch received the edited revision
+as 67 chunks carrying a 91,958-byte native delta. Its second pass
+recognized the same tip over the same authenticated connection.
+Export reconstructed 823 archive records from the receiving
+repository. Reimporting the reconstruction against the source tip
+reported an unchanged archive projection. The receiver kept the
+original Casa revision on its working branch and both input files
+retained their original checksums. This qualifies exact archival
+record synchronization over SSH for this model pair. It does not
+exercise semantic merge or modify a model open in BIMopen.
+
 Session v1 starts with `GBXSES01` and one byte for the maximum
 number of rounds. The server responds with `GBXSES01` and the
 remaining lease in big-endian `u32` milliseconds. Each round
