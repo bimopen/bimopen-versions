@@ -703,6 +703,19 @@ normal retry opens another authenticated connection and uses the
 exact cached transfer when its prefix is already durable. Successful
 earlier rounds retain their normal native receipts.
 
+A Linux loopback run at `de39d2a` used an actual OpenSSH client and
+server with `--session-rounds 4`. The source and receiver began from
+the same opaque baseline, and the receiver already held a divergent
+local edit. The watcher imported a 21-chunk source delta, recognized
+the unchanged tip on the next pass, imported an 18-chunk delta after
+the source advanced, and recognized the unchanged tip again. The
+second download selected the first received revision as its base.
+The server logged one successful SSH login for all four passes.
+Both received files and the divergent working file restored exactly,
+and the receiver's working head remained unchanged. This check covers
+leased watch over loopback with explicit local integration still
+separate. It does not qualify shared admission or network latency.
+
 Session v1 starts with `GBXSES01` and one byte for the maximum
 number of rounds. The server responds with `GBXSES01` and the
 remaining lease in big-endian `u32` milliseconds. Each round
