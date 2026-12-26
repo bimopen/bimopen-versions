@@ -79,6 +79,19 @@
   function compareElement(before, after) {
     if (before.length !== after.length) return { geometryChanged: true, presentationChanged: true };
 
+    const sameGeometry = (mesh, i) => compareGeometry(mesh, after[i]) === 0;
+    if (before.length === 1) {
+      if (!sameGeometry(before[0], 0)) return { geometryChanged: true, presentationChanged: true };
+      const presentationChanged = !samePresentation(before[0], after[0]) &&
+        presentationKey(before[0]) !== presentationKey(after[0]);
+      return { geometryChanged: false, presentationChanged };
+    }
+    // In-order exact matches need no sorting or serialized presentation keys.
+    // Reordered parts still use the multiset comparison below.
+    if (before.every((mesh, i) => sameGeometry(mesh, i) && samePresentation(mesh, after[i]))) {
+      return { geometryChanged: false, presentationChanged: false };
+    }
+
     function ordered(parts) {
       return parts.map((mesh) => ({ mesh, description: presentationKey(mesh) }))
         .sort((a, b) => compareGeometry(a.mesh, b.mesh) ||

@@ -270,6 +270,27 @@ Full scene loading, GPU memory, drawing, interaction latency and large real
 models require separate qualification.
 [Raw measurements and source hashes](benchmarks/webgl-scene-upload-2026-12-03.json)
 
+## Grouped scene comparison with sparse changes
+
+Node.js 22.22.1 on Linux (Intel Core i9-9880H) compared two predecoded
+synthetic scenes of 100,000 elements and 125,000 mesh parts each. One
+quarter of the elements had two parts and each part contained one triangle.
+The fixture included reordered parts, 400 translations and 400 additional
+presentation-only changes. Seven timed trials per implementation
+alternated run order after warm-up. Timing covers classification of the
+already grouped elements and dispatch of change events, including
+cooperative yields.
+
+| Implementation | Median (ms) | Range (ms) |
+| --- | ---: | ---: |
+| Baseline (`50627cf`) | 799.46 | 742.27–1,010.15 |
+| Direct comparison for aligned parts | 144.64 | 134.01–174.15 |
+
+Every trial produced 99,200 unchanged elements and 800 modified elements,
+with the same ordered change list and the same previous mesh keys for the
+400 moved elements. The measurement excludes scene loading, decoding,
+grouping, graphics uploads and rendering.
+
 ## Full browser scene loads (2026-12-03)
 
 The release CLI served one real scene and three synthetic scenes over
