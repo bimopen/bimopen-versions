@@ -65,7 +65,7 @@ including the BIMopen 2027 archive. That capability does not enable
 incremental editing of archived data. The portable reader and outbox allow
 a bounded envelope large enough for a 64 MiB adapter payload. The
 `import-records` command still requires an incremental declaration and
-limits each input envelope to 1 MiB. Reconstruction and application to an
+limits each input envelope to 1 MiB by default. Reconstruction and application to an
 open BIM document remain host operations.
 
 ## Import the first editable version
@@ -116,7 +116,9 @@ affect the retry. BIMopen Versions verifies and returns the original receipt wit
 The defaults are one million model records (`--max-records`), 512 MiB of
 stream bytes including framing (`--max-bytes`), 512 MiB of logical staging
 (`--max-staging-bytes`) and a cooperative 600-second budget (`--max-seconds`).
-Each encoded envelope has a fixed 1 MiB ceiling. Payloads are staged in a
+Each encoded envelope defaults to a 1 MiB ceiling. For larger resources
+use an explicit `--max-envelope-bytes` bounded by the projection format
+(64 MiB plus 8 KiB for framing). Payloads are staged in a
 private temporary file; an ordered redb index stores record addresses and
 spool references, writing bounded batches instead of retaining a model-sized
 in-memory map. The shared logical staging limit accounts for each indexed

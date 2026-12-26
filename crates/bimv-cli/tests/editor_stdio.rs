@@ -350,7 +350,7 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
     drop(repo);
 
     let project = fixture.project.to_string();
-    let run = |input: &[u8], transaction: u8| -> Output {
+    let run = |input: &[u8], transaction: u8, extra: &[&str]| -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bimv"))
             .arg("import-records")
             .arg(&fixture.path)
@@ -364,6 +364,7 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
                 "--message",
                 "Import host projection",
             ])
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -415,24 +416,42 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
     let stream = projection_stream(&declaration, &[&record, &binary_record]);
     let mut trailing = stream.clone();
     trailing.push(0);
-    reject(run(&stream[..stream.len() - 1], 2));
-    reject(run(&trailing, 2));
+    reject(run(&stream[..stream.len() - 1], 2, &[]));
+    reject(run(&trailing, 2, &[]));
     let mut foreign = declaration.clone();
     foreign.project = ProjectId::from_bytes([42; 16]);
-    reject(run(&projection_stream(&foreign, &[&record]), 2));
+    reject(run(&projection_stream(&foreign, &[&record]), 2, &[]));
     reject(run(
         &projection_stream(&declaration, &[&record, &record]),
         2,
+        &[],
     ));
     let repo = Repository::open(&fixture.path).unwrap();
     assert_eq!(repo.head("projected").unwrap(), None);
     drop(repo);
 
-    let imported = success(run(&stream, 2));
+    let resource_address = RecordAddressRef {
+        namespace: b"resources",
+        key: b"large-resource",
+    };
+    let resource = codec::encode_record(
+        RecordRef {
+            address: resource_address,
+            value: &vec![0xA7; (1 << 20) + 1],
+        },
+        &mut context(),
+    )
+    .unwrap();
+    let large_stream = projection_stream(&declaration, &[&record, &binary_record, &resource]);
+    let default_refusal = run(&large_stream, 2, &[]);
+    assert!(String::from_utf8_lossy(&default_refusal.stderr).contains("projection envelope bytes"));
+    reject(default_refusal);
+    let allowed = ["--max-envelope-bytes", "2097152"];
+    let imported = success(run(&large_stream, 2, &allowed));
     assert_eq!(imported["replayed"], false);
     let revision = &imported["revision"];
-    reject(run(&stream, 3));
-    reject(run(&projection_stream(&declaration, &[&record]), 2));
+    reject(run(&large_stream, 3, &allowed));
+    reject(run(&projection_stream(&declaration, &[&record]), 2, &[]));
 
     let mut editor = Editor::start(&fixture, &["--edit-branch", "projected"]);
     let imported_element = codec::record_id(address(b"imported"), &mut context()).unwrap();
@@ -456,13 +475,17 @@ fn import_projected_records_from_stdin_then_edit_and_compare() {
     editor.shutdown();
 
     let replayed = success(run(
-        &projection_stream(&declaration, &[&binary_record, &record]),
+        &projection_stream(&declaration, &[&binary_record, &resource, &record]),
         2,
+        &allowed,
     ));
     assert_eq!(replayed["replayed"], true);
     assert_eq!(replayed["revision"], *revision);
     let repo = Repository::open(&fixture.path).unwrap();
-    assert_eq!(json!(repo.head("projected").unwrap()), *head);
+    let current = repo.head("projected").unwrap().unwrap();
+    assert_eq!(json!(current), *head);
+    let resource_id = codec::record_id(resource_address, &mut context()).unwrap();
+    assert_eq!(repo.value(current, resource_id).unwrap(), Some(resource));
     assert_eq!(repo.head("main").unwrap(), Some(fixture.base));
 }
 
