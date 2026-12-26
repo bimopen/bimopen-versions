@@ -139,3 +139,23 @@ the original bytes. This checks an operating-system file-growth
 refusal in the tested save path. Volume-wide `ENOSPC`, late failure
 during durable publication, power-loss behavior and other filesystems
 require separate qualification.
+
+## Linux capacity error during completion publication
+
+At `49903ef`, a Linux probe traced a successful 3 MiB opaque update
+to identify the system call that replaces the prepared witness with
+the completed witness. A second run injected one `ENOSPC` result
+into that call. The native database already contained the proposed
+state. The save reported `storage_uncertain` with
+`recovery_required`, and normal opening reported quarantine.
+
+Inspection verified the exact proposed state. Explicit recovery
+with its confirmation digest published a new replica while keeping
+the source database and witness byte-identical to their post-failure
+images. The recovered head matched the unfaulted control. Retrying
+the original transaction in the new replica replayed its receipt,
+and export reproduced the original 3 MiB exactly.
+
+This isolates one late publication failure on Linux. It does not
+simulate simultaneous space exhaustion in every repository file or
+establish real power-loss behavior.
