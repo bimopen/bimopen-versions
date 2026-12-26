@@ -654,3 +654,17 @@ A comparison between the local baseline branch and the received revision
 showed one modified element, 58 unchanged elements and the previous
 geometry overlay. The modified element could be selected from the
 change list. Both host scenes remained partial.
+
+### Compare a received Casa revision from the branch history
+
+At source commit `d886f62`, a fresh Linux replica pulled the edited
+Casa revision and its ancestor from a separate LocalDraft repository.
+Both original portable scenes were attached by exact retained revision.
+The sender was moved before the receiving WebUI started. In headless
+Chrome with WebGL 2, the History action **Compare with working** opened
+the received revision against its original ancestor on the selected
+working branch. The partial comparison reported one modified element and
+58 unchanged elements. The previous geometry overlay was visible and
+the modified element was selectable from the list. Returning from the
+viewer retained the selected working branch; reopening the repository
+confirmed both reference tips were unchanged.
