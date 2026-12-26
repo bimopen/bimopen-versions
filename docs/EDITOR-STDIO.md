@@ -200,6 +200,14 @@ that represent numbers as binary64. Content IDs have 64 lowercase hexadecimal
 digits. Project, replica, element and transaction IDs have 32. Byte arrays
 contain integers from 0 through 255.
 
+When the greeting advertises `try_head`, use the same request shape with
+`"op":"try_head"` for latency-sensitive observation. It returns the same
+verified live head on success. A held native storage floor returns the
+nonterminal error `storage_busy`; the caller can retry on its next poll.
+It performs witness and snapshot checks when it acquires the floor, so
+filesystem and database latency still apply. The normal `head` operation
+waits for the floor.
+
 Replies contain `version`, the same `id`, and `ok`. Success includes
 `result`. Failure includes `code`, `error` (a bounded diagnostic for humans),
 and `terminal`. Branch preconditions, transaction reuse and work limits are

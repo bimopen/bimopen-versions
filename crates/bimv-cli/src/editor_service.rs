@@ -150,6 +150,9 @@ enum Request {
     Head {
         branch: String,
     },
+    TryHead {
+        branch: String,
+    },
     Branches {
         after: Option<String>,
         limit: u16,
@@ -954,6 +957,7 @@ impl<'repo> Service<'repo> {
             && !matches!(
                 request,
                 Request::Head { .. }
+                    | Request::TryHead { .. }
                     | Request::Branches { .. }
                     | Request::ReceivedBranches { .. }
                     | Request::ReadValue { .. }
@@ -975,6 +979,12 @@ impl<'repo> Service<'repo> {
                     .poll_delta_import(self.repo, job)?,
             ));
         }
+        if let Request::TryHead { branch } = request {
+            self.comparisons.refresh()?;
+            return Ok(Reply::Head {
+                head: self.repo.try_head(&branch)?,
+            });
+        }
         self.repo.check_storage_health()?;
         self.comparisons.refresh()?;
         let clock = ProcessClock(Instant::now());
@@ -982,6 +992,7 @@ impl<'repo> Service<'repo> {
             Request::Head { branch } => Ok(Reply::Head {
                 head: self.repo.head(&branch)?,
             }),
+            Request::TryHead { .. } => unreachable!("observed before blocking storage checks"),
             Request::Branches { after, limit } => Ok(Reply::Branches {
                 page: self.repo.branch_page(after.as_deref(), limit)?.into(),
             }),
@@ -1955,6 +1966,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["background_projection_export"] = json!(background_projection_export);
     ready["background_delta_preparation"] = json!(delta_intake);
     ready["background_delta_import"] = json!(delta_intake);
+    ready["try_head"] = json!(true);
     ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);

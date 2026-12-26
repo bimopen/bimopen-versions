@@ -732,6 +732,7 @@ pub struct EditorClient<R, W> {
     delta_intake: bool,
     background_delta_preparation: bool,
     background_delta_import: bool,
+    try_head: bool,
     delta_import: Option<PendingDeltaIntake>,
     delta_preparation: Option<PendingDeltaPreparation>,
     ref_event_intake: bool,
@@ -907,6 +908,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 && greeting.cached_delta_observation_pages,
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
+            try_head: greeting.try_head,
             background_delta_preparation: greeting.background_delta_preparation
                 && greeting.delta_intake,
             background_delta_import: greeting.background_delta_import
@@ -949,6 +951,21 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     pub fn head(&mut self) -> Result<Option<ContentId>> {
         let branch = self.target.branch.clone();
         let reply: Head = self.request(Request::Head { branch: &branch })?;
+        Ok(reply.head)
+    }
+
+    pub fn try_head_available(&self) -> bool {
+        self.try_head
+    }
+
+    /// Observe the live head without waiting for a held native storage floor.
+    /// A busy floor is reported as a nonterminal `storage_busy` remote error.
+    pub fn try_head(&mut self) -> Result<Option<ContentId>> {
+        if !self.try_head {
+            return Err(Error::Input("nonblocking branch head is unavailable"));
+        }
+        let branch = self.target.branch.clone();
+        let reply: Head = self.request(Request::TryHead { branch: &branch })?;
         Ok(reply.head)
     }
 
@@ -3019,6 +3036,8 @@ struct Greeting {
     #[serde(default)]
     background_delta_import: bool,
     #[serde(default)]
+    try_head: bool,
+    #[serde(default)]
     ref_event_intake: bool,
     #[serde(default)]
     retained_ref_event_pages: bool,
@@ -3269,6 +3288,9 @@ enum Request<'a> {
         elements: &'a [ElementId],
     },
     Head {
+        branch: &'a str,
+    },
+    TryHead {
         branch: &'a str,
     },
     SceneStatus {

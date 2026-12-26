@@ -631,6 +631,8 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
     )
     .unwrap();
     assert!(client.background_recover_edit_file_available());
+    assert!(client.try_head_available());
+    assert_eq!(client.try_head().unwrap(), Some(revision));
     let job = client.start_recover_edit_file(&file).unwrap();
     assert_eq!(client.head().unwrap(), Some(revision));
     let started = Instant::now();

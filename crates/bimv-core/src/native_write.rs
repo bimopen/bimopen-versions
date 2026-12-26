@@ -23,7 +23,7 @@ use std::{
     io::{BufWriter, Write},
     ops::RangeBounds,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -395,9 +395,22 @@ impl NativeDatabase {
         self.healthy.store(false, Ordering::Release);
     }
     pub(crate) fn begin_read(&self) -> Result<ReadTransaction> {
+        self.begin_read_with_floor_wait(true)
+    }
+    pub(crate) fn try_begin_read(&self) -> Result<ReadTransaction> {
+        self.begin_read_with_floor_wait(false)
+    }
+    fn begin_read_with_floor_wait(&self, wait: bool) -> Result<ReadTransaction> {
         self.check_atomic()?;
         if let Some(guard) = &self.guard {
-            let floor = guard.floor.lock().map_err(|_| uncertain())?;
+            let floor = if wait {
+                guard.floor.lock().map_err(|_| uncertain())?
+            } else {
+                guard.floor.try_lock().map_err(|error| match error {
+                    TryLockError::WouldBlock => Error::StorageBusy("repository storage floor"),
+                    TryLockError::Poisoned(_) => uncertain(),
+                })?
+            };
             self.check_atomic()?;
             validate_witness(guard, &floor)
                 .inspect_err(|_| self.healthy.store(false, Ordering::Release))?;
@@ -1275,6 +1288,27 @@ mod guarded_tests {
             .insert(id.as_bytes().as_slice(), &bytes)?;
         tx.commit()
     }
+    #[test]
+    fn try_begin_read_reports_floor_contention_then_observes_verified_storage() {
+        let (_directory, db) = fixture();
+        let floor = db.guard.as_ref().unwrap().floor.lock().unwrap();
+        assert!(matches!(db.try_begin_read(), Err(Error::StorageBusy(_))));
+        drop(floor);
+        let read = db.try_begin_read().unwrap();
+        assert!(
+            read.open_table(REFS)
+                .unwrap()
+                .get("main")
+                .unwrap()
+                .is_some()
+        );
+        db.force_uncertain_for_test();
+        assert!(matches!(
+            db.try_begin_read(),
+            Err(Error::StorageUncertain(_))
+        ));
+    }
+
     #[test]
     fn first_initialization_and_later_write_publish_complete_floors_and_redo() {
         let (dir, db) = fixture();
