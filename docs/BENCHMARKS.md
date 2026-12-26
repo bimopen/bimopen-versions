@@ -3307,6 +3307,43 @@ unconfirmed at ten million records.
 Rerun CLI SHA-256 `e533f532a2c998a8b4de19671270986cf99a18ed9731aeb621d54b3ef5dd9189`.
 Harness SHA-256 `5f8caf20b46b9ac25bd089920ccb7ee852407dc0c5ba17ebfe3c2e180bae9b85`.
 
+### Paired editor comparison at 100,000 and one million records
+
+Separate Linux x86-64 release builds of `ad7a2fa` and `fc6f218` ran under
+the same `fc6f218` harness. At each size, three pairs alternated the order
+of the older and current CLI. Each run seeded a fresh repository through
+the same harness, performed 36 saves, recovered an earlier receipt and
+verified all final projected records. Both builds produced the same
+initial, recovered and final revision identities, and changed 13,212
+distinct records per run.
+
+| Size | Operation | Older median (range) | Current median (range) |
+| ---: | --- | ---: | ---: |
+| 100,000 | Open (s) | 0.989 (0.924–1.011) | 0.595 (0.575–0.701) |
+| 100,000 | Save 1 (ms) | 11.39 (11.16–11.42) | 10.96 (10.88–10.96) |
+| 100,000 | Save 100 (ms) | 55.33 (54.14–55.79) | 52.24 (51.16–54.88) |
+| 100,000 | Save 1,000 (ms) | 305.75 (253.46–309.24) | 293.71 (255.27–294.74) |
+| 100,000 | Compare 256 (ms) | 23.48 (22.51–24.90) | 22.28 (18.99–25.82) |
+| 100,000 | Read 256 (ms) | 13.30 (12.34–13.92) | 11.24 (10.84–14.57) |
+| 1,000,000 | Open (s) | 7.010 (6.885–9.898) | 6.909 (5.656–8.041) |
+| 1,000,000 | Save 1 (ms) | 10.86 (9.84–14.82) | 11.69 (10.26–11.83) |
+| 1,000,000 | Save 100 (ms) | 84.55 (65.89–100.21) | 84.57 (77.26–86.51) |
+| 1,000,000 | Save 1,000 (ms) | 475.55 (411.21–554.50) | 501.27 (394.19–515.81) |
+| 1,000,000 | Compare 256 (ms) | 30.14 (26.61–37.25) | 39.94 (26.17–42.05) |
+| 1,000,000 | Read 256 (ms) | 13.84 (12.86–18.69) | 19.21 (12.71–20.72) |
+
+The range for each save or selection is the spread of the three run
+medians, each based on 12 requests. Opening is one observation per run.
+Opening improved in all three pairs at 100,000 records. At one million
+records the reported ranges overlap, including the higher current medians
+for selected comparisons and reads. These pairs do not reproduce the
+near doubling in save times observed in the separate ten-million-record
+runs. They do not establish its cause or characterize ten-million-record
+scalability under paired conditions.
+
+Older CLI SHA-256 `6399cf9911aa1ef1cb9b30b3acbf64ea609d98df91ddce1124627ccb73a3003f`.
+Current CLI and harness hashes match the preceding rerun.
+
 ## Native revision scan without per-node copies
 
 Independent Linux x86-64 release builds at `3d472b3` and `8320097`
