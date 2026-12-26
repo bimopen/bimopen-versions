@@ -552,6 +552,30 @@ Choose a limit appropriate to the largest encoded object in the project.
 The import was from a local file and did not verify an SSH connection or
 a two-user live editing workflow.
 
+## Executed two-way Casa exchange across executable targets
+
+At source commit `039dbb7`, a native Linux x86-64 executable archived
+a BIMopen 2027 Casa baseline and exported a 358,809-byte full-history
+bundle. A separate Windows x64 GNU executable running under Wine 11
+imported it into an empty model repository. It explicitly forked a
+working branch at the received revision, archived a previously exported
+edit of Casa and returned a 457,019-byte bundle. The only history
+transport was the two bundle files.
+
+The Linux replica verified the return bundle and left its main branch
+at the original revision. The two executables reported the same seven
+modified native rows, with no additions or removals. Repository
+verification succeeded on each side. Repeating the return import with
+the exact same request inserted no objects or references. The received
+revision reconstructed all 823 native rows, and reimporting that
+reconstruction against the received revision found no changes. Both
+original sample checksums were preserved.
+
+This verifies the offline archive exchange contract across these two
+executable targets with an already exported model edit. It uses a
+Windows compatibility layer and does not qualify native Windows
+runtime, live editor capture or semantic merge.
+
 ## Executed replay onto an offline received branch
 
 An editor-service regression uses two independent native repositories
