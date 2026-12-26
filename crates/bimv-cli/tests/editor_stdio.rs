@@ -3403,6 +3403,69 @@ fn supervised_edits_reuse_one_owner_and_recover_after_a_lost_reply() {
 }
 
 #[test]
+fn rust_client_can_cancel_background_open_and_collect_a_fresh_session() {
+    use bimv_editor_client::{EditOpening, EditTarget, EditorClient};
+    let fixture = Fixture::new(true);
+    let repository = Repository::open(&fixture.path).unwrap();
+    let target = EditTarget {
+        project: fixture.project,
+        replica: repository.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repository);
+    let mut child = fixture
+        .command(fixture.project)
+        .args(["--edit-branch", "main"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    assert!(client.background_open_edit_available());
+
+    let job = client.start_open_edit(fixture.base).unwrap();
+    assert_eq!(client.head().unwrap(), Some(fixture.base));
+    assert!(client.open_edit(fixture.base).is_err());
+    client.cancel_open_edit(job).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match client.poll_open_edit(job).unwrap() {
+            EditOpening::Cancelling => {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            EditOpening::Cancelled => break,
+            state => panic!("unexpected opening state after cancellation: {state:?}"),
+        }
+    }
+
+    let job = client.start_open_edit(fixture.base).unwrap();
+    assert_eq!(client.head().unwrap(), Some(fixture.base));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let session = loop {
+        match client.poll_open_edit(job).unwrap() {
+            EditOpening::Running => {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            EditOpening::Opened { session } => break session,
+            state => panic!("unexpected opening state: {state:?}"),
+        }
+    };
+    assert_eq!(session.revision, fixture.base);
+    assert_eq!(session.records, 1);
+    assert!(client.start_open_edit(fixture.base).is_err());
+    client.close_edit().unwrap();
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn project_and_incremental_branch_permissions_are_explicit() {
     let fixture = Fixture::new(false);
     for (project, args) in [

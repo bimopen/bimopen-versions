@@ -955,6 +955,34 @@ Rust hosts can use `spatial_scene_packages()`,
 The same negotiated byte and revision limits apply. Both scene-only
 operations retain the model revision and live working-branch head.
 
+## Open an edit session in the background
+
+When the greeting advertises `background_open_edit`, the editor connection
+can start one baseline verification with `open_edit_start` and an exact
+`revision`. The reply carries `job`, `revision` and `state: "running"`.
+The same connection remains available for operations such as reading the
+working head. There can be only one opening job and no active edit
+session while it verifies the baseline.
+
+Poll `open_edit_poll` with that `job`. A `running` reply means there is
+still no session. Once verification completes, a successful poll rechecks
+the branch head and returns `opened` with the usual `session` object.
+Only this poll installs the session. If the branch advances during the scan
+or before collection, the opening refuses and the host can select the
+new head. The ordinary expected-head guard still applies to future saves.
+
+Call `open_edit_cancel` with the job ID to request cooperative cancellation.
+It returns `cancelling`. Poll until the job returns `cancelled` so its
+slot can be reused. Cancelling before collection discards even a baseline
+that the worker already verified. Terminal repository errors retain their
+normal handling. An uncollected opening is cancelled on connection exit.
+This keeps the editor protocol responsive during baseline verification;
+a cancellation is observed at a verification checkpoint.
+
+Rust hosts can use `background_open_edit_available`, `start_open_edit`,
+`poll_open_edit` and `cancel_open_edit`. The synchronous `open_edit`
+remains available to existing clients.
+
 ## Save and recover
 
 A Rust host can use the [editor client crate](../crates/bimv-editor-client)

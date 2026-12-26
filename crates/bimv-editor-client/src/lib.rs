@@ -96,6 +96,30 @@ pub struct EditSession {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EditOpening {
+    Running,
+    Cancelling,
+    Cancelled,
+    Opened { session: EditSession },
+}
+
+#[derive(Deserialize)]
+struct OpeningReply {
+    job: u64,
+    revision: ContentId,
+    #[serde(flatten)]
+    state: EditOpening,
+}
+
+#[derive(Clone, Copy)]
+struct PendingOpening {
+    job: u64,
+    revision: ContentId,
+    cancelling: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct DraftReceipt {
     pub revision: ContentId,
     pub durability: String,
@@ -498,6 +522,8 @@ pub struct EditorClient<R, W> {
     web_preview_url: Option<String>,
     last_id: u64,
     local_revert: bool,
+    background_open_edit: bool,
+    opening: Option<PendingOpening>,
     pending: Option<PendingEdit>,
     closed: bool,
 }
@@ -644,6 +670,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             web_preview_url: greeting.web_preview_url,
             last_id: 0,
             local_revert: greeting.local_revert,
+            background_open_edit: greeting.background_open_edit,
+            opening: None,
             pending: None,
             closed: false,
         })
@@ -1428,6 +1456,82 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(delta)
     }
 
+    pub fn background_open_edit_available(&self) -> bool {
+        self.background_open_edit
+    }
+
+    /// Start verification without installing an edit session. Poll to collect
+    /// the verified session, or cancel and poll until cancellation completes.
+    pub fn start_open_edit(&mut self, revision: ContentId) -> Result<u64> {
+        if !self.background_open_edit {
+            return Err(Error::Input("background edit opening is unavailable"));
+        }
+        if self.opening.is_some() {
+            return Err(Error::Input("an edit opening is already in progress"));
+        }
+        let reply: OpeningReply = self.request(Request::OpenEditStart { revision })?;
+        if reply.job != self.last_id
+            || reply.revision != revision
+            || reply.state != EditOpening::Running
+        {
+            return self.protocol_error("invalid edit opening start");
+        }
+        self.opening = Some(PendingOpening {
+            job: reply.job,
+            revision,
+            cancelling: false,
+        });
+        Ok(reply.job)
+    }
+
+    pub fn poll_open_edit(&mut self, job: u64) -> Result<EditOpening> {
+        let pending = self
+            .opening
+            .filter(|pending| pending.job == job)
+            .ok_or(Error::Input("unknown edit opening job"))?;
+        let reply: OpeningReply = match self.request(Request::OpenEditPoll { job }) {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.opening = None;
+                return Err(error);
+            }
+        };
+        if reply.job != job || reply.revision != pending.revision {
+            return self.protocol_error("edit opening does not match the request");
+        }
+        match &reply.state {
+            EditOpening::Running if !pending.cancelling => {}
+            EditOpening::Cancelling if pending.cancelling => {}
+            EditOpening::Cancelled if pending.cancelling => self.opening = None,
+            EditOpening::Opened { session }
+                if !pending.cancelling && session.revision == pending.revision =>
+            {
+                self.opening = None;
+            }
+            _ => return self.protocol_error("invalid edit opening state"),
+        }
+        Ok(reply.state)
+    }
+
+    pub fn cancel_open_edit(&mut self, job: u64) -> Result<()> {
+        let pending = self
+            .opening
+            .filter(|pending| pending.job == job)
+            .ok_or(Error::Input("unknown edit opening job"))?;
+        let reply: OpeningReply = self.request(Request::OpenEditCancel { job })?;
+        if reply.job != job
+            || reply.revision != pending.revision
+            || reply.state != EditOpening::Cancelling
+        {
+            return self.protocol_error("invalid edit opening cancellation");
+        }
+        self.opening = Some(PendingOpening {
+            cancelling: true,
+            ..pending
+        });
+        Ok(())
+    }
+
     pub fn open_edit(&mut self, revision: ContentId) -> Result<EditSession> {
         let reply: Opened = self.request(Request::OpenEdit { revision })?;
         if reply.session.revision != revision {
@@ -1918,6 +2022,8 @@ struct Greeting {
     merged_branch_delete: bool,
     #[serde(default)]
     local_revert: bool,
+    #[serde(default)]
+    background_open_edit: bool,
     limits: GreetingLimits,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
@@ -2166,6 +2272,15 @@ enum Request<'a> {
     },
     OpenEdit {
         revision: ContentId,
+    },
+    OpenEditStart {
+        revision: ContentId,
+    },
+    OpenEditPoll {
+        job: u64,
+    },
+    OpenEditCancel {
+        job: u64,
     },
     PrepareEdit {
         batch: BatchRef<'a>,

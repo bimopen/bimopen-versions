@@ -11,6 +11,8 @@ mod comparison;
 mod history;
 #[path = "editor_integration.rs"]
 mod integration;
+#[path = "editor_open.rs"]
+mod opening;
 #[path = "editor_replay.rs"]
 mod replay;
 use crate::{
@@ -36,7 +38,6 @@ use bimv_core::{
             compare_record_selection, prepare_record_batch, read_revision_declaration,
             recover_retained_record_batch,
         },
-        session::SessionPendingLimits,
     },
     record_history_data::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryPage},
     revision_graph::GraphLimits,
@@ -299,6 +300,15 @@ enum Request {
     OpenEdit {
         revision: ContentId,
     },
+    OpenEditStart {
+        revision: ContentId,
+    },
+    OpenEditPoll {
+        job: u64,
+    },
+    OpenEditCancel {
+        job: u64,
+    },
     PrepareEdit {
         batch: WireBatch,
     },
@@ -465,6 +475,7 @@ enum Reply {
     Opened {
         session: EditState,
     },
+    Opening(opening::Info),
     Prepared {
         token: u64,
     },
@@ -498,6 +509,7 @@ struct Service<'repo> {
     integration_models: crate::workflow::ModelCache<'repo>,
     revert_plan: Option<PreparedLocalRevert<'repo>>,
     session: Option<RecordEditSession<'repo>>,
+    opening: Option<opening::Jobs<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
 }
 
@@ -680,6 +692,20 @@ impl<'repo> Service<'repo> {
         self.scene_inbox
             .as_ref()
             .ok_or_else(|| invalid("editor was launched without a scene inbox"))
+    }
+
+    fn require_edit_slot(&self) -> Result<()> {
+        if self.session.is_some() {
+            return Err(invalid("an edit session is already open"));
+        }
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(opening::Jobs::in_progress)
+        {
+            return Err(invalid("an edit opening is already in progress"));
+        }
+        Ok(())
     }
 
     fn request(&mut self, id: u64, request: Request) -> Result<Reply> {
@@ -1095,50 +1121,49 @@ impl<'repo> Service<'repo> {
                 })
             }
             Request::OpenEdit { revision } => {
-                if self.session.is_some() {
-                    return Err(invalid("an edit session is already open"));
-                }
+                self.require_edit_slot()?;
                 let branch = self.branch()?;
-                if self.repo.head(branch)? != Some(revision) {
-                    return Err(Error::HeadChanged);
-                }
-                let mut limits = self.baseline_limits;
-                let expected = {
-                    let probe_limits = OperationLimits {
-                        max_duration: limits.max_duration,
-                        ..OperationLimits::default()
-                    };
-                    let mut probe = OperationContext::new(probe_limits, &clock, &NeverCancelled)?;
-                    let (id, declaration) =
-                        read_revision_declaration(self.repo, revision, &mut probe)?
-                            .ok_or_else(|| invalid("missing generic adapter declaration"))?;
-                    require_incremental(&declaration)?;
-                    id
-                };
-                limits.max_duration = limits
-                    .max_duration
-                    .checked_sub(clock.now())
-                    .ok_or(Error::Limit("adapter duration"))?;
-                let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
-                let session = RecordEditSession::open_head(
+                let session = opening::open_edit(
                     self.repo,
-                    branch.into(),
+                    branch,
                     revision,
-                    SessionPendingLimits {
-                        max_leases: 1,
-                        max_bytes: PENDING_BYTES,
-                    },
-                    &mut cx,
+                    self.baseline_limits,
+                    &NeverCancelled,
                 )?;
-                if session.declaration_id() != expected {
-                    return Err(Error::Integrity(
-                        "baseline adapter declaration changed".into(),
-                    ));
-                }
                 let state = EditState::new(&session);
                 self.session = Some(session);
                 Ok(Reply::Opened { session: state })
             }
+            Request::OpenEditStart { revision } => {
+                self.require_edit_slot()?;
+                let branch = self.branch()?;
+                if self.repo.head(branch)? != Some(revision) {
+                    return Err(Error::HeadChanged);
+                }
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background edit opening unavailable"))?
+                        .start(id, revision)?,
+                ))
+            }
+            Request::OpenEditPoll { job } => {
+                let branch = self
+                    .edit_branch
+                    .ok_or_else(|| invalid("editor has no working branch"))?;
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background edit opening unavailable"))?
+                        .poll(self.repo, branch, job, &mut self.session)?,
+                ))
+            }
+            Request::OpenEditCancel { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_ref()
+                    .ok_or_else(|| invalid("background edit opening unavailable"))?
+                    .cancel(job)?,
+            )),
             Request::PrepareEdit { batch } => {
                 if self.pending.is_some() {
                     return Err(invalid(
@@ -1184,6 +1209,15 @@ impl<'repo> Service<'repo> {
                 Ok(Reply::Done {})
             }
             Request::CloseEdit => {
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(opening::Jobs::in_progress)
+                {
+                    return Err(invalid(
+                        "cancel or collect the background edit opening first",
+                    ));
+                }
                 if self.pending.is_some() {
                     return Err(invalid(
                         "discard the retained token before closing the session",
@@ -1393,6 +1427,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
+    ready["background_open_edit"] = json!(branch.is_some());
     ready["local_revert"] = json!(branch.is_some());
     ready["delta_offers"] = json!(true);
     ready["background_cached_delta_pages"] = json!(delta_intake);
@@ -1429,6 +1464,9 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             integration_models: crate::workflow::ModelCache::new(&repo),
             revert_plan: None,
             session: None,
+            opening: branch
+                .map(|branch| opening::Jobs::new(scope, &repo, branch, baseline_limits))
+                .transpose()?,
             pending: None,
         };
         serve(service, input.lock(), output.lock(), ready)
