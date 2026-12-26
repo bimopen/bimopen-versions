@@ -321,7 +321,27 @@ fn separate_receive_processes_resume_exact_remainder_and_guarded_import_preserve
     assert_eq!(second_page["indices"], serde_json::json!([5, 6]));
     assert_eq!(second_page["missing_chunks"], first_page["missing_chunks"]);
     assert_eq!(files(&f.cache), cache_before);
+
+    // Advance the receiving branch while the transfer is incomplete.
+    let target = Repository::open(&f.target).unwrap();
+    let later = target
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            transaction: tx(90),
+            expected_head: Some(f.local),
+            changes: vec![Change {
+                element: key(900),
+                expected: Some(Repository::blob_id(b"local branch stays")),
+                value: Some(b"local edit during transfer".to_vec()),
+            }],
+            message: "Local work while awaiting the remaining chunks".into(),
+        })
+        .unwrap()
+        .revision;
+    drop(target);
+    let while_pending = archive(&f.target);
     let complete = receive(&f, &id, &[]);
+    assert_eq!(archive(&f.target), while_pending);
     assert_eq!(
         complete["received_chunks"].as_u64().unwrap(),
         (manifest.chunks.len() - 3) as u64
@@ -330,13 +350,19 @@ fn separate_receive_processes_resume_exact_remainder_and_guarded_import_preserve
     let again = receive(&f, &id, &[]);
     assert_eq!(again["received_chunks"], 0);
     assert_eq!(again["transport_complete"], true);
+    fs::remove_file(&f.bundle).unwrap();
+    fs::remove_file(&f.manifest).unwrap();
     let expected = catalog(&f.target).to_string();
     let bundle = manifest.checksum.to_string();
     let transaction = tx(100).to_string();
     let joined = ok(&import_args(&f, &id, &bundle, &expected, &transaction));
     assert_eq!(joined["model_branches_updated"], false);
     let target = Repository::open(&f.target).unwrap();
-    assert_eq!(target.head("main").unwrap(), Some(f.local));
+    assert_eq!(target.head("main").unwrap(), Some(later));
+    assert_eq!(
+        target.value(later, key(900)).unwrap(),
+        Some(b"local edit during transfer".to_vec())
+    );
     assert_eq!(target.head(&tracking_ref(f.ad)).unwrap(), Some(f.tip));
     assert!(target.head("private-source-name").is_err());
     for n in 0..16 {

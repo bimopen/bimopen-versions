@@ -154,6 +154,13 @@ bimv exchange transfer import TARGET CACHE TRANSFER_ID --expected-manifest TRANS
 
 Import adds retained immutable history, catalog observations and received references. Existing local model branches remain unchanged. The returned catalog is a validated captured observation; another participant can make it historical immediately afterward. The implementation returns that captured result without a fallible post-ACK freshness read. Exact retained import retries follow the existing catalog-history rules; a no-change observation still requires current catalog context. See [offline exchange guards and retries](OFFLINE-EXCHANGE.md#guards-retries-and-manual-initialization).
 
+A subprocess regression check paused reception after three chunks,
+committed a new edit to the receiver's working branch and completed
+reception in another process. Import and exact retry then used the
+verified cache after the sender bundle and manifest were removed.
+The local edit remained at the working branch head and the sender's
+history was retained under a separate received reference.
+
 ### Resume a portable delta
 
 For a replica that already has the declared base, exchange the
