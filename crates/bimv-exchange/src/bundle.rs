@@ -361,6 +361,16 @@ pub(crate) fn write_bundle_checked(
 /// Check framing, canonical metadata, both checksums and complete native
 /// closure before returning a private source for atomic repository intake.
 pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Result<StagedBundle> {
+    stage_bundle_checked(path, staging, limits, None, None)
+}
+
+pub(crate) fn stage_bundle_checked(
+    path: &Path,
+    staging: &Path,
+    limits: ExchangeLimits,
+    expected_project: Option<ProjectId>,
+    expected_checksum: Option<ContentId>,
+) -> Result<StagedBundle> {
     let start = Instant::now();
     let input = File::open(path)?;
     let metadata = input.metadata()?;
@@ -420,6 +430,9 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
     if header.payload_bytes > limits.maintenance.max_bytes {
         return Err(Error::Limit("exchange payload bytes"));
     }
+    if expected_project.is_some_and(|project| project != header.project) {
+        return Err(Error::Invalid("exchange project mismatch".into()));
+    }
     let work = tempfile::Builder::new()
         .prefix(".bimv-exchange-intake-")
         .tempdir_in(staging)?;
@@ -449,6 +462,11 @@ pub fn stage_bundle(path: &Path, staging: &Path, limits: ExchangeLimits) -> Resu
     let mut extra = [0];
     if input.read(&mut extra)? != 0 {
         return Err(Error::Integrity("trailing exchange bytes".into()));
+    }
+    if expected_checksum.is_some_and(|expected| expected != checksum) {
+        return Err(Error::Integrity(
+            "unexpected exchange bundle checksum".into(),
+        ));
     }
     let (repository, backup) = Repository::restore_backup(
         &payload,

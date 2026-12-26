@@ -129,18 +129,35 @@ fn bundle_object_limit_identifies_the_explicit_budget_without_publishing() {
     export(&a, &file);
 
     let before = catalog(&b);
-    let import_error = fail(&[
+    let head = catalog_head(&b);
+    let transaction = tx(920);
+    let bounded_import = [
         "exchange",
         "import",
         p(&b),
         p(&file),
         "--expected-catalog-head",
-        &catalog_head(&b),
+        &head,
         "--transaction",
-        &tx(920),
+        &transaction,
         "--max-object-bytes",
         "2048",
-    ]);
+    ];
+    let wrong_checksum = "00".repeat(32);
+    let mismatch = fail(
+        &[
+            bounded_import.as_slice(),
+            &["--expected-bundle", &wrong_checksum],
+        ]
+        .concat(),
+    );
+    assert!(
+        mismatch["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("unexpected exchange bundle checksum")
+    );
+    let import_error = fail(&bounded_import);
     assert!(
         import_error["error"]
             .as_str()

@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Typed, append-only application catalog over the unchanged local-draft format.
-use crate::bundle::write_bundle_checked;
+use crate::bundle::{stage_bundle_checked, write_bundle_checked};
 use crate::{
-    Advertisement, BundleReport, CATALOG_BRANCH, ExchangeLimits, branch_identity, stage_bundle,
-    tracking_ref,
+    Advertisement, BundleReport, CATALOG_BRANCH, ExchangeLimits, branch_identity, tracking_ref,
 };
 use bimv_core::record_read::RecordChangeEvent;
 use bimv_core::{
@@ -1428,18 +1427,13 @@ pub fn import(
 ) -> Result<ImportReport> {
     let start = Instant::now();
     deadline(limits, start)?;
-    let source = stage_bundle(path, staging, remaining(limits, start)?)?;
-    if source.project() != repo.project() {
-        return Err(Error::Invalid("exchange project mismatch".into()));
-    }
-    if input
-        .expected_bundle
-        .is_some_and(|id| id != source.checksum())
-    {
-        return Err(Error::Integrity(
-            "unexpected exchange bundle checksum".into(),
-        ));
-    }
+    let source = stage_bundle_checked(
+        path,
+        staging,
+        remaining(limits, start)?,
+        Some(repo.project()),
+        input.expected_bundle,
+    )?;
     let mut current = load(repo, current_head(repo)?, remaining(limits, start)?)?;
     let alias_epoch = repo.cache_epoch().ok_or(Error::HeadChanged)?;
     aliases(repo, &current, remaining(limits, start)?)?;
