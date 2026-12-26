@@ -335,8 +335,38 @@ test("reopening the same verified small scene reuses its buffers, camera and sel
   assert.match(requests[1].url, /revision=saved$/);
 });
 
+test("leaving during the decoding of a large mesh discards it before GPU upload", async () => {
+  let now = 0;
+  const deferred = [];
+  const { viewer, requests, draws, uploads, released } = browser({
+    clock: { now: () => (now += 5) },
+    defer: (resume) => deferred.push(resume),
+  });
+  viewer.selectRevision("project", "large", "main");
+  viewer.setActive(true);
+  requests[0].resolve({ ok: true, body: new ReadableStream({
+    start(controller) {
+      for (const bytes of triangleScene("large", false, 120_000)) controller.enqueue(bytes);
+      controller.close();
+    },
+  }) });
+  await tick();
+  assert.equal(deferred.length, 1);
+  deferred.shift()();
+  await tick();
+  assert.equal(deferred.length, 1);
+  assert.equal(uploads.length, 0);
+  viewer.setActive(false);
+  assert.equal(requests[0].signal.aborted, true);
+  deferred.shift()();
+  await tick();
+  assert.equal(uploads.length, 0);
+  assert.equal(draws(), 0);
+  assert.equal(released(), 1);
+});
+
 test("hiding a scene above the retention budget releases its buffers", async () => {
-  const { viewer, requests, node, released } = browser();
+  const { viewer, requests, node, released } = browser({ clock: { now: () => 0 } });
   viewer.selectRevision("project", "large", "main");
   viewer.setActive(true);
   requests[0].resolve({ ok: true, body: new ReadableStream({

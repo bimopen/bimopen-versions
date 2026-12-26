@@ -1048,19 +1048,36 @@
         const vertexView = new DataView(payload.buffer, payload.byteOffset + geometryStart, vertexCount * 12);
         const positions = new Float32Array(vertexCount * 3);
         const bounds = descriptor.bounds;
-        for (let i = 0; i < positions.length; i += 1) {
-          const value = vertexView.getFloat32(i * 4, true);
-          if (!Number.isFinite(value)) throw new Error("The adapter returned a non-finite vertex.");
-          positions[i] = value;
-          const axis = i % 3;
-          if (value < bounds.min[axis] || value > bounds.max[axis]) throw new Error("The adapter returned geometry outside its declared bounds.");
+        const chunkSize = 65_536;
+        const sliceMs = 8;
+        const largeMesh = positions.length + indexCount > chunkSize;
+        let deadline = largeMesh ? performance.now() + sliceMs : Infinity;
+        async function yieldDecode() {
+          await new Promise((resume) => setTimeout(resume, 0));
+          signal.throwIfAborted();
+          deadline = performance.now() + sliceMs;
+        }
+        for (let start = 0; start < positions.length; start += chunkSize) {
+          if (largeMesh && performance.now() >= deadline) await yieldDecode();
+          const end = Math.min(start + chunkSize, positions.length);
+          for (let i = start; i < end; i += 1) {
+            const value = vertexView.getFloat32(i * 4, true);
+            if (!Number.isFinite(value)) throw new Error("The adapter returned a non-finite vertex.");
+            positions[i] = value;
+            const axis = i % 3;
+            if (value < bounds.min[axis] || value > bounds.max[axis]) throw new Error("The adapter returned geometry outside its declared bounds.");
+          }
         }
         const indexView = new DataView(payload.buffer, payload.byteOffset + geometryStart + vertexCount * 12, indexCount * 4);
         const indices = new Uint32Array(indexCount);
-        for (let i = 0; i < indexCount; i += 1) {
-          const value = indexView.getUint32(i * 4, true);
-          if (value >= vertexCount) throw new Error("The adapter returned an out-of-range mesh index.");
-          indices[i] = value;
+        for (let start = 0; start < indexCount; start += chunkSize) {
+          if (largeMesh && performance.now() >= deadline) await yieldDecode();
+          const end = Math.min(start + chunkSize, indexCount);
+          for (let i = start; i < end; i += 1) {
+            const value = indexView.getUint32(i * 4, true);
+            if (value >= vertexCount) throw new Error("The adapter returned an out-of-range mesh index.");
+            indices[i] = value;
+          }
         }
         onMesh({ positions, indices, color, key, label, details });
         budget.objects += 1;
