@@ -554,12 +554,15 @@ sequence, keeping the checked metadata and geometry without buffering the
 raw capture. The CLI hashes the bytes during that same read. It returns representation-only
 query identities unless the host supplies a permanent mapping. The
 capture alone does not bind to a committed revision or certify complete
-geometry. Select the matching retained BIMopen revision and declare the
-captured view when attaching it:
+geometry. This command queries `parts` without a view ID, so BIMopen
+uses its default 3D query scope. The active desktop view, its visibility
+overrides and its section box are not passed to that query. Select the
+matching retained BIMopen revision and use the default 3D scope when
+attaching this capture:
 
 ```sh
 bimv scene attach-bimopen-capture project.bimv "$REVISION" model.bimvquery \
-  --view-scope "Coordination 3D"
+  --view-scope "BIMopen default 3D"
 ```
 
 The command verifies the retained adapter declaration, encodes the geometry

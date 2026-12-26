@@ -17,7 +17,7 @@ impl Guest for SceneExport {
     fn manifest() -> String {
         r#"{"panel":{"label":"BIMopen Versions"},"commands":[{
             "id":"bimv-export-scene-query","label":"Export Versions scene input",
-            "tip":"Saves geometry and element descriptions from the open project.",
+            "tip":"Saves default 3D geometry and element descriptions from the open project.",
             "place":"export","ok":"Export"
         }]}"#
             .into()
@@ -35,7 +35,7 @@ impl Guest for SceneExport {
     }
 
     fn preview(_id: String, _args: String) -> String {
-        "Export geometry and element descriptions from the open project.".into()
+        "Export default 3D geometry and element descriptions from the open project.".into()
     }
 }
 
