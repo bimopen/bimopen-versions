@@ -1742,3 +1742,20 @@ and recovered the exact receipt and record on reconnection. This is
 compatibility-layer runtime evidence for that workflow. Native Windows
 execution, OS credential providers, and power-loss durability still
 require separate qualification.
+
+## Workspace qualification after scoped scenes and live head observation
+
+A clean, locked, offline Linux workspace run at `e2ab797` completed
+119 Rust test groups with 1,834 passed, zero failed and 22 ignored.
+Workspace formatting and Clippy on all targets for the Linux host
+passed with warnings denied. All WebUI JavaScript files passed syntax
+checking and the viewer suite passed 29 tests. The standalone
+WebAssembly scene plugin has separate checks described in
+[the viewer documentation](WEB-MODEL-VIEWER.md).
+
+The REUSE command was unavailable. A direct SPDX check since the
+previous consolidated qualification found 30 changed files with the
+expected headers and one generated lockfile covered by `REUSE.toml`.
+The run used a disposable build directory and removed it after
+completion. This is Linux workspace evidence. It does not extend the
+runtime qualification of the other supported operating systems.
