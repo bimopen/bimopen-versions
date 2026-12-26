@@ -3,6 +3,7 @@
 //! Portable streaming reader for the editor projection format.
 use super::{AdapterDeclaration, OperationContext, OperationScope, RecordSink, codec};
 use crate::{ContentId, Error, ProjectId, Result};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 
@@ -25,6 +26,30 @@ pub struct ProjectionExpectation {
     pub checksum: ContentId,
     pub bytes: usize,
     pub records: u64,
+}
+
+/// A complete canonical record projection in the configured local outbox.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ExportedProjection {
+    pub revision: ContentId,
+    pub declaration: ContentId,
+    pub file: String,
+    pub checksum: ContentId,
+    pub bytes: usize,
+    pub records: u64,
+    pub semantically_validated: bool,
+}
+
+impl ExportedProjection {
+    /// Provide the receipt fields required for portable stream verification.
+    pub fn expectation(&self) -> ProjectionExpectation {
+        ProjectionExpectation {
+            declaration: self.declaration,
+            checksum: self.checksum,
+            bytes: self.bytes,
+            records: self.records,
+        }
+    }
 }
 
 struct Input<R> {

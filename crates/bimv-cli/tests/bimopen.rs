@@ -662,6 +662,71 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         assert_eq!(interrupted.work().staging_bytes, 17);
     }
 
+    let outbox = temp.path().join("projection-outbox");
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&outbox).unwrap();
+    let export_projection = |id: &str| {
+        use bimv_core::{
+            Repository,
+            adapter::{Clock, NeverCancelled, OperationContext},
+        };
+        use bimv_editor_client::{EditTarget, EditorClient};
+        use std::process::Stdio;
+
+        struct ZeroClock;
+        impl Clock for ZeroClock {
+            fn now(&self) -> std::time::Duration {
+                std::time::Duration::ZERO
+            }
+        }
+        let source = Repository::open(&repo).unwrap();
+        let target = EditTarget {
+            project: source.project(),
+            replica: source.physical_replica_id().unwrap(),
+            branch: "main".into(),
+        };
+        drop(source);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bimv"))
+            .args([
+                "serve-stdio",
+                path(&repo),
+                "--project",
+                PROJECT,
+                "--edit-branch",
+                "main",
+                "--projection-outbox",
+                path(&outbox),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut client = EditorClient::connect(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+            target,
+        )
+        .unwrap();
+        let revision = id.parse().unwrap();
+        let mut cx =
+            OperationContext::new(Default::default(), &ZeroClock, &NeverCancelled).unwrap();
+        let declaration = client
+            .revision_declaration(revision, &mut cx)
+            .unwrap()
+            .unwrap();
+        let receipt = client.export_projection(revision, declaration.id).unwrap();
+        client.shutdown().unwrap();
+        assert!(child.wait().unwrap().success());
+        receipt
+    };
+
     let floor = std::fs::read(&witness).unwrap();
     let args = ["bimopen", "archive", "diff", path(&repo), first_id, next_id];
     let report = ok(&args);
@@ -741,6 +806,40 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
         .concat();
         assert_eq!(ok(&tight)["rows"], 7);
         fail(&export, "exist");
+        let projection = export_projection(id);
+        let projection_path = outbox.join(&projection.file);
+        let receipt_path = outbox.join(format!("{id}.json"));
+        std::fs::write(&receipt_path, serde_json::to_vec(&projection).unwrap()).unwrap();
+        let detached = temp.path().join(format!("{id}.bpr"));
+        let materialize = [
+            "bimopen",
+            "archive",
+            "materialize",
+            path(&projection_path),
+            path(&detached),
+            "--receipt",
+            path(&receipt_path),
+            "--project",
+            PROJECT,
+        ];
+        if cache {
+            let bytes = std::fs::read(&projection_path).unwrap();
+            let position = bytes
+                .windows(b"opaque-extra".len())
+                .position(|window| window == b"opaque-extra")
+                .unwrap();
+            let mut corrupted = bytes.clone();
+            corrupted[position] ^= 1;
+            std::fs::write(&projection_path, corrupted).unwrap();
+            fail(&materialize, "checksum");
+            assert!(!detached.exists());
+            std::fs::write(&projection_path, bytes).unwrap();
+        }
+        let materialized = ok(&materialize);
+        assert_eq!(materialized["rows"], 7);
+        assert_eq!(materialized["revision"], id);
+        fail(&materialize, "exist");
+
         let restored = ReadOnlyDatabase::open(&destination).unwrap();
         let tx = restored.begin_read().unwrap();
         assert_eq!(
@@ -843,6 +942,12 @@ fn archives_native_2027_row_bytes_and_optional_tables_across_revisions() {
             descriptor: adapter.descriptor(),
             records: &expected,
         };
+        let mut cx =
+            OperationContext::new(Default::default(), &ZeroClock, &NeverCancelled).unwrap();
+        let conformance = check_source_case(&adapter, &native, &fixture, &mut cx).unwrap();
+        assert_eq!(conformance.repeated_import, CheckResult::Passed);
+        assert_eq!(conformance.identities, CheckResult::Passed);
+        let native = ArchiveSource::open(&detached, AdapterLimits::default()).unwrap();
         let mut cx =
             OperationContext::new(Default::default(), &ZeroClock, &NeverCancelled).unwrap();
         let conformance = check_source_case(&adapter, &native, &fixture, &mut cx).unwrap();

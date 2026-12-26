@@ -3733,3 +3733,23 @@ digest map, separate from the independent source scan. These are debug
 qualification timings from one run per sample. They establish the exact
 record handoff for these archives, with no host document application or
 semantic merge in the measured path.
+
+### Detached native materialization of the 2027 samples
+
+A Linux x86-64 debug build based on `28b5a0b` with the detached
+materialization change reconstructed a new native file for each sample from
+its editor projection and receipt. The source repository was moved out of
+its original path before materialization. After restoring the repository
+path, importing the reconstructed file against the original archived
+revision reported no changed native records for either sample. The original
+sample file checksums remained identical.
+
+| Sample | Native records | Projection bytes | Reconstructed file bytes | Materialization |
+| --- | ---: | ---: | ---: | ---: |
+| Garden | 1,417 | 47,282,302 | 79,712,256 | 5.26 s |
+| Villa Aurora | 1,904 | 6,032,740 | 12,603,392 | 0.62 s |
+
+Native record counts exclude the table inventory record. This check compares
+the retained archive content and inventory. The rebuilt container layout and
+file size depend on database storage, and the measurements cover one debug
+run per sample.

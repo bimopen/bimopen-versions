@@ -4,13 +4,13 @@
 //! process. The host owns the child, its private pipes and the exact batch it
 //! must retain for recovery. Use the client from a background worker.
 
-pub use bimv_core::DeltaBaseOffer;
 pub use bimv_core::revision_graph::{MAX_MERGE_BASE_PAGE, MergeBasePage};
 use bimv_core::{
     ContentId, ElementId, MAX_DELTA_BASE_CANDIDATES, NodeId, ProjectId, TransactionId,
     adapter::{AdapterDeclaration, OperationContext, RecordBatch, codec},
     draft::blob_id,
 };
+pub use bimv_core::{DeltaBaseOffer, adapter::projection::ExportedProjection};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
 use std::{
     collections::BTreeSet,
@@ -243,39 +243,6 @@ struct BranchCapabilities {
     create: bool,
     delete: bool,
     delete_merged: bool,
-}
-
-/// A complete canonical record projection in the configured local outbox.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct ExportedProjection {
-    pub revision: ContentId,
-    pub declaration: ContentId,
-    pub file: String,
-    pub checksum: ContentId,
-    pub bytes: usize,
-    pub records: u64,
-    pub semantically_validated: bool,
-}
-
-impl ExportedProjection {
-    /// Provide the receipt fields required for portable stream verification.
-    pub fn expectation(&self) -> bimv_core::adapter::projection::ProjectionExpectation {
-        bimv_core::adapter::projection::ProjectionExpectation {
-            declaration: self.declaration,
-            checksum: self.checksum,
-            bytes: self.bytes,
-            records: self.records,
-        }
-    }
-
-    fn matches(&self, revision: ContentId, declaration: ContentId) -> bool {
-        self.revision == revision
-            && self.declaration == declaration
-            && self.file == format!("{revision}.bimvprj")
-            && self.bytes >= 20
-            && self.records <= (self.bytes as u64 - 20) / 4
-            && !self.semantically_validated
-    }
 }
 
 /// State of an export to the configured private projection outbox.
@@ -1038,7 +1005,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             revision,
             declaration,
         })?;
-        if !exported.matches(revision, declaration) {
+        if !valid_projection(&exported, revision, declaration) {
             return self.protocol_error("invalid editor projection export receipt");
         }
         Ok(exported)
@@ -1108,7 +1075,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             ProjectionExport::Cancelling if pending.cancelling => {}
             ProjectionExport::Cancelled if pending.cancelling => self.opening = None,
             ProjectionExport::Exported { projection }
-                if projection.matches(pending.revision, declaration)
+                if valid_projection(projection, pending.revision, declaration)
                     && projection.records == count as u64 =>
             {
                 self.opening = None;
@@ -2693,6 +2660,19 @@ struct Prepared {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Done {}
+
+fn valid_projection(
+    receipt: &ExportedProjection,
+    revision: ContentId,
+    declaration: ContentId,
+) -> bool {
+    receipt.revision == revision
+        && receipt.declaration == declaration
+        && receipt.file == format!("{revision}.bimvprj")
+        && receipt.bytes >= 20
+        && receipt.records <= (receipt.bytes as u64 - 20) / 4
+        && !receipt.semantically_validated
+}
 
 fn present_option<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,

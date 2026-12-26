@@ -137,6 +137,22 @@ database. Record and table structure are checked. Frame interpretation,
 editor behavior, semantic validation and large-model qualification are
 separate work.
 
+To reconstruct without opening the repository, export the editor projection
+and save its receipt as a JSON object. Use the explicit project ID supplied by
+the host:
+
+```sh
+bimv bimopen archive materialize PROJECTION OUTPUT.bpr \
+  --receipt RECEIPT.json --project PROJECT_ID
+```
+
+The command stages the native file, checks the exact projection receipt and
+record stream, and publishes only a complete file at a new path. It preserves
+the archive's native table records and inventory, including empty tables.
+It does not establish permanent element identity or enable editing a live
+document. See [editor projection export](EDITOR-STDIO.md#export-an-exact-projection-to-the-host).
+
+
 ## Input and preservation boundary
 
 Supply a quiescent exported copy. Closing the editor or using a qualified consistent export is necessary; copying a file while another process changes it does not establish a valid snapshot. Keep the original separately.

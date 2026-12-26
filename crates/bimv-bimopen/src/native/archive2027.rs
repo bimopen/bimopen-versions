@@ -10,6 +10,7 @@ use bimv_core::{
         AdapterDescriptor, IdentityKind, ModelAdapter, OperationContext, ReconstructionKind,
         RecordAddressRef, RecordRef, RecordSink, RecordSource, ReferenceCoverage,
         native::{NativeRecordSnapshot, stream_revision_records},
+        projection::ProjectionReader,
     },
 };
 use redb::{
@@ -18,6 +19,7 @@ use redb::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Read,
     path::Path,
 };
 
@@ -563,6 +565,23 @@ pub fn export_single_pass(
     export_records(path.as_ref(), limits, |output| {
         stream_revision_records(repo, revision, adapter.descriptor(), output, cx)
             .map_err(Error::from)
+    })
+}
+
+/// Reconstruct a native archive from a detached record projection. Native
+/// output is published only if the projection reader verifies the whole stream.
+pub fn materialize_projection(
+    projection: ProjectionReader<impl Read>,
+    path: impl AsRef<Path>,
+    limits: AdapterLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<usize> {
+    if &projection.declaration().descriptor != ArchiveAdapter::default().descriptor() {
+        return Err(Error::Invalid("projection is not a native 2027 archive"));
+    }
+    export_records(path.as_ref(), limits, |output| {
+        projection.visit(output, cx).map_err(Error::from)?;
+        Ok(())
     })
 }
 

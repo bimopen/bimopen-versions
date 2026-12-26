@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Export one exact structured revision for consumption by the local host.
 use super::{ProcessClock, invalid};
+pub(super) use bimv_core::adapter::projection::ExportedProjection as Exported;
 use bimv_core::{
     ContentId, Error, Repository, Result,
     adapter::{
@@ -10,7 +11,6 @@ use bimv_core::{
         projection::{MAGIC, MAX_ENVELOPE_BYTES},
     },
 };
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -21,17 +21,6 @@ use std::{
 
 #[derive(Clone)]
 pub(super) struct Outbox(PathBuf);
-
-#[derive(Serialize)]
-pub(super) struct Exported {
-    revision: ContentId,
-    declaration: ContentId,
-    file: String,
-    checksum: ContentId,
-    bytes: usize,
-    records: u64,
-    semantically_validated: bool,
-}
 
 impl Outbox {
     pub(super) fn open(repository: &Path, path: &Path) -> Result<Self> {

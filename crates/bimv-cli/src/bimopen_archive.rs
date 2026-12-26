@@ -8,17 +8,19 @@ use bimv_bimopen::{
     native::archive2027::{self, ArchiveAdapter, ArchiveDiffOptions, ArchiveSource},
 };
 use bimv_core::{
-    ContentId, Limits, Repository, TransactionId,
+    ContentId, Limits, ProjectId, Repository, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
         RecordSource,
         native::{ImportModel, ReplacementBase, StagedRecordSave},
+        projection::{ExportedProjection, ProjectionReader},
     },
     tree::ChangeLimits,
 };
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::{
+    io::BufReader,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -73,6 +75,8 @@ pub(crate) enum ArchiveCommand {
         #[arg(long, default_value_t = 1 << 30)]
         max_input_bytes: usize,
     },
+    /// Reconstruct a native file from an editor projection and its exact receipt.
+    Materialize(Box<MaterializeArgs>),
     /// Reconstruct the archived native rows in a new file.
     Export {
         path: PathBuf,
@@ -84,6 +88,20 @@ pub(crate) enum ArchiveCommand {
         #[command(flatten)]
         limits: NativeLimits,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct MaterializeArgs {
+    projection: PathBuf,
+    output: PathBuf,
+    /// Receipt returned by export_projection, stored as a JSON object.
+    #[arg(long)]
+    receipt: PathBuf,
+    /// Independently expected project identity.
+    #[arg(long)]
+    project: ProjectId,
+    #[command(flatten)]
+    limits: NativeLimits,
 }
 
 struct ProcessClock(Instant);
@@ -258,6 +276,48 @@ pub(crate) fn run(command: ArchiveCommand) -> Result<Value> {
                 &mut cx,
             )?;
             json!({"before":before,"after":after,"diff":diff,"native_format":2027,"archive_only":true})
+        }
+        ArchiveCommand::Materialize(args) => {
+            let MaterializeArgs {
+                projection,
+                output,
+                receipt,
+                project,
+                limits,
+            } = *args;
+            let limits = limits.adapter();
+            let maximum = limits
+                .max_total_bytes
+                .saturating_add(limits.max_records.saturating_mul(96))
+                .saturating_add(1 << 20);
+            let receipt = crate::input::read_regular(
+                &receipt,
+                8 << 10,
+                "projection receipt",
+                "projection receipt bytes",
+            )?;
+            let receipt: ExportedProjection = serde_json::from_slice(&receipt)?;
+            let (file, bytes) = crate::input::open_regular(
+                &projection,
+                maximum,
+                "model projection",
+                "projection stream bytes",
+            )?;
+            if bytes != receipt.bytes || receipt.semantically_validated {
+                return Err("invalid editor projection receipt".into());
+            }
+            let mut cx =
+                OperationContext::new(operation_limits(limits, false), &clock, &NeverCancelled)?;
+            let reader = ProjectionReader::open(
+                BufReader::new(file),
+                project,
+                limits.max_records.saturating_add(1),
+                maximum,
+                Some(receipt.expectation()),
+                &mut cx,
+            )?;
+            let rows = archive2027::materialize_projection(reader, output, limits, &mut cx)?;
+            json!({"revision":receipt.revision,"checksum":receipt.checksum,"rows":rows,"native_format":2027,"archive_only":true})
         }
         ArchiveCommand::Export {
             path,
