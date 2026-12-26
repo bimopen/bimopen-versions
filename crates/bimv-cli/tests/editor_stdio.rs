@@ -507,36 +507,89 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
         "--edit-batch-max-envelope-bytes",
         "4194304",
     ];
-    let mut editor = Editor::start(&fixture, &options);
-    let session = editor.ok(json!({"op":"open_edit","revision":fixture.base}));
-    let mut change = batch(
-        json!(fixture.base),
-        &session["session"]["declaration"],
-        b"large-resource",
-        55,
+    use bimv_editor_client::{EditTarget, EditorClient};
+    let repo = Repository::open(&fixture.path).unwrap();
+    let target = EditTarget {
+        project: fixture.project,
+        replica: repo.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    drop(repo);
+    let spawn = || {
+        fixture
+            .command(fixture.project)
+            .args(options)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = spawn();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        client.edit_batch_file_limits().unwrap().max_envelope_bytes,
+        4 << 20
     );
+    let session = client.open_edit(fixture.base).unwrap();
     let payload = vec![0xA7u8; 3 << 20];
-    change["changes"][0]["value"] = json!(payload);
-    let bytes = serde_json::to_vec(&change).unwrap();
+    let change = bimv_core::adapter::RecordBatch {
+        project: fixture.project,
+        branch: target.branch.clone(),
+        base: fixture.base,
+        declaration: session.declaration,
+        transaction: TransactionId::from_bytes([55; 16]),
+        changes: vec![bimv_core::adapter::RecordChange {
+            address: bimv_core::adapter::RecordAddress {
+                namespace: b"elements".to_vec(),
+                key: b"large-resource".to_vec(),
+            },
+            expected_blob: None,
+            value: Some(payload.clone()),
+        }],
+        message: "Save large resource".into(),
+    };
+    let (file, bytes) = client.encode_edit_batch_file(&change).unwrap();
     assert!(bytes.len() > 8 << 20);
-    let digest = ContentId::hash(&bytes);
-    let path = inbox.path().join(format!("{digest}.json"));
-    let prepare = json!({"op":"prepare_edit_file", "digest":digest});
-    editor.refuse(prepare.clone(), "invalid");
+    assert_eq!(file.digest(), ContentId::hash(&bytes));
+    let path = inbox.path().join(file.filename());
+    assert!(matches!(
+        client.prepare_edit_file(&file),
+        Err(bimv_editor_client::Error::Remote {
+            terminal: false,
+            ..
+        })
+    ));
     fs::write(&path, b"wrong bytes").unwrap();
-    editor.refuse(prepare.clone(), "invalid");
+    assert!(matches!(
+        client.prepare_edit_file(&file),
+        Err(bimv_editor_client::Error::Remote {
+            terminal: false,
+            ..
+        })
+    ));
     fs::write(&path, &bytes).unwrap();
-    let token = editor.ok(prepare)["token"].clone();
-    let committed = editor.ok(json!({"op":"commit_edit","token":token}));
-    let revision: ContentId =
-        serde_json::from_value(committed["receipt"]["revision"].clone()).unwrap();
-    editor.shutdown();
+    client.prepare_edit_file(&file).unwrap();
+    let revision = client.commit_edit().unwrap().receipt.revision;
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
 
-    let mut editor = Editor::start(&fixture, &options);
-    let recovered = editor.ok(json!({"op":"recover_edit_file","digest":digest}));
-    assert_eq!(recovered["receipt"]["revision"], json!(revision));
-    assert_eq!(recovered["receipt"]["replayed"], true);
-    editor.shutdown();
+    let mut child = spawn();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        target,
+    )
+    .unwrap();
+    let recovered = client.recover_edit_file(&file).unwrap().receipt.unwrap();
+    assert_eq!(recovered.revision, revision);
+    assert!(recovered.replayed);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
     assert_eq!(fs::read(path).unwrap(), bytes);
     let repo = Repository::open(&fixture.path).unwrap();
     let id = codec::record_id(address(b"large-resource"), &mut context()).unwrap();

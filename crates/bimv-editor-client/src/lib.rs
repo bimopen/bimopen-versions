@@ -45,6 +45,8 @@ pub use bimv_core::revision_graph::RevisionDistance;
 
 const VERSION: u8 = 1;
 const MAX_FRAME_BYTES: usize = 8 << 20;
+const MAX_EDIT_BATCH_FILE_BYTES: usize = 64 << 20;
+const MAX_EDIT_BATCH_ENVELOPE_BYTES: usize = 16 << 20;
 const MAX_VALUE_PAGE_ROWS: usize = 256;
 const MAX_BRANCH_PAGE_ROWS: u16 = 128;
 const MAX_HISTORY_PAGE_ROWS: u16 = 128;
@@ -623,6 +625,34 @@ pub struct ScenePublicationReceipt {
     pub total_bytes: u64,
 }
 
+/// Limits advertised by an editor with a private edit batch inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditBatchFileLimits {
+    pub max_file_bytes: usize,
+    pub max_envelope_bytes: usize,
+}
+
+/// Exact description of the bytes encoded for the host-owned inbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditBatchFile {
+    project: ProjectId,
+    branch: String,
+    base: ContentId,
+    declaration: ContentId,
+    digest: ContentId,
+    bytes: usize,
+}
+
+impl EditBatchFile {
+    pub fn digest(&self) -> ContentId {
+        self.digest
+    }
+
+    pub fn filename(&self) -> String {
+        format!("{}.json", self.digest)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PendingEdit {
     token: u64,
@@ -640,6 +670,7 @@ pub struct EditorClient<R, W> {
     output: W,
     target: EditTarget,
     maximum_frame: usize,
+    edit_batch_file_limits: Option<EditBatchFileLimits>,
     branches: BranchCapabilities,
     history_page_rows: u16,
     history_distance: bool,
@@ -702,6 +733,22 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 "editor target does not match expected local replica and branch",
             ));
         }
+        let edit_batch_file_limits = match (
+            greeting.edit_batch_file_bytes,
+            greeting.edit_batch_max_envelope_bytes,
+        ) {
+            (None, None) => None,
+            (Some(max_file_bytes), Some(max_envelope_bytes))
+                if (1..=MAX_EDIT_BATCH_FILE_BYTES).contains(&max_file_bytes)
+                    && (1..=MAX_EDIT_BATCH_ENVELOPE_BYTES).contains(&max_envelope_bytes) =>
+            {
+                Some(EditBatchFileLimits {
+                    max_file_bytes,
+                    max_envelope_bytes,
+                })
+            }
+            _ => return Err(Error::Protocol("invalid editor batch file limits")),
+        };
         let maximum_frame = greeting.limits.frame_bytes.min(MAX_FRAME_BYTES);
         if maximum_frame == 0 {
             return Err(Error::Protocol("invalid editor frame limit"));
@@ -787,6 +834,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             output,
             target,
             maximum_frame,
+            edit_batch_file_limits,
             history_page_rows,
             history_distance: greeting.history_distance,
             received_update_preview: greeting.received_update_preview,
@@ -2002,25 +2050,88 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(reply.session)
     }
 
+    pub fn edit_batch_file_limits(&self) -> Option<EditBatchFileLimits> {
+        self.edit_batch_file_limits
+    }
+
+    /// Encode exact bytes for the host to publish under the returned filename
+    /// in its private inbox. Keep those bytes and their descriptor for recovery.
+    pub fn encode_edit_batch_file(&self, batch: &RecordBatch) -> Result<(EditBatchFile, Vec<u8>)> {
+        self.require_target(batch)?;
+        let limits = self
+            .edit_batch_file_limits
+            .ok_or(Error::Input("editor batch file input is unavailable"))?;
+        let bytes = encode_bounded(
+            &BatchRef::from(batch),
+            limits.max_file_bytes,
+            "editor batch exceeds file size",
+        )?;
+        let file = EditBatchFile {
+            project: batch.project,
+            branch: batch.branch.clone(),
+            base: batch.base,
+            declaration: batch.declaration,
+            digest: ContentId::hash(&bytes),
+            bytes: bytes.len(),
+        };
+        Ok((file, bytes))
+    }
+
+    /// Prepare a batch whose exact bytes the host has published in the inbox.
+    pub fn prepare_edit_file(&mut self, file: &EditBatchFile) -> Result<()> {
+        self.require_batch_file(file)?;
+        self.prepare_edit_request(
+            Request::PrepareEditFile {
+                digest: file.digest,
+            },
+            file.base,
+            file.declaration,
+        )
+    }
+
+    /// Look up the original transaction through its retained inbox file.
+    pub fn recover_edit_file(&mut self, file: &EditBatchFile) -> Result<RecoveredEdit> {
+        self.require_batch_file(file)?;
+        self.recover_edit_request(
+            Request::RecoverEditFile {
+                digest: file.digest,
+            },
+            file.base,
+        )
+    }
+
     /// The caller retains the exact batch for retries and acknowledgement
     /// recovery. Preparing stages the batch. It does not publish a revision.
     pub fn prepare_edit(&mut self, batch: &RecordBatch) -> Result<()> {
         self.require_target(batch)?;
+        self.prepare_edit_request(
+            Request::PrepareEdit {
+                batch: batch.into(),
+            },
+            batch.base,
+            batch.declaration,
+        )
+    }
+
+    fn prepare_edit_request(
+        &mut self,
+        request: Request<'_>,
+        base: ContentId,
+        declaration: ContentId,
+    ) -> Result<()> {
         if self.pending.is_some() {
             return Err(Error::Input(
                 "discard the retained edit before preparing another",
             ));
         }
-        let reply: Prepared = self.request(Request::PrepareEdit {
-            batch: batch.into(),
-        })?;
+        let reply: Prepared = self.request(request)?;
         if reply.token != self.last_id {
             return self.protocol_error("prepared token does not match its request");
         }
         self.pending = Some(PendingEdit {
             token: reply.token,
-            base: batch.base,
-            declaration: batch.declaration,
+            base,
+            declaration,
             acknowledged: None,
         });
         Ok(())
@@ -2067,10 +2178,21 @@ impl<R: Read, W: Write> EditorClient<R, W> {
     /// and any subsequent attempt to the host.
     pub fn recover_edit(&mut self, batch: &RecordBatch) -> Result<RecoveredEdit> {
         self.require_target(batch)?;
-        let reply: RecoveredEdit = self.request(Request::RecoverEdit {
-            batch: batch.into(),
-        })?;
-        if !reply.is_valid_for(batch.base) {
+        self.recover_edit_request(
+            Request::RecoverEdit {
+                batch: batch.into(),
+            },
+            batch.base,
+        )
+    }
+
+    fn recover_edit_request(
+        &mut self,
+        request: Request<'_>,
+        base: ContentId,
+    ) -> Result<RecoveredEdit> {
+        let reply: RecoveredEdit = self.request(request)?;
+        if !reply.is_valid_for(base) {
             return self.protocol_error("invalid local edit recovery acknowledgement");
         }
         Ok(reply)
@@ -2456,6 +2578,20 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(())
     }
 
+    fn require_batch_file(&self, file: &EditBatchFile) -> Result<()> {
+        self.ensure_open()?;
+        let limits = self
+            .edit_batch_file_limits
+            .ok_or(Error::Input("editor batch file input is unavailable"))?;
+        if file.project != self.target.project || file.branch != self.target.branch {
+            return Err(Error::Input("batch file targets another project or branch"));
+        }
+        if file.bytes > limits.max_file_bytes {
+            return Err(Error::Input("editor batch exceeds file size"));
+        }
+        Ok(())
+    }
+
     fn ensure_open(&self) -> Result<()> {
         if self.closed {
             Err(Error::Closed)
@@ -2526,6 +2662,8 @@ struct Greeting {
     replica: NodeId,
     edit_branch: Option<String>,
     shared_admission: bool,
+    edit_batch_file_bytes: Option<usize>,
+    edit_batch_max_envelope_bytes: Option<usize>,
     #[serde(default)]
     history_distance: bool,
     #[serde(default)]
@@ -2891,6 +3029,9 @@ enum Request<'a> {
     PrepareEdit {
         batch: BatchRef<'a>,
     },
+    PrepareEditFile {
+        digest: ContentId,
+    },
     CommitEdit {
         token: u64,
     },
@@ -2900,6 +3041,9 @@ enum Request<'a> {
     CloseEdit,
     RecoverEdit {
         batch: BatchRef<'a>,
+    },
+    RecoverEditFile {
+        digest: ContentId,
     },
     RecoverEditStart {
         batch: BatchRef<'a>,
@@ -2975,6 +3119,14 @@ fn read_frame<T: DeserializeOwned>(input: &mut impl Read, maximum: usize) -> Res
 }
 
 fn encode_frame(frame: &Envelope<'_>, maximum: usize) -> Result<Vec<u8>> {
+    encode_bounded(frame, maximum, "editor request exceeds frame size")
+}
+
+fn encode_bounded(
+    value: &impl Serialize,
+    maximum: usize,
+    limit_error: &'static str,
+) -> Result<Vec<u8>> {
     struct BoundedBody {
         bytes: Vec<u8>,
         maximum: usize,
@@ -2982,7 +3134,9 @@ fn encode_frame(frame: &Envelope<'_>, maximum: usize) -> Result<Vec<u8>> {
     impl Write for BoundedBody {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             if bytes.len() > self.maximum - self.bytes.len() {
-                return Err(io::Error::other("editor request exceeds frame size"));
+                return Err(io::Error::other(
+                    "encoded editor input exceeds its byte limit",
+                ));
             }
             self.bytes.extend_from_slice(bytes);
             Ok(bytes.len())
@@ -2996,7 +3150,6 @@ fn encode_frame(frame: &Envelope<'_>, maximum: usize) -> Result<Vec<u8>> {
         bytes: Vec::new(),
         maximum,
     };
-    serde_json::to_writer(&mut body, frame)
-        .map_err(|_| Error::Input("editor request exceeds frame size"))?;
+    serde_json::to_writer(&mut body, value).map_err(|_| Error::Input(limit_error))?;
     Ok(body.bytes)
 }

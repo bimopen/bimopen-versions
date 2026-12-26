@@ -141,7 +141,11 @@ SHA-256 of the entire file. Publish the completed file before sending
 `prepare_edit_file` with `digest`. Use the ordinary preparation token and
 `commit_edit` request. Retain the exact batch and file until the receipt
 is resolved. After reconnecting, `recover_edit_file` with the same digest
-returns the same response shape as inline recovery. The host owns cleanup.
+returns the same response shape as inline recovery. A Rust host can use
+`EditorClient::edit_batch_file_limits` and `encode_edit_batch_file`, then
+publish the returned bytes under `EditBatchFile::filename` before calling
+`prepare_edit_file`. Keep the descriptor for `recover_edit_file` after
+reconnecting. The host owns file publication and cleanup.
 
 The current file ceiling is 64 MiB of JSON. The per-record encoded
 limit defaults to 1 MiB. The host can set
