@@ -424,9 +424,12 @@ A null value identifies an absent record.
 The owner reuses the verified topological order. Each page checks the
 selected revision envelopes and their needed parents in one pinned
 native read. It resolves record identities through bounded tree paths
-and reuses up to 4,096 checked nodes within the page. It reports
-`scanned`, `revision_reads`, `node_reads` and `tree_steps`. A page allows
-up to one million tree steps and 30 seconds of cooperative scan time.
+and memoizes the exact lookup result from up to 4,096 verified tree
+nodes within the page. Shared path suffixes reuse the cached result.
+They still count toward the logical path depth and page work limits.
+The page reports `scanned`, `revision_reads`, `node_reads` for actual
+node reads and `tree_steps` for logical path steps. It allows up to one
+million tree steps and 30 seconds of cooperative scan time.
 To see the actual bytes, call `read_value` with the revision and element.
 Rust hosts can call `EditorClient::record_history_limits` and
 `EditorClient::record_history`. The client checks the selected tip and

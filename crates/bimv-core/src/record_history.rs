@@ -9,6 +9,7 @@ use crate::{
 };
 use redb::ReadOnlyTable;
 use std::{
+    cmp::Ordering,
     collections::BTreeMap,
     time::{Duration, Instant},
 };
@@ -25,6 +26,12 @@ struct RevisionRecord {
     parents: Vec<ContentId>,
 }
 
+#[derive(Clone, Copy)]
+struct SearchSuffix {
+    value: Option<ContentId>,
+    steps: usize,
+}
+
 struct Scanner {
     table: ReadOnlyTable<&'static [u8], &'static [u8]>,
     project: ProjectId,
@@ -32,7 +39,8 @@ struct Scanner {
     element: ElementId,
     started: Instant,
     duration: Duration,
-    nodes: BTreeMap<ContentId, Node>,
+    suffixes: BTreeMap<ContentId, SearchSuffix>,
+    path: Vec<ContentId>,
     revisions: BTreeMap<ContentId, RevisionRecord>,
     report: RecordHistoryScan,
 }
@@ -46,13 +54,6 @@ impl Scanner {
     }
 
     fn node(&mut self, id: ContentId) -> Result<Node> {
-        if self.report.tree_steps == MAX_TREE_STEPS {
-            return Err(Error::Limit("record history tree steps"));
-        }
-        self.report.tree_steps += 1;
-        if let Some(node) = self.nodes.get(&id) {
-            return Ok(node.clone());
-        }
         self.check_time()?;
         let row = self
             .table
@@ -68,10 +69,65 @@ impl Scanner {
         }
         let node = Node::decode(bytes)?;
         self.report.node_reads += 1;
-        if self.nodes.len() < NODE_CACHE_SLOTS {
-            self.nodes.insert(id, node.clone());
-        }
         Ok(node)
+    }
+
+    fn charge_steps(&mut self, steps: usize) -> Result<()> {
+        if steps > MAX_TREE_STEPS - self.report.tree_steps {
+            return Err(Error::Limit("record history tree steps"));
+        }
+        self.report.tree_steps += steps;
+        Ok(())
+    }
+
+    fn lookup(&mut self, mut root: Option<ContentId>) -> Result<Option<ContentId>> {
+        self.path.clear();
+        let suffix = loop {
+            let Some(id) = root else {
+                break SearchSuffix {
+                    value: None,
+                    steps: 0,
+                };
+            };
+            let remaining = (tree::MAX_DEPTH + 1) - self.path.len();
+            if remaining == 0 {
+                return Err(Error::Limit("persistent tree depth"));
+            }
+            if let Some(&suffix) = self.suffixes.get(&id) {
+                if suffix.steps > remaining {
+                    return Err(Error::Limit("persistent tree depth"));
+                }
+                self.charge_steps(suffix.steps)?;
+                break suffix;
+            }
+            self.charge_steps(1)?;
+            let node = self.node(id)?;
+            self.path.push(id);
+            match self.element.cmp(&node.key) {
+                Ordering::Equal => {
+                    break SearchSuffix {
+                        value: Some(node.value),
+                        steps: 0,
+                    };
+                }
+                Ordering::Less => root = node.left,
+                Ordering::Greater => root = node.right,
+            }
+        };
+        // One element and one pinned read make a previously verified suffix
+        // reusable. Keep its logical depth and work charges on every hit.
+        let steps = self.path.len() + suffix.steps;
+        let available = NODE_CACHE_SLOTS - self.suffixes.len();
+        for (index, &id) in self.path.iter().take(available).enumerate() {
+            self.suffixes.insert(
+                id,
+                SearchSuffix {
+                    value: suffix.value,
+                    steps: steps - index,
+                },
+            );
+        }
+        Ok(suffix.value)
     }
 
     fn revision(&mut self, id: ContentId) -> Result<&RevisionRecord> {
@@ -83,7 +139,7 @@ impl Scanner {
                     "invalid record history revision context".into(),
                 ));
             }
-            let value = tree::get_with(revision.root(), self.element, |node| self.node(node))?;
+            let value = self.lookup(revision.root())?;
             self.report.revision_reads += 1;
             self.revisions.insert(
                 id,
@@ -167,7 +223,8 @@ impl Repository {
             element,
             started,
             duration,
-            nodes: BTreeMap::new(),
+            suffixes: BTreeMap::new(),
+            path: Vec::new(),
             revisions: BTreeMap::new(),
             report: RecordHistoryScan::default(),
         };
@@ -179,5 +236,74 @@ impl Repository {
         }
         scan.check_time()?;
         Ok(scan.report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redb::{Database, ReadableDatabase};
+
+    #[test]
+    fn retained_suffix_preserves_logical_steps_and_depth_limits() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::create(directory.path().join("suffix.redb")).unwrap();
+        let element = ElementId::from_bytes([0; 16]);
+        let value = ContentId::hash(b"record");
+        let write = db.begin_write().unwrap();
+        let mut roots = Vec::new();
+        {
+            let mut table = write.open_table(OBJECTS).unwrap();
+            let mut left = None;
+            for step in 0..=tree::MAX_DEPTH + 1 {
+                let key = ElementId::from_bytes((step as u128).to_be_bytes());
+                let bytes = Node {
+                    key,
+                    value,
+                    left,
+                    right: None,
+                }
+                .encode();
+                let id = ContentId::hash(&bytes);
+                table.insert(id.as_bytes().as_slice(), &*bytes).unwrap();
+                left = Some(id);
+                roots.push(id);
+            }
+        }
+        write.commit().unwrap();
+        let mut scanner = Scanner {
+            table: db.begin_read().unwrap().open_table(OBJECTS).unwrap(),
+            project: ProjectId::from_bytes([1; 16]),
+            dag: false,
+            element,
+            started: Instant::now(),
+            duration: Duration::from_secs(30),
+            suffixes: BTreeMap::new(),
+            path: Vec::new(),
+            revisions: BTreeMap::new(),
+            report: RecordHistoryScan::default(),
+        };
+
+        assert_eq!(
+            scanner.lookup(Some(roots[tree::MAX_DEPTH - 1])).unwrap(),
+            Some(value)
+        );
+        assert_eq!(scanner.report.node_reads, tree::MAX_DEPTH);
+        assert_eq!(
+            scanner.lookup(Some(roots[tree::MAX_DEPTH])).unwrap(),
+            Some(value)
+        );
+        assert_eq!(scanner.report.node_reads, tree::MAX_DEPTH + 1);
+        assert_eq!(scanner.report.tree_steps, 2 * tree::MAX_DEPTH + 1);
+        assert!(matches!(
+            scanner.lookup(Some(roots[tree::MAX_DEPTH + 1])),
+            Err(Error::Limit("persistent tree depth"))
+        ));
+
+        scanner.report.tree_steps = MAX_TREE_STEPS - tree::MAX_DEPTH;
+        assert!(matches!(
+            scanner.lookup(Some(roots[tree::MAX_DEPTH])),
+            Err(Error::Limit("record history tree steps"))
+        ));
     }
 }
