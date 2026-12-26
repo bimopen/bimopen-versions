@@ -59,9 +59,14 @@ Rust hosts can use `background_projection_export_available`,
 `cancel_projection_export`. The client checks that the completed receipt
 matches the requested revision and declaration and the final record count.
 
-The projection preserves exact record bytes for a host or for
-`import-records`; reconstruction and application to an open BIM document
-remain host operations.
+The projection preserves exact record bytes and the original adapter
+declaration. It also accepts representation-only structured archives,
+including the BIMopen 2027 archive. That capability does not enable
+incremental editing of archived data. The portable reader and outbox allow
+a bounded envelope large enough for a 64 MiB adapter payload. The
+`import-records` command still requires an incremental declaration and
+limits each input envelope to 1 MiB. Reconstruction and application to an
+open BIM document remain host operations.
 
 ## Import the first editable version
 

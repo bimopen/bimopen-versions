@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Export one exact structured revision for consumption by the local host.
-use super::{ProcessClock, invalid, require_incremental};
+use super::{ProcessClock, invalid};
 use bimv_core::{
     ContentId, Error, Repository, Result,
     adapter::{
-        Cancellation, NeverCancelled, OperationContext, OperationLimits, codec,
+        Cancellation, NeverCancelled, OperationContext, OperationLimits, ReconstructionKind, codec,
         native::{read_revision_declaration, stream_encoded_revision_records},
         projection::{MAGIC, MAX_ENVELOPE_BYTES},
     },
@@ -71,7 +71,11 @@ impl Outbox {
         if actual != declaration {
             return Err(invalid("projection adapter declaration mismatch"));
         }
-        require_incremental(&adapter)?;
+        if adapter.descriptor.reconstruction != ReconstructionKind::ExactRecords {
+            return Err(invalid(
+                "projection export requires exact record reconstruction",
+            ));
+        }
         let encoded = codec::encode_declaration(&adapter, &mut cx)?;
         if ContentId::hash(&encoded) != declaration {
             return Err(Error::Integrity(

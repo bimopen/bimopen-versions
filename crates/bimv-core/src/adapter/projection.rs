@@ -7,7 +7,15 @@ use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 
 pub const MAGIC: &[u8; 8] = b"BIMVPRJ1";
-pub const MAX_ENVELOPE_BYTES: usize = 1 << 20;
+/// Maximum canonical envelope, allowing a 64 MiB adapter payload and framing.
+pub const MAX_ENVELOPE_BYTES: usize = (64 << 20) + (8 << 10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectionLimits {
+    pub records: usize,
+    pub bytes: usize,
+    pub envelope_bytes: usize,
+}
 
 /// Identity and size returned by a successful export. The host obtains these
 /// from the supervising service and checks them while staging the projection.
@@ -22,6 +30,7 @@ pub struct ProjectionExpectation {
 struct Input<R> {
     reader: R,
     remaining: usize,
+    max_envelope_bytes: usize,
     hash: Option<Sha256>,
 }
 
@@ -55,7 +64,7 @@ impl<R: Read> Input<R> {
         let mut length = [0; 4];
         self.read(&mut length, cx)?;
         let length = u32::from_be_bytes(length) as usize;
-        if length > MAX_ENVELOPE_BYTES || length > self.remaining {
+        if length > self.max_envelope_bytes || length > self.remaining {
             return Err(Error::Limit("projection envelope bytes"));
         }
         cx.reserve_staging(length)?;
@@ -106,13 +115,34 @@ impl<R: Read> ProjectionReader<R> {
         expected: Option<ProjectionExpectation>,
         cx: &mut OperationContext<'_>,
     ) -> Result<Self> {
-        if expected.is_some_and(|expected| expected.bytes > max_bytes) {
+        Self::open_with_limits(
+            reader,
+            project,
+            ProjectionLimits {
+                records: max_records,
+                bytes: max_bytes,
+                envelope_bytes: MAX_ENVELOPE_BYTES,
+            },
+            expected,
+            cx,
+        )
+    }
+
+    pub fn open_with_limits(
+        reader: R,
+        project: ProjectId,
+        limits: ProjectionLimits,
+        expected: Option<ProjectionExpectation>,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        if expected.is_some_and(|expected| expected.bytes > limits.bytes) {
             return Err(Error::Limit("projection stream bytes"));
         }
-        let maximum_bytes = expected.map_or(max_bytes, |expected| expected.bytes);
+        let maximum_bytes = expected.map_or(limits.bytes, |expected| expected.bytes);
         let mut input = Input {
             reader,
             remaining: maximum_bytes,
+            max_envelope_bytes: limits.envelope_bytes.min(MAX_ENVELOPE_BYTES),
             hash: expected.map(|_| Sha256::new()),
         };
         let mut magic = [0; 8];
@@ -143,7 +173,7 @@ impl<R: Read> ProjectionReader<R> {
         }
         let records = usize::try_from(records)
             .ok()
-            .filter(|&count| count <= max_records)
+            .filter(|&count| count <= limits.records)
             .ok_or(Error::Limit("projection records"))?;
         Ok(Self {
             input,

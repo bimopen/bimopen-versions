@@ -5,7 +5,7 @@ use crate::editor_service::{require_incremental, require_working_branch};
 use bimv_core::adapter::{
     Clock, NeverCancelled, OperationContext, OperationLimits,
     native::{ImportModel, StagedRecordSave},
-    projection::{MAX_ENVELOPE_BYTES, ProjectionReader},
+    projection::{ProjectionLimits, ProjectionReader},
 };
 use bimv_core::{Error, ProjectId, Repository, RepositoryProfile, Result, TransactionId};
 use clap::Args;
@@ -15,6 +15,8 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+
+const MAX_IMPORT_ENVELOPE_BYTES: usize = 1 << 20;
 
 #[derive(Args)]
 pub(crate) struct ImportArgs {
@@ -74,7 +76,7 @@ pub(crate) fn run(args: ImportArgs) -> Result<Value> {
         .max_records
         .checked_add(1)
         .ok_or(Error::Limit("projection records"))?;
-    limits.max_value_bytes = MAX_ENVELOPE_BYTES;
+    limits.max_value_bytes = MAX_IMPORT_ENVELOPE_BYTES;
     limits.max_commit_bytes = args.max_bytes;
     if args.message.len() > limits.max_message_bytes {
         return Err(Error::Limit("projection commit message"));
@@ -100,11 +102,14 @@ pub(crate) fn run(args: ImportArgs) -> Result<Value> {
         &clock,
         &NeverCancelled,
     )?;
-    let input = ProjectionReader::open(
+    let input = ProjectionReader::open_with_limits(
         stdin.lock(),
         args.project,
-        args.max_records,
-        args.max_bytes,
+        ProjectionLimits {
+            records: args.max_records,
+            bytes: args.max_bytes,
+            envelope_bytes: MAX_IMPORT_ENVELOPE_BYTES,
+        },
         None,
         &mut cx,
     )?;

@@ -3709,3 +3709,27 @@ transfer or blocked filesystem I/O.
 
 CLI SHA-256 `d033a0ad585ed90c9b175ac4cd196906d8962bae76de0664f0b7070c30a8f814`.
 Harness SHA-256 `54acf838c94490aecfa5437cc02012bdb49b7d0ac33cf6e3aafd5b13b8a2bd74`.
+
+## Editor projection export of distributed BIMopen 2027 samples
+
+A Linux x86-64 debug build based on `5479e42` with the exact-record
+archive projection change imported the distributed samples into separate
+temporary repositories. For each repository the Rust client exported the
+exact archived revision through the background editor protocol and
+verified the resulting file through the portable projection reader.
+A separate read-only archive scan matched every record address, payload
+length and SHA-256 digest. The source files retained their original
+checksums. Both declarations retained representation-only identity with
+incremental editing disabled.
+
+| Sample | Projection records | Projection bytes | Largest record payload | Export | Reader verification |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Garden | 1,418 | 47,282,302 | 25,880,624 bytes | 5.99 s | 6.53 s |
+| Villa Aurora | 1,905 | 6,032,740 | 1,705,634 bytes | 0.88 s | 0.82 s |
+
+The counts include the archive inventory record and exclude the adapter
+declaration. Reader verification includes building the test's address and
+digest map, separate from the independent source scan. These are debug
+qualification timings from one run per sample. They establish the exact
+record handoff for these archives, with no host document application or
+semantic merge in the measured path.
