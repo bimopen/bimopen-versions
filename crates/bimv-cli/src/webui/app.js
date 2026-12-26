@@ -80,6 +80,7 @@
     if (!response.ok) {
       const error = new Error(await response.text());
       error.status = response.status;
+      error.retryable = response.status === 503 && response.headers.has("Retry-After");
       throw error;
     }
     return response.json();
@@ -126,10 +127,19 @@
     const request = ++branchRequest;
     const query = new URLSearchParams({ limit: "64" });
     if (after) query.set("after", after);
-    const [data, project] = await Promise.all([
-      api(`/api/branches?${query}`),
-      projectId === null ? api("/api/project") : null,
-    ]);
+    let data, project;
+    try {
+      [data, project] = await Promise.all([
+        api(`/api/branches?${query}`),
+        projectId === null ? api("/api/project") : null,
+      ]);
+    } catch (error) {
+      if (request !== branchRequest) return;
+      if (!error.retryable) throw error;
+      status.textContent = "Branch update is temporarily busy. Select Refresh to retry.";
+      status.classList.remove("error");
+      return;
+    }
     if (request !== branchRequest) return;
     if (project) {
       projectId = project.project;

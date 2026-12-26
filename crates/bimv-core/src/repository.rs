@@ -539,19 +539,25 @@ impl Repository {
     /// exclusive cursor is a name boundary and may outlive the named ref.
     /// The page checks reference framing without walking revision closure.
     pub fn branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
-        self.branch_page_in_scope(after, limit, false)
+        self.branch_page_in_scope(after, limit, false, true)
+    }
+    /// Observe a branch page without waiting if the native storage floor is held.
+    /// Successful pages pass the same storage checks as `branch_page`.
+    pub fn try_branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        self.branch_page_in_scope(after, limit, false, false)
     }
     /// Observe a bounded page of live references in the `received/` namespace.
     /// The exclusive cursor must be a valid name in that namespace and may
     /// outlive the named ref. The page checks reference framing only.
     pub fn received_branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
-        self.branch_page_in_scope(after, limit, true)
+        self.branch_page_in_scope(after, limit, true, true)
     }
     fn branch_page_in_scope(
         &self,
         after: Option<&str>,
         limit: u16,
         received_only: bool,
+        wait_for_floor: bool,
     ) -> Result<BranchPage> {
         const RECEIVED_PREFIX: &str = "received/";
         if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&limit) {
@@ -563,7 +569,11 @@ impl Repository {
                 return Err(Error::Invalid("cursor must name a received branch".into()));
             }
         }
-        let tx = self.db.begin_read()?;
+        let tx = if wait_for_floor {
+            self.db.begin_read()?
+        } else {
+            self.db.try_begin_read()?
+        };
         crate::merge_store::project(&tx.open_table(META)?, self)?;
         let refs = tx.open_table(REFS)?;
         let mut rows = if received_only {

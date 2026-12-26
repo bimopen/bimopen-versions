@@ -638,8 +638,10 @@ impl WebService {
         let result = match request.target.as_str() {
             "/api/project" => self.project(),
             _ if request.target.starts_with("/api/revision?") => self.revision(&request.target),
-            "/api/branches" => self.branches("/api/branches"),
-            _ if request.target.starts_with("/api/branches?") => self.branches(&request.target),
+            "/api/branches" => return self.branches("/api/branches"),
+            _ if request.target.starts_with("/api/branches?") => {
+                return self.branches(&request.target);
+            }
             "/api/reviews" => self.reviews("/api/reviews"),
             _ if request.target.starts_with("/api/reviews?") => self.reviews(&request.target),
             _ if request.target.starts_with("/api/review-history?") => {
@@ -714,13 +716,25 @@ impl WebService {
         .map_err(|error| error.to_string())
     }
 
-    fn branches(&self, target: &str) -> Result<Vec<u8>, String> {
-        let (after, limit) = branches_query(target)?;
-        let page = self
-            .repo
-            .branch_page(after.as_deref(), limit)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_vec(&page).map_err(|error| error.to_string())
+    fn branches(&self, target: &str) -> Response {
+        let (after, limit) = match branches_query(target) {
+            Ok(query) => query,
+            Err(error) => return Response::text(400, &error),
+        };
+        match self.repo.try_branch_page(after.as_deref(), limit) {
+            Ok(page) => match serde_json::to_vec(&page) {
+                Ok(bytes) => Response::json(200, bytes),
+                Err(_) => Response::text(500, "Could not encode branch references."),
+            },
+            Err(Error::StorageBusy(_)) => {
+                Response::text(503, "Branch references are briefly unavailable.")
+                    .header("Retry-After", "1")
+            }
+            Err(Error::Invalid(message)) => Response::text(400, &message),
+            Err(error) => {
+                Response::text(500, &format!("Could not verify branch references: {error}"))
+            }
+        }
     }
 
     fn reviews(&self, target: &str) -> Result<Vec<u8>, String> {
@@ -3043,23 +3057,21 @@ mod tests {
             allow_review_writes: true,
         };
 
-        let first = service.branches("/api/branches?limit=1").unwrap();
-        let first: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        let page = |target: &str| {
+            let response = service.branches(target);
+            assert_eq!(response.status, 200);
+            serde_json::from_slice::<serde_json::Value>(&response.body).unwrap()
+        };
+        let first = page("/api/branches?limit=1");
         assert_eq!(first["branches"][0]["name"], "alpha");
         let cursor = first["next_after"].as_str().unwrap();
-        let second = service
-            .branches(&format!(
-                "/api/branches?after={}&limit=1",
-                cursor.replace('/', "%2F")
-            ))
-            .unwrap();
-        let second: serde_json::Value = serde_json::from_slice(&second).unwrap();
+        let second = page(&format!(
+            "/api/branches?after={}&limit=1",
+            cursor.replace('/', "%2F")
+        ));
         assert_eq!(second["branches"][0]["name"], "beta/phase");
         let cursor = second["next_after"].as_str().unwrap();
-        let third = service
-            .branches(&format!("/api/branches?after={cursor}&limit=1"))
-            .unwrap();
-        let third: serde_json::Value = serde_json::from_slice(&third).unwrap();
+        let third = page(&format!("/api/branches?after={cursor}&limit=1"));
         assert_eq!(third["branches"][0]["name"], "main");
         assert!(third["next_after"].is_null());
     }

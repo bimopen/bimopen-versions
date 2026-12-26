@@ -168,6 +168,9 @@ above a single model entry. When opening a project with an empty main,
 the page prefers a saved working branch among the loaded branches, with
 received revisions still accessible in the selector. Refresh retains the
 loaded history when the selected branch and exact head are unchanged.
+If a native publication holds the storage floor, the branch page
+returns a retryable response without replacing the visible branch list
+or selection. Refresh again to retrieve verified live references.
 The page reads the exact head's message without
 traversing the revision graph. Selecting the model opens its read-only viewer
 at that revision. Branch history allows opening an older revision and
