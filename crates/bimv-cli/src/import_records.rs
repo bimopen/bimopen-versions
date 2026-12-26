@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAGIC: &[u8; 8] = b"BIMVPRJ1";
-const MAX_ENVELOPE_BYTES: usize = 1 << 20;
+pub(crate) const MAGIC: &[u8; 8] = b"BIMVPRJ1";
+pub(crate) const MAX_ENVELOPE_BYTES: usize = 1 << 20;
 
 #[derive(Args)]
 pub(crate) struct ImportArgs {

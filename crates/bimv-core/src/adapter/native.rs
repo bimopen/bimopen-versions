@@ -469,6 +469,20 @@ pub fn stream_revision_records(
     sink: &mut dyn RecordSink,
     cx: &mut OperationContext<'_>,
 ) -> Result<()> {
+    stream_encoded_revision_records(repository, revision, expected, cx, |record, _, cx| {
+        sink.record(record, cx)
+    })
+}
+
+/// Visit the verified canonical record bytes without re-encoding payloads.
+/// A consumer must only publish its output after the full scan succeeds.
+pub fn stream_encoded_revision_records(
+    repository: &Repository,
+    revision: ContentId,
+    expected: &AdapterDescriptor,
+    cx: &mut OperationContext<'_>,
+    mut visit: impl FnMut(RecordRef<'_>, &[u8], &mut OperationContext<'_>) -> Result<()>,
+) -> Result<()> {
     cx.check()?;
     repository.check_storage_health()?;
     let capabilities = repository.local_draft_capabilities()?;
@@ -484,7 +498,7 @@ pub fn stream_revision_records(
         revision,
         declaration_id,
         cx,
-        |_, _, record, _, cx| sink.record(record, cx),
+        |_, _, record, bytes, cx| visit(record, bytes, cx),
     )?;
     repository.check_local_draft_capabilities(capabilities)?;
     repository.check_storage_health()

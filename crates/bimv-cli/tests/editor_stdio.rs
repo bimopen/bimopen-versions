@@ -1771,10 +1771,21 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
     };
     drop(repository);
 
+    let outbox = local._directory.path().join("projection-outbox");
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&outbox).unwrap();
     let start = || {
         let mut child = local
             .command(local.project)
-            .args(["--edit-branch", "main"])
+            .args(["--edit-branch", "main", "--projection-outbox"])
+            .arg(&outbox)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -1792,7 +1803,7 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
     assert!(preview.working_is_ancestor());
     assert_eq!(preview.distance.right_only, 2);
     assert!(preview.matching_adapter_declaration && !preview.prepared_edit);
-    client.open_edit(local.base).unwrap();
+    let session = client.open_edit(local.base).unwrap();
     let draft = client
         .start_received_integration_with_base(
             WorkflowOperationId::from_bytes([61; 16]),
@@ -1816,6 +1827,21 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
     assert!(!confirmed.model_receipt.replayed);
     assert!(confirmed.edit_session_closed);
     let merged = confirmed.model_receipt.revision;
+    assert!(client.projection_export_available());
+    assert!(
+        client
+            .export_projection(merged, ContentId::hash(b"incorrect declaration"))
+            .is_err()
+    );
+    assert!(fs::read_dir(&outbox).unwrap().next().is_none());
+    let projection = client
+        .export_projection(merged, session.declaration)
+        .unwrap();
+    let path = outbox.join(&projection.file);
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(projection.records, 2);
+    assert_eq!(projection.bytes, bytes.len());
+    assert_eq!(projection.checksum, ContentId::hash(&bytes));
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
 
@@ -1826,6 +1852,23 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
         .unwrap();
     assert_eq!(retried.model_receipt.revision, merged);
     assert!(retried.model_receipt.replayed);
+    assert_eq!(
+        client
+            .export_projection(merged, session.declaration)
+            .unwrap(),
+        projection
+    );
+    assert_eq!(fs::read_dir(&outbox).unwrap().count(), 1);
+    let mut damaged = bytes.clone();
+    damaged[0] ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    assert!(
+        client
+            .export_projection(merged, session.declaration)
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    fs::write(&path, &bytes).unwrap();
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
 
@@ -1840,6 +1883,33 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
     );
     assert_ne!(merged, theirs);
     repository.verify(Default::default()).unwrap();
+    let restored_path = local._directory.path().join("restored-projection");
+    Repository::create(&restored_path, local.project).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .arg("import-records")
+        .arg(&restored_path)
+        .args([
+            "--project",
+            &local.project.to_string(),
+            "--branch",
+            "main",
+            "--transaction",
+            &TransactionId::from_bytes([69; 16]).to_string(),
+        ])
+        .stdin(File::open(&path).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let restored = Repository::open(&restored_path).unwrap();
+    let tip = restored.head("main").unwrap().unwrap();
+    assert_eq!(
+        restored.bounded_revision_envelope(tip).unwrap().root(),
+        result.root()
+    );
 }
 
 #[test]

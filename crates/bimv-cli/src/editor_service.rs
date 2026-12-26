@@ -13,6 +13,8 @@ mod history;
 mod integration;
 #[path = "editor_open.rs"]
 mod opening;
+#[path = "editor_projection.rs"]
+mod projection;
 #[path = "editor_replay.rs"]
 mod replay;
 use crate::{
@@ -96,6 +98,9 @@ pub(crate) struct ServiceArgs {
     /// Enable explicit scene publication to a private prepared-transfer directory.
     #[arg(long)]
     scene_outbox: Option<PathBuf>,
+    /// Enable explicit exports to a private model projection directory.
+    #[arg(long)]
+    projection_outbox: Option<PathBuf>,
     /// Serve a private read-only browser preview in this process.
     #[arg(long)]
     web_preview: bool,
@@ -186,6 +191,10 @@ enum Request {
     ReadValue {
         revision: ContentId,
         element: ElementId,
+    },
+    ExportProjection {
+        revision: ContentId,
+        declaration: ContentId,
     },
     RevisionDeclaration {
         revision: ContentId,
@@ -439,6 +448,7 @@ enum Reply {
     Value {
         value: Option<Vec<u8>>,
     },
+    Projection(projection::Exported),
     RevisionDeclaration {
         revision: ContentId,
         declaration_id: Option<ContentId>,
@@ -544,6 +554,7 @@ struct Service<'repo> {
     cache_jobs: Option<cache_jobs::Jobs>,
     scene_inbox: Option<SceneInbox>,
     scene_attachment_limits: crate::scenes::SceneAttachmentLimits,
+    projection_outbox: Option<projection::Outbox>,
     scene_outbox: Option<SceneOutbox>,
     maintenance: MaintenanceLimits,
     baseline_limits: OperationLimits,
@@ -898,6 +909,18 @@ impl<'repo> Service<'repo> {
             Request::ReadValue { revision, element } => Ok(Reply::Value {
                 value: self.repo.value_bounded(revision, element, VALUE_BYTES)?,
             }),
+            Request::ExportProjection {
+                revision,
+                declaration,
+            } => {
+                let outbox = self
+                    .projection_outbox
+                    .as_ref()
+                    .ok_or_else(|| invalid("editor was launched without a projection outbox"))?;
+                let exported =
+                    outbox.export(self.repo, revision, declaration, self.baseline_limits)?;
+                Ok(Reply::Projection(exported))
+            }
             Request::RevisionDeclaration { revision } => {
                 let mut cx =
                     OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
@@ -1535,6 +1558,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
         .map(|outbox| SceneOutbox::open(&args.path, outbox, args.transfer.limits(native)))
         .transpose()?;
     let structured_integration = branch.is_some() && repo.supports_merge_dag()?;
+    let projection_outbox = args
+        .projection_outbox
+        .as_deref()
+        .map(|outbox| projection::Outbox::open(&args.path, outbox))
+        .transpose()?;
     let ref_events = repo.supports_ref_events()?;
     let structured_replay = branch.is_some() && ref_events;
     let preview = args
@@ -1577,6 +1605,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);
+    ready["projection_export"] = json!(projection_outbox.is_some());
     ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);
@@ -1608,6 +1637,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
                 .as_ref()
                 .map(|intake| cache_jobs::Jobs::open(scope, intake, repo.project()))
                 .transpose()?,
+            projection_outbox,
             scene_inbox,
             scene_attachment_limits,
             scene_outbox,

@@ -28,6 +28,25 @@ account's repository permissions. Keep both pipes private to the supervising
 process. There is no socket or listener. Other commands that need an open
 native repository may return `storage_busy` while this child owns it.
 
+## Export an exact projection to the host
+
+Start the owner with `--projection-outbox PATH` using an existing private
+directory separate from the repository. When the greeting advertises
+`projection_export`, call `export_projection` with the exact `revision` and
+its `declaration` ID. The owner verifies the retained structured records and
+writes a complete `BIMVPRJ1` projection as `REVISION.bimvprj` in the outbox
+after verification succeeds. The response includes the filename, checksum,
+byte and record counts, and `semantically_validated: false`. Rust hosts can
+call `EditorClient::export_projection`. The host checks the checksum before
+using the projection and owns the files' lifecycle.
+
+Repeating the export compares an existing file against the regenerated
+projection. The owner refuses mismatched files and leaves them in place.
+The baseline scan and output limits apply and the call runs synchronously.
+The projection preserves exact record bytes for a host or for
+`import-records`; reconstruction and application to an open BIM document
+remain host operations.
+
 ## Import the first editable version
 
 Before launching `serve-stdio`, the host can import a complete structured

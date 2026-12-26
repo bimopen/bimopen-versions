@@ -238,6 +238,18 @@ struct BranchCapabilities {
     delete_merged: bool,
 }
 
+/// A complete canonical record projection in the configured local outbox.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ExportedProjection {
+    pub revision: ContentId,
+    pub declaration: ContentId,
+    pub file: String,
+    pub checksum: ContentId,
+    pub bytes: usize,
+    pub records: u64,
+    pub semantically_validated: bool,
+}
+
 /// A read-only observation of the exact working and received revisions.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ReceivedUpdatePreview {
@@ -644,6 +656,7 @@ pub struct EditorClient<R, W> {
     integration_workspace_pages: bool,
     integration_preview: bool,
     revision_declarations: bool,
+    projection_export: bool,
     scene_file_bytes: Option<usize>,
     preview_scene_file_bytes: Option<usize>,
     scene_package_limits: Option<ScenePackageLimits>,
@@ -797,6 +810,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             integration_workspace_pages: greeting.integration_workspace_pages,
             integration_preview: greeting.integration_preview,
             revision_declarations: greeting.revision_declarations,
+            projection_export: greeting.projection_export,
             scene_file_bytes: greeting.scene_file_bytes.filter(|&bytes| bytes > 0),
             preview_scene_file_bytes: greeting.preview_scene_file_bytes.filter(|&bytes| bytes > 0),
             scene_package_limits: greeting.scene_package_limits,
@@ -958,6 +972,36 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid editor branch deletion acknowledgement");
         }
         Ok(())
+    }
+
+    pub fn projection_export_available(&self) -> bool {
+        self.projection_export
+    }
+
+    /// Export exact records for a retained revision. The host resolves the
+    /// returned filename under the configured outbox and checks its checksum.
+    pub fn export_projection(
+        &mut self,
+        revision: ContentId,
+        declaration: ContentId,
+    ) -> Result<ExportedProjection> {
+        if !self.projection_export {
+            return Err(Error::Input("editor projection export is unavailable"));
+        }
+        let exported: ExportedProjection = self.request(Request::ExportProjection {
+            revision,
+            declaration,
+        })?;
+        if exported.revision != revision
+            || exported.declaration != declaration
+            || exported.file != format!("{revision}.bimvprj")
+            || exported.bytes < 20
+            || exported.records > (exported.bytes as u64 - 20) / 4
+            || exported.semantically_validated
+        {
+            return self.protocol_error("invalid editor projection export receipt");
+        }
+        Ok(exported)
     }
 
     pub fn received_update_preview_available(&self) -> bool {
@@ -2415,6 +2459,8 @@ struct Greeting {
     #[serde(default)]
     revision_declarations: bool,
     #[serde(default)]
+    projection_export: bool,
+    #[serde(default)]
     received_branch_pages: bool,
     #[serde(default)]
     branch_create: bool,
@@ -2519,6 +2565,10 @@ struct Envelope<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    ExportProjection {
+        revision: ContentId,
+        declaration: ContentId,
+    },
     RevisionDeclaration {
         revision: ContentId,
     },
