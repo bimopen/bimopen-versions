@@ -3,20 +3,18 @@
 //! Bounded host projection input for an initial editable revision.
 use crate::editor_service::{require_incremental, require_working_branch};
 use bimv_core::adapter::{
-    Clock, NeverCancelled, OperationContext, OperationLimits, RecordSink, codec,
+    Clock, NeverCancelled, OperationContext, OperationLimits,
     native::{ImportModel, StagedRecordSave},
+    projection::{MAX_ENVELOPE_BYTES, ProjectionReader},
 };
 use bimv_core::{Error, ProjectId, Repository, RepositoryProfile, Result, TransactionId};
 use clap::Args;
 use serde_json::{Value, json};
 use std::{
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal},
     path::PathBuf,
     time::{Duration, Instant},
 };
-
-pub(crate) const MAGIC: &[u8; 8] = b"BIMVPRJ1";
-pub(crate) const MAX_ENVELOPE_BYTES: usize = 1 << 20;
 
 #[derive(Args)]
 pub(crate) struct ImportArgs {
@@ -50,66 +48,6 @@ struct ProcessClock(Instant);
 impl Clock for ProcessClock {
     fn now(&self) -> Duration {
         self.0.elapsed()
-    }
-}
-
-struct Input<R> {
-    reader: R,
-    remaining: usize,
-}
-
-impl<R: Read> Input<R> {
-    fn read(&mut self, bytes: &mut [u8]) -> Result<()> {
-        if bytes.len() > self.remaining {
-            return Err(Error::Limit("projection stream bytes"));
-        }
-        self.reader.read_exact(bytes).map_err(|error| {
-            if error.kind() == io::ErrorKind::UnexpectedEof {
-                Error::Invalid("truncated projection stream".into())
-            } else {
-                Error::Io(error)
-            }
-        })?;
-        self.remaining -= bytes.len();
-        Ok(())
-    }
-
-    fn field<T>(
-        &mut self,
-        cx: &mut OperationContext<'_>,
-        decode: impl FnOnce(&[u8], &mut OperationContext<'_>) -> Result<T>,
-    ) -> Result<T> {
-        cx.check()?;
-        let mut length = [0; 4];
-        self.read(&mut length)?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length > MAX_ENVELOPE_BYTES || length > self.remaining {
-            return Err(Error::Limit("projection envelope bytes"));
-        }
-        cx.reserve_staging(length)?;
-        let result = (|| {
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(length)
-                .map_err(|_| Error::Limit("projection envelope allocation"))?;
-            bytes.resize(length, 0);
-            self.read(&mut bytes)?;
-            decode(&bytes, cx)
-        })();
-        cx.release_staging(length)?;
-        result
-    }
-
-    fn require_eof(&mut self) -> Result<()> {
-        let mut byte = [0];
-        loop {
-            match self.reader.read(&mut byte) {
-                Ok(0) => return Ok(()),
-                Ok(_) => return Err(Error::Invalid("trailing projection stream bytes".into())),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
     }
 }
 
@@ -162,38 +100,18 @@ pub(crate) fn run(args: ImportArgs) -> Result<Value> {
         &clock,
         &NeverCancelled,
     )?;
-    let mut input = Input {
-        reader: stdin.lock(),
-        remaining: args.max_bytes,
-    };
-    let mut magic = [0; 8];
-    input.read(&mut magic)?;
-    if &magic != MAGIC {
-        return Err(Error::Invalid(
-            "unsupported projection stream version".into(),
-        ));
-    }
-    let declaration = input.field(&mut cx, codec::decode_declaration)?;
-    if declaration.project != args.project {
-        return Err(Error::Invalid(
-            "adapter declaration belongs to another project".into(),
-        ));
-    }
-    require_incremental(&declaration)?;
-    let mut count = [0; 8];
-    input.read(&mut count)?;
-    let records = usize::try_from(u64::from_be_bytes(count))
-        .ok()
-        .filter(|&count| count <= args.max_records)
-        .ok_or(Error::Limit("projection records"))?;
+    let input = ProjectionReader::open(
+        stdin.lock(),
+        args.project,
+        args.max_records,
+        args.max_bytes,
+        None,
+        &mut cx,
+    )?;
+    require_incremental(input.declaration())?;
+    let records = input.records();
     let mut staged = StagedRecordSave::new(&args.path, args.max_bytes, records, &cx)?;
-    for _ in 0..records {
-        input.field(&mut cx, |bytes, cx| {
-            let (_, record) = codec::decode_record_envelope(bytes, cx)?;
-            staged.record(record, cx)
-        })?;
-    }
-    input.require_eof()?;
+    let declaration = input.visit(&mut staged, &mut cx)?;
     let receipt = staged.import(
         &repository,
         &ImportModel {

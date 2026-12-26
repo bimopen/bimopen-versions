@@ -1842,6 +1842,47 @@ fn editor_integrates_a_received_descendant_with_exact_records_and_retains_both_p
     assert_eq!(projection.records, 2);
     assert_eq!(projection.bytes, bytes.len());
     assert_eq!(projection.checksum, ContentId::hash(&bytes));
+    struct HostStage(BTreeMap<Vec<u8>, Vec<u8>>);
+    impl RecordSink for HostStage {
+        fn record(&mut self, record: RecordRef<'_>, _: &mut OperationContext<'_>) -> Result<()> {
+            assert!(
+                self.0
+                    .insert(record.address.key.to_vec(), record.value.to_vec())
+                    .is_none()
+            );
+            Ok(())
+        }
+    }
+    use bimv_core::adapter::projection::ProjectionReader;
+    use std::collections::BTreeMap;
+    let read = |input: &[u8], sink: &mut HostStage| -> Result<_> {
+        let mut cx = context();
+        ProjectionReader::open(
+            input,
+            local.project,
+            10,
+            1 << 20,
+            Some(projection.expectation()),
+            &mut cx,
+        )?
+        .visit(sink, &mut cx)
+    };
+    let mut host = HostStage(BTreeMap::new());
+    let declaration = read(&bytes, &mut host).unwrap();
+    assert_eq!(declaration.project, local.project);
+    assert_eq!(
+        host.0,
+        BTreeMap::from([(b"base".to_vec(), vec![4]), (b"new".to_vec(), vec![4])])
+    );
+    let mut corrupt = bytes.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    let mut provisional = HostStage(BTreeMap::new());
+    assert!(matches!(
+        read(&corrupt, &mut provisional),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(provisional.0.len(), 2);
+
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
 

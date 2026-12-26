@@ -250,6 +250,18 @@ pub struct ExportedProjection {
     pub semantically_validated: bool,
 }
 
+impl ExportedProjection {
+    /// Provide the receipt fields required for portable stream verification.
+    pub fn expectation(&self) -> bimv_core::adapter::projection::ProjectionExpectation {
+        bimv_core::adapter::projection::ProjectionExpectation {
+            declaration: self.declaration,
+            checksum: self.checksum,
+            bytes: self.bytes,
+            records: self.records,
+        }
+    }
+}
+
 /// A read-only observation of the exact working and received revisions.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ReceivedUpdatePreview {

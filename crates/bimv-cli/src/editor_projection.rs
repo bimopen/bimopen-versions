@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Export one exact structured revision for consumption by the local host.
 use super::{ProcessClock, invalid, require_incremental};
-use crate::import_records::{MAGIC, MAX_ENVELOPE_BYTES};
 use bimv_core::{
     ContentId, Error, Repository, Result,
     adapter::{
         NeverCancelled, OperationContext, OperationLimits, codec,
         native::{read_revision_declaration, stream_encoded_revision_records},
+        projection::{MAGIC, MAX_ENVELOPE_BYTES},
     },
 };
 use serde::Serialize;

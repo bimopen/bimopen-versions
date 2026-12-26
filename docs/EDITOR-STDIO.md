@@ -37,8 +37,12 @@ its `declaration` ID. The owner verifies the retained structured records and
 writes a complete `BIMVPRJ1` projection as `REVISION.bimvprj` in the outbox
 after verification succeeds. The response includes the filename, checksum,
 byte and record counts, and `semantically_validated: false`. Rust hosts can
-call `EditorClient::export_projection`. The host checks the checksum before
-using the projection and owns the files' lifecycle.
+call `EditorClient::export_projection` and pass the receipt's
+`expectation()` to `bimv_core::adapter::projection::ProjectionReader`.
+The reader checks the declaration, count, exact byte length and checksum
+while streaming borrowed records into a host sink. The host stages those
+records, enforces address uniqueness and applies them only after the
+reader returns success. The host owns the files' lifecycle.
 
 Repeating the export compares an existing file against the regenerated
 projection. The owner refuses mismatched files and leaves them in place.
