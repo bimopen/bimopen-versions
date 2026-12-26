@@ -596,6 +596,15 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
             ..
         })
     ));
+    // A valid but differently encoded batch still fails the exact-byte check.
+    let mut different = bytes.clone();
+    different.push(b' ');
+    fs::write(&path, different).unwrap();
+    assert!(matches!(
+        client.prepare_edit_file(&file),
+        Err(ClientError::Remote { message, terminal: false, .. })
+            if message.contains("digest mismatch")
+    ));
     fs::remove_file(&path).unwrap();
     temporary.persist_noclobber(&path).unwrap();
     client.prepare_edit_file(&file).unwrap();

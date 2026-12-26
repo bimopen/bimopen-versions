@@ -153,7 +153,10 @@ reconnecting. When the greeting advertises
 call `EditorClient::start_recover_edit_file`. The worker reads the file
 and verifies the receipt while the editor can answer independent
 requests. Use the existing recovery poll and cancel operations.
-Cancellation is cooperative and does not interrupt an active file read.
+The server decodes and hashes bounded file blocks without a separate
+whole-file JSON buffer. Decoded records still occupy memory until
+preparation or receipt verification finishes. Cancellation is checked
+between block reads and cannot interrupt a blocked operating-system read.
 The host owns file publication and cleanup.
 
 The current file ceiling is 64 MiB of JSON. The per-record encoded

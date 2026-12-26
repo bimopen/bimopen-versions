@@ -242,7 +242,7 @@ impl<'repo> Jobs<'repo> {
                             if cancel.is_cancelled() {
                                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
                             }
-                            let wire = super::read_batch_file(&directory, digest)?;
+                            let wire = super::read_batch_file(&directory, digest, cancel)?;
                             if wire.base != revision {
                                 return Err(invalid(
                                     "edit batch file revision differs from recovery request",

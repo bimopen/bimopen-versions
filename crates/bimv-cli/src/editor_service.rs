@@ -54,8 +54,9 @@ use bimv_exchange::{
 use clap::Args;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
-    io::{self, IsTerminal, Read, Write},
+    io::{self, BufReader, IsTerminal, Read, Write},
     path::PathBuf,
     sync::Arc,
     thread,
@@ -430,25 +431,65 @@ impl WireBatch {
     }
 }
 
-fn read_batch_file(directory: &std::path::Path, digest: ContentId) -> Result<WireBatch> {
+struct BatchFileReader<'a, R> {
+    input: R,
+    hash: Sha256,
+    cancellation: &'a dyn Cancellation,
+}
+
+impl<R: Read> Read for BatchFileReader<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.cancellation.is_cancelled() {
+            return Err(io::Error::other("edit batch file read cancelled"));
+        }
+        let count = self.input.read(bytes)?;
+        self.hash.update(&bytes[..count]);
+        Ok(count)
+    }
+}
+
+fn read_batch_file(
+    directory: &std::path::Path,
+    digest: ContentId,
+    cancellation: &dyn Cancellation,
+) -> Result<WireBatch> {
     let label = "edit batch inbox";
     let input_error = |error| match error {
         Error::Io(error) => invalid(&format!("edit batch input: {error}")),
         error => error,
     };
     crate::input::check_private_directory(directory, label).map_err(input_error)?;
-    let bytes = crate::input::read_regular(
+    let (file, length) = crate::input::open_regular(
         &directory.join(format!("{digest}.json")),
         EDIT_BATCH_FILE_BYTES,
         "edit batch",
         "edit batch file bytes",
     )
     .map_err(input_error)?;
-    if ContentId::hash(&bytes) != digest {
+    let mut reader = BufReader::with_capacity(
+        64 << 10,
+        BatchFileReader {
+            input: file.take(length as u64),
+            hash: Sha256::new(),
+            cancellation,
+        },
+    );
+    let batch = serde_json::from_reader(&mut reader)
+        .map_err(|error| invalid(&format!("invalid edit batch file: {error}")))?;
+    let BatchFileReader { input, hash, .. } = reader.into_inner();
+    if input.limit() != 0
+        || input
+            .into_inner()
+            .read(&mut [0u8; 1])
+            .map_err(|error| input_error(error.into()))?
+            != 0
+    {
+        return Err(invalid("edit batch input changed while reading"));
+    }
+    if ContentId::from_bytes(hash.finalize().into()) != digest {
         return Err(invalid("edit batch file digest mismatch"));
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|error| invalid(&format!("invalid edit batch file: {error}")))
+    Ok(batch)
 }
 
 fn explicit_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
@@ -796,7 +837,7 @@ impl<'repo> Service<'repo> {
     }
 
     fn read_batch_file(&self, digest: ContentId) -> Result<WireBatch> {
-        read_batch_file(self.edit_batch_directory()?, digest)
+        read_batch_file(self.edit_batch_directory()?, digest, &NeverCancelled)
     }
 
     fn check_branch_deletion(&self, name: &str) -> Result<()> {
