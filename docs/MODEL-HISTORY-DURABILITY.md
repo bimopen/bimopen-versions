@@ -159,3 +159,13 @@ and export reproduced the original 3 MiB exactly.
 This isolates one late publication failure on Linux. It does not
 simulate simultaneous space exhaustion in every repository file or
 establish real power-loss behavior.
+
+A follow-up Linux probe injected `ENOSPC` while moving the recovered
+database into its reserved destination. The coordinated CLI result
+exposed `storage_uncertain`, `recovery_required`, and an uncertain
+repository write status. The reserved destination could not be opened
+as a repository. The source database and witness were byte-identical
+to their pre-recovery images and remained quarantined. Using the same
+verified confirmation with a fresh destination recovered the expected
+revision, replayed the original transaction receipt and restored the
+1 MiB update exactly. The aborted destination was left for inspection.

@@ -182,6 +182,15 @@ pub(crate) fn run(command: StorageCommand) -> Result<Value, Box<dyn std::error::
 /// whether an uncertain operation was applied. Bound traversal defensively.
 pub(crate) fn error_code(mut error: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
     for _ in 0..32 {
+        if error
+            .downcast_ref::<bimv_trust::repository::CoordinatedError>()
+            .is_some_and(|coordinated| {
+                coordinated.repository_write
+                    == bimv_trust::repository::RepositoryWriteStatus::Uncertain
+            })
+        {
+            return Some("storage_uncertain");
+        }
         // Transparent adapter wrappers delegate `source` to the inner error's
         // source, so explicitly retain the typed native leaf as well.
         let storage = error
@@ -208,6 +217,18 @@ pub(crate) fn error_code(mut error: &(dyn std::error::Error + 'static)) -> Optio
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn coordinated_uncertain_write_has_the_storage_recovery_code() {
+        use bimv_trust::repository::{CoordinatedError, RepositoryWriteStatus};
+        let mut error: CoordinatedError =
+            bimv_core::Error::StorageUncertain("destination publication failed".into()).into();
+        assert_eq!(error_code(&error), None);
+        error.repository_write = RepositoryWriteStatus::Uncertain;
+        assert_eq!(error_code(&error), Some("storage_uncertain"));
+        error.repository_write = RepositoryWriteStatus::ReturnedSuccess;
+        assert_eq!(error_code(&error), None);
+    }
 
     #[test]
     fn storage_error_codes_survive_adapter_wrapping() {
