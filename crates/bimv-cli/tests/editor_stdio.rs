@@ -2163,15 +2163,79 @@ fn integrate_received_conflicts_and_retry_without_replacing_a_newer_edit_session
 }
 
 #[test]
-fn rust_client_rebases_and_publishes_only_the_working_branch() {
+fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_work() {
     use bimv_editor_client::{EditTarget, EditorClient, ReplayChoice, ReplayOutcome, ReplayPhase};
     let fixture = Fixture::new(true);
     let repo = Repository::open(&fixture.path).unwrap();
     repo.upgrade_merge_dag(Default::default()).unwrap();
     repo.upgrade_ref_events(Default::default()).unwrap();
     let source_tip = conflicting_edit(&repo, "main", fixture.base, 8);
-    repo.create_branch("onto", Some(fixture.base)).unwrap();
-    let onto = conflicting_edit(&repo, "onto", fixture.base, 9);
+    let source = Fixture::new(true);
+    assert_eq!(source.base, fixture.base);
+    let remote = Repository::open(&source.path).unwrap();
+    remote.upgrade_merge_dag(Default::default()).unwrap();
+    remote.upgrade_ref_events(Default::default()).unwrap();
+    let remote_tip = conflicting_edit(&remote, "main", source.base, 9);
+    let remote_only = address(b"remote-only");
+    let remote_element = codec::record_id(remote_only, &mut context()).unwrap();
+    let remote_value = codec::encode_record(
+        RecordRef {
+            address: remote_only,
+            value: b"edit from the disconnected replica",
+        },
+        &mut context(),
+    )
+    .unwrap();
+    let onto = remote
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            expected_head: Some(remote_tip),
+            transaction: TransactionId::from_bytes([10; 16]),
+            changes: vec![Change {
+                element: remote_element,
+                expected: None,
+                value: Some(remote_value.clone()),
+            }],
+            message: "Add an independent remote record".into(),
+        })
+        .unwrap()
+        .revision;
+    assert!(repo.bounded_revision_envelope(onto).is_err());
+    let artifact = fixture._directory.path().join("remote.delta");
+    let manifest = fixture._directory.path().join("remote.manifest");
+    let cache = fixture._directory.path().join("receive-cache");
+    remote
+        .export_local_delta_scoped(
+            bimv_core::DeltaExportRequest {
+                branch: "main",
+                base: bimv_core::DeltaBase::Explicit(source.base),
+                expected_head: onto,
+                scope: bimv_core::ModelTransferScope::ModelOnly,
+            },
+            &mut File::create(&artifact).unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+    drop(remote);
+    drop(source);
+    let (artifact, manifest, cache) = (
+        artifact.to_str().unwrap(),
+        manifest.to_str().unwrap(),
+        cache.to_str().unwrap(),
+    );
+    let prepared = transfer(&["prepare-delta", artifact, manifest]);
+    let transfer_id = prepared["transfer_id"].as_str().unwrap();
+    let downloaded = transfer(&[
+        "receive",
+        cache,
+        artifact,
+        manifest,
+        "--expected-manifest",
+        transfer_id,
+    ]);
+    assert_eq!(downloaded["transport_complete"], true);
+    fs::remove_file(artifact).unwrap();
+    fs::remove_file(manifest).unwrap();
     let target = EditTarget {
         project: fixture.project,
         replica: repo.physical_replica_id().unwrap(),
@@ -2181,7 +2245,7 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
 
     let mut child = fixture
         .command(fixture.project)
-        .args(["--edit-branch", "main"])
+        .args(["--edit-branch", "main", "--receive-cache", cache])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -2193,13 +2257,21 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
     )
     .unwrap();
     let transaction = |value| TransactionId::from_bytes([value; 16]);
+    let cached = client.cached_deltas(None, 1).unwrap();
+    assert_eq!(cached.transfers.len(), 1);
+    let received = client.import_cached_delta(&cached.transfers[0]).unwrap();
+    assert!(received.ref_created);
+    assert_eq!(received.base, fixture.base);
+    assert_eq!(received.head, onto);
+    assert_eq!(client.head().unwrap(), Some(source_tip));
+
     let started = client
         .start_replay(
             WorkflowOperationId::from_bytes([81; 16]),
             fixture.base,
             source_tip,
             onto,
-            Some("onto"),
+            Some(&received.received_ref),
             transaction(82),
         )
         .unwrap();
@@ -2289,7 +2361,23 @@ fn rust_client_rebases_and_publishes_only_the_working_branch() {
     client.shutdown().unwrap();
     assert!(child.wait().unwrap().success());
     let repo = Repository::open(&fixture.path).unwrap();
-    assert_eq!(repo.head("onto").unwrap(), Some(onto));
+    assert_eq!(repo.head(&received.received_ref).unwrap(), Some(onto));
+    let mapped = published.publication.state.mapped_tip;
+    assert_eq!(
+        repo.value_bounded(mapped, remote_element, 1024).unwrap(),
+        Some(remote_value)
+    );
+    assert_eq!(
+        repo.bounded_revision_envelope(mapped).unwrap().parents(),
+        &[onto]
+    );
+    for key in [b"base".as_slice(), b"new"] {
+        let element = codec::record_id(address(key), &mut context()).unwrap();
+        assert_eq!(
+            repo.value_bounded(mapped, element, 1024).unwrap(),
+            repo.value_bounded(source_tip, element, 1024).unwrap()
+        );
+    }
     assert_eq!(
         repo.head(&started.archive_branch).unwrap(),
         Some(source_tip)

@@ -518,6 +518,25 @@ This qualifies the local resumable transfer and record-exact archive
 round trip for this model pair. Native editor capture, permanent
 identity and semantic integration remain open.
 
+## Executed replay onto an offline received branch
+
+An editor-service regression uses two independent native repositories
+with the same structured baseline. The remote replica makes two
+competing record edits and one independent edit. The receiver imports
+a model-only delta from its complete cache after the sender repository,
+wire artifact and manifest have been removed.
+
+The Rust editor client starts a replay of local work onto the pinned
+received branch, resolves both conflicts, applies the replay and
+reopens the service before publication. Publication moves only the
+working branch. The candidate has the received revision as its parent
+and preserves the independent remote record alongside the resolved
+local records. The received ref and original source archive retain
+their exact previous tips. An exact publication retry reuses its
+saved receipt. This qualifies structured records through the editor
+protocol with synthetic data. BIMopen host capture and semantic
+validation are separate requirements.
+
 ## Full acceptance targets
 
 These are the full workflow targets, not a list of universally completed checks. The executed local subset and remaining platform/durability gates are recorded in implementation status.
