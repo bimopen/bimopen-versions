@@ -1711,3 +1711,23 @@ Android ARM64, Windows x64 GNU and MSVC, and macOS ARM64. On
 `wasm32-unknown-unknown`, the core, BIMopen adapter, exchange, and Rust
 editor client passed with default features disabled. These were
 compilation checks. Runtime evidence for this checkpoint is Linux-only.
+
+## Workspace qualification after private editor batch streaming
+
+At source commit `edcff64`, Rust 1.99.0 on Linux x86-64 passed the
+locked offline workspace suite with **1,831 tests**, **22 ignored** and
+no failures across 119 test groups. Strict workspace Clippy with all
+targets, Rust formatting, all 29 Node viewer tests, and all four web
+JavaScript syntax checks passed. Both SPDX header fields were checked
+directly in the 25 changed source and documentation files since
+`b4c9515`. The standalone REUSE utility was unavailable.
+
+The same source passed locked offline workspace and test compilation
+checks on Android ARM64 and x86-64, Windows x64 GNU and MSVC, and macOS
+ARM64. The Android and macOS builds warned about an unused helper in
+the credential tests. Both Windows builds warned about a mutable test
+fixture builder used only on Unix. The portable core, BIMopen adapter,
+exchange, and Rust editor client compiled on
+`wasm32-unknown-unknown` with default features disabled. These
+cross-target results check compilation. This checkpoint has runtime
+evidence on Linux.
