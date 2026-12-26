@@ -1537,3 +1537,67 @@ fn atomic_pair_history_restores_without_source_and_retries_original_inputs_witho
         witness
     );
 }
+
+#[test]
+fn edit_open_refuses_a_branch_advanced_during_baseline_verification() {
+    struct Advance<'a> {
+        repository: &'a Repository,
+        revision: ContentId,
+        calls: Cell<usize>,
+        published: Cell<Option<ContentId>>,
+    }
+    impl Clock for Advance<'_> {
+        fn now(&self) -> Duration {
+            let count = self.calls.get() + 1;
+            self.calls.set(count);
+            if count == 6 {
+                let (element, value) = projected(&record(99, b"concurrent edit"));
+                let receipt = self
+                    .repository
+                    .commit(&CommitRequest {
+                        branch: "main".into(),
+                        transaction: tx(42),
+                        expected_head: Some(self.revision),
+                        changes: vec![crate::Change {
+                            element,
+                            expected: None,
+                            value: Some(value),
+                        }],
+                        message: "Advance during verified opening".into(),
+                    })
+                    .unwrap();
+                self.published.set(Some(receipt.revision));
+            }
+            Duration::ZERO
+        }
+    }
+
+    let fixture = Fixture::with_incremental(20, true);
+    let clock = Advance {
+        repository: &fixture.repository,
+        revision: fixture.revision,
+        calls: Cell::new(0),
+        published: Cell::new(None),
+    };
+    let pending = SessionPendingLimits::default();
+    let mut cx =
+        OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled).unwrap();
+    let reply = RecordEditSession::open_head(
+        &fixture.repository,
+        "main".into(),
+        fixture.revision,
+        pending,
+        &mut cx,
+    );
+    assert!(matches!(reply, Err(Error::HeadChanged)));
+    let advanced = clock.published.get().unwrap();
+    assert_eq!(fixture.repository.head("main").unwrap(), Some(advanced));
+
+    context(OperationLimits::default(), |cx| {
+        let session =
+            RecordEditSession::open_head(&fixture.repository, "main".into(), advanced, pending, cx)
+                .unwrap();
+        assert_eq!(session.revision(), advanced);
+        assert_eq!(session.summary().records, 21);
+    });
+}

@@ -1099,11 +1099,8 @@ impl<'repo> Service<'repo> {
                     return Err(invalid("an edit session is already open"));
                 }
                 let branch = self.branch()?;
-                if self.repo.head(branch)? != Some(revision) {
-                    return Err(Error::HeadChanged);
-                }
                 let mut cx = OperationContext::new(self.baseline_limits, &clock, &NeverCancelled)?;
-                let session = RecordEditSession::open(
+                let session = RecordEditSession::open_head(
                     self.repo,
                     branch.into(),
                     revision,

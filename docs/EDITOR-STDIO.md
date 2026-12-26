@@ -986,8 +986,10 @@ the host adapter's responsibility.
    reconstruction and declared incremental batch support. The opening
    verifies every structural node and record in a pinned read. Native
    node decoding borrows the checked bytes, and the walk reuses the parent
-   rank when checking child placement. The parent is
-   responsible for obtaining the batch from the matching host adapter.
+   rank when checking child placement. The service checks the working head
+   again after baseline verification and refuses to open the session if it
+   has changed. Later writes still guard their exact expected head. The
+   parent obtains batches from the matching host adapter.
 2. Call `prepare_edit` with a `batch` object containing `base`,
    `declaration`, `transaction`, `message`, and `changes`. Each change
    contains byte arrays `namespace` and `key`, an explicit `expected_blob`

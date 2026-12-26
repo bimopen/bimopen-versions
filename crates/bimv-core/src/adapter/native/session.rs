@@ -90,6 +90,25 @@ impl<'repo> RecordEditSession<'repo> {
         cx.check()?;
         Ok(Self { owner, current })
     }
+    /// Open an edit session only if its revision is still the branch head
+    /// after the full baseline check. Later writes still guard the exact head.
+    pub fn open_head(
+        repository: &'repo Repository,
+        branch: String,
+        revision: ContentId,
+        pending: SessionPendingLimits,
+        cx: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        if repository.head(&branch)? != Some(revision) {
+            return Err(Error::HeadChanged);
+        }
+        let session = Self::open(repository, branch, revision, pending, cx)?;
+        if repository.head(session.owner.branch())? != Some(revision) {
+            return Err(Error::HeadChanged);
+        }
+        Ok(session)
+    }
+
     /// Open the exact merge model and both comparison endpoints in one
     /// pinned read. The return order is (ours session, base, theirs).
     pub fn open_merge(
