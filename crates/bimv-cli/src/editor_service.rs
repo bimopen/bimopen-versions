@@ -301,6 +301,12 @@ enum Request {
     ImportPreparedDelta {
         job: u64,
     },
+    ImportPreparedDeltaStart {
+        job: u64,
+    },
+    ImportPreparedDeltaPoll {
+        job: u64,
+    },
     DiscardPreparedDelta {
         job: u64,
     },
@@ -941,6 +947,24 @@ impl<'repo> Service<'repo> {
     }
 
     fn request(&mut self, id: u64, request: Request) -> Result<Reply> {
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(opening::Jobs::importing_delta)
+            && !matches!(
+                request,
+                Request::Head { .. }
+                    | Request::Branches { .. }
+                    | Request::ReceivedBranches { .. }
+                    | Request::ReadValue { .. }
+                    | Request::ReadValues { .. }
+                    | Request::ImportPreparedDeltaPoll { .. }
+                    | Request::Shutdown
+            )
+        {
+            return Err(invalid("collect the background delta import result first"));
+        }
+
         self.repo.check_storage_health()?;
         self.comparisons.refresh()?;
         let clock = ProcessClock(Instant::now());
@@ -1299,6 +1323,28 @@ impl<'repo> Service<'repo> {
                     delta: Box::new(delta),
                 })
             }
+            Request::ImportPreparedDeltaStart { job } => {
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(opening::Jobs::in_progress)
+                {
+                    return Err(invalid("an editor baseline job is already in progress"));
+                }
+                let prepared = self.take_prepared_delta(job)?;
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background delta import unavailable"))?
+                        .start_delta_import(id, prepared)?,
+                ))
+            }
+            Request::ImportPreparedDeltaPoll { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_mut()
+                    .ok_or_else(|| invalid("background delta import unavailable"))?
+                    .poll_delta_import(job)?,
+            )),
             Request::DiscardPreparedDelta { job } => {
                 self.take_prepared_delta(job)?;
                 Ok(Reply::Done {})
@@ -1891,6 +1937,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["projection_export"] = json!(background_projection_export);
     ready["background_projection_export"] = json!(background_projection_export);
     ready["background_delta_preparation"] = json!(delta_intake);
+    ready["background_delta_import"] = json!(delta_intake);
     ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);

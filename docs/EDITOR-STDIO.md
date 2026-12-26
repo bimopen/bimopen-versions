@@ -707,6 +707,18 @@ or `discard_prepared_delta` with the same job. The original duration
 budget still applies. Import verifies the delta again during atomic
 native intake. If the import reply is lost, reconcile with the
 original transfer and checksum using the ordinary `import_delta`.
+
+With `background_delta_import`, a host can explicitly consume the
+collected preparation job through `import_prepared_delta_start`.
+This returns a new job. Poll `import_prepared_delta_poll` until
+`delta_imported` returns the ordinary `delta` receipt. During the
+native transaction, the editor can answer head, branch and selected
+value reads. The editor refuses other requests until the host collects the outcome,
+including commit requests for an already prepared edit. The write job
+does not support cancellation after acceptance. Shutdown closes the
+connection and joins the worker; it is not an import receipt. If the
+connection ends before the receipt arrives, the host reconciles the
+outcome from the original cached transfer when it reconnects.
 Rust hosts can discover this capability through
 `EditorClient::background_delta_preparation_available` and use
 `start_delta_preparation`, `poll_delta_preparation` and

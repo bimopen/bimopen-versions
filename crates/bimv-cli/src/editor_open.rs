@@ -3,7 +3,7 @@
 //! One cancellable baseline verification per editor connection.
 use super::{EditState, Intake, PENDING_BYTES, ProcessClock, invalid, require_incremental};
 use bimv_core::{
-    ContentId, Error, Receipt, Repository, Result,
+    ContentId, DeltaImport, Error, Receipt, Repository, Result,
     adapter::{
         Cancellation, Clock, OperationContext, OperationLimits, RecordBatch,
         native::{
@@ -118,6 +118,7 @@ enum Kind {
     Recover,
     Export,
     Delta,
+    DeltaImport,
 }
 
 enum Operation {
@@ -133,6 +134,7 @@ enum Operation {
         checksum: ContentId,
         revision: ContentId,
     },
+    ImportDelta(Box<PreparedDelta>),
     Export {
         revision: ContentId,
         declaration: ContentId,
@@ -168,6 +170,9 @@ enum State {
     Cancelling,
     Cancelled,
     DeltaReady,
+    DeltaImported {
+        delta: Box<DeltaImport>,
+    },
     Opened {
         session: EditState,
     },
@@ -203,6 +208,7 @@ enum Outcome<'repo> {
     Opened(Box<RecordEditSession<'repo>>),
     Recovered(Option<Receipt>),
     DeltaReady(Box<PreparedDelta>),
+    DeltaImported(Box<DeltaImport>),
     Exported(super::projection::Exported),
 }
 
@@ -284,6 +290,11 @@ impl<'repo> Jobs<'repo> {
                             }
                             Ok(Outcome::DeltaReady(Box::new(prepared)))
                         })(),
+                        Operation::ImportDelta(prepared) => {
+                            super::publish_prepared_delta(*prepared, repo)
+                                .map(Box::new)
+                                .map(Outcome::DeltaImported)
+                        }
                         Operation::Export {
                             revision,
                             declaration,
@@ -357,6 +368,20 @@ impl<'repo> Jobs<'repo> {
         )
     }
 
+    pub(super) fn importing_delta(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|job| job.kind == Kind::DeltaImport)
+    }
+
+    pub(super) fn start_delta_import(
+        &mut self,
+        id: u64,
+        prepared: Box<PreparedDelta>,
+    ) -> Result<Info> {
+        self.start_operation(id, Operation::ImportDelta(prepared))
+    }
+
     pub(super) fn start_export(
         &mut self,
         id: u64,
@@ -384,6 +409,7 @@ impl<'repo> Jobs<'repo> {
             Operation::RecoverFile { revision, .. } => (*revision, Kind::Recover),
             Operation::Export { revision, .. } => (*revision, Kind::Export),
             Operation::PrepareDelta { revision, .. } => (*revision, Kind::Delta),
+            Operation::ImportDelta(prepared) => (prepared.head(), Kind::DeltaImport),
         };
         let observation = Arc::new(Observation::default());
         self.send
@@ -444,7 +470,9 @@ impl<'repo> Jobs<'repo> {
             Err(error) if super::terminal_error(&error) => Err(error),
             // Once the file was published, a late cancellation must still
             // report its receipt so the host can track the output.
-            Ok(outcome @ Outcome::Exported(_)) => Ok((job.in_progress(), Some(outcome))),
+            Ok(outcome @ (Outcome::Exported(_) | Outcome::DeltaImported(_))) => {
+                Ok((job.in_progress(), Some(outcome)))
+            }
             _ if job.observation.is_cancelled() => Ok((job.info(State::Cancelled), None)),
             Ok(outcome) => Ok((job.in_progress(), Some(outcome))),
             Err(error) => Err(error),
@@ -497,6 +525,16 @@ impl<'repo> Jobs<'repo> {
         if let Some(Outcome::DeltaReady(delta)) = outcome {
             *prepared = Some((id, delta));
             info.state = State::DeltaReady;
+        } else {
+            debug_assert!(outcome.is_none());
+        }
+        Ok(info)
+    }
+
+    pub(super) fn poll_delta_import(&mut self, id: u64) -> Result<Info> {
+        let (mut info, outcome) = self.collect(id, Kind::DeltaImport)?;
+        if let Some(Outcome::DeltaImported(delta)) = outcome {
+            info.state = State::DeltaImported { delta };
         } else {
             debug_assert!(outcome.is_none());
         }
