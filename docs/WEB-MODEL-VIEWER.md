@@ -599,6 +599,21 @@ the host loader and command-query bridge with built-in kinds. Desktop save
 dialogs, runtime geometry plugins and automatic version binding are
 outside this check.
 
+A separate Linux run against BIMopen revision `145c4d540` built the
+host and guest offline, registered the host's built-in kinds and opened
+the distributed samples from read-only paths. The actual command produced
+one save-file effect per sample. The harness checked the envelope marker,
+both payload lengths and that each JSON array contained entries.
+
+| Model | Capture bytes | Element entries | Geometry parts |
+| --- | ---: | ---: | ---: |
+| Garden | 646,819 | 327 | 302 |
+| Villa Aurora | 1,839,022 | 594 | 597 |
+
+These counts describe the host query at that revision. This run checked
+capture generation and framing. The attachment and scene export evidence
+above comes from the earlier run.
+
 ## Next delivery steps
 
 1. Define the handoff for a headless BIMopen run that generates meshes from
