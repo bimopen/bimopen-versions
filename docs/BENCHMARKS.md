@@ -819,6 +819,28 @@ still reading the large database after 118 seconds. redb traverses
 allocated pages for its debug allocator checks during writable open.
 Controlled cold startup timings require separate measurements.
 
+## Record history with shared tree paths
+
+A Linux release probe (Intel Core i9-9880H, Rust 1.99.0) compared the
+baseline implementation at `64faf8b` with the shared path cache at
+`774358e`. Both ran in the same process, on the same repository with
+1,000,000 synthetic records and 513 linear revisions. The present
+record was created in the initial revision and edited four times.
+The remaining revisions updated records at the other end of the key
+range. Each lookup alternated the order of the two implementations
+over 21 warm runs.
+
+| Selected record | Changed rows | Baseline median (ms) | Cached median (ms) | Baseline range (ms) | Cached range (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Present | 5 | 5.00 | 4.16 | 3.52–5.89 | 2.80–4.64 |
+| Absent | 0 | 4.74 | 4.29 | 3.36–5.31 | 2.96–4.58 |
+
+Every returned page matched exactly, including 8,208 logical tree
+steps and 588 actual node reads per scan. The cache reduces repeated
+decoded-node traversal. The measurement covers the native record scan
+with warm filesystem caches and excludes repository startup, graph
+ordering, transport and model visualization. The observed ranges overlap.
+
 ## Editor revision compensation (2026-11-10)
 
 A Linux x86-64 debug build selected revision 128 for compensation
