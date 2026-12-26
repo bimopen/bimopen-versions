@@ -704,6 +704,12 @@ or `discard_prepared_delta` with the same job. The original duration
 budget still applies. Import verifies the delta again during atomic
 native intake. If the import reply is lost, reconcile with the
 original transfer and checksum using the ordinary `import_delta`.
+Rust hosts can discover this capability through
+`EditorClient::background_delta_preparation_available` and use
+`start_delta_preparation`, `poll_delta_preparation` and
+`cancel_delta_preparation`, then `import_prepared_delta` or
+`discard_prepared_delta`. Keep the original cache row for receipt recovery
+through `import_cached_delta` after an unknown outcome.
 
 Use `EditorClient::import_cached_delta` with a complete row to acquire the
 revision and validate its receipt. A lost reply can be reconciled by

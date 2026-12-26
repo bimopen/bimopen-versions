@@ -425,6 +425,22 @@ pub struct CachedDelta {
     pub assembly_verified: bool,
 }
 
+/// State of one explicitly selected cached delta preparation.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DeltaPreparation {
+    Running,
+    Cancelling,
+    Cancelled,
+    DeltaReady,
+}
+
+struct PendingDeltaPreparation {
+    job: u64,
+    cached: CachedDelta,
+    state: DeltaPreparation,
+}
+
 /// A verified local draft received without advancing the working branch.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ImportedDelta {
@@ -690,6 +706,8 @@ pub struct EditorClient<R, W> {
     cached_delta_observation_pages: bool,
     delta_offers: bool,
     delta_intake: bool,
+    background_delta_preparation: bool,
+    delta_preparation: Option<PendingDeltaPreparation>,
     ref_event_intake: bool,
     retained_ref_event_pages: bool,
     cached_ref_event_pages: bool,
@@ -863,6 +881,9 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 && greeting.cached_delta_observation_pages,
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
+            background_delta_preparation: greeting.background_delta_preparation
+                && greeting.delta_intake,
+            delta_preparation: None,
             ref_event_intake: greeting.ref_event_intake,
             retained_ref_event_pages: greeting.retained_ref_event_pages,
             cached_ref_event_pages: greeting.cached_ref_event_pages,
@@ -1801,9 +1822,148 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         self.delta_intake
     }
 
+    pub fn background_delta_preparation_available(&self) -> bool {
+        self.background_delta_preparation
+    }
+
+    /// Assemble and verify the exact cached artifact without importing it.
+    pub fn start_delta_preparation(&mut self, cached: &CachedDelta) -> Result<u64> {
+        self.require_complete_delta(cached)?;
+        if !self.background_delta_preparation {
+            return Err(Error::Input("background delta preparation is unavailable"));
+        }
+        if self.opening.is_some() || self.delta_preparation.is_some() {
+            return Err(Error::Input(
+                "finish the current editor job or prepared delta first",
+            ));
+        }
+        let reply: OpeningReply<DeltaPreparation> = self.request(Request::PrepareDeltaStart {
+            transfer: cached.id,
+            checksum: cached.checksum,
+            revision: cached.delta_head,
+        })?;
+        if reply.job != self.last_id
+            || reply.revision != cached.delta_head
+            || reply.verified_records != Some(0)
+            || reply.state != DeltaPreparation::Running
+        {
+            return self.protocol_error("invalid delta preparation start");
+        }
+        self.delta_preparation = Some(PendingDeltaPreparation {
+            job: reply.job,
+            cached: cached.clone(),
+            state: reply.state,
+        });
+        Ok(reply.job)
+    }
+
+    pub fn poll_delta_preparation(&mut self, job: u64) -> Result<DeltaPreparation> {
+        let pending = self.delta_preparation(job)?;
+        if pending.state == DeltaPreparation::DeltaReady {
+            return Ok(DeltaPreparation::DeltaReady);
+        }
+        let revision = pending.cached.delta_head;
+        let state = pending.state;
+        let reply: OpeningReply<DeltaPreparation> =
+            match self.request(Request::PrepareDeltaPoll { job }) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    self.delta_preparation = None;
+                    return Err(error);
+                }
+            };
+        let valid_transition = matches!(
+            (state, reply.state),
+            (
+                DeltaPreparation::Running,
+                DeltaPreparation::Running | DeltaPreparation::DeltaReady
+            ) | (
+                DeltaPreparation::Cancelling,
+                DeltaPreparation::Cancelling | DeltaPreparation::Cancelled
+            )
+        );
+        if reply.job != job
+            || reply.revision != revision
+            || reply.verified_records != Some(0)
+            || !valid_transition
+        {
+            return self.protocol_error("invalid delta preparation progress");
+        }
+        if reply.state == DeltaPreparation::Cancelled {
+            self.delta_preparation = None;
+        } else if let Some(pending) = &mut self.delta_preparation {
+            pending.state = reply.state;
+        }
+        Ok(reply.state)
+    }
+
+    /// Request cancellation, then poll until the worker has released its slot.
+    pub fn cancel_delta_preparation(&mut self, job: u64) -> Result<()> {
+        let pending = self.delta_preparation(job)?;
+        if pending.state == DeltaPreparation::DeltaReady {
+            return Err(Error::Input("discard the collected delta instead"));
+        }
+        let revision = pending.cached.delta_head;
+        let reply: OpeningReply<DeltaPreparation> =
+            self.request(Request::PrepareDeltaCancel { job })?;
+        if reply.job != job
+            || reply.revision != revision
+            || reply.verified_records != Some(0)
+            || reply.state != DeltaPreparation::Cancelling
+        {
+            return self.protocol_error("invalid delta preparation cancellation");
+        }
+        if let Some(pending) = &mut self.delta_preparation {
+            pending.state = reply.state;
+        }
+        Ok(())
+    }
+
+    /// Consume the collected delta and retain its exact revision. An unknown
+    /// outcome can be reconciled with `import_cached_delta` and the original row.
+    pub fn import_prepared_delta(&mut self, job: u64) -> Result<ImportedDelta> {
+        let cached = self.prepared_delta(job)?.cached.clone();
+        let reply = self.request(Request::ImportPreparedDelta { job });
+        self.delta_preparation = None;
+        self.validate_delta_receipt(&cached, reply?)
+    }
+
+    pub fn discard_prepared_delta(&mut self, job: u64) -> Result<()> {
+        self.prepared_delta(job)?;
+        let _: Done = self.request(Request::DiscardPreparedDelta { job })?;
+        self.delta_preparation = None;
+        Ok(())
+    }
+
+    fn delta_preparation(&self, job: u64) -> Result<&PendingDeltaPreparation> {
+        self.ensure_open()?;
+        self.delta_preparation
+            .as_ref()
+            .filter(|pending| pending.job == job)
+            .ok_or(Error::Input("unknown delta preparation job"))
+    }
+
+    fn prepared_delta(&self, job: u64) -> Result<&PendingDeltaPreparation> {
+        let pending = self.delta_preparation(job)?;
+        if pending.state != DeltaPreparation::DeltaReady {
+            return Err(Error::Input("delta has not been collected"));
+        }
+        Ok(pending)
+    }
+
     /// Retain the selected cache artifact and reconcile an uncertain outcome
     /// by repeating the same request. The server verifies the artifact again.
     pub fn import_cached_delta(&mut self, cached: &CachedDelta) -> Result<ImportedDelta> {
+        self.require_complete_delta(cached)?;
+        let reply = self.request(Request::ImportDelta {
+            transfer: cached.id,
+            checksum: cached.checksum,
+        })?;
+        self.validate_delta_receipt(cached, reply)
+    }
+
+    fn require_complete_delta(&self, cached: &CachedDelta) -> Result<()> {
+        self.ensure_open()?;
         if !self.delta_intake {
             return Err(Error::Input("editor delta intake is unavailable"));
         }
@@ -1817,10 +1977,15 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 "cached delta is incomplete or belongs to another project",
             ));
         }
-        let ImportedDeltaReply { delta } = self.request(Request::ImportDelta {
-            transfer: cached.id,
-            checksum: cached.checksum,
-        })?;
+        Ok(())
+    }
+
+    fn validate_delta_receipt(
+        &mut self,
+        cached: &CachedDelta,
+        reply: ImportedDeltaReply,
+    ) -> Result<ImportedDelta> {
+        let ImportedDeltaReply { delta } = reply;
         if delta.project != cached.project
             || delta.head != cached.delta_head
             || delta.checksum != cached.checksum
@@ -2743,6 +2908,8 @@ struct Greeting {
     #[serde(default)]
     delta_intake: bool,
     #[serde(default)]
+    background_delta_preparation: bool,
+    #[serde(default)]
     ref_event_intake: bool,
     #[serde(default)]
     retained_ref_event_pages: bool,
@@ -3041,6 +3208,23 @@ enum Request<'a> {
     ImportDelta {
         transfer: ContentId,
         checksum: ContentId,
+    },
+    PrepareDeltaStart {
+        transfer: ContentId,
+        checksum: ContentId,
+        revision: ContentId,
+    },
+    PrepareDeltaPoll {
+        job: u64,
+    },
+    PrepareDeltaCancel {
+        job: u64,
+    },
+    ImportPreparedDelta {
+        job: u64,
+    },
+    DiscardPreparedDelta {
+        job: u64,
     },
     ImportRefEvent {
         transfer: ContentId,

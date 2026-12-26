@@ -2765,7 +2765,44 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
     let transaction = |value| TransactionId::from_bytes([value; 16]);
     let cached = client.cached_deltas(None, 1).unwrap();
     assert_eq!(cached.transfers.len(), 1);
-    let received = client.import_cached_delta(&cached.transfers[0]).unwrap();
+    use bimv_editor_client::DeltaPreparation;
+    assert!(client.background_delta_preparation_available());
+    let row = &cached.transfers[0];
+    let collect = |client: &mut EditorClient<_, _>, job, expected| {
+        let started = Instant::now();
+        loop {
+            let state = client.poll_delta_preparation(job).unwrap();
+            if state == expected {
+                break;
+            }
+            assert!(matches!(
+                state,
+                DeltaPreparation::Running | DeltaPreparation::Cancelling
+            ));
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let cancelled = client.start_delta_preparation(row).unwrap();
+    client.cancel_delta_preparation(cancelled).unwrap();
+    collect(&mut client, cancelled, DeltaPreparation::Cancelled);
+    let discarded = client.start_delta_preparation(row).unwrap();
+    collect(&mut client, discarded, DeltaPreparation::DeltaReady);
+    client.discard_prepared_delta(discarded).unwrap();
+    let job = client.start_delta_preparation(row).unwrap();
+    assert_eq!(client.head().unwrap(), Some(source_tip));
+    collect(&mut client, job, DeltaPreparation::DeltaReady);
+    assert!(
+        client
+            .received_branches(None, 16)
+            .unwrap()
+            .branches
+            .is_empty()
+    );
+    let received = client.import_prepared_delta(job).unwrap();
+    let retry = client.import_cached_delta(row).unwrap();
+    assert!(!retry.ref_created);
+    assert_eq!(retry.objects_inserted, 0);
     assert!(received.ref_created);
     assert_eq!(received.base, fixture.base);
     assert_eq!(received.head, onto);

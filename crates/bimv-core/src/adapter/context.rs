@@ -5,6 +5,9 @@ use super::RecordAddressRef;
 use crate::{Error, Result};
 use std::{cell::Cell, sync::Arc, time::Duration};
 
+pub(super) const CANCELLED: &str = "adapter operation cancelled";
+pub(super) const CLOCK_MOVED_BACKWARDS: &str = "adapter clock moved backwards";
+
 /// The caller supplies a monotonic clock, including on platforms without a
 /// native monotonic runtime. A clock moving backwards refuses the operation.
 pub trait Clock {
@@ -128,11 +131,11 @@ impl<'a> OperationContext<'a> {
     }
     pub fn check(&self) -> Result<()> {
         if self.cancellation.is_cancelled() {
-            return Err(Error::Invalid("adapter operation cancelled".into()));
+            return Err(Error::Invalid(CANCELLED.into()));
         }
         let now = self.clock.now();
         if now < self.last.get() || now < self.start {
-            return Err(Error::Invalid("adapter clock moved backwards".into()));
+            return Err(Error::Invalid(CLOCK_MOVED_BACKWARDS.into()));
         }
         self.last.set(now);
         if now - self.start >= self.limits.max_duration {

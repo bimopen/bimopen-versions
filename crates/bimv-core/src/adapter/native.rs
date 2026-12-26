@@ -231,6 +231,14 @@ fn decode_revision_declaration(
     cx: &mut OperationContext<'_>,
 ) -> Result<(ContentId, AdapterDeclaration)> {
     let declaration = codec::decode_declaration(bytes, cx).map_err(|error| match error {
+        Error::Invalid(ref detail)
+            if matches!(
+                detail.as_str(),
+                super::context::CANCELLED | super::context::CLOCK_MOVED_BACKWARDS
+            ) =>
+        {
+            error
+        }
         Error::Invalid(detail) => Error::Integrity(format!("stored adapter declaration: {detail}")),
         error => error,
     })?;
@@ -1183,4 +1191,46 @@ pub fn commit_record_batch(
         )?;
     }
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+    use crate::{
+        ProjectId,
+        adapter::{Cancellation, Clock},
+    };
+    use std::{cell::Cell, time::Duration};
+
+    struct TestClock;
+    impl Clock for TestClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    struct Cancel(Cell<bool>);
+    impl Cancellation for Cancel {
+        fn is_cancelled(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    #[test]
+    fn cancelled_declaration_read_does_not_report_invalid_storage() {
+        let project = ProjectId::from_bytes([1; 16]);
+        let cancel = Cancel(Cell::new(false));
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &TestClock, &cancel).unwrap();
+        cancel.0.set(true);
+        assert!(matches!(
+            decode_revision_declaration(project, b"invalid declaration", &mut cx),
+            Err(Error::Invalid(detail)) if detail == super::super::context::CANCELLED
+        ));
+        cancel.0.set(false);
+        assert!(matches!(
+            decode_revision_declaration(project, b"invalid declaration", &mut cx),
+            Err(Error::Integrity(_))
+        ));
+    }
 }
