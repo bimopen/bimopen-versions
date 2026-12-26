@@ -691,6 +691,20 @@ verified observation and releases the cache lock before paging. The result
 describes the original scan. Start another scan to see changes made to the
 cache since then. A new job or connection discards the old observation.
 
+With `background_delta_preparation`, a supervising host can send
+`prepare_delta_start` with the complete cached row's `transfer` ID,
+`checksum` and expected head as `revision`. This shares the background
+worker used by baseline opening, recovery and projection export.
+Use `prepare_delta_poll` with its `job` to collect `delta_ready`, or
+`prepare_delta_cancel` followed by polling to discard the result.
+Cancellation can wait for the bounded cache operation to finish.
+Preparation releases the cache lock and does not create a repository
+reference. One collected delta is held until `import_prepared_delta`
+or `discard_prepared_delta` with the same job. The original duration
+budget still applies. Import verifies the delta again during atomic
+native intake. If the import reply is lost, reconcile with the
+original transfer and checksum using the ordinary `import_delta`.
+
 Use `EditorClient::import_cached_delta` with a complete row to acquire the
 revision and validate its receipt. A lost reply can be reconciled by
 reconnecting and submitting the same artifact again.

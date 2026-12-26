@@ -4051,7 +4051,42 @@ fn receive_a_delta_while_a_local_edit_is_prepared() {
     editor.refuse(cached.clone(), "invalid");
     editor.refuse(import.clone(), "invalid");
     fs::write(&chunk, bytes).unwrap();
-    let delta = editor.ok(import.clone())["delta"].clone();
+    let prepare = json!({
+        "op":"prepare_delta_start","transfer":id,"checksum":checksum,"revision":remote
+    });
+    let poll = |editor: &mut Editor, job: &Value, expected: &str| {
+        let started = Instant::now();
+        loop {
+            let state = editor.ok(json!({"op":"prepare_delta_poll","job":job}));
+            if state["state"] == expected {
+                assert_eq!(state["revision"], json!(remote));
+                break;
+            }
+            assert!(matches!(
+                state["state"].as_str(),
+                Some("running" | "cancelling")
+            ));
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let cancelled = editor.ok(prepare.clone());
+    assert_eq!(
+        editor.ok(json!({"op":"prepare_delta_cancel","job":cancelled["job"]}))["state"],
+        "cancelling"
+    );
+    poll(&mut editor, &cancelled["job"], "cancelled");
+    let prepared = editor.ok(prepare.clone());
+    assert_eq!(prepared["state"], "running");
+    assert_eq!(
+        editor.ok(json!({"op":"head","branch":"main"}))["head"],
+        json!(fixture.base)
+    );
+    poll(&mut editor, &prepared["job"], "delta_ready");
+    editor.refuse(json!({"op":"head","branch":alias}), "missing_branch");
+    editor.refuse(prepare, "invalid");
+    let delta =
+        editor.ok(json!({"op":"import_prepared_delta","job":prepared["job"]}))["delta"].clone();
     assert_eq!(delta["head"], json!(remote));
     assert_eq!(delta["received_ref"], alias);
     assert_eq!(delta["ref_created"], true);

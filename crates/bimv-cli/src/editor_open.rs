@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One cancellable baseline verification per editor connection.
-use super::{EditState, PENDING_BYTES, ProcessClock, invalid, require_incremental};
+use super::{EditState, Intake, PENDING_BYTES, ProcessClock, invalid, require_incremental};
 use bimv_core::{
     ContentId, Error, Receipt, Repository, Result,
     adapter::{
@@ -14,6 +14,7 @@ use bimv_core::{
         session::SessionPendingLimits,
     },
 };
+use bimv_exchange::transfer::PreparedDelta;
 use serde::Serialize;
 use std::{
     io,
@@ -116,6 +117,7 @@ enum Kind {
     Open,
     Recover,
     Export,
+    Delta,
 }
 
 enum Operation {
@@ -124,6 +126,11 @@ enum Operation {
     RecoverFile {
         directory: PathBuf,
         digest: ContentId,
+        revision: ContentId,
+    },
+    PrepareDelta {
+        transfer: ContentId,
+        checksum: ContentId,
         revision: ContentId,
     },
     Export {
@@ -160,6 +167,7 @@ enum State {
     Running,
     Cancelling,
     Cancelled,
+    DeltaReady,
     Opened {
         session: EditState,
     },
@@ -194,6 +202,7 @@ impl Job {
 enum Outcome<'repo> {
     Opened(Box<RecordEditSession<'repo>>),
     Recovered(Option<Receipt>),
+    DeltaReady(Box<PreparedDelta>),
     Exported(super::projection::Exported),
 }
 
@@ -208,6 +217,7 @@ impl<'repo> Jobs<'repo> {
         scope: &'scope Scope<'scope, 'repo>,
         repo: &'repo Repository,
         branch: Option<&'repo str>,
+        intake: Option<&'repo Intake>,
         limits: OperationLimits,
     ) -> io::Result<Self> {
         let (send, requests) = sync_channel::<Work>(1);
@@ -253,6 +263,25 @@ impl<'repo> Jobs<'repo> {
                             let batch = wire.into_batch(repo.project(), branch);
                             recover_edit(repo, &batch, limits, cancel, progress)
                                 .map(Outcome::Recovered)
+                        })(),
+                        Operation::PrepareDelta {
+                            transfer,
+                            checksum,
+                            revision,
+                        } => (|| {
+                            if cancel.is_cancelled() {
+                                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+                            }
+                            let intake = intake.ok_or_else(|| {
+                                invalid("editor was launched without a receive cache")
+                            })?;
+                            let prepared = intake.prepare(repo.project(), transfer, checksum)?;
+                            if prepared.head() != revision {
+                                return Err(invalid(
+                                    "cached delta revision differs from preparation request",
+                                ));
+                            }
+                            Ok(Outcome::DeltaReady(Box::new(prepared)))
                         })(),
                         Operation::Export {
                             revision,
@@ -310,6 +339,23 @@ impl<'repo> Jobs<'repo> {
         )
     }
 
+    pub(super) fn start_delta(
+        &mut self,
+        id: u64,
+        transfer: ContentId,
+        checksum: ContentId,
+        revision: ContentId,
+    ) -> Result<Info> {
+        self.start_operation(
+            id,
+            Operation::PrepareDelta {
+                transfer,
+                checksum,
+                revision,
+            },
+        )
+    }
+
     pub(super) fn start_export(
         &mut self,
         id: u64,
@@ -336,6 +382,7 @@ impl<'repo> Jobs<'repo> {
             Operation::Recover(batch) => (batch.base, Kind::Recover),
             Operation::RecoverFile { revision, .. } => (*revision, Kind::Recover),
             Operation::Export { revision, .. } => (*revision, Kind::Export),
+            Operation::PrepareDelta { revision, .. } => (*revision, Kind::Delta),
         };
         let observation = Arc::new(Observation::default());
         self.send
@@ -372,6 +419,10 @@ impl<'repo> Jobs<'repo> {
 
     pub(super) fn cancel_export(&self, id: u64) -> Result<Info> {
         self.cancel_job(id, Kind::Export)
+    }
+
+    pub(super) fn cancel_delta(&self, id: u64) -> Result<Info> {
+        self.cancel_job(id, Kind::Delta)
     }
 
     fn cancel_job(&self, id: u64, kind: Kind) -> Result<Info> {
@@ -436,6 +487,21 @@ impl<'repo> Jobs<'repo> {
         }
         Ok(info)
     }
+    pub(super) fn poll_delta(
+        &mut self,
+        id: u64,
+        prepared: &mut Option<(u64, Box<PreparedDelta>)>,
+    ) -> Result<Info> {
+        let (mut info, outcome) = self.collect(id, Kind::Delta)?;
+        if let Some(Outcome::DeltaReady(delta)) = outcome {
+            *prepared = Some((id, delta));
+            info.state = State::DeltaReady;
+        } else {
+            debug_assert!(outcome.is_none());
+        }
+        Ok(info)
+    }
+
     pub(super) fn poll_export(&mut self, id: u64) -> Result<Info> {
         let (mut info, outcome) = self.collect(id, Kind::Export)?;
         if let Some(Outcome::Exported(projection)) = outcome {

@@ -18,7 +18,10 @@ mod projection;
 #[path = "editor_replay.rs"]
 mod replay;
 use crate::{
-    exchange::{ExchangeBudget, TransferBudget, receive_cached_delta, receive_cached_event},
+    exchange::{
+        ExchangeBudget, TransferBudget, prepare_cached_delta, publish_prepared_delta,
+        receive_cached_delta, receive_cached_event,
+    },
     scenes::{
         EDITOR_SCENE_PACKAGE_BYTES, EDITOR_SCENE_PACKAGE_SECONDS,
         MAX_FILE_BYTES as SCENE_FILE_BYTES, MAX_PREVIEW_BYTES, SCENE_PACKAGE_REVISION_LIMIT,
@@ -47,8 +50,8 @@ use bimv_core::{
 use bimv_exchange::{
     ExchangeLimits,
     transfer::{
-        CacheListReport, CacheObservation, DiscoveryLimits, Limits, list_cached_model_deltas,
-        list_cached_ref_events, observe_cached_model_deltas,
+        CacheListReport, CacheObservation, DiscoveryLimits, Limits, PreparedDelta,
+        list_cached_model_deltas, list_cached_ref_events, observe_cached_model_deltas,
     },
 };
 use clap::Args;
@@ -283,6 +286,23 @@ enum Request {
     ImportDelta {
         transfer: ContentId,
         checksum: ContentId,
+    },
+    PrepareDeltaStart {
+        transfer: ContentId,
+        checksum: ContentId,
+        revision: ContentId,
+    },
+    PrepareDeltaPoll {
+        job: u64,
+    },
+    PrepareDeltaCancel {
+        job: u64,
+    },
+    ImportPreparedDelta {
+        job: u64,
+    },
+    DiscardPreparedDelta {
+        job: u64,
     },
     ImportRefEvent {
         transfer: ContentId,
@@ -681,6 +701,7 @@ struct Service<'repo> {
     session: Option<RecordEditSession<'repo>>,
     opening: Option<opening::Jobs<'repo>>,
     pending: Option<(u64, PreparedRecordBatch)>,
+    prepared_delta: Option<(u64, Box<PreparedDelta>)>,
 }
 
 struct Intake {
@@ -757,6 +778,25 @@ impl Intake {
             cancellation,
         )
         .map_err(cache_discovery_error)
+    }
+
+    fn prepare(
+        &self,
+        project: ProjectId,
+        transfer: ContentId,
+        checksum: ContentId,
+    ) -> Result<PreparedDelta> {
+        let started = Instant::now();
+        self.check_cache_location()?;
+        prepare_cached_delta(
+            project,
+            &self.cache,
+            transfer,
+            checksum,
+            self.native,
+            self.transfer,
+            started,
+        )
     }
 
     fn import(
@@ -838,6 +878,18 @@ impl<'repo> Service<'repo> {
 
     fn read_batch_file(&self, digest: ContentId) -> Result<WireBatch> {
         read_batch_file(self.edit_batch_directory()?, digest, &NeverCancelled)
+    }
+
+    fn take_prepared_delta(&mut self, job: u64) -> Result<Box<PreparedDelta>> {
+        if self
+            .prepared_delta
+            .as_ref()
+            .is_none_or(|(id, _)| *id != job)
+        {
+            return Err(invalid("unknown prepared delta"));
+        }
+        let (_, prepared) = self.prepared_delta.take().expect("checked prepared delta");
+        Ok(prepared)
     }
 
     fn check_branch_deletion(&self, name: &str) -> Result<()> {
@@ -1209,6 +1261,46 @@ impl<'repo> Service<'repo> {
                 Ok(Reply::Imported {
                     delta: Box::new(delta),
                 })
+            }
+            Request::PrepareDeltaStart {
+                transfer,
+                checksum,
+                revision,
+            } => {
+                if self.prepared_delta.is_some() {
+                    return Err(invalid("import or discard the prepared delta first"));
+                }
+                self.intake
+                    .ok_or_else(|| invalid("editor was launched without a receive cache"))?;
+                Ok(Reply::Opening(
+                    self.opening
+                        .as_mut()
+                        .ok_or_else(|| invalid("background delta preparation unavailable"))?
+                        .start_delta(id, transfer, checksum, revision)?,
+                ))
+            }
+            Request::PrepareDeltaPoll { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_mut()
+                    .ok_or_else(|| invalid("background delta preparation unavailable"))?
+                    .poll_delta(job, &mut self.prepared_delta)?,
+            )),
+            Request::PrepareDeltaCancel { job } => Ok(Reply::Opening(
+                self.opening
+                    .as_ref()
+                    .ok_or_else(|| invalid("background delta preparation unavailable"))?
+                    .cancel_delta(job)?,
+            )),
+            Request::ImportPreparedDelta { job } => {
+                let prepared = self.take_prepared_delta(job)?;
+                let delta = publish_prepared_delta(*prepared, self.repo)?;
+                Ok(Reply::Imported {
+                    delta: Box::new(delta),
+                })
+            }
+            Request::DiscardPreparedDelta { job } => {
+                self.take_prepared_delta(job)?;
+                Ok(Reply::Done {})
             }
             Request::ImportRefEvent {
                 transfer,
@@ -1797,6 +1889,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     let background_projection_export = projection_outbox.is_some();
     ready["projection_export"] = json!(background_projection_export);
     ready["background_projection_export"] = json!(background_projection_export);
+    ready["background_delta_preparation"] = json!(delta_intake);
     ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);
@@ -1841,10 +1934,11 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
             integration_models: crate::workflow::ModelCache::new(&repo),
             revert_plan: None,
             session: None,
-            opening: (branch.is_some() || background_projection_export)
-                .then(|| opening::Jobs::new(scope, &repo, branch, baseline_limits))
+            opening: (branch.is_some() || background_projection_export || delta_intake)
+                .then(|| opening::Jobs::new(scope, &repo, branch, intake.as_ref(), baseline_limits))
                 .transpose()?,
             pending: None,
+            prepared_delta: None,
         };
         serve(service, input.lock(), output.lock(), ready)
     })

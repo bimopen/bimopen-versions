@@ -18,7 +18,10 @@ use std::{
 mod difference;
 #[path = "exchange_transfer.rs"]
 mod transfer;
-pub(crate) use transfer::{TransferBudget, receive_cached_delta, receive_cached_event};
+pub(crate) use transfer::{
+    TransferBudget, prepare_cached_delta, publish_prepared_delta, receive_cached_delta,
+    receive_cached_event,
+};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_DELTA_OFFER_BYTES: usize = 20 << 10;
 const MAX_PUBLICATION_BATCH_BYTES: usize = 4 << 20;

@@ -1117,6 +1117,26 @@ fn publish_cached_delta(
     )?)
 }
 
+pub(crate) fn prepare_cached_delta(
+    project: ProjectId,
+    cache: &Path,
+    transfer_id: ContentId,
+    checksum: ContentId,
+    native: ExchangeLimits,
+    limits: Limits,
+    started: Instant,
+) -> bimv_core::Result<bimv_exchange::transfer::PreparedDelta> {
+    let mut receiver =
+        open_cached_delta(cache, transfer_id, checksum, limits, started).map_err(cache_error)?;
+    receiver
+        .prepare_delta(
+            project,
+            checksum,
+            native_remaining(native, started.elapsed())?,
+        )
+        .map_err(cache_error)
+}
+
 pub(crate) fn receive_cached_delta(
     target: &Repository,
     cache: &Path,
@@ -1126,18 +1146,26 @@ pub(crate) fn receive_cached_delta(
     limits: Limits,
     started: Instant,
 ) -> bimv_core::Result<bimv_core::DeltaImport> {
-    let mut receiver =
-        open_cached_delta(cache, transfer_id, checksum, limits, started).map_err(cache_error)?;
-    receiver
-        .publish_delta_classified(
-            target,
-            checksum,
-            native_remaining(native, started.elapsed())?,
-        )
-        .map_err(|failure| match failure {
-            DeltaPublishError::Artifact(error) => cache_error(error),
-            DeltaPublishError::Native(error) => error,
-        })
+    let prepared = prepare_cached_delta(
+        target.project(),
+        cache,
+        transfer_id,
+        checksum,
+        native,
+        limits,
+        started,
+    )?;
+    publish_prepared_delta(prepared, target)
+}
+
+pub(crate) fn publish_prepared_delta(
+    prepared: bimv_exchange::transfer::PreparedDelta,
+    target: &Repository,
+) -> bimv_core::Result<bimv_core::DeltaImport> {
+    prepared.publish(target).map_err(|failure| match failure {
+        DeltaPublishError::Artifact(error) => cache_error(error),
+        DeltaPublishError::Native(error) => error,
+    })
 }
 
 pub(crate) fn receive_cached_event(
