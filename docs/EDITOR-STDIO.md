@@ -491,6 +491,15 @@ watcher, provided the supplied offer still includes the pinned base.
 The watcher has a bounded retry delay for interruptions and cache contention
 and never opens the receiving repository.
 
+A Linux integration test drives the watcher and the real stream server
+through local subprocess pipes. It receives part of a pinned delta, advances
+the source branch, saves a local edit and replaces the offer with one that
+omits the original base. The next pass finishes the pinned delta. After the
+editor imports it and offers that received revision, a further pass selects
+the advanced source tip on the new base. The local working head remains at
+its own save. This test exercises the stream and process handoff; network
+and SSH deployment remain separate.
+
 An event-enabled draft replica with a receive cache advertises
 `ref_event_intake`. A host can retain one complete cached reference-event
 transfer by sending `import_ref_event` with its exact `transfer` manifest

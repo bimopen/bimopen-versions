@@ -3180,7 +3180,7 @@ fn integration_workspace_pages_recover_retained_choices_and_scope_by_target() {
 
 #[cfg(unix)]
 #[test]
-fn offered_watch_fetches_into_the_editor_cache_and_observes_updated_offers() {
+fn offered_watch_pins_partial_transfers_across_source_and_offer_updates() {
     use std::{io::BufRead, os::unix::fs::PermissionsExt};
 
     let local = Fixture::new(true);
@@ -3188,9 +3188,26 @@ fn offered_watch_fetches_into_the_editor_cache_and_observes_updated_offers() {
     assert_eq!(local.base, source.base);
     let repo = Repository::open(&source.path).unwrap();
     let remote = conflicting_edit(&repo, "main", source.base, 8);
-    drop(repo);
-
     let staging = local._directory.path();
+    // Determine a cap that leaves the last payload chunk outstanding.
+    let artifact = staging.join("first-delta");
+    repo.export_local_delta(
+        "main",
+        source.base,
+        remote,
+        &mut File::create(&artifact).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    drop(repo);
+    let (manifest, _) = bimv_exchange::transfer::build_delta_manifest(
+        &artifact,
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(manifest.chunks.len() >= 3);
+    let partial_cap = (manifest.chunks.len() - 2).to_string();
     let cache = staging.join("watch-cache");
     let offer_file = staging.join("offer.json");
     let offer_next = staging.join("offer.pending");
@@ -3215,7 +3232,9 @@ fn offered_watch_fetches_into_the_editor_cache_and_observes_updated_offers() {
         .arg(&cache)
         .args([
             "--attempts",
-            "2",
+            "3",
+            "--max-chunks-per-run",
+            &partial_cap,
             "--interval-seconds",
             "3",
             "--max-transfer-seconds",
@@ -3228,32 +3247,62 @@ fn offered_watch_fetches_into_the_editor_cache_and_observes_updated_offers() {
         .spawn()
         .unwrap();
     let mut lines = std::io::BufReader::new(watch.stdout.take().unwrap()).lines();
-    let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(first["result"]["state"], "cached", "{first}");
+    let mut read_pass =
+        || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    let first = read_pass();
+    assert_eq!(first["result"]["state"], "partial", "{first}");
     let transfer = &first["result"]["transfer"];
     assert_eq!(transfer["selection"]["head"], json!(remote));
-    assert_eq!(
-        editor.ok(json!({"op":"head","branch":"main"}))["head"],
-        json!(local.base)
+    assert_eq!(transfer["missing_chunks"], 1);
+    let pinned = transfer["transfer_id"].clone();
+    assert_eq!(first["resume"], pinned);
+    let update_offer = |offer: &Value| {
+        fs::write(&offer_next, serde_json::to_vec(&offer["offer"]).unwrap()).unwrap();
+        fs::rename(&offer_next, &offer_file).unwrap();
+    };
+
+    let source_repo = Repository::open(&source.path).unwrap();
+    let newer = conflicting_edit(&source_repo, "main", remote, 9);
+    drop(source_repo);
+    let opened = editor.ok(json!({"op":"open_edit","revision":local.base}));
+    let edit = batch(
+        json!(local.base),
+        &opened["session"]["declaration"],
+        b"local-during-watch",
+        10,
     );
+    let prepared = editor.ok(json!({"op":"prepare_edit","batch":edit}));
+    let saved = editor.ok(json!({"op":"commit_edit","token":prepared["token"]}));
+    let local_head = &saved["receipt"]["revision"];
+    let changed_offer = editor.ok(json!({"op":"offer_delta","branches":["main"],"limit":1}));
+    assert_eq!(changed_offer["offer"]["candidates"], json!([local_head]));
+    update_offer(&changed_offer);
+
+    let second = read_pass();
+    assert_eq!(second["result"]["state"], "cached", "{second}");
+    assert!(second["resume"].is_null());
+    let transfer = &second["result"]["transfer"];
+    assert_eq!(transfer["transfer_id"], pinned);
+    assert_eq!(transfer["selection"]["head"], json!(remote));
+    assert_eq!(transfer["received_chunks"], 1);
     let received = editor.ok(json!({
-        "op":"import_delta","transfer":transfer["transfer_id"],"checksum":transfer["bundle_checksum"]
+        "op":"import_delta","transfer":pinned,"checksum":transfer["bundle_checksum"]
     }));
     let alias = received["delta"]["received_ref"].as_str().unwrap();
-    let offer = editor.ok(json!({"op":"offer_delta","branches":["main",alias],"limit":16}));
-    fs::write(&offer_next, serde_json::to_vec(&offer["offer"]).unwrap()).unwrap();
-    fs::rename(&offer_next, &offer_file).unwrap();
-    let second: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(
-        second["result"],
-        json!({"state":"head_in_offer","head":remote}),
-        "{second}"
-    );
+    let offer = editor.ok(json!({"op":"offer_delta","branches":[alias],"limit":1}));
+    assert_eq!(offer["offer"]["candidates"], json!([remote]));
+    update_offer(&offer);
+
+    let third = read_pass();
+    let transfer = &third["result"]["transfer"];
+    assert_eq!(transfer["selection"]["head"], json!(newer), "{third}");
+    assert_eq!(transfer["selection"]["base"], json!(remote));
+    assert_ne!(transfer["transfer_id"], pinned);
     assert!(lines.next().is_none());
     assert!(watch.wait().unwrap().success());
     assert_eq!(
         editor.ok(json!({"op":"head","branch":"main"}))["head"],
-        json!(local.base)
+        *local_head
     );
     editor.shutdown();
 }
