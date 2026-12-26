@@ -1759,3 +1759,12 @@ expected headers and one generated lockfile covered by `REUSE.toml`.
 The run used a disposable build directory and removed it after
 completion. This is Linux workspace evidence. It does not extend the
 runtime qualification of the other supported operating systems.
+
+At `b20a409` the locked, offline workspace checks, including tests and
+other Cargo targets, completed with warnings denied for Android ARM64
+and x86-64, Windows x64 GNU and MSVC, and macOS ARM64. The portable core,
+BIMopen adapter, exchange and Rust editor client compiled for
+`wasm32-unknown-unknown` with default features disabled. The standalone
+scene export plugin also built in release mode for `wasm32-wasip2`
+against BIMopen's command interface. These cross-target checks do not
+establish native runtime or installer behavior.
