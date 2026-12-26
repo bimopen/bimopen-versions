@@ -1068,6 +1068,10 @@ client path; it does not exercise BIMopen document capture.
 
 When the receipt is absent, BIMopen Versions still verifies the complete historical
 baseline under the launch baseline limits before returning a verified miss.
+If the transaction becomes visible during that verification, recovery checks
+the receipt and reconstructs its resulting root in the same pinned read.
+The adapter request deadline applies during receipt reconstruction in both
+the initial lookup and this second lookup.
 The result contains `receipt` (null on a verified miss) and
 `semantically_validated: false`. Recovery leaves the working branch, any
 open edit session and its prepared batch in place. On a verified miss,

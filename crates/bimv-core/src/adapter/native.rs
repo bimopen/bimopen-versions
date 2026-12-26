@@ -1094,26 +1094,55 @@ fn recover_record_batch_at_current_storage(
             values.value(id, cap)
         })
     })?;
+    let receipt = verify_prepared_receipt(repository, &tx, &request, expected, cx)?;
+    if receipt.is_none() {
+        return Err(Error::Integrity(
+            "retained record receipt disappeared in a pinned read".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
+/// Recheck for a receipt after an earlier miss and full baseline verification.
+/// The request must have been prepared against that verified baseline.
+pub fn recover_prepared_record_batch(
+    repository: &Repository,
+    request: &CommitRequest,
+    expected: LocalDraftCapabilities,
+    cx: &OperationContext<'_>,
+) -> Result<Option<Receipt>> {
+    cx.check()?;
+    let tx = repository.db.begin_read()?;
+    verify_prepared_receipt(repository, &tx, request, expected, cx)
+}
+
+fn verify_prepared_receipt(
+    repository: &Repository,
+    tx: &redb::ReadTransaction,
+    request: &CommitRequest,
+    expected: LocalDraftCapabilities,
+    cx: &OperationContext<'_>,
+) -> Result<Option<Receipt>> {
+    cx.check()?;
     let fingerprint = ContentId::hash(&crate::draft::request_bytes(
         repository.project(),
-        &request,
-        limits,
+        request,
+        repository.draft_limits(),
     )?);
-    let receipt = repository
-        .retained_draft_receipt_at(&tx, &request, fingerprint, None, Some(expected))?
-        .ok_or_else(|| {
-            Error::Integrity("retained record receipt disappeared in a pinned read".into())
-        })?;
-    repository.verify_model_revision_at(
-        &tx,
-        receipt.revision,
-        (&request).into(),
-        fingerprint,
-        None,
-        crate::draft_replay::DraftProof::Cooperative(&|| cx.check()),
-    )?;
+    let receipt =
+        repository.retained_draft_receipt_at(tx, request, fingerprint, None, Some(expected))?;
+    if let Some(receipt) = &receipt {
+        repository.verify_model_revision_at(
+            tx,
+            receipt.revision,
+            request.into(),
+            fingerprint,
+            None,
+            crate::draft_replay::DraftProof::Cooperative(&|| cx.check()),
+        )?;
+    }
     cx.check()?;
-    Ok(Some(receipt))
+    Ok(receipt)
 }
 
 /// Atomically apply a generic batch with the baseline's full captured format.

@@ -718,6 +718,43 @@ fn format_drift_retires_the_owner_and_only_fresh_opening_can_continue() {
 }
 
 #[test]
+fn a_save_retained_after_the_first_probe_is_recovered_read_only() {
+    use crate::adapter::native::{
+        prepare_record_batch, recover_prepared_record_batch, recover_retained_record_batch,
+    };
+
+    let fixture = Fixture::with_incremental(3, true);
+    let repository = &fixture.repository;
+    let caps = repository.local_draft_capabilities().unwrap();
+    let mut session = fixture.open(OperationLimits::default(), SessionPendingLimits::default());
+    let batch = batch(&session, 2, vec![change(0, Some(&[0]), Some(&[10]))]);
+    let prepared = prepare(&session, &batch);
+
+    context(OperationLimits::default(), |cx| {
+        assert!(
+            recover_retained_record_batch(repository, &batch, caps, cx)
+                .unwrap()
+                .is_none()
+        );
+    });
+    let request = context(OperationLimits::default(), |cx| {
+        let baseline = NativeRecordSnapshot::open(repository, batch.base, cx).unwrap();
+        prepare_record_batch(&baseline, &batch, cx).unwrap()
+    });
+    let saved = session.commit(&prepared).unwrap().receipt;
+    let before = fixture.retained();
+    let recovered = context(OperationLimits::default(), |cx| {
+        recover_prepared_record_batch(repository, &request, caps, cx)
+            .unwrap()
+            .unwrap()
+    });
+
+    assert_eq!(recovered.revision, saved.revision);
+    assert!(recovered.replayed);
+    assert_eq!(fixture.retained(), before);
+}
+
+#[test]
 fn a_forged_retained_result_root_is_refused_and_retires_without_cursor_changes() {
     use redb::ReadableTable;
     let fixture = Fixture::with_incremental(3, true);

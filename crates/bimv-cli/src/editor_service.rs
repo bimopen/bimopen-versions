@@ -36,7 +36,7 @@ use bimv_core::{
             MAX_RECORD_SELECTION, NativeRecordSnapshot, PreparedRecordBatch, RecordEditSession,
             SelectedRecordChange, SnapshotSummary, check_record_comparison_declarations,
             compare_record_selection, prepare_record_batch, read_revision_declaration,
-            recover_retained_record_batch,
+            recover_prepared_record_batch, recover_retained_record_batch,
         },
     },
     record_history_data::{MAX_RECORD_HISTORY_ROWS, MAX_RECORD_HISTORY_SCAN, RecordHistoryPage},
@@ -1245,17 +1245,7 @@ impl<'repo> Service<'repo> {
                                 NativeRecordSnapshot::open(self.repo, batch.base, &mut cx)?;
                             require_incremental(snapshot.declaration())?;
                             let request = prepare_record_batch(&snapshot, &batch, &mut batch_cx)?;
-                            let receipt = self
-                                .repo
-                                .retained_draft_receipt_capabilities(&request, caps)?;
-                            if let Some(receipt) = &receipt {
-                                self.repo.verify_draft_revision(
-                                    receipt.revision,
-                                    &request,
-                                    self.repo.draft_limits(),
-                                )?;
-                            }
-                            receipt
+                            recover_prepared_record_batch(self.repo, &request, caps, &batch_cx)?
                         }
                     };
                 Ok(Reply::Recovered {
