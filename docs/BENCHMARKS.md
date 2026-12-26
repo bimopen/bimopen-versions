@@ -3897,3 +3897,31 @@ transactions. The observed head returned at start is a snapshot, while
 the terminal receipt includes the storage-health check. This comparison
 demonstrates responsiveness of the status interface in this workload;
 it does not establish a bound on live repository reads or disk latency.
+
+### Live head observation during a held storage floor
+
+At `ceb1fb2`, a Linux x86-64 release run compared `head` and `try_head`
+during background native intake. The fixture used 48 MiB of seeded
+opaque bytes and produced a 50,375,833-byte portable delta. Each trial
+used a fresh replica and a private copy of the complete transfer cache.
+The service was polled over its local pipe with 5 ms between cycles.
+Head latency includes successful and busy replies. The one-minute load
+average was 11.19 at the start and 10.43 at the end.
+
+| Trial | Request | Intake (s) | Live heads | Busy replies | Request p95 (ms) | Request max (ms) | Busy reply max (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Head | 1.574 | 216 | 0 | 0.417 | 378.570 | |
+| 2 | Try head | 1.531 | 213 | 69 | 0.308 | 10.472 | 0.151 |
+| 3 | Try head | 1.590 | 226 | 67 | 0.299 | 14.310 | 0.158 |
+| 4 | Head | 1.668 | 226 | 0 | 0.462 | 401.637 | |
+| 5 | Head | 1.949 | 215 | 0 | 0.406 | 745.388 | |
+| 6 | Try head | 1.521 | 205 | 76 | 0.330 | 10.506 | 0.202 |
+
+Every successful head observation returned the unchanged working
+revision. Every intake receipt reported the incoming revision, and one
+restore per mode matched the original file checksum. The observed head
+request tails fell from 379–745 ms to 10–14 ms, with 67–76 retryable
+busy replies per try-head run. Those busy replies did not supply a
+live head. This experiment measures local responsiveness and the
+availability tradeoff. It establishes neither a bound on storage
+latency nor a speedup of native intake.
