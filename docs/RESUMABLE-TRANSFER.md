@@ -343,6 +343,24 @@ part of the trusted deployment. See the [OpenSSH client manual](https://man.open
 and [server configuration manual](https://man.openbsd.org/sshd_config)
 for the subsystem and authentication settings.
 
+### OpenSSH loopback qualification
+
+A Linux run of `ecf1e72` used an isolated OpenSSH 9.6p1 server on
+loopback and the system OpenSSH 10.2p1 client. Both repositories started
+with the same opaque baseline. The server exposed the normal product
+subsystem for a 3,149,053-byte portable delta. The client authenticated
+with a temporary key and a pinned host key from a private test
+configuration. The first connection fetched one of 29 chunks and
+closed. The second connection resumed from the same cache and fetched
+the remaining 28. Explicit import retained the expected incoming
+revision, preserved the recipient's working branch head and restored
+the original bytes exactly.
+
+The keys, server configuration, repositories and build were temporary.
+This verifies the actual OpenSSH client and server path on one machine.
+LAN and WAN conditions, abrupt interruption mid-chunk, and a production
+deployment with multiple users remain separate acceptance checks.
+
 ### Transfer stream v1
 
 The binary stream runs over the subsystem's standard input and output.
