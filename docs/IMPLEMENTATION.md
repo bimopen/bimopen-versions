@@ -1768,3 +1768,12 @@ BIMopen adapter, exchange and Rust editor client compiled for
 scene export plugin also built in release mode for `wasm32-wasip2`
 against BIMopen's command interface. These cross-target checks do not
 establish native runtime or installer behavior.
+
+The Windows x64 GNU test executable built from `23350fc` ran two editor
+flows in an isolated Wine 11.0 prefix. One exercised `try_head`, a
+large edit batch and exact receipt recovery after the commit response
+pipe was closed. The other received an offline branch, rebased local
+work onto it and published only the working branch. Both tests passed.
+The Wine prefix and build directory were removed. These results cover
+execution through Wine on Linux, with native Windows runtime and
+installer qualification still open.
