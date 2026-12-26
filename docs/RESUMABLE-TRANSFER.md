@@ -369,6 +369,19 @@ was injected in the subsystem, so this covers a truncated stream
 through real SSH. A physical disconnect, LAN and WAN conditions, and
 a deployment with multiple users remain separate acceptance checks.
 
+On Linux, repeat the prepared-delta transfer and exact reconstruction
+with an installed OpenSSH server usable by the current account:
+
+```sh
+BIMV_TEST_SSHD=/absolute/path/to/sshd cargo test -p bimv-cli \
+  --test resumable_exchange loopback_openssh_resumes_model_delta -- --ignored
+```
+
+The test uses `ssh` and `ssh-keygen` from the executable search path.
+It starts its own loopback listener with temporary keys and requires
+the selected server's normal local runtime prerequisites. It never
+uses the system service or a configured remote host.
+
 ### Transfer stream v1
 
 The binary stream runs over the subsystem's standard input and output.

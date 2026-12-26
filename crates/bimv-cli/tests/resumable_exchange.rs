@@ -633,3 +633,199 @@ fn symlink_fifo_and_directory_inputs_refuse_before_blocking_or_mutating_target()
     assert_eq!(files(&f.cache), cache_before);
     assert_eq!(archive(&f.target), before);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires BIMV_TEST_SSHD and an OpenSSH server usable by the current account"]
+fn loopback_openssh_resumes_model_delta() {
+    use std::{io::Read, net::TcpListener, process::Child};
+
+    struct Daemon(Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let daemon =
+        fs::canonicalize(std::env::var_os("BIMV_TEST_SSHD").expect("select a test sshd")).unwrap();
+    let directory = private_tempdir();
+    let root = directory.path();
+    let path = |name| root.join(name);
+    let account = Command::new("id").arg("-un").output().unwrap();
+    assert!(account.status.success());
+    let account = str::from_utf8(&account.stdout).unwrap().trim();
+
+    let host = path("host");
+    let client = path("client");
+    for key in [&host, &client] {
+        assert!(
+            Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(key)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let source = path("source");
+    let target = path("target");
+    let baseline = path("base.bin");
+    let updated = path("updated.bin");
+    fs::write(&baseline, b"baseline").unwrap();
+    let updated_bytes: Vec<_> = (0_u32..262_144).flat_map(u32::to_be_bytes).collect();
+    fs::write(&updated, &updated_bytes).unwrap();
+    let project = PROJECT.to_string();
+    for repo in [&source, &target] {
+        ok(&["init", p(repo), "--project", &project]);
+    }
+    let save_base = |repo: &Path| {
+        ok(&[
+            "opaque",
+            "save",
+            p(repo),
+            p(&baseline),
+            "--transaction",
+            &tx(1).to_string(),
+        ])["receipt"]["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let base = save_base(&source);
+    assert_eq!(save_base(&target), base);
+    let revision = ok(&[
+        "opaque",
+        "save",
+        p(&source),
+        p(&updated),
+        "--expected-head",
+        &base,
+        "--transaction",
+        &tx(2).to_string(),
+    ]);
+    let revision = revision["receipt"]["revision"].as_str().unwrap();
+    let artifact = path("artifact");
+    let manifest = path("manifest");
+    ok(&[
+        "exchange",
+        "export-delta",
+        p(&source),
+        p(&artifact),
+        "--base",
+        &base,
+        "--expected-head",
+        revision,
+    ]);
+    let prepared = ok(&[
+        "exchange",
+        "transfer",
+        "prepare-delta",
+        p(&artifact),
+        p(&manifest),
+    ]);
+    let id = prepared["transfer_id"].as_str().unwrap();
+    let checksum = prepared["bundle_checksum"].as_str().unwrap();
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let known_hosts = path("known_hosts");
+    let host_public_key = fs::read_to_string(host.with_extension("pub")).unwrap();
+    fs::write(
+        &known_hosts,
+        format!("[127.0.0.1]:{port} {host_public_key}"),
+    )
+    .unwrap();
+    let ssh_config = path("ssh_config");
+    fs::write(&ssh_config, format!(
+        "Host qualification\n HostName 127.0.0.1\n Port {port}\n User {account}\n IdentityFile {:?}\n UserKnownHostsFile {:?}\n GlobalKnownHostsFile /dev/null\n IdentitiesOnly yes\n IdentityAgent none\n",
+        client, known_hosts,
+    )).unwrap();
+
+    let sshd_config = path("sshd_config");
+    let shell_quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    fs::write(&sshd_config, format!(
+        "Port {port}\nListenAddress 127.0.0.1\nHostKey {:?}\nPidFile {:?}\nAuthorizedKeysFile {:?}\nAllowUsers {account}\nStrictModes yes\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nDisableForwarding yes\nPermitTTY no\nPermitUserRC no\nSubsystem bimv-transfer {} exchange transfer serve {} {}\n",
+        host, path("sshd.pid"), client.with_extension("pub"),
+        shell_quote(env!("CARGO_BIN_EXE_bimv")), shell_quote(p(&artifact)), shell_quote(p(&manifest)),
+    )).unwrap();
+    let log_path = path("sshd.log");
+    let log = fs::File::create(&log_path).unwrap();
+    let mut server = Daemon(
+        Command::new(daemon)
+            .args(["-D", "-e", "-f"])
+            .arg(sshd_config)
+            .stderr(log)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut contents = String::new();
+        fs::File::open(&log_path)
+            .unwrap()
+            .read_to_string(&mut contents)
+            .unwrap();
+        if contents.contains("Server listening on 127.0.0.1") {
+            break;
+        }
+        assert!(
+            server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "{contents}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let cache = path("cache");
+    let fetch = [
+        "exchange",
+        "transfer",
+        "fetch-ssh",
+        "qualification",
+        p(&cache),
+        "--expected-manifest",
+        id,
+        "--ssh-config",
+        p(&ssh_config),
+    ];
+    let download = |args: &[&str]| {
+        let output = call(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], true);
+        reply["result"].clone()
+    };
+    let partial = download(&[fetch.as_slice(), &["--max-chunks-per-run", "1"]].concat());
+    assert_eq!(partial["received_chunks"], 1);
+    assert_eq!(partial["transport_complete"], false);
+    let complete = download(&fetch);
+    assert_eq!(complete["transport_complete"], true);
+    assert_eq!(complete["received_chunks"], partial["missing_chunks"]);
+    let admitted = ok(&[
+        "exchange",
+        "transfer",
+        "import-delta",
+        p(&target),
+        p(&cache),
+        id,
+        "--expected-manifest",
+        id,
+        "--expected-bundle",
+        checksum,
+    ]);
+    assert_eq!(admitted["delta"]["head"], revision);
+    assert_eq!(ok(&["head", p(&target)])["head"], base);
+    let restored = path("restored.bin");
+    ok(&["opaque", "export", p(&target), revision, p(&restored)]);
+    assert_eq!(fs::read(restored).unwrap(), updated_bytes);
+}
