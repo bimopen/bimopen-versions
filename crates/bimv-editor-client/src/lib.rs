@@ -399,6 +399,35 @@ struct ImportedDeltaReply {
     delta: ImportedDelta,
 }
 
+/// Identity and counts of the complete retained reference-event capsule.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RefEventCapsule {
+    pub project: ProjectId,
+    pub snapshot: ContentId,
+    pub event: ContentId,
+    pub transaction: TransactionId,
+    pub bytes: u64,
+    pub objects: u64,
+    pub receipts: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RefEventRetention {
+    pub capsule: RefEventCapsule,
+    pub objects_inserted: u64,
+    pub receipts_inserted: u64,
+    pub replayed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ImportedRefEvent {
+    pub transfer: ContentId,
+    /// Checksum of the transfer artifact. A thin transfer reconstructs a
+    /// complete capsule whose snapshot has a different checksum.
+    pub checksum: ContentId,
+    pub received: RefEventRetention,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CachedDeltaPage {
     pub transfers: Vec<CachedDelta>,
@@ -554,6 +583,7 @@ pub struct EditorClient<R, W> {
     cached_delta_observation_pages: bool,
     delta_offers: bool,
     delta_intake: bool,
+    ref_event_intake: bool,
     structured_integration: bool,
     local_branch_integration: bool,
     explicit_integration_base: bool,
@@ -703,6 +733,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 && greeting.cached_delta_observation_pages,
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
+            ref_event_intake: greeting.ref_event_intake,
             structured_integration: greeting.structured_integration,
             local_branch_integration: greeting.local_branch_integration,
             explicit_integration_base: greeting.explicit_integration_base,
@@ -1508,6 +1539,43 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         Ok(delta)
     }
 
+    pub fn ref_event_intake(&self) -> bool {
+        self.ref_event_intake
+    }
+
+    /// Retain the exact selected event and its dependencies from the local
+    /// receive cache. Use the same identifiers to retry an uncertain outcome.
+    pub fn import_cached_ref_event(
+        &mut self,
+        transfer: ContentId,
+        checksum: ContentId,
+        event: ContentId,
+    ) -> Result<ImportedRefEvent> {
+        if !self.ref_event_intake {
+            return Err(Error::Input("editor reference-event intake is unavailable"));
+        }
+        let reply: ImportedRefEvent = self.request(Request::ImportRefEvent {
+            transfer,
+            checksum,
+            event,
+        })?;
+        let received = &reply.received;
+        let capsule = &received.capsule;
+        if reply.transfer != transfer
+            || reply.checksum != checksum
+            || capsule.project != self.target.project
+            || capsule.event != event
+            || capsule.bytes == 0
+            || received.objects_inserted > capsule.objects
+            || received.receipts_inserted > capsule.receipts
+            || (received.replayed
+                && (received.objects_inserted != 0 || received.receipts_inserted != 0))
+        {
+            return self.protocol_error("invalid cached reference-event import receipt");
+        }
+        Ok(reply)
+    }
+
     pub fn background_open_edit_available(&self) -> bool {
         self.background_open_edit
     }
@@ -2149,6 +2217,8 @@ struct Greeting {
     #[serde(default)]
     delta_intake: bool,
     #[serde(default)]
+    ref_event_intake: bool,
+    #[serde(default)]
     structured_integration: bool,
     #[serde(default)]
     local_branch_integration: bool,
@@ -2404,6 +2474,11 @@ enum Request<'a> {
     ImportDelta {
         transfer: ContentId,
         checksum: ContentId,
+    },
+    ImportRefEvent {
+        transfer: ContentId,
+        checksum: ContentId,
+        event: ContentId,
     },
     CachedDeltas {
         after: Option<ContentId>,

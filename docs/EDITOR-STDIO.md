@@ -480,7 +480,11 @@ An event-enabled draft replica with a receive cache advertises
 transfer by sending `import_ref_event` with its exact `transfer` manifest
 ID, `checksum` and `event` ID. The `received` response identifies the
 retained capsule, including its transaction and whether intake replayed an
-existing receipt. Intake verifies the selected event and its closure. It
+existing receipt. The response also carries the verified `transfer` and
+`checksum`. For a thin transfer this checksum differs from the reconstructed
+capsule's `snapshot`. Rust hosts can use `EditorClient::ref_event_intake` and
+`EditorClient::import_cached_ref_event`. Intake verifies the selected event
+and its closure. It
 preserves working branches and any prepared local edit. A thin event also
 requires its declared local bases. This operation concerns one explicitly
 selected event; it does not establish that the source's event history is

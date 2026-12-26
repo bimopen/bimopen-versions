@@ -458,6 +458,8 @@ enum Reply {
         delta: Box<DeltaImport>,
     },
     RefEventImported {
+        transfer: ContentId,
+        checksum: ContentId,
         received: RefEventImportReport,
     },
     CachedDeltas {
@@ -986,7 +988,11 @@ impl<'repo> Service<'repo> {
                     intake.transfer,
                     started,
                 )?;
-                Ok(Reply::RefEventImported { received })
+                Ok(Reply::RefEventImported {
+                    transfer,
+                    checksum,
+                    received,
+                })
             }
             Request::CachedDeltas { after, limit } => {
                 let intake = self

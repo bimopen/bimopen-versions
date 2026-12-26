@@ -155,6 +155,67 @@ fn invalid_batch_input_writes_nothing_and_does_not_consume_a_request_id() {
 }
 
 #[test]
+fn reference_event_receipt_binds_transfer_and_retained_event() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["ref_event_intake"] = json!(true);
+    let transfer = ContentId::hash(b"manifest");
+    let checksum = ContentId::hash(b"thin artifact");
+    let snapshot = ContentId::hash(b"complete capsule");
+    let event = ContentId::hash(b"selected event");
+    let report = json!({
+        "transfer": transfer,
+        "checksum": checksum,
+        "received": {
+            "capsule": {
+                "project": target.project, "snapshot": snapshot, "event": event,
+                "transaction": TransactionId::from_bytes([82; 16]),
+                "bytes": 128, "objects": 1, "receipts": 1
+            },
+            "objects_inserted": 0, "receipts_inserted": 0, "replayed": true
+        }
+    });
+    let response = |result| json!({"version":1,"id":1,"ok":true,"result":result});
+    let mut client = EditorClient::connect(
+        frames(&[ready.clone(), response(report.clone())]),
+        Vec::new(),
+        target.clone(),
+    )
+    .unwrap();
+    let accepted = client
+        .import_cached_ref_event(transfer, checksum, event)
+        .unwrap();
+    assert_eq!(accepted.received.capsule.snapshot, snapshot);
+    assert_ne!(accepted.checksum, snapshot);
+
+    for pointer in [
+        "/transfer",
+        "/checksum",
+        "/received/capsule/event",
+        "/received/objects_inserted",
+    ] {
+        let mut wrong = report.clone();
+        let value = wrong.pointer_mut(pointer).unwrap();
+        *value = if value.is_number() {
+            json!(1)
+        } else {
+            json!(snapshot)
+        };
+        let mut client = EditorClient::connect(
+            frames(&[ready.clone(), response(wrong)]),
+            Vec::new(),
+            target.clone(),
+        )
+        .unwrap();
+        assert!(matches!(
+            client.import_cached_ref_event(transfer, checksum, event),
+            Err(Error::Protocol(_))
+        ));
+        assert!(matches!(client.head(), Err(Error::Closed)));
+    }
+}
+
+#[test]
 fn background_recovery_checks_progress_and_requires_an_explicit_result() {
     let target = target();
     let batch = batch(&target);

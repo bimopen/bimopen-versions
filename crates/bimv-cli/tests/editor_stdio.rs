@@ -2499,6 +2499,16 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
             Default::default(),
         )
         .unwrap();
+    let thin_path = staging.join("event.gbdelta");
+    let thin = source
+        .export_ref_event_delta(
+            &thin_path,
+            staging,
+            TransactionId::from_bytes([85; 16]),
+            fixture.base,
+            Default::default(),
+        )
+        .unwrap();
     drop(source);
     let limits = Limits::default();
     let (manifest, _) = build_event_manifest(&artifact, limits, ExchangeLimits::default()).unwrap();
@@ -2572,6 +2582,57 @@ fn editor_replay_applies_selected_sequence_then_publishes_source_branch() {
         json!(replica.head("main").unwrap()),
         local["receipt"]["revision"]
     );
+
+    use bimv_editor_client::{EditTarget, EditorClient};
+    let identity = EditTarget {
+        project: target.project,
+        replica: replica.physical_replica_id().unwrap(),
+        branch: "main".into(),
+    };
+    let local_head = replica.head("main").unwrap();
+    drop(replica);
+    let (manifest, _) =
+        build_event_manifest(&thin_path, limits, ExchangeLimits::default()).unwrap();
+    let transfer = manifest.id(limits).unwrap();
+    let mut receiver = Receiver::open(cache, manifest.clone(), limits).unwrap();
+    let mut sender = Sender::open(&thin_path, manifest, limits).unwrap();
+    for index in receiver.missing().unwrap() {
+        assert!(
+            receiver
+                .receive_chunk(index, &sender.read_chunk(index).unwrap())
+                .unwrap()
+        );
+    }
+    drop(receiver);
+    let mut child = target
+        .command(target.project)
+        .args([
+            "--edit-branch",
+            "main",
+            "--receive-cache",
+            cache.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = EditorClient::connect(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        identity,
+    )
+    .unwrap();
+    assert!(client.ref_event_intake());
+    let imported = client
+        .import_cached_ref_event(transfer, thin.snapshot, thin.event)
+        .unwrap();
+    assert_eq!(imported.checksum, thin.snapshot);
+    assert_ne!(imported.checksum, imported.received.capsule.snapshot);
+    assert_eq!(imported.received.capsule.snapshot, capsule.snapshot);
+    assert!(imported.received.replayed);
+    assert_eq!(client.head().unwrap(), local_head);
+    client.shutdown().unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
