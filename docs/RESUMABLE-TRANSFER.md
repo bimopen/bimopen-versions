@@ -358,8 +358,16 @@ the original bytes exactly.
 
 The keys, server configuration, repositories and build were temporary.
 This verifies the actual OpenSSH client and server path on one machine.
-LAN and WAN conditions, abrupt interruption mid-chunk, and a production
-deployment with multiple users remain separate acceptance checks.
+
+A second run at `179c4db` terminated the subsystem after forwarding the
+complete first chunk and 16 bytes of the second through the SSH stream.
+The client reported an incomplete read. The cache retained exactly the
+first verified chunk and listed the second as missing. Reconnecting to
+the same endpoint fetched 28 chunks. Explicit import preserved the
+working head and restored the original bytes exactly. The interruption
+was injected in the subsystem, so this covers a truncated stream
+through real SSH. A physical disconnect, LAN and WAN conditions, and
+a deployment with multiple users remain separate acceptance checks.
 
 ### Transfer stream v1
 
