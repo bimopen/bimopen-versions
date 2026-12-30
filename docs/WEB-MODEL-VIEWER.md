@@ -235,6 +235,9 @@ distance from the selected center. The viewer reports overlapping blocks
 left out by this limit. If there is no overlap, it uses the nearest target
 block. Both sides share the browser's scene
 budget. Matching elements can show changes and previous geometry.
+When a selected change has previous geometry, the properties panel can
+center the camera on either version without changing the selection,
+zoom, orientation or section box.
 Elements present on just one side have unknown coverage. A change that
 moves an element outside the loaded blocks can therefore remain unclassified.
 

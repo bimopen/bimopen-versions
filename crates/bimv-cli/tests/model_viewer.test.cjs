@@ -794,7 +794,7 @@ test("a spatial comparison prioritizes nearby blocks and reports the coverage li
 });
 
 test("moved geometry draws the previous mesh with a dashed outline and respects section clipping", async () => {
-  const { viewer, requests, node, passes } = browser();
+  const { viewer, requests, node, passes, camera } = browser();
   viewer.selectComparison("project", "before", "after", "base", "target");
   viewer.setActive(true);
   requests[0].resolve(comparisonScene("before", [[1, "Wall", 0, "3 m"]]));
@@ -808,6 +808,16 @@ test("moved geometry draws the previous mesh with a dashed outline and respects 
   assert.deepEqual(passes.filter(([mode]) => mode === 7 || mode === 8),
     [[8, 0, 0], [8, 0, 0], [7, 0, 2]]);
   assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
+  node("#model-diff-results").children[0].fire("click");
+  const currentPan = [...camera.get("panOffset")];
+  const actions = node("#model-properties").children[1].children;
+  assert.equal(actions[0].textContent, "Center on previous geometry");
+  assert.equal(actions[1].textContent, "Center on current geometry");
+  actions[0].fire("click");
+  assert.notDeepEqual(camera.get("panOffset"), currentPan);
+  actions[1].fire("click");
+  assert.ok(camera.get("panOffset").every((value, i) => Math.abs(value - currentPan[i]) < 1e-8));
+  assert.equal(node("#model-selection").textContent, "Selected: Wall");
   node("#model-section").fire("click");
   assert.ok(passes.some(([mode, clip]) => mode === 8 && clip === 1));
 });

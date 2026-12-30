@@ -174,6 +174,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .model-coverage { padding: 9px 11px; border-left: 3px solid #d59a3d; color: var(--text); background: var(--surface); font-size: 13px; }
 .model-properties-title { margin-top: 20px !important; }
 .model-properties { color: var(--muted); font-size: 13px; }
+.model-geometry-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
 .model-properties dl { max-height: 340px; overflow-y: auto; overflow-wrap: anywhere; }
 .viewer-controls .model-note { grid-column: 1 / -1; margin: 0; }
 .viewer-object-results button { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); cursor: pointer; }

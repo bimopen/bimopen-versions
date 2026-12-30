@@ -353,6 +353,7 @@
       }
       state.objects.push(object);
       if (previousMesh) {
+        object.previousCenter = objectCenter([previousMesh]);
         state.previous ??= meshBuffers();
         queueMesh(state.previous, previousMesh);
       }
@@ -361,6 +362,7 @@
     state.addGroup = (parts, change, previousDetails, previousParts = [], pause) => {
       state.add(parts[0], change, previousDetails, undefined, parts);
       const object = state.objects.at(-1);
+      if (previousParts.length) object.previousCenter = objectCenter(previousParts);
       const palette = window.BimvSceneDiff.styles[change].rgba;
       const total = parts.length + previousParts.length;
       let next = 1;
@@ -1967,9 +1969,7 @@
         kind.textContent = label;
         button.append(name, kind);
         button.addEventListener("click", () => {
-          const [x, y] = projectPoint(renderer, object.center, canvas.clientWidth, canvas.clientHeight);
-          renderer.panX += 1 - 2 * x / Math.max(1, canvas.clientWidth);
-          renderer.panY += 2 * y / Math.max(1, canvas.clientHeight) - 1;
+          centerOn(object.center);
           selectObject(index);
         });
         diffResults.append(button);
@@ -1997,6 +1997,16 @@
       renderChangeList();
     });
 
+    function centerOn(point) {
+      if (!renderer) return;
+      const width = Math.max(1, canvas.clientWidth);
+      const height = Math.max(1, canvas.clientHeight);
+      const [x, y] = projectPoint(renderer, point, width, height);
+      renderer.panX += 1 - 2 * x / width;
+      renderer.panY += 2 * y / height - 1;
+      scheduleDraw();
+    }
+
     function showProperties(object) {
       properties.replaceChildren();
       if (!object) {
@@ -2016,6 +2026,21 @@
       appendProperties(rows, fields);
       properties.append(rows);
       if (!detail) properties.append(document.createTextNode("This scene contains labels only."));
+      if (object.previousCenter) {
+        const controls = document.createElement("div");
+        controls.className = "model-geometry-actions";
+        for (const [label, point] of [
+          ["Center on previous geometry", object.previousCenter],
+          ["Center on current geometry", object.center],
+        ]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = label;
+          button.addEventListener("click", () => centerOn(point));
+          controls.append(button);
+        }
+        properties.append(controls);
+      }
       if (object.change === "modified" && object.previousDetails) {
         const previous = document.createElement("details");
         const summary = document.createElement("summary");
