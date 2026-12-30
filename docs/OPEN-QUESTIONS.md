@@ -84,6 +84,52 @@ Temporary loss is handled by autonomous work and later integration. The case whe
 
 Proposed clarification: use prearranged recovery authority, document the recoverable state selected, and create a new authority domain/epoch. This is not an ordinary election by the old quorum, and it does not prove that the selected snapshot includes every update ever confirmed elsewhere. Preserve original history and evidence. Returning old nodes cannot automatically govern the new domain. An isolated old partition cannot learn a revocation or recovery decision it has never received; the procedure cannot promise to stop it remotely.
 
+#### Proposed recovery sequence
+
+1. **Collect surviving evidence.** Record the last confirmed checkpoints
+   each surviving participant can prove and the exact local draft heads
+   available for reconciliation. Keep conflicting checkpoint claims and
+   source attribution. A later timestamp or a larger local sequence number
+   cannot decide between authority histories.
+2. **Select the recoverable checkpoint.** Verify its native revision and
+   ancestry on the proposed source replicas, then verify every additional
+   artifact required by its profile. Record any known later confirmed
+   checkpoint that is unavailable, including whether the loss affects
+   model data or policy. Preserve the old policy and its evidence alongside
+   the chosen model checkpoint.
+3. **Authorize a new domain.** Apply the recovery authority arranged before
+   the failure. The proposed authorization binds the same project, old
+   domain, selected checkpoint, available policy evidence, new domain,
+   initial membership, and a declaration of known missing evidence. The
+   original checkpoint and drafts retain their original identities and
+   attribution. The new authority establishes its own confirmed starting
+   point through the normal bootstrap durability checks.
+4. **Resume and reconcile.** A client learns the transition only after
+   checking the recovery authorization against its own trusted policy.
+   Once learned, it can read and export old history but can publish new
+   shared work only through the accepted domain. A returning participant
+   contributes exact old history or a draft for explicit integration.
+   Newer old-domain evidence is surfaced for review and cannot silently
+   replace the selected checkpoint.
+
+If recovery authorization is missing or competing authorizations
+cannot be ordered by the trusted policy, continue with autonomous
+branches and local delivery. Separate independently recovered domains
+are distinct histories, even if they started at the same model content.
+Do not use the project ID, hostname, remembered vote, or equality of
+revision IDs as a substitute for the authority decision.
+
+The local `verify --revision` command can check the selected native
+closure. It cannot certify authority, continuity of policy, knowledge
+of higher confirmations or long-term availability of that closure.
+
+Decisions still needed are the recovery authority and threshold,
+which policy evidence it must possess before acting, and whether an
+explicit administrative decision may accept a known lost confirmed
+update. Qualification should include two incompatible recovery
+attempts, a lost bootstrap response, restart before the new domain is
+durable, and a returning voter carrying a later confirmed checkpoint.
+
 ## Generic workflow persistence decision W-01
 
 The user accepted **A on 2026-10-29**: one tagged core-owned workflow schema shared by Integration and LinearReplay, with distinct typed state machines and common record/storage algorithms. The [adapter contract](ADAPTER-CONTRACT.md#w-01-proposed-common-workflow-persistence) retains B as the reviewed, unselected alternative. The [portable codec and typed lifecycle](ADAPTER-CONTRACT.md#implemented-workflow-data) is implemented. Guarded native genesis, checked choice updates, retained lookup and complete choice-bound candidate preparation are implemented. The [atomic Integration completion](ADAPTER-CONTRACT.md#atomic-native-integration-completion) publishes the model and terminal workspace together. The [native LinearReplay path](ADAPTER-CONTRACT.md#native-linearreplay-applyskip) completes ordered steps through Ready. The [guarded replay publication](ADAPTER-CONTRACT.md#guarded-native-replay-publication) verifies the retained event in backup, restore and offline intake. The [guarded cancellation](ADAPTER-CONTRACT.md#guarded-native-workflow-cancellation) closes the workspace independently of model ref movement. The [explicit structured CLI](STRUCTURED-WORKFLOW-CLI.md) uses this local lifecycle. Broader end-to-end qualification and legacy normalization remain unfinished. Original legacy readers/handlers and separately gated writer-default changes remain required. W-01 does not reopen A-01 through A-04, authorize host adapter transfers, or authorize cross-application interoperability.
