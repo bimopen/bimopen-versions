@@ -2451,6 +2451,24 @@ After the catalog-cache measurements above, the ordinary same-head `publish` pat
 
 ### Declared catalog ceiling: 10,000 advertisements (2026-12-01)
 
+The release tests at `c7d7c70d0c05a222b4482cc2167209fdadb52c4d` passed
+with 10,000 advertisements for both batch sizes. Each refused the next
+publication without advancing the head and recovered the exact expected
+map from the reopened repository.
+
+| Observations per publication | Publication loop | Cold reopen and audit | Pagination |
+|---:|---:|---:|---:|
+| 1 | 222.769 s | 8.095 s | 0.028 s |
+| 100 | 13.246 s | 3.729 s | 0.017 s |
+
+Run with `cargo test --locked --offline --release -p bimv-exchange --test
+catalog_scale -- --ignored --test-threads=1 --nocapture`. The two tests
+ran sequentially in 248.73 s total. Host load was uncontrolled and peak
+RSS was not measured. These observations show the end-to-end cost of
+each publication strategy on one host. They do not isolate a regression
+against older runs or qualify model geometry or network throughput.
+
+
 The ignored release qualification `publishes_the_default_advertisement_ceiling` uses the public `publish` API for 10,000 unique advertisements under the default catalog limits, rejects the 10,001st without moving the catalog head, closes and reopens the repository to force a cold history audit, then reads all 10,000 advertisements through ten bounded pages and compares the complete result with the independently retained expected map. It passed in 27.75 seconds with 221,816 KiB peak process RSS on the same host. This is one synthetic local run; it validates the declared catalog ceiling and cold reopen path for this fixture, but it does not establish a latency distribution, concurrent-writer behavior, real BIM scale, or production performance. See [the raw report](benchmarks/catalog-ceiling-2026-12-01.json) for hashes and boundaries.
 
 A separate Linux x86-64 release run on 2026-12-30 at `142eb64` used
