@@ -342,7 +342,9 @@ Exceeding the cap refuses that attachment rather than assuming it is
 unique. A scalable index for long discussions remains open. The
 current backup path retains the complete event and signed action
 table. The CLI exposes preparation and signed attachment. General signed-profile
-exchange, managed evidence-only retention and WebUI integration remain open.
+exchange, managed evidence-only retention and signing or attachment from
+the WebUI remain open. The browser displays the retained attachment, its
+anchor and original author alongside the separate recipient action.
 
 Qualification should create two replicas with one signed comment each
 at the same original parent. Exchange the source evidence, preserve

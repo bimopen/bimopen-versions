@@ -1453,6 +1453,10 @@
     select.value = entries.has(previous) ? previous : "";
   }
 
+  function reviewEventAnchor(event) {
+    return event.kind === "comment_attachment" ? event.data?.packet?.request?.input?.anchor : event.data?.anchor;
+  }
+
   function eventSummary(item) {
     const kind = item.event.kind;
     const data = item.event.data ?? {};
@@ -1463,6 +1467,10 @@
     if (kind === "close") return { title: "Review closed", text: data.reason ?? "" };
     if (kind === "supersede") return { title: "Review superseded", text: data.reason ?? "" };
     if (kind === "import_attribution") return { title: "Comment import recorded", text: "Import attribution retained in this event." };
+    if (kind === "comment_attachment") return {
+      title: "Attached signed comment",
+      text: data.packet?.request?.input?.text ?? "",
+    };
     return { title: "Review event", text: "An event was retained." };
   }
 
@@ -1476,8 +1484,14 @@
     } else if (kind === "import_attribution") {
       fields.push(["Source comment", data.source_revision], ["Author action", data.source_action],
         ["Importer action", data.importer_action], ["Applied policy", data.applied_policy]);
+    } else if (kind === "comment_attachment") {
+      const author = data.packet?.request?.action?.body;
+      fields.push(["Source comment", data.packet?.revision], ["Original author", author?.actor?.id],
+        ["Author action", author?.id], ["Signing policy", author?.policy],
+        ["Importer action", data.importer_action], ["Attachment policy", data.applied_policy]);
     }
-    if (data.anchor?.element) fields.push(["Anchored record", data.anchor.element]);
+    const anchor = reviewEventAnchor(item.event);
+    if (anchor?.element) fields.push(["Anchored record", anchor.element]);
     const details = el("details", "technical-change");
     details.append(el("summary", "", "Event details"));
     const list = el("dl");
@@ -1523,9 +1537,13 @@
         const heading = el("div", "revision-heading");
         heading.append(el("strong", "", summary.title));
         card.append(heading);
-        if (summary.text) card.append(el("p", "event-text", summary.text));
-        if (item.event.data?.anchor) {
-          const anchor = item.event.data.anchor;
+        if (summary.text) {
+          const text = el("p", "event-text", summary.text);
+          text.setAttribute("dir", "auto");
+          card.append(text);
+        }
+        const anchor = reviewEventAnchor(item.event);
+        if (anchor) {
           const label = anchor.kind === "property" ? `${anchor.kind}: ${anchor.path}` : anchor.kind;
           card.append(el("p", "event-anchor", `Anchor: ${label}`));
           if (/^[0-9a-f]{64}$/.test(anchor.revision ?? "")) {
