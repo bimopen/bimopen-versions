@@ -684,7 +684,9 @@ fn loopback_openssh_resumes_model_delta() {
 
     let host = path("host");
     let client = path("client");
-    for key in [&host, &client] {
+    let relay_host = path("relay-host");
+    let relay_client = path("relay-client");
+    for key in [&host, &client, &relay_host, &relay_client] {
         assert!(
             Command::new("ssh-keygen")
                 .args(["-q", "-t", "ed25519", "-N", "", "-f"])
@@ -779,33 +781,36 @@ fn loopback_openssh_resumes_model_delta() {
         host, path("sshd.pid"), client.with_extension("pub"),
         shell_quote(env!("CARGO_BIN_EXE_bimv")), shell_quote(p(&artifact)), shell_quote(p(&manifest)),
     )).unwrap();
-    let log_path = path("sshd.log");
-    let log = fs::File::create(&log_path).unwrap();
-    let mut server = Daemon(
-        Command::new(daemon)
-            .args(["-D", "-e", "-f"])
-            .arg(sshd_config)
-            .stderr(log)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut contents = String::new();
-        fs::File::open(&log_path)
-            .unwrap()
-            .read_to_string(&mut contents)
-            .unwrap();
-        if contents.contains("Server listening on 127.0.0.1") {
-            break;
-        }
-        assert!(
-            server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "{contents}"
+    let start_server = |config: &Path, log_path: &Path| {
+        let log = fs::File::create(log_path).unwrap();
+        let mut server = Daemon(
+            Command::new(&daemon)
+                .args(["-D", "-e", "-f"])
+                .arg(config)
+                .stderr(log)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
         );
-        thread::sleep(Duration::from_millis(10));
-    }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut contents = String::new();
+            fs::File::open(log_path)
+                .unwrap()
+                .read_to_string(&mut contents)
+                .unwrap();
+            if contents.contains("Server listening on 127.0.0.1") {
+                break;
+            }
+            assert!(
+                server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "{contents}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        server
+    };
+    let _source_server = start_server(&sshd_config, &path("sshd.log"));
 
     let cache = path("cache");
     let fetch = [
@@ -847,7 +852,40 @@ fn loopback_openssh_resumes_model_delta() {
     let error: Value = serde_json::from_str(diagnostics.lines().last().unwrap()).unwrap();
     assert_eq!(error["code"], "ssh_interrupted", "{diagnostics}");
     assert_eq!(files(&cache), retained);
+    let relay_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let relay_config = path("relayd_config");
+    fs::write(&relay_config, format!(
+        "Port {relay_port}\nListenAddress 127.0.0.1\nHostKey {:?}\nPidFile {:?}\nAuthorizedKeysFile {:?}\nAllowUsers {account}\nStrictModes yes\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{port}\nAllowAgentForwarding no\nAllowStreamLocalForwarding no\nX11Forwarding no\nPermitTTY no\nMaxSessions 0\n",
+        relay_host, path("relayd.pid"), relay_client.with_extension("pub"),
+    )).unwrap();
+    let relay_log = path("relayd.log");
+    let _relay_server = start_server(&relay_config, &relay_log);
+    let relay_known_hosts = path("relay_known_hosts");
+    fs::write(
+        &relay_known_hosts,
+        format!(
+            "[127.0.0.1]:{relay_port} {}",
+            fs::read_to_string(relay_host.with_extension("pub")).unwrap(),
+        ),
+    )
+    .unwrap();
+
+    let mut through_relay = fs::read_to_string(&ssh_config).unwrap();
+    through_relay.push_str(&format!(
+        " ProxyJump qualification-relay\nHost qualification-relay\n HostName 127.0.0.1\n Port {relay_port}\n User {account}\n IdentityFile {:?}\n UserKnownHostsFile {:?}\n GlobalKnownHostsFile /dev/null\n IdentitiesOnly yes\n IdentityAgent none\n StrictHostKeyChecking yes\n BatchMode yes\n",
+        relay_client, relay_known_hosts,
+    ));
+    fs::write(&ssh_config, through_relay).unwrap();
     let complete = download(&fetch);
+    assert!(
+        fs::read_to_string(&relay_log)
+            .unwrap()
+            .contains("Accepted publickey")
+    );
     assert_eq!(complete["transport_complete"], true);
     assert_eq!(complete["received_chunks"], partial["missing_chunks"]);
     let admitted = ok(&[

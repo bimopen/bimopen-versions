@@ -378,14 +378,23 @@ BIMV_TEST_SSHD=/absolute/path/to/sshd cargo test -p bimv-cli \
 ```
 
 The test uses `ssh` and `ssh-keygen` from the executable search path.
-It starts its own loopback listener with temporary keys and requires
-the selected server's normal local runtime prerequisites. It never
-uses the system service or a configured remote host. After one
-complete chunk, it requests an unavailable subsystem and checks
-the `ssh_interrupted` code and byte-identical cache contents. It
-then fetches only the remaining chunks, imports the received revision
-without advancing the working branch and verifies the restored bytes.
-This exercises a refused subsystem over real loopback SSH.
+It starts two loopback listeners with temporary keys and requires
+the selected server's normal local runtime prerequisites. It uses
+neither the system service nor a configured remote host. After one
+complete chunk over a direct connection, it requests an unavailable
+subsystem and checks the `ssh_interrupted` code and byte-identical
+cache contents. It then uses OpenSSH `ProxyJump` with independently
+pinned host keys to fetch only the remaining chunks. The relay allows
+forwarding only to the fixture's source listener and disallows shell
+and subsystem sessions. This uses the documented OpenSSH client and
+server forwarding controls. [Client options](https://man.openbsd.org/ssh_config#ProxyJump)
+[Server options](https://man.openbsd.org/sshd_config#PermitOpen)
+
+A Linux run on 2026-12-30 with OpenSSH client 10.2p1 and server 9.6p1
+passed the direct-to-relay sequence. Explicit import preserved the
+working head and restored the expected bytes exactly. This is
+single-machine evidence for configured SSH forwarding; multi-host
+deployment, router behavior and WAN latency remain open.
 
 ### Transfer stream v1
 
