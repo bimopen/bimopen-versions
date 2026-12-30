@@ -833,6 +833,20 @@ fn loopback_openssh_resumes_model_delta() {
     let partial = download(&[fetch.as_slice(), &["--max-chunks-per-run", "1"]].concat());
     assert_eq!(partial["received_chunks"], 1);
     assert_eq!(partial["transport_complete"], false);
+    let retained = files(&cache);
+    let refused = call(
+        &[
+            fetch.as_slice(),
+            &["--subsystem", "unavailable-test-subsystem"],
+        ]
+        .concat(),
+    );
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    let diagnostics = String::from_utf8(refused.stderr).unwrap();
+    let error: Value = serde_json::from_str(diagnostics.lines().last().unwrap()).unwrap();
+    assert_eq!(error["code"], "ssh_interrupted", "{diagnostics}");
+    assert_eq!(files(&cache), retained);
     let complete = download(&fetch);
     assert_eq!(complete["transport_complete"], true);
     assert_eq!(complete["received_chunks"], partial["missing_chunks"]);

@@ -380,7 +380,12 @@ BIMV_TEST_SSHD=/absolute/path/to/sshd cargo test -p bimv-cli \
 The test uses `ssh` and `ssh-keygen` from the executable search path.
 It starts its own loopback listener with temporary keys and requires
 the selected server's normal local runtime prerequisites. It never
-uses the system service or a configured remote host.
+uses the system service or a configured remote host. After one
+complete chunk, it requests an unavailable subsystem and checks
+the `ssh_interrupted` code and byte-identical cache contents. It
+then fetches only the remaining chunks, imports the received revision
+without advancing the working branch and verifies the restored bytes.
+This exercises a refused subsystem over real loopback SSH.
 
 ### Transfer stream v1
 
