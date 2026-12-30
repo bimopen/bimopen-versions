@@ -69,10 +69,9 @@ fn cli_end_to_end_draft_retry_and_error_channels() {
     let error = call(&["head", path, "--branch", "missing"]);
     assert!(!error.status.success());
     assert!(error.stdout.is_empty());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&error.stderr).unwrap()["ok"],
-        false
-    );
+    let error: Value = serde_json::from_slice(&error.stderr).unwrap();
+    assert_eq!(error["ok"], false);
+    assert_eq!(error["code"], "missing_branch");
 }
 
 #[cfg(unix)]

@@ -38,6 +38,29 @@ pub enum Error {
     Limit(&'static str),
 }
 
+impl Error {
+    /// Stable, language-independent classification for client diagnostics.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "io",
+            Self::Storage(_) => "storage",
+            Self::StorageBusy(_) => "storage_busy",
+            Self::StorageQuarantined(_) => "storage_quarantined",
+            Self::StorageUncertain(_) => "storage_uncertain",
+            Self::LegacyStorageReadOnly => "legacy_storage_read_only",
+            Self::Invalid(_) => "invalid",
+            Self::Integrity(_) => "integrity",
+            Self::Missing(_) => "missing_object",
+            Self::BranchMissing(_) => "missing_branch",
+            Self::BranchExists(_) => "branch_exists",
+            Self::HeadChanged => "head_changed",
+            Self::Precondition(_) => "precondition",
+            Self::TransactionReused => "transaction_reused",
+            Self::Limit(_) => "limit",
+        }
+    }
+}
+
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 macro_rules! storage_error {
     ($($ty:ty),+ $(,)?) => {$(

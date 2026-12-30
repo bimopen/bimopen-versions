@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One bounded, read-only transfer-cache observation per editor connection.
-use super::{Intake, error_code, invalid};
+use super::{Intake, invalid};
 use bimv_core::{ContentId, Error, ProjectId, Result, adapter::Cancellation};
 use bimv_exchange::transfer::{CacheListReport, CacheObservation};
 use serde::Serialize;
@@ -126,7 +126,7 @@ impl Jobs {
                 }
             }
             Ok(Err(error)) => State::Failed {
-                code: error_code(&error),
+                code: error.code(),
                 error: error.to_string().chars().take(1024).collect(),
             },
             Err(TryRecvError::Empty) => return,

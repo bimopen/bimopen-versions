@@ -232,7 +232,7 @@ impl Jobs {
             Ok(Outcome::Ready(result)) => State::Ready(result),
             Ok(Outcome::Failed(error)) if super::terminal_error(&error) => return Err(error),
             Ok(Outcome::Failed(error)) => State::Failed(Failure {
-                code: super::error_code(&error),
+                code: error.code(),
                 error: error.to_string().chars().take(1024).collect(),
             }),
             Err(TryRecvError::Empty) => return Ok(()),

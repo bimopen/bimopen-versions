@@ -915,6 +915,8 @@ fn main() -> std::process::ExitCode {
                 }
             } else if exchange::is_ssh_interruption(error.as_ref()) {
                 response["code"] = json!("ssh_interrupted");
+            } else if let Some(native) = error.downcast_ref::<bimv_core::Error>() {
+                response["code"] = json!(native.code());
             }
             if let Some(coordination) =
                 error.downcast_ref::<bimv_trust::repository::CoordinatedError>()

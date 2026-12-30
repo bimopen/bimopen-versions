@@ -220,6 +220,13 @@ unsupported version or repeated ID terminates the process with a nonzero
 status. Clean EOF between requests closes the child without publishing any
 prepared batch. `shutdown` also returns an empty result before exiting.
 
+Standalone CLI failures with a direct typed repository error use the same
+classification codes as this protocol. A host should use a known code
+such as `missing_branch` or `head_changed` to select a localized message.
+Treat the diagnostic `error` string as human-readable fallback text,
+not as a machine contract. Other standalone failures may omit the
+code. Keep a generic localized fallback for absent and unknown codes.
+
 ## Read and compare
 
 | Operation | Request fields besides `op` | Result |

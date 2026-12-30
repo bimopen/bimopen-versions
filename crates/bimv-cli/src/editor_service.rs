@@ -1817,26 +1817,6 @@ struct Success {
     result: Reply,
 }
 
-fn error_code(error: &Error) -> &'static str {
-    match error {
-        Error::Io(_) => "io",
-        Error::Storage(_) => "storage",
-        Error::StorageBusy(_) => "storage_busy",
-        Error::StorageQuarantined(_) => "storage_quarantined",
-        Error::StorageUncertain(_) => "storage_uncertain",
-        Error::LegacyStorageReadOnly => "legacy_storage_read_only",
-        Error::Invalid(_) => "invalid",
-        Error::Integrity(_) => "integrity",
-        Error::Missing(_) => "missing_object",
-        Error::BranchMissing(_) => "missing_branch",
-        Error::BranchExists(_) => "branch_exists",
-        Error::HeadChanged => "head_changed",
-        Error::Precondition(_) => "precondition",
-        Error::TransactionReused => "transaction_reused",
-        Error::Limit(_) => "limit",
-    }
-}
-
 fn terminal_error(error: &Error) -> bool {
     matches!(
         error,
@@ -2073,7 +2053,7 @@ fn serve(
                 write_frame(
                     &mut output,
                     &json!({"version":VERSION,"id":id,"ok":false,
-                            "code":error_code(&error),"error":message,"terminal":fatal}),
+                            "code":error.code(),"error":message,"terminal":fatal}),
                 )?;
                 if fatal {
                     return Err(error.into());

@@ -1817,3 +1817,17 @@ Both SPDX tags were verified directly in the 40 files changed since
 a disposable directory that was removed after the run. This was a
 Linux runtime qualification; the other targets have separate
 [compilation results](PORTABILITY.md#cross-target-compilation-of-editor-conflict-inspection).
+
+## Linux workspace qualification after offline comment inspection
+
+At `ab6e850`, the locked, offline Linux workspace passed 1,842 Rust
+tests across 119 groups, with zero failures and 23 ignored entries.
+Workspace formatting and all-target Clippy passed with warnings
+denied. All WebUI JavaScript syntax checks and the 29 Node viewer
+tests passed. The run covered signed comment packet inspection and
+attribution, divergent replica refusal, and saved TSV previews.
+
+Both SPDX tags were verified directly in the 16 files changed since
+`730bf0b`. The standalone REUSE utility was unavailable. The disposable
+build directory was removed. This run establishes Linux workspace
+evidence for the stated revision.
