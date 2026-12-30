@@ -4103,3 +4103,32 @@ runs on different source revisions and machine conditions. A paired run
 would be needed to attribute either difference to code. This repeat uses
 synthetic opaque 16-byte values and does not qualify geometry, full
 repository verification, recovery, exchange or native BIM session latency.
+
+### Paired independent-floor comparison at one million records
+
+The one-million-record example was rebuilt offline from `07b9b056` and
+the `ecf965b` source state, then run in alternating order on the same
+Linux host. The benchmark bodies use the same workload and measurement
+boundaries. Each run used a new repository and performed twenty point
+edits with historical and current value checks. The release executable
+SHA-256 values were respectively
+`4e665ba36979be0764d8f8e80b2a1f3dc7301a6ff78c574db5aa30ae90a76a34`
+and `9f3123ac9a0c2d726faad902aff714049ae31ba56a7e45ce7777d3e642b0c38a`.
+
+| Run order | Revision | Initial commit (s) | Point edit median (ms) | Point edit p95 (ms) | Peak RSS (KiB) |
+|---:|---|---:|---:|---:|---:|
+| 1 | Historical | 19.529 | 8.071 | 9.200 | 650,552 |
+| 2 | Current | 13.784 | 8.616 | 9.746 | 453,272 |
+| 3 | Current | 12.919 | 7.618 | 8.612 | 453,500 |
+| 4 | Historical | 16.804 | 9.426 | 14.974 | 650,844 |
+| 5 | Historical | 28.001 | 24.120 | 38.160 | 650,944 |
+| 6 | Current | 27.258 | 27.118 | 37.631 | 452,820 |
+
+The median initial commit was 19.529 s for the historical executable
+and 13.784 s for the current one. Median peak RSS decreased from
+650,844 KiB to 453,272 KiB. Large variation in the last two runs is
+retained as observed. The pair comparison did not reproduce a slower
+initial commit at one million records. This is not a paired measurement
+at ten million or a breakdown of the changes responsible. No concurrency,
+geometry, recovery or storage-fault claim follows from these runs. The
+historical snapshot, binaries and repositories were removed.
