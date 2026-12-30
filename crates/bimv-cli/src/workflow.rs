@@ -766,6 +766,45 @@ pub(crate) fn conflicts(
     Ok(result)
 }
 
+pub(crate) fn conflict_values(
+    repo: &Repository,
+    at: WorkspaceAt,
+    namespace_hex: &str,
+    key_hex: &str,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> bimv_core::Result<Value> {
+    let namespace = from_hex(namespace_hex, cx.limits().max_namespace_bytes)?;
+    let key = from_hex(key_hex, cx.limits().max_key_bytes)?;
+    let address = RecordAddressRef {
+        namespace: &namespace,
+        key: &key,
+    };
+    repo.inspect_workflow_conflict(at, address, limits, cx, |conflict, records, cx| {
+        cx.charge_output(512 + 2 * (namespace.len() + key.len()))?;
+        let mut values = [Value::Null, Value::Null, Value::Null];
+        for (value, record) in values.iter_mut().zip(records) {
+            if let Some(record) = record {
+                let bytes = record.value;
+                let inline = bytes.len() <= 64 << 10;
+                cx.charge_output(128 + if inline { 2 * bytes.len() } else { 0 })?;
+                *value = json!({
+                    "bytes": bytes.len(),
+                    "value_hex": inline.then(|| hex(bytes)),
+                    "value_omitted": !inline,
+                });
+            }
+        }
+        let [base, ours, theirs] = values;
+        Ok(json!({
+            "genesis": at.genesis, "checkpoint": at.checkpoint,
+            "namespace_hex": hex(&namespace), "key_hex": hex(&key),
+            "conflict": conflict_name(conflict), "base": base, "ours": ours, "theirs": theirs,
+            "semantically_validated": false,
+        }))
+    })
+}
+
 fn conflict_name(conflict: Conflict) -> &'static str {
     match conflict {
         Conflict::ConcurrentAdd => "concurrent-add",
@@ -1169,34 +1208,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
         } => {
             let repo = Repository::open(&workspace.path)?;
             let at = workspace.at(&repo, limits, &mut cx)?;
-            let namespace = from_hex(&namespace_hex, cx.limits().max_namespace_bytes)?;
-            let key = from_hex(&key_hex, cx.limits().max_key_bytes)?;
-            let address = RecordAddressRef {
-                namespace: &namespace,
-                key: &key,
-            };
-            repo.inspect_workflow_conflict(at, address, limits, &mut cx, |conflict, records, cx| {
-                let mut values = [Value::Null, Value::Null, Value::Null];
-                for (value, record) in values.iter_mut().zip(records) {
-                    if let Some(record) = record {
-                        let bytes = record.value;
-                        let inline = bytes.len() <= 64 << 10;
-                        cx.charge_output(128 + if inline { 2 * bytes.len() } else { 0 })?;
-                        *value = json!({
-                            "bytes": bytes.len(),
-                            "value_hex": inline.then(|| hex(bytes)),
-                            "value_omitted": !inline,
-                        });
-                    }
-                }
-                let [base, ours, theirs] = values;
-                Ok(json!({
-                    "genesis": at.genesis, "checkpoint": at.checkpoint,
-                    "namespace_hex": hex(&namespace), "key_hex": hex(&key),
-                    "conflict": conflict_name(conflict), "base": base, "ours": ours, "theirs": theirs,
-                    "semantically_validated": false,
-                }))
-            })?
+            conflict_values(&repo, at, &namespace_hex, &key_hex, limits, &mut cx)?
         }
         WorkflowCommand::Preview {
             workspace,

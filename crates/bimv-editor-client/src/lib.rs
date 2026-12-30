@@ -24,7 +24,8 @@ pub use integration::{
     FinalizedIntegration, IntegrationCheckpoint, IntegrationChoice, IntegrationEndpoints,
     IntegrationPhase, IntegrationPreview, IntegrationPreviewCounts, IntegrationPreviewRow,
     IntegrationState, IntegrationWorkspace, IntegrationWorkspacePage, SavedIntegration,
-    StartedIntegration, WorkflowConflict, WorkflowConflictPage,
+    StartedIntegration, WorkflowConflict, WorkflowConflictAlternative, WorkflowConflictPage,
+    WorkflowConflictValues,
 };
 
 mod revert;
@@ -746,6 +747,7 @@ pub struct EditorClient<R, W> {
     replay_workspace_pages: bool,
     integration_workspace_pages: bool,
     integration_preview: bool,
+    workflow_conflict_values: bool,
     revision_declarations: bool,
     projection_export: bool,
     background_projection_export: bool,
@@ -929,6 +931,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             replay_workspace_pages: greeting.replay_workspace_pages,
             integration_workspace_pages: greeting.integration_workspace_pages,
             integration_preview: greeting.integration_preview,
+            workflow_conflict_values: greeting.workflow_conflict_values,
             revision_declarations: greeting.revision_declarations,
             projection_export: greeting.projection_export,
             background_projection_export: greeting.background_projection_export,
@@ -3092,6 +3095,8 @@ struct Greeting {
     integration_workspace_pages: bool,
     #[serde(default)]
     integration_preview: bool,
+    #[serde(default)]
+    workflow_conflict_values: bool,
     #[serde(default)]
     revision_declarations: bool,
     #[serde(default)]

@@ -257,6 +257,69 @@ pub struct WorkflowConflictPage {
     pub next_offset: Option<usize>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct WorkflowConflictAlternative {
+    pub bytes: usize,
+    #[serde(deserialize_with = "present_option")]
+    pub value_hex: Option<String>,
+    pub value_omitted: bool,
+}
+
+impl WorkflowConflictAlternative {
+    fn valid(&self) -> bool {
+        const INLINE_LIMIT: usize = 64 << 10;
+        match &self.value_hex {
+            Some(hex) => {
+                !self.value_omitted
+                    && self.bytes <= INLINE_LIMIT
+                    && hex.len() == 2 * self.bytes
+                    && hex
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            }
+            None => self.value_omitted && self.bytes > INLINE_LIMIT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct WorkflowConflictValues {
+    #[serde(flatten)]
+    pub workspace: IntegrationWorkspace,
+    pub namespace_hex: String,
+    pub key_hex: String,
+    pub conflict: String,
+    #[serde(deserialize_with = "present_option")]
+    pub base: Option<WorkflowConflictAlternative>,
+    #[serde(deserialize_with = "present_option")]
+    pub ours: Option<WorkflowConflictAlternative>,
+    #[serde(deserialize_with = "present_option")]
+    pub theirs: Option<WorkflowConflictAlternative>,
+    semantically_validated: bool,
+}
+
+impl WorkflowConflictValues {
+    pub(super) fn matches(&self, workspace: IntegrationWorkspace, row: &WorkflowConflict) -> bool {
+        self.workspace == workspace
+            && self.namespace_hex == row.namespace_hex
+            && self.key_hex == row.key_hex
+            && self.conflict == row.conflict
+            && !self.semantically_validated
+            && [
+                (&self.base, row.base),
+                (&self.ours, row.ours),
+                (&self.theirs, row.theirs),
+            ]
+            .into_iter()
+            .all(|(value, blob)| {
+                value.is_some() == blob.is_some()
+                    && value
+                        .as_ref()
+                        .is_none_or(WorkflowConflictAlternative::valid)
+            })
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct Conflicts {
     workflow: Workflow,
@@ -335,6 +398,11 @@ pub(super) enum Command<'a> {
         workspace: IntegrationWorkspace,
         offset: usize,
         limit: u16,
+    },
+    ConflictValues {
+        workspace: IntegrationWorkspace,
+        namespace_hex: &'a str,
+        key_hex: &'a str,
     },
     Preview {
         workspace: IntegrationWorkspace,
@@ -583,6 +651,34 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid integration conflict page");
         };
         Ok(page)
+    }
+
+    pub fn workflow_conflict_values_available(&self) -> bool {
+        self.workflow_conflict_values
+    }
+
+    /// Read the exact displayed conflict alternatives without changing the workspace.
+    pub fn integration_conflict_values(
+        &mut self,
+        workspace: IntegrationWorkspace,
+        row: &WorkflowConflict,
+    ) -> Result<WorkflowConflictValues> {
+        if !self.structured_integration || !self.workflow_conflict_values_available() {
+            return Err(Error::Input(
+                "editor integration conflict values are unavailable",
+            ));
+        }
+        let reply: Reply<WorkflowConflictValues> = self.request(Request::Integration {
+            command: Command::ConflictValues {
+                workspace,
+                namespace_hex: &row.namespace_hex,
+                key_hex: &row.key_hex,
+            },
+        })?;
+        if reply.edit_session_closed || !reply.integration.matches(workspace, row) {
+            return self.protocol_error("invalid integration conflict values");
+        }
+        Ok(reply.integration)
     }
 
     /// Inspect record changes and unresolved conflicts at an exact workspace checkpoint.

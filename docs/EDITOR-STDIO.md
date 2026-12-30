@@ -969,6 +969,14 @@ when present. Older owners may omit the field.
 After a restart, `EditorClient::replay_workspaces` can
 recover the current checkpoint even if the previous response was lost.
 
+When `workflow_conflict_values` is advertised, the host may read one
+conflict using the `conflict_values` integration or replay action and
+its exact workspace, namespace and key. Each present raw alternative
+reports its byte length and includes exact hex up to 64 KiB. Absent
+values are null. The Rust client exposes `integration_conflict_values`
+and `replay_conflict_values`, both bound to a row from the corresponding
+conflict list. The request keeps the workspace and edit baseline in place.
+
 For a conflict-only list, use `EditorClient::integration_conflicts` or
 `EditorClient::replay_conflicts` with the exact current checkpoint. These
 operations page conflict records and report total and unresolved counts.

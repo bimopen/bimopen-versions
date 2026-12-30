@@ -4,7 +4,7 @@
 
 use super::{
     DraftReceipt, EditorClient, Error, IntegrationCheckpoint, IntegrationPreviewRow, Request,
-    Result, WorkflowConflict, WorkflowConflictPage,
+    Result, WorkflowConflict, WorkflowConflictPage, WorkflowConflictValues,
     integration::{
         Conflicts, MAX_PREVIEW_ROWS, MAX_WORKSPACE_PAGE_ROWS, Preview, valid_workspace_cursor,
     },
@@ -153,6 +153,11 @@ pub(super) enum Command<'a> {
         offset: usize,
         limit: u16,
     },
+    ConflictValues {
+        workspace: ReplayWorkspace,
+        namespace_hex: &'a str,
+        key_hex: &'a str,
+    },
     Preview {
         workspace: ReplayWorkspace,
         offset: usize,
@@ -261,6 +266,29 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             return self.protocol_error("invalid replay workspace status");
         }
         Ok(reply.replay.state)
+    }
+
+    /// Read the exact displayed conflict alternatives without changing the workspace.
+    pub fn replay_conflict_values(
+        &mut self,
+        workspace: ReplayWorkspace,
+        row: &WorkflowConflict,
+    ) -> Result<WorkflowConflictValues> {
+        if !self.workflow_conflict_values_available() {
+            return Err(Error::Input(
+                "editor replay conflict values are unavailable",
+            ));
+        }
+        let reply: Reply<WorkflowConflictValues> =
+            self.replay_request(Command::ConflictValues {
+                workspace,
+                namespace_hex: &row.namespace_hex,
+                key_hex: &row.key_hex,
+            })?;
+        if reply.edit_session_closed || !reply.replay.matches(workspace, row) {
+            return self.protocol_error("invalid replay conflict values");
+        }
+        Ok(reply.replay)
     }
 
     /// Page only the conflicted records of the current replay step.

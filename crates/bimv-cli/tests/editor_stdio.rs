@@ -2885,6 +2885,12 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
     let conflicts = client.replay_conflicts(workspace, 0, 100).unwrap();
     assert_eq!(conflicts.total_conflicts, 2);
     assert_eq!(conflicts.unresolved_conflicts, 2);
+    assert!(client.workflow_conflict_values_available());
+    let selected = &conflicts.conflicts[0];
+    let exact = client.replay_conflict_values(workspace, selected).unwrap();
+    assert_eq!(exact.workspace, workspace);
+    assert_eq!(exact.key_hex, selected.key_hex);
+    assert!(exact.theirs.unwrap().value_hex.is_some());
     for (index, row) in conflicts.conflicts.iter().enumerate() {
         workspace = client
             .resolve_replay_conflict(
@@ -3484,6 +3490,13 @@ fn rust_editor_client_starts_local_branch_integration_at_exact_heads() {
         .unwrap();
     assert_ne!(first.conflicts[0].element, second.conflicts[0].element);
     assert_eq!(second.next_offset, None);
+    let selected = &first.conflicts[0];
+    let exact = client
+        .integration_conflict_values(started.workspace, selected)
+        .unwrap();
+    assert_eq!(exact.workspace, started.workspace);
+    assert_eq!(exact.key_hex, selected.key_hex);
+    assert!(exact.ours.unwrap().value_hex.is_some());
     let resolved = client
         .resolve_integration_conflict(
             started.workspace,

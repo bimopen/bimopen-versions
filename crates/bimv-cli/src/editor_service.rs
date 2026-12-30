@@ -1971,6 +1971,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     );
     ready["explicit_integration_base"] = json!(structured_integration);
     ready["replay_workspace_pages"] = json!(structured_replay);
+    ready["workflow_conflict_values"] = json!(structured_integration || structured_replay);
     ready["merged_branch_delete"] = json!(args.allow_branch_delete);
     ready["history_distance"] = json!(true);
     ready["merge_bases"] = json!(true);

@@ -40,6 +40,11 @@ pub(super) enum Request {
         offset: usize,
         limit: u16,
     },
+    ConflictValues {
+        workspace: Workspace,
+        namespace_hex: String,
+        key_hex: String,
+    },
     Preview {
         workspace: Workspace,
         offset: usize,
@@ -210,6 +215,21 @@ impl Integration<'_> {
             } => {
                 let description = self.describe(workspace, cx)?;
                 commands::conflicts(self.repo, description, limit, Some(offset), self.limits, cx)?
+            }
+            Request::ConflictValues {
+                workspace,
+                namespace_hex,
+                key_hex,
+            } => {
+                let description = self.describe(workspace, cx)?;
+                commands::conflict_values(
+                    self.repo,
+                    description.inspection.at,
+                    &namespace_hex,
+                    &key_hex,
+                    self.limits,
+                    cx,
+                )?
             }
             Request::Preview {
                 workspace,
