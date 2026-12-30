@@ -15,9 +15,9 @@ use bimv_core::{
         trust::{PolicyCheckpoint, TrustPin, TrustPinRecord, VerifiedCheckpointAdvance},
     },
     review::{
-        ApprovalReceipt, ApprovalRequest, CommentEvidence, CommentImportReceipt,
-        CommentPacketObservation, PublicationEvidence, PublicationRequest, SignedCommentExport,
-        SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
+        ApprovalReceipt, ApprovalRequest, CommentEvidence, CommentImportPreparation,
+        CommentImportReceipt, CommentPacketObservation, PublicationEvidence, PublicationRequest,
+        SignedCommentExport, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
     },
 };
 use serde::Serialize;
@@ -524,6 +524,24 @@ pub fn import_signed_review_comment(
     write_signed_comment(store, repo, anchor, remembered, |floor| {
         repo.import_signed_review_comment(anchor, floor, packet)
     })
+}
+
+/// Prepare a new recipient action without advancing the account trust floor.
+pub fn prepare_signed_comment_import(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    packet: &SignedCommentPacket,
+    transaction: bimv_core::TransactionId,
+) -> Result<CommentImportPreparation> {
+    let guard = store.guard()?;
+    let pin = pinned(&guard, anchor, false)?;
+    Ok(repo.prepare_signed_comment_import_with_checkpoint(
+        anchor,
+        Some(pin.checkpoint().head),
+        packet,
+        transaction,
+    )?)
 }
 
 pub fn import_signed_review_comment_attributed(

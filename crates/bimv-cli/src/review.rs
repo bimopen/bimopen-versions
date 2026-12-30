@@ -606,8 +606,11 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
         } => {
             let packet: SignedCommentPacket =
                 crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
-            let preparation = repo.prepare_signed_comment_import(
+            let preparation = bimv_trust::repository::prepare_signed_comment_import(
+                &store,
+                &repo,
                 &authority.anchor(&repo)?,
                 &packet,
                 transaction,

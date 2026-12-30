@@ -1405,6 +1405,11 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         &session,
     ];
     let before_prepare = fs::read(late_replica.join(".bimv-storage/witness.json")).unwrap();
+    let unenrolled_trust = temp.path().join("unenrolled-recipient-trust");
+    common::pin(&unenrolled_trust, &[]);
+    let mut untrusted_preparation = prepare_import;
+    untrusted_preparation[7] = p(&unenrolled_trust);
+    refuse(&untrusted_preparation, "not been independently enrolled");
     let mut forged_preparation = prepare_import;
     forged_preparation[3] = p(&forged_file);
     refuse(

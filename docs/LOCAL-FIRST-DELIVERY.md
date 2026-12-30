@@ -420,7 +420,9 @@ the exact retained signing policy and reconstructs the source revision
 ID before creating a separate action for a user with `Import` permission.
 Preparation requires the local discussion to be at the original parent or
 at the exact comment revision awaiting attribution. Preparation also
-requires the packet policy to remain current. Retry a completed
+requires the packet policy to remain current and the independently enrolled
+trust checkpoint to be in the repository lineage. Preparation does not
+advance the account trust floor. Retry a completed
 import with the original signed action.
 The import rechecks current policy and publication preconditions.
 Sign it with the normal explicit-confirmation flow, then use

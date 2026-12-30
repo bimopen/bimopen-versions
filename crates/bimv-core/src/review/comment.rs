@@ -425,8 +425,19 @@ impl Repository {
         packet: &SignedCommentPacket,
         import_transaction: TransactionId,
     ) -> Result<CommentImportPreparation> {
+        self.prepare_signed_comment_import_with_checkpoint(anchor, None, packet, import_transaction)
+    }
+
+    /// Prepare an import against a trusted minimum authority checkpoint.
+    pub fn prepare_signed_comment_import_with_checkpoint(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+        import_transaction: TransactionId,
+    ) -> Result<CommentImportPreparation> {
         let (preparation, observed_policy) =
-            self.comment_import_context(anchor, None, packet, import_transaction)?;
+            self.comment_import_context(anchor, remembered, packet, import_transaction)?;
         let head = self.head(&branch(packet.request.input.review))?;
         // A legacy exact import may already have retained the comment at
         // the tip. It can still receive attribution at that exact revision.
