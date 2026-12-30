@@ -368,7 +368,7 @@ fn ssh_pipe_error(action: &str, error: io::Error) -> io::Error {
     io::Error::new(kind, Interrupted(message))
 }
 
-pub(super) fn is_interruption(mut error: &(dyn std::error::Error + 'static)) -> bool {
+pub(crate) fn is_interruption(mut error: &(dyn std::error::Error + 'static)) -> bool {
     loop {
         if error.is::<Interrupted>()
             || error

@@ -634,6 +634,31 @@ fn symlink_fifo_and_directory_inputs_refuse_before_blocking_or_mutating_target()
     assert_eq!(archive(&f.target), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn single_shot_ssh_interruption_uses_the_watcher_error_code() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = private_tempdir();
+    let ssh = directory.path().join("ssh");
+    fs::write(&ssh, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(["exchange", "transfer", "fetch-ssh", "test-peer"])
+        .arg(directory.path().join("cache"))
+        .args([
+            "--expected-manifest",
+            &ContentId::from_bytes([61; 32]).to_string(),
+        ])
+        .env("PATH", directory.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(reply["code"], "ssh_interrupted");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires BIMV_TEST_SSHD and an OpenSSH server usable by the current account"]

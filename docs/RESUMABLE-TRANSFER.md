@@ -646,11 +646,13 @@ and storage contention trigger exponential backoff, capped at
 eight consecutive retryable failures. `--max-consecutive-failures 0`
 keeps retrying with the same delay cap. An SSH session that closes
 before its protocol response is reported as an interrupted SSH
-subsystem stream. The ordinary SSH diagnostics remain on standard
-error and may identify an unavailable server, SSH refusal or an
-application refusal. A failure during SSH cleanup cannot replace a
-local validation or storage error that stopped the stream. Local integrity and uncertain
-storage errors stop the watcher so the operator can inspect them.
+subsystem stream. Both one-shot commands and watchers report
+`ssh_interrupted` in the structured error. The ordinary SSH
+diagnostics remain on standard error and may identify an unavailable
+server, SSH refusal or an application refusal. A failure during SSH
+cleanup cannot replace a local validation or storage error that stopped
+the stream. Local integrity and uncertain storage errors stop the watcher
+so the operator can inspect them.
 
 If the delta prefix reached the durable cache, the next attempt
 requests the same manifest and the missing chunks. If a complete

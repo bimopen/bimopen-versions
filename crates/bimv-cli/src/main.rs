@@ -894,6 +894,8 @@ fn main() -> std::process::ExitCode {
                 if code == "storage_uncertain" {
                     response["recovery_required"] = json!(true);
                 }
+            } else if exchange::is_ssh_interruption(error.as_ref()) {
+                response["code"] = json!("ssh_interrupted");
             }
             if let Some(coordination) =
                 error.downcast_ref::<bimv_trust::repository::CoordinatedError>()

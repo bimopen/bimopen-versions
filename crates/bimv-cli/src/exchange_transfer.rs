@@ -4,6 +4,7 @@
 use super::{ExchangeBudget, Result, model_scope, staging};
 #[path = "exchange_ssh.rs"]
 mod ssh;
+pub(crate) use ssh::is_interruption as is_ssh_interruption;
 #[path = "exchange_watch.rs"]
 mod watch;
 use bimv_core::{
