@@ -418,6 +418,9 @@ importer attribution. When recipient accountability is needed,
 `prepare-comment-import` verifies the original author's signature at
 the exact retained signing policy and reconstructs the source revision
 ID before creating a separate action for a user with `Import` permission.
+Preparation requires the local discussion to be at the original parent or
+at the exact comment revision awaiting attribution. Retry a completed
+import with the original signed action.
 The import rechecks current policy and publication preconditions.
 Sign it with the normal explicit-confirmation flow, then use
 `import-comment-attributed`. BIMopen Versions appends the original comment and a distinct

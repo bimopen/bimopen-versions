@@ -406,13 +406,31 @@ impl Repository {
         packet: &SignedCommentPacket,
         import_transaction: TransactionId,
     ) -> Result<CommentImportPreparation> {
+        let preparation = self.comment_import_context(anchor, None, packet, import_transaction)?;
+        let head = self.head(&branch(packet.request.input.review))?;
+        // A legacy exact import may already have retained the comment at
+        // the tip. It can still receive attribution at that exact revision.
+        if head != Some(packet.request.input.expected_head) && head != Some(packet.revision) {
+            return Err(Error::HeadChanged);
+        }
+        Ok(preparation)
+    }
+
+    fn comment_import_context(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+        import_transaction: TransactionId,
+    ) -> Result<CommentImportPreparation> {
         let input = &packet.request.input;
         if import_transaction == input.transaction {
             return Err(invalid(
                 "comment import requires a distinct local transaction",
             ));
         }
-        let (prepared, source_content, _, _) = self.verify_comment_packet(anchor, None, packet)?;
+        let (prepared, source_content, _, _) =
+            self.verify_comment_packet(anchor, remembered, packet)?;
         let review_branch = prepared.review_branch;
         let context = CommentImportContext {
             review: input.review,
@@ -450,7 +468,7 @@ impl Repository {
             _ => return Err(invalid("recipient action is not a comment import")),
         };
         let prepared_import =
-            self.prepare_signed_comment_import(anchor, packet, import_transaction)?;
+            self.comment_import_context(anchor, remembered, packet, import_transaction)?;
         let importer_content = match_action(
             importer,
             anchor,

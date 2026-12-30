@@ -1424,6 +1424,19 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         fs::read(late_replica.join(".bimv-storage/witness.json")).unwrap(),
         before_prepare
     );
+    let mut divergent_preparation = prepare_import;
+    divergent_preparation[2] = p(&divergent);
+    refuse(&divergent_preparation, "head changed");
+    assert_eq!(
+        fs::read(&divergent_witness).unwrap(),
+        before_divergent_inspection
+    );
+
+    let mut exact_tip_preparation = prepare_import;
+    exact_tip_preparation[2] = p(&replica);
+    assert_eq!(success(&exact_tip_preparation), success(&prepare_import));
+    assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
+
     let import_preparation = success(&prepare_import);
     let importer_body: ActionBody =
         serde_json::from_value(import_preparation["local_review"]["body"].clone()).unwrap();
