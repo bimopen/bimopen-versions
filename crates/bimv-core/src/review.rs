@@ -28,16 +28,17 @@ pub use approval::{ApprovalPreparation, ApprovalReceipt, ApprovalRequest, Approv
 pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
 
 pub use comment::{
-    CommentAttachmentPreparation, CommentEvidence, CommentImportPreparation, CommentImportReceipt,
-    CommentPacketObservation, CommentPreparation, MAX_SIGNED_COMMENT_PACKET_BYTES,
-    SignedCommentExport, SignedCommentInput, SignedCommentPacket, SignedCommentReceipt,
-    SignedCommentRequest,
+    CommentAttachmentPreparation, CommentAttachmentReceipt, CommentEvidence,
+    CommentImportPreparation, CommentImportReceipt, CommentPacketObservation, CommentPreparation,
+    MAX_SIGNED_COMMENT_PACKET_BYTES, SignedCommentExport, SignedCommentInput, SignedCommentPacket,
+    SignedCommentReceipt, SignedCommentRequest,
 };
 pub use publication::{PublicationEvidence, PublicationRequest, VerifiedReviewApproval};
 
 const PREFIX_V1: &[u8] = b"bimv/local-review-event/v1\0";
 const PREFIX_V3: &[u8] = b"bimv/local-review-event/v3\0";
 const PREFIX_V4: &[u8] = b"bimv/local-review-event/v4\0";
+const PREFIX_V5: &[u8] = b"bimv/local-review-event/v5\0";
 const PREFIX_V2: &[u8] = b"bimv/local-review-event/v2\0";
 const EVENT: ElementId = ElementId::from_bytes(*b"BimvReviewEvent1");
 const MAX_EVENT: usize = 96 << 10;
@@ -210,6 +211,13 @@ pub enum Event {
         importer_content: ContentId,
         applied_policy: ContentId,
     },
+    CommentAttachment {
+        opening: ContentId,
+        packet: Box<SignedCommentPacket>,
+        importer_action: crate::ActionId,
+        importer_content: ContentId,
+        applied_policy: ContentId,
+    },
     Close {
         opening: ContentId,
         reason: String,
@@ -227,7 +235,8 @@ impl Event {
             | Self::OpenReplacement { .. }
             | Self::Comment { .. }
             | Self::SignedComment { .. }
-            | Self::ImportAttribution { .. } => Status::Open,
+            | Self::ImportAttribution { .. }
+            | Self::CommentAttachment { .. } => Status::Open,
             Self::Close { .. } => Status::Closed,
             Self::Supersede { .. } => Status::Superseded,
         }
@@ -235,6 +244,7 @@ impl Event {
     fn comment_anchor(&self) -> Option<&Anchor> {
         match self {
             Self::Comment { anchor, .. } | Self::SignedComment { anchor, .. } => Some(anchor),
+            Self::CommentAttachment { packet, .. } => Some(&packet.request.input.anchor),
             _ => None,
         }
     }
@@ -262,6 +272,10 @@ impl Stored {
                 PREFIX_V3
             }
             Event::ImportAttribution { .. } => PREFIX_V4,
+            Event::CommentAttachment { packet, .. } => {
+                text(&packet.request.input.text, 8192)?;
+                PREFIX_V5
+            }
             Event::OpenReplacement { proposal, .. } => {
                 proposal.validate()?;
                 PREFIX_V2
@@ -285,6 +299,7 @@ impl Stored {
             .or_else(|| bytes.strip_prefix(PREFIX_V2))
             .or_else(|| bytes.strip_prefix(PREFIX_V3))
             .or_else(|| bytes.strip_prefix(PREFIX_V4))
+            .or_else(|| bytes.strip_prefix(PREFIX_V5))
             .ok_or_else(|| invalid("unknown review event version"))?;
         let event: Self =
             serde_json::from_slice(body).map_err(|_| invalid("invalid review event"))?;
@@ -308,6 +323,7 @@ impl HistoryItem {
             Event::Comment { opening, .. }
             | Event::SignedComment { opening, .. }
             | Event::ImportAttribution { opening, .. }
+            | Event::CommentAttachment { opening, .. }
             | Event::Close { opening, .. }
             | Event::Supersede { opening, .. } => opening,
         }
@@ -388,6 +404,7 @@ fn request(
         Event::Comment { .. } => "Add local review comment",
         Event::SignedComment { .. } => "Add signed review comment",
         Event::ImportAttribution { .. } => "Record signed comment import",
+        Event::CommentAttachment { .. } => "Attach offline review comment",
     };
     Ok(CommitRequest {
         branch: branch(review),
@@ -553,6 +570,7 @@ impl Repository {
             Event::Comment { .. }
             | Event::SignedComment { .. }
             | Event::ImportAttribution { .. }
+            | Event::CommentAttachment { .. }
             | Event::Close { .. }
             | Event::Supersede { .. }
                 if parent.is_some() => {}

@@ -325,19 +325,24 @@ the proposal, move a model branch or transfer an approval to a
 different candidate. The existing version-1 exact importer remains
 available for linear transfers.
 
-The Rust preflight now verifies the packet, current source eligibility
+The Rust preflight verifies the packet, current source eligibility
 and exact open destination head, and constructs a distinct
 `comment_attachment` intent. The intent carries the same provenance
 fields as the linear importer with its own operation tag and requires
 explicit confirmation and the recipient's `Import` permission. A
-linear import signature cannot authorize an attachment. The persistent
-representation, evidence retention and exchange closure remain open
-implementation work. Finalization
-must recheck the expected destination head and current policy in the
-writer and make the event, evidence and retry receipt durable together.
-An already accepted retry must return its original result even after
-the discussion has advanced. Inspected evidence alone does not grant
-permission to attach.
+linear import signature cannot authorize an attachment.
+
+The Rust writer stores a version-5 discussion event containing the exact
+signed packet in the same native transaction as the retained source
+and recipient actions and the transaction receipt. It rechecks current
+policy and the expected head before publication. Exact retries return
+the retained revision. Fresh attachment rejects repeated source actions
+by walking the exact destination ancestry, with a 4,096-event cap.
+Exceeding the cap refuses that attachment rather than assuming it is
+unique. A scalable index for long discussions remains open. The
+current backup path retains the complete event and signed action
+table. General signed-profile exchange, evidence-only retention and
+the host-facing command and WebUI integration remain open.
 
 Qualification should create two replicas with one signed comment each
 at the same original parent. Exchange the source evidence, preserve

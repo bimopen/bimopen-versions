@@ -24,7 +24,7 @@ pub struct SignedCommentInput {
     pub text: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignedCommentRequest {
     pub input: SignedCommentInput,
@@ -35,7 +35,7 @@ pub struct SignedCommentRequest {
 pub const MAX_SIGNED_COMMENT_PACKET_BYTES: usize = 256 << 10;
 const PACKET_VERSION: u16 = 1;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignedCommentPacket {
     pub version: u16,
@@ -114,6 +114,16 @@ pub struct CommentAttachmentPreparation {
     pub policy: ContentId,
     pub operation: Operation,
     pub sources: Vec<ContentId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommentAttachmentReceipt {
+    pub revision: ContentId,
+    pub source_revision: ContentId,
+    pub source_author: Subject,
+    pub importer: Subject,
+    pub applied_policy: ContentId,
+    pub replayed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -527,6 +537,144 @@ impl Repository {
             operation: Operation::CommentAttachment(context),
             sources,
         })
+    }
+
+    /// Atomically attach a verified offline packet at the signed discussion head.
+    pub fn attach_signed_review_comment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+        importer: &SignedAction,
+    ) -> Result<CommentAttachmentReceipt> {
+        let Operation::CommentAttachment(intent) = &importer.body.operation else {
+            return Err(invalid("recipient action is not a comment attachment"));
+        };
+        let input = &packet.request.input;
+        if intent.import_transaction == input.transaction {
+            return Err(invalid(
+                "comment attachment requires a distinct local transaction",
+            ));
+        }
+        let verified = self.verify_comment_packet(anchor, remembered, packet)?;
+        let (opening, before, _) = self.review_append_base(input.review, intent.observed_head)?;
+        if opening != verified.preparation.opening {
+            return Err(invalid(
+                "comment attachment requires the original review opening",
+            ));
+        }
+        let review_branch = verified.preparation.review_branch;
+        let expected = Operation::CommentAttachment(CommentImportContext {
+            review: input.review,
+            review_branch,
+            opening,
+            observed_head: intent.observed_head,
+            source_revision: packet.revision,
+            source_action: packet.request.action.body.id,
+            source_content: verified.signed_content,
+            import_transaction: intent.import_transaction,
+        });
+        let applied = importer.body.policy;
+        let importer_content = match_action(importer, anchor, applied, &expected)?;
+        let draft = request(
+            self.project(),
+            input.review,
+            intent.import_transaction,
+            Some(intent.observed_head),
+            Some(before),
+            Event::CommentAttachment {
+                opening,
+                packet: Box::new(packet.clone()),
+                importer_action: importer.body.id,
+                importer_content,
+                applied_policy: applied,
+            },
+        )?;
+        let fingerprint = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &draft,
+            self.draft_limits(),
+        )?);
+        let replayed = {
+            let tx = self.db.begin_read()?;
+            self.read_exact_draft_receipt(&tx, &draft, fingerprint)?
+                .is_some()
+        };
+        let source = &packet.request.action;
+        if !replayed {
+            self.check_attachment_uniqueness(input.review, intent.observed_head, source)?;
+        }
+        let mut tx = self.db.begin_write()?;
+        tx.set_durability(Durability::Immediate)?;
+        check_comment_binding(&tx, input.review, anchor.domain(), review_branch)?;
+        let receipt =
+            self.draft_in_transaction(&tx, &draft, fingerprint, &mut tree::EditBudget::default())?;
+        let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
+        for action in [source, importer] {
+            if receipt.replayed {
+                recorded(&mut authority, &tx, action, applied)?;
+            } else {
+                if authority.head() != applied {
+                    return Err(invalid("comment attachment policy head changed"));
+                }
+                if let PresentedPolicyDecision::Denied { reason } =
+                    authority.decision(&tx, action)?
+                {
+                    return Err(invalid(&format!(
+                        "comment attachment is ineligible: {reason}"
+                    )));
+                }
+                authority.require_action_device(&tx, action)?;
+                authority.retain(&tx, action)?;
+            }
+        }
+        if !receipt.replayed {
+            tx.commit()?;
+        }
+        authority.finish();
+        Ok(CommentAttachmentReceipt {
+            revision: receipt.revision,
+            source_revision: packet.revision,
+            source_author: source.body.actor,
+            importer: importer.body.actor,
+            applied_policy: applied,
+            replayed: receipt.replayed,
+        })
+    }
+
+    fn check_attachment_uniqueness(
+        &self,
+        review: TransactionId,
+        head: ContentId,
+        source: &SignedAction,
+    ) -> Result<()> {
+        const MAX_EVENTS: usize = 4096;
+        let mut cursor = Some(head);
+        for _ in 0..MAX_EVENTS {
+            let Some(revision) = cursor else {
+                return Ok(());
+            };
+            let (item, _) = self.review_event(review, revision)?;
+            let delivered = match &item.event {
+                Event::SignedComment { domain, action, .. } => {
+                    (*domain, *action) == (source.body.domain, source.body.id)
+                }
+                Event::CommentAttachment { packet, .. } => {
+                    let body = &packet.request.action.body;
+                    (body.domain, body.id) == (source.body.domain, source.body.id)
+                }
+                _ => false,
+            };
+            if delivered {
+                return Err(invalid("source comment is already in this discussion"));
+            }
+            cursor = item.parent;
+        }
+        if cursor.is_none() {
+            Ok(())
+        } else {
+            Err(Error::Limit("review attachment history scan"))
+        }
     }
 
     fn comment_import_context(

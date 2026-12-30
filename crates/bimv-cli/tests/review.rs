@@ -1507,6 +1507,85 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         },
     )
     .unwrap();
+    let divergent_backup = temp.path().join("divergent-backup");
+    let attached_replica = temp.path().join("attached-replica");
+    success(&["backup", p(&divergent), p(&divergent_backup)]);
+    success(&["restore", p(&divergent_backup), p(&attached_replica)]);
+    let sign_attachment =
+        |repo: &Repository, head, transaction, mark, signer: &mut MemorySigner| {
+            let prepared = repo
+                .prepare_signed_comment_attachment(
+                    &anchor,
+                    Some(policy.head()),
+                    &attachment_packet,
+                    head,
+                    transaction,
+                )
+                .unwrap();
+            let mut body = importer_signed.body.clone();
+            body.id = ActionId::from_bytes([mark; 16]);
+            body.operation = prepared.operation;
+            body.sources = prepared.sources;
+            sign_action(
+                body.clone(),
+                signer,
+                SigningIntent::ExplicitConfirmation {
+                    body_digest: body.digest().unwrap(),
+                },
+            )
+            .unwrap()
+        };
+    let attached_repo = Repository::open(&attached_replica).unwrap();
+    let attacher = sign_attachment(
+        &attached_repo,
+        divergent_head,
+        tx(117),
+        117,
+        &mut importer_signer,
+    );
+    let attached = attached_repo
+        .attach_signed_review_comment(&anchor, Some(policy.head()), &attachment_packet, &attacher)
+        .unwrap();
+    assert_eq!(attached.source_author, Subject::User(user));
+    assert_eq!(attached.importer, Subject::User(importer));
+    assert_eq!(attached.source_revision, attachment_packet.revision);
+    assert!(!attached.replayed);
+    assert_eq!(attached_repo.head("main").unwrap(), Some(base));
+    assert_eq!(attached_repo.head("feature").unwrap(), Some(source));
+
+    let repeat = sign_attachment(
+        &attached_repo,
+        attached.revision,
+        tx(118),
+        118,
+        &mut importer_signer,
+    );
+    let duplicate = attached_repo
+        .attach_signed_review_comment(&anchor, Some(policy.head()), &attachment_packet, &repeat)
+        .unwrap_err();
+    assert!(duplicate.to_string().contains("already in this discussion"));
+    drop(attached_repo);
+    let history = success(&["review", "history", p(&attached_replica), &review]);
+    let events = history["local_review"]["events"].as_array().unwrap();
+    assert_eq!(events[0]["event"]["kind"], "comment_attachment");
+    assert_eq!(events[0]["event"]["data"]["packet"]["revision"], revision);
+    assert_eq!(events[1]["revision"], divergent_evidence["revision"]);
+    let attached_backup = temp.path().join("attached-backup");
+    let attached_restored = temp.path().join("attached-restored");
+    success(&["backup", p(&attached_replica), p(&attached_backup)]);
+    success(&["restore", p(&attached_backup), p(&attached_restored)]);
+    let restored_repo = Repository::open(&attached_restored).unwrap();
+    let retry = restored_repo
+        .attach_signed_review_comment(&anchor, Some(policy.head()), &attachment_packet, &attacher)
+        .unwrap();
+    assert!(retry.replayed);
+    assert_eq!(retry.revision, attached.revision);
+    drop(restored_repo);
+    assert_eq!(
+        success(&["review", "history", p(&attached_restored), &review]),
+        history
+    );
+
     let importer_file = temp.path().join("signed-importer-action.json");
     fs::write(
         &importer_file,
