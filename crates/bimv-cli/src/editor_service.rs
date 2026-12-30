@@ -161,6 +161,10 @@ enum Request {
         after: Option<String>,
         limit: u16,
     },
+    TryReceivedBranches {
+        after: Option<String>,
+        limit: u16,
+    },
     CreateBranch {
         name: String,
         from: ContentId,
@@ -960,6 +964,7 @@ impl<'repo> Service<'repo> {
                     | Request::TryHead { .. }
                     | Request::Branches { .. }
                     | Request::ReceivedBranches { .. }
+                    | Request::TryReceivedBranches { .. }
                     | Request::ReadValue { .. }
                     | Request::ReadValues { .. }
                     | Request::ImportPreparedDeltaPoll { .. }
@@ -985,6 +990,15 @@ impl<'repo> Service<'repo> {
                 head: self.repo.try_head(&branch)?,
             });
         }
+        if let Request::TryReceivedBranches { after, limit } = request {
+            self.comparisons.refresh()?;
+            return Ok(Reply::Branches {
+                page: self
+                    .repo
+                    .try_received_branch_page(after.as_deref(), limit)?
+                    .into(),
+            });
+        }
         self.repo.check_storage_health()?;
         self.comparisons.refresh()?;
         let clock = ProcessClock(Instant::now());
@@ -993,6 +1007,9 @@ impl<'repo> Service<'repo> {
                 head: self.repo.head(&branch)?,
             }),
             Request::TryHead { .. } => unreachable!("observed before blocking storage checks"),
+            Request::TryReceivedBranches { .. } => {
+                unreachable!("observed before blocking storage checks")
+            }
             Request::Branches { after, limit } => Ok(Reply::Branches {
                 page: self.repo.branch_page(after.as_deref(), limit)?.into(),
             }),
@@ -1967,6 +1984,7 @@ pub(crate) fn run(args: ServiceArgs) -> std::result::Result<(), Box<dyn std::err
     ready["background_delta_preparation"] = json!(delta_intake);
     ready["background_delta_import"] = json!(delta_intake);
     ready["try_head"] = json!(true);
+    ready["try_received_branch_pages"] = json!(true);
     ready["received_update_preview"] = json!(branch.is_some());
     ready["retained_ref_event_pages"] = json!(ref_events);
     ready["ref_event_intake"] = json!(delta_intake && ref_events);

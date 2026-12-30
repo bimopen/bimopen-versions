@@ -733,6 +733,7 @@ pub struct EditorClient<R, W> {
     background_delta_preparation: bool,
     background_delta_import: bool,
     try_head: bool,
+    try_received_branch_pages: bool,
     delta_import: Option<PendingDeltaIntake>,
     delta_preparation: Option<PendingDeltaPreparation>,
     ref_event_intake: bool,
@@ -909,6 +910,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             delta_offers: greeting.delta_offers,
             delta_intake: greeting.delta_intake,
             try_head: greeting.try_head,
+            try_received_branch_pages: greeting.try_received_branch_pages
+                && greeting.received_branch_pages,
             background_delta_preparation: greeting.background_delta_preparation
                 && greeting.delta_intake,
             background_delta_import: greeting.background_delta_import
@@ -971,12 +974,27 @@ impl<R: Read, W: Write> EditorClient<R, W> {
 
     /// List current branch heads in name order. Pages observe live references.
     pub fn branches(&mut self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
-        self.branch_page(after, limit, false)
+        self.branch_page(after, limit, false, false)
     }
 
     /// List only incoming references when the local owner supports that scope.
     pub fn received_branches(&mut self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
-        self.branch_page(after, limit, true)
+        self.branch_page(after, limit, true, false)
+    }
+
+    pub fn try_received_branches_available(&self) -> bool {
+        self.try_received_branch_pages
+    }
+
+    /// List incoming references without waiting for a held storage floor.
+    /// A busy floor is reported as a nonterminal `storage_busy` remote error.
+    pub fn try_received_branches(&mut self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        if !self.try_received_branches_available() {
+            return Err(Error::Input(
+                "nonblocking received branch pages are unavailable",
+            ));
+        }
+        self.branch_page(after, limit, true, true)
     }
 
     fn branch_page(
@@ -984,6 +1002,7 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         after: Option<&str>,
         limit: u16,
         received: bool,
+        nonblocking: bool,
     ) -> Result<BranchPage> {
         if !(1..=self.branches.rows).contains(&limit) {
             return Err(Error::Input("invalid editor branch page size"));
@@ -995,7 +1014,9 @@ impl<R: Read, W: Write> EditorClient<R, W> {
                 "editor received branch page is unavailable or has an invalid cursor",
             ));
         }
-        let request = if received {
+        let request = if nonblocking {
+            Request::TryReceivedBranches { after, limit }
+        } else if received {
             Request::ReceivedBranches { after, limit }
         } else {
             Request::Branches { after, limit }
@@ -3038,6 +3059,8 @@ struct Greeting {
     #[serde(default)]
     try_head: bool,
     #[serde(default)]
+    try_received_branch_pages: bool,
+    #[serde(default)]
     ref_event_intake: bool,
     #[serde(default)]
     retained_ref_event_pages: bool,
@@ -3230,6 +3253,10 @@ enum Request<'a> {
         limit: u16,
     },
     ReceivedBranches {
+        after: Option<&'a str>,
+        limit: u16,
+    },
+    TryReceivedBranches {
         after: Option<&'a str>,
         limit: u16,
     },

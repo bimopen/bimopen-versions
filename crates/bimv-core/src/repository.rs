@@ -552,6 +552,11 @@ impl Repository {
     pub fn received_branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
         self.branch_page_in_scope(after, limit, true, true)
     }
+    /// Observe received references without waiting for a held storage floor.
+    pub fn try_received_branch_page(&self, after: Option<&str>, limit: u16) -> Result<BranchPage> {
+        self.branch_page_in_scope(after, limit, true, false)
+    }
+
     fn branch_page_in_scope(
         &self,
         after: Option<&str>,
@@ -1429,7 +1434,7 @@ mod branch_page_tests {
             repository.create_branch(name, None).unwrap();
         }
 
-        let first = repository.received_branch_page(None, 1).unwrap();
+        let first = repository.try_received_branch_page(None, 1).unwrap();
         assert_eq!(first.branches.len(), 1);
         assert_eq!(first.branches[0].name, "received/a");
         assert_eq!(first.next_after.as_deref(), Some("received/a"));

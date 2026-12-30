@@ -226,6 +226,7 @@ prepared batch. `shutdown` also returns an empty result before exiting.
 | `head` | `branch` | `head`, null if the existing branch is empty. |
 | `branches` | `after`, `limit` | A live page of branch names, heads and kinds. |
 | `received_branches` | `after`, `limit` | The same page format, restricted to `received/` references. |
+| `try_received_branches` | `after`, `limit` | The same received page without waiting for the storage floor. Requires the `try_received_branch_pages` greeting capability. |
 | `history` | `tip`, `offset`, `limit` | A `history` page of revision metadata and every parent ID. |
 | `record_history` | `tip`, `element`, `offset`, `scan_limit`, `limit` | A `record_history` page of changes to one exact record identity. |
 | `revision_declaration` | `revision` | The exact `revision`, `declaration_id` and `declaration`. Both declaration fields are null if the revision has no generic adapter manifest. |
@@ -412,6 +413,11 @@ When the greeting advertises `received_branch_pages`, use
 working or internal branches. This read is available in read-only launches.
 The same limit and continuation rules apply. A non-null cursor must be a
 valid `received/` name and can refer to a name that no longer exists.
+When `try_received_branch_pages` is advertised, `try_received_branches`
+uses the same cursor and verification rules. If a native writer holds
+the storage floor, it returns a nonterminal `storage_busy`. Keep the
+displayed page and retry the same cursor after the writer releases it.
+The Rust client exposes this operation as `try_received_branches`.
 
 With the `branch_create` capability enabled, send `create_branch` with
 `name` and the exact retained revision `from`. Success returns

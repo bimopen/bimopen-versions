@@ -632,6 +632,14 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
     .unwrap();
     assert!(client.background_recover_edit_file_available());
     assert!(client.try_head_available());
+    assert!(client.try_received_branches_available());
+    assert!(
+        client
+            .try_received_branches(None, 1)
+            .unwrap()
+            .branches
+            .is_empty()
+    );
     assert_eq!(client.try_head().unwrap(), Some(revision));
     let job = client.start_recover_edit_file(&file).unwrap();
     assert_eq!(client.head().unwrap(), Some(revision));
@@ -2828,6 +2836,10 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
     assert!(received.ref_created);
     assert_eq!(received.base, fixture.base);
     assert_eq!(received.head, onto);
+    let incoming = client.try_received_branches(None, 1).unwrap();
+    assert_eq!(incoming.branches.len(), 1);
+    assert_eq!(incoming.branches[0].name, received.received_ref);
+    assert_eq!(incoming.branches[0].head, Some(onto));
     assert_eq!(client.head().unwrap(), Some(source_tip));
 
     let started = client
