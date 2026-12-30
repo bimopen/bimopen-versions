@@ -1325,6 +1325,11 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let mut divergent_inspect = inspect_packet.clone();
     divergent_inspect[2] = p(&divergent);
     let observation = success(&divergent_inspect);
+    assert_eq!(observation["packet_observation"]["observed_status"], "open");
+    assert_eq!(
+        observation["packet_observation"]["source_policy_decision"]["status"],
+        "eligible"
+    );
     assert_eq!(observation["historical_author_verified"], true);
     assert_eq!(observation["shared_admission"], false);
     assert_eq!(
@@ -1594,6 +1599,17 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             .unwrap()
     );
     assert_eq!(fs::read(&late_witness).unwrap(), before_late_import);
+    let revoked_observation = success(&inspect_packet);
+    assert_eq!(revoked_observation["historical_author_verified"], true);
+    assert_eq!(
+        revoked_observation["packet_observation"]["observed_policy"],
+        policy.head().to_string()
+    );
+    assert_eq!(
+        revoked_observation["packet_observation"]["source_policy_decision"]["status"],
+        "denied"
+    );
+    assert_eq!(fs::read(&replica_witness).unwrap(), revoked_tip_witness);
 
     let store = bimv_trust::TrustStore::open_existing(&recipient_trust).unwrap();
     let trusted_head = store.pin(project, domain).unwrap().checkpoint().head;

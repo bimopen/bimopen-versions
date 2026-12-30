@@ -49,6 +49,7 @@ struct VerifiedCommentPacket {
     draft: CommitRequest,
     fingerprint: ContentId,
     observed_policy: ContentId,
+    source_policy_decision: PresentedPolicyDecision,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,11 +59,14 @@ pub struct CommentPacketObservation {
     pub revision: ContentId,
     pub expected_parent: ContentId,
     pub observed_head: Option<ContentId>,
+    pub observed_status: Option<Status>,
     pub parent_matches: bool,
     pub exact_receipt_retained: bool,
     pub author: Subject,
     pub credential: CredentialId,
     pub signing_policy: ContentId,
+    pub observed_policy: ContentId,
+    pub source_policy_decision: PresentedPolicyDecision,
     pub action: ActionId,
 }
 
@@ -298,7 +302,7 @@ impl Repository {
     }
 
     /// Verify a remote packet at its signing checkpoint and observe the local
-    /// discussion head. This does not append an event or grant current eligibility.
+    /// discussion head and source policy decision. This does not append or admit an event.
     pub fn inspect_signed_comment_packet(
         &self,
         anchor: &TrustAnchor,
@@ -309,6 +313,8 @@ impl Repository {
             preparation,
             draft,
             fingerprint,
+            observed_policy,
+            source_policy_decision,
             ..
         } = self.verify_comment_packet(anchor, remembered, packet)?;
         let tx = self.db.begin_read()?;
@@ -328,6 +334,17 @@ impl Repository {
             Err(Error::BranchMissing(_)) => None,
             Err(error) => return Err(error),
         };
+        let observed_status = if let Some(head) = observed_head {
+            let (item, _) = self.review_event(input.review, head)?;
+            if item.opening() != preparation.opening {
+                return Err(Error::Integrity(
+                    "observed discussion head has a different opening".into(),
+                ));
+            }
+            Some(item.event.status())
+        } else {
+            None
+        };
         let action = &packet.request.action.body;
         Ok(CommentPacketObservation {
             review: input.review,
@@ -335,11 +352,14 @@ impl Repository {
             revision: packet.revision,
             expected_parent: input.expected_head,
             observed_head,
+            observed_status,
             parent_matches: observed_head == Some(input.expected_head),
             exact_receipt_retained,
             author: action.actor,
             credential: action.credential,
             signing_policy: action.policy,
+            observed_policy,
+            source_policy_decision,
             action: action.id,
         })
     }
@@ -361,8 +381,8 @@ impl Repository {
             packet.request.expected_policy,
             &prepared.operation,
         )?;
-        let observed_policy =
-            self.verify_historical_authority_action(anchor, &packet.request.action, remembered)?;
+        let (observed_policy, source_policy_decision) =
+            self.evaluate_historical_authority_action(anchor, &packet.request.action, remembered)?;
         let draft = comment_draft(
             self.project(),
             input,
@@ -415,6 +435,7 @@ impl Repository {
             draft,
             fingerprint,
             observed_policy,
+            source_policy_decision,
         })
     }
 

@@ -613,19 +613,42 @@ impl Repository {
         })
     }
 
-    /// Verify historical authorship from the caller's trust root and the exact
-    /// retained signing checkpoint. This does not grant current eligibility.
-    pub(crate) fn verify_historical_authority_action(
+    /// Verify historical authorship and evaluate it against the policy
+    /// presented by this replica, using the same verified lineage.
+    pub(crate) fn evaluate_historical_authority_action(
         &self,
         anchor: &TrustAnchor,
         action: &SignedAction,
         remembered: Option<ContentId>,
-    ) -> Result<ContentId> {
+    ) -> Result<(ContentId, PresentedPolicyDecision)> {
         self.with_authority_policy(anchor, remembered.as_slice(), |entry, controls| {
-            let policy = signing_policy(entry, controls, action.body.policy)?;
-            verify_action(action, policy).map_err(invalid)?;
-            crate::identity::action::require_realization_device(action, policy).map_err(invalid)?;
-            Ok(entry.current.head())
+            signing_policy(entry, controls, action.body.policy)?;
+            let historical = if action.body.policy == entry.current.head() {
+                &entry.current
+            } else {
+                entry
+                    .historical
+                    .as_ref()
+                    .expect("signing checkpoint loaded")
+            };
+            crate::identity::action::require_realization_device(action, historical)
+                .map_err(invalid)?;
+            let decision = proposal_decision(action, historical, &entry.current)?;
+            let decision = match decision {
+                PresentedPolicyDecision::Eligible { .. } => {
+                    match crate::identity::action::require_realization_device(
+                        action,
+                        &entry.current,
+                    ) {
+                        Ok(()) => decision,
+                        Err(error) => PresentedPolicyDecision::Denied {
+                            reason: error.to_string(),
+                        },
+                    }
+                }
+                denied => denied,
+            };
+            Ok((entry.current.head(), decision))
         })
     }
 
