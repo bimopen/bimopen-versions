@@ -1800,3 +1800,20 @@ Both SPDX tags were verified directly in the 12 files changed since
 `8567f9d`. The standalone REUSE utility was unavailable. The temporary
 build directory was removed. This checkpoint qualifies the Linux
 workspace test run and does not add native evidence for other hosts.
+
+## Linux workspace qualification after editor conflict inspection
+
+At `e4d3c96`, a locked, offline Linux workspace run passed 1,842 Rust
+tests across 119 groups, with zero failures and 23 ignored entries.
+All workspace targets passed Clippy with warnings denied. Rust
+formatting and all WebUI JavaScript syntax checks passed, and the Node
+viewer suite passed 29 tests. The run covered the retained revision
+verifier, exact structured conflict inspection and export, editor
+conflict transport, resumable transfer diagnostics and local web
+attachment and branch pages.
+
+Both SPDX tags were verified directly in the 40 files changed since
+`8567f9d`. The standalone REUSE utility was unavailable. The build used
+a disposable directory that was removed after the run. This was a
+Linux runtime qualification; the other targets have separate
+[compilation results](PORTABILITY.md#cross-target-compilation-of-editor-conflict-inspection).
