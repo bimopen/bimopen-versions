@@ -288,6 +288,34 @@ contained 111,111 distinct objects. That object count makes it important
 to measure a paged ordered alternative before choosing: small deltas
 alone do not establish acceptable cold traversal or replica overhead.
 
+#### Ordered pages with path-selected boundaries
+
+A second prototype aggregated sorted entries into immutable pages. An
+entry's path and the tree level select boundaries independently of its
+position and payload. The experiment used a one-in-128 boundary predicate,
+a minimum of two entries before a split and a maximum of 512 entries per
+page. Internal pages used the first key of each child and its digest, with
+the same rules at the next level. The final page may be shorter. The
+prototype rebuilt sorted input to compare object reuse. It did not
+implement an incremental writer.
+
+| Entries | Initial objects / bytes | Levels | Replace first payload root | Insert near start | Delete middle entry | Rename middle entry to end |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 7 / 59,375 B | 2 | 2 / 7,145 B | 2 / 7,204 B | 2 / 27,854 B | 3 / 28,505 B |
+| 10,000 | 66 / 594,033 B | 2 | 2 / 10,626 B | 2 / 10,685 B | 2 / 10,744 B | 3 / 14,876 B |
+| 100,000 | 742 / 5,945,945 B | 3 | 3 / 24,671 B | 3 / 24,730 B | 3 / 36,766 B | 5 / 40,016 B |
+
+At 100,000 entries this fixture had about 150 times fewer initial objects
+than the compressed radix prototype, at the cost of larger individual
+updates. It is the stronger candidate for compact cold traversal. A path
+sequence with few eligible boundaries can still cause cascading splits
+after a forced cut. Compare this against a bounded persistent ordered tree
+whose split rules guarantee localized edits. A strict work bound, page byte
+limit, proof of canonical reconstruction and exact receiver verification
+are required before adopting either paged encoding. The table measures
+object reuse on synthetic inputs, without disk, memory peak or transport
+qualification.
+
 ### Qualification gates
 
 1. Preserve a model, README, license, drawing and report in the same project
