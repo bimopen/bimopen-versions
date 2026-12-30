@@ -40,6 +40,8 @@ pub struct CoordinatedError {
     pub pending_recovery: bool,
     pub retained_result: Option<serde_json::Value>,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_error_code: Option<&'static str>,
 }
 impl fmt::Display for CoordinatedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,24 +54,25 @@ impl fmt::Display for CoordinatedError {
 }
 impl std::error::Error for CoordinatedError {}
 macro_rules! convert_error {
-    ($ty:ty) => {
+    ($ty:ty, $error:ident => $code:expr) => {
         impl From<$ty> for CoordinatedError {
-            fn from(error: $ty) -> Self {
+            fn from($error: $ty) -> Self {
                 Self {
                     operation: None,
                     repository_write: RepositoryWriteStatus::NotAttempted,
                     pending_recovery: false,
                     retained_result: None,
-                    message: error.to_string(),
+                    message: $error.to_string(),
+                    repository_error_code: $code,
                 }
             }
         }
     };
 }
-convert_error!(crate::Error);
-convert_error!(bimv_core::Error);
-convert_error!(bimv_core::identity::policy::PolicyError);
-convert_error!(bimv_core::identity::trust::TrustError);
+convert_error!(crate::Error, error => None);
+convert_error!(bimv_core::Error, error => Some(error.code()));
+convert_error!(bimv_core::identity::policy::PolicyError, error => None);
+convert_error!(bimv_core::identity::trust::TrustError, error => None);
 type Result<T> = std::result::Result<T, CoordinatedError>;
 
 fn invalid(message: &'static str) -> CoordinatedError {

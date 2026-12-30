@@ -57,7 +57,7 @@ fn success(args: &[&str]) -> Value {
     assert_eq!(value["ok"], true);
     value["result"].clone()
 }
-fn refuse(args: &[&str], reason: &str) {
+fn refuse(args: &[&str], reason: &str) -> Value {
     let output = call(args);
     assert!(
         !output.status.success(),
@@ -67,6 +67,7 @@ fn refuse(args: &[&str], reason: &str) {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(reason), "{stderr}");
+    serde_json::from_slice(&output.stderr).unwrap()
 }
 fn p(path: &Path) -> &str {
     path.to_str().unwrap()
@@ -1345,7 +1346,13 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     );
     let mut divergent_import = import.clone();
     divergent_import[2] = p(&divergent);
-    refuse(&divergent_import, "head changed");
+    let divergent_error = refuse(&divergent_import, "head changed");
+    assert_eq!(divergent_error["code"], "storage_uncertain");
+    assert_eq!(divergent_error["recovery_required"], true);
+    assert_eq!(
+        divergent_error["coordination"]["repository_error_code"],
+        "head_changed"
+    );
     assert_eq!(
         fs::read(&divergent_witness).unwrap(),
         before_divergent_inspection

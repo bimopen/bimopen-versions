@@ -220,12 +220,18 @@ unsupported version or repeated ID terminates the process with a nonzero
 status. Clean EOF between requests closes the child without publishing any
 prepared batch. `shutdown` also returns an empty result before exiting.
 
-Standalone CLI failures with a direct typed repository error use the same
+Standalone CLI failures with a direct or coordinated typed repository
+error use the same
 classification codes as this protocol. A host should use a known code
 such as `missing_branch` or `head_changed` to select a localized message.
 Treat the diagnostic `error` string as human-readable fallback text,
 not as a machine contract. Other standalone failures may omit the
 code. Keep a generic localized fallback for absent and unknown codes.
+Coordinated failures may also carry a separate
+`coordination.repository_error_code`. A top-level `storage_uncertain`
+continues to require recovery even when the underlying diagnostic has a
+more specific code. Use the coordination write status when deciding
+whether to retry or recover.
 
 ## Read and compare
 

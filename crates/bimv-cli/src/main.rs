@@ -626,6 +626,9 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             })();
             let head = current.map_err(|error| bimv_trust::repository::CoordinatedError {
                 operation: Some(receipt.id),
+                repository_error_code: error
+                    .downcast_ref::<bimv_core::Error>()
+                    .map(bimv_core::Error::code),
                 repository_write: bimv_trust::repository::RepositoryWriteStatus::ReturnedSuccess,
                 pending_recovery: false,
                 retained_result: serde_json::to_value(&receipt).ok(),
@@ -921,6 +924,12 @@ fn main() -> std::process::ExitCode {
             if let Some(coordination) =
                 error.downcast_ref::<bimv_trust::repository::CoordinatedError>()
             {
+                if response.get("code").is_none()
+                    && let Some(code) = coordination.repository_error_code
+                    && code != "storage_uncertain"
+                {
+                    response["code"] = json!(code);
+                }
                 response["coordination"] = serde_json::to_value(coordination)
                     .expect("public coordinated-error serialization cannot fail");
             }
