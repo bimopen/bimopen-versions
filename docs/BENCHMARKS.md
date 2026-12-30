@@ -3947,3 +3947,13 @@ control revision reported canonical record equality. This was one
 trial. The Villa Aurora input available for the next trial required
 database recovery before read-only import, so the intended paired
 series did not complete.
+
+A follow-up at `8567f9d` recovered a disposable byte copy of the
+Villa Aurora input using the same redb 4.3.0 as the host checkout.
+After closing the database, Versions opened the copy read-only
+and archived it. Export reconstructed 1,904 records, and reimport
+against the exact retained revision reported an unchanged
+projection. The original sample checksum was identical before
+and after the probe. This qualifies the prepared copy as input
+for a future recovery measurement. No elapsed time from this
+copy-preparation probe is included in the benchmark.
