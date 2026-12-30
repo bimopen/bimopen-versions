@@ -327,13 +327,13 @@ up to 64 MiB in a private temporary file, and sends the attachment only
 after successful verification. Preview limits are independent. Use
 `bimv opaque export` for larger files.
 
-### Preview a saved CSV table
+### Preview a saved CSV or TSV table
 
-Configure the opaque project's model display name with a `.csv` suffix
+Configure the opaque project's model display name with a `.csv` or `.tsv` suffix
 to open the selected revision as a table. The first row supplies column
 headings. The reader accepts UTF-8, quoted and multiline fields, and
 comma or semicolon separators. It uses semicolon when the heading row
-contains an unquoted semicolon and no unquoted comma. The preview
+contains an unquoted semicolon and no unquoted comma. TSV always uses tabs. The preview
 requires a consistent column count and shows at most 500 data rows by
 128 columns. Cell values are displayed as text, including formulas and
 markup. The source view and download retain the original file.

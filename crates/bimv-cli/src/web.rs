@@ -524,6 +524,7 @@ impl WebService {
         if request.target.starts_with("/api/file-text?")
             || request.target.starts_with("/api/file-markdown?")
             || request.target.starts_with("/api/file-csv?")
+            || request.target.starts_with("/api/file-tsv?")
         {
             let revision = match revision_query(&request.target) {
                 Ok(revision) => revision,
@@ -531,16 +532,17 @@ impl WebService {
             };
             let markdown = request.target.starts_with("/api/file-markdown?");
             let file = crate::opaque::preview_text(&self.repo, revision);
-            if request.target.starts_with("/api/file-csv?")
+            let tab_separated = request.target.starts_with("/api/file-tsv?");
+            if (tab_separated || request.target.starts_with("/api/file-csv?"))
                 && let Ok(text) = &file
             {
-                return match csv::document(text) {
+                return match csv::document(text, tab_separated) {
                     Ok(table) => Response::json(200, table),
                     Err(Error::Limit(_)) => {
                         Response::text(413, "File exceeds the table preview limits.")
                     }
                     Err(Error::Invalid(message)) => Response::text(400, &message),
-                    Err(_) => Response::text(500, "Saved CSV could not be formatted."),
+                    Err(_) => Response::text(500, "Saved table could not be formatted."),
                 };
             }
             if markdown && let Ok(text) = &file {
@@ -2412,6 +2414,11 @@ mod tests {
         too_wide[16..20].copy_from_slice(&8193_u32.to_be_bytes());
         let oversized_image = save(5, &too_wide, Some(&image));
         let csv = save(6, b"Item;Quantity\r\nWall;12,5\r\n", Some(&oversized_image));
+        let tsv = save(
+            7,
+            b"Item, description\tQuantity\r\nWall; A\t12,5\r\n",
+            Some(&csv),
+        );
         let repo = Repository::open(&path).unwrap();
         let mut service = WebService {
             repo: Arc::new(repo),
@@ -2506,6 +2513,15 @@ mod tests {
         let table: serde_json::Value = serde_json::from_slice(&table.body).unwrap();
         assert_eq!(table["headings"], serde_json::json!(["Item", "Quantity"]));
         assert_eq!(table["rows"], serde_json::json!([["Wall", "12,5"]]));
+        req.target = format!("/api/file-tsv?revision={tsv}");
+        let table = service.respond(&req);
+        assert_eq!(table.status, 200);
+        let table: serde_json::Value = serde_json::from_slice(&table.body).unwrap();
+        assert_eq!(
+            table["headings"],
+            serde_json::json!(["Item, description", "Quantity"])
+        );
+        assert_eq!(table["rows"], serde_json::json!([["Wall; A", "12,5"]]));
         req.authorization = None;
         req.target = format!("/api/file-png?revision={image}");
         assert_eq!(service.respond(&req).status, 403);

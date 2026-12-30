@@ -45,7 +45,7 @@
   let latestMessage = "";
   let documentFile = false;
   let markdownFile = false;
-  let csvFile = false;
+  let tableEndpoint = null;
   let documentRequest = null;
   let downloadRequest = null;
   let fileOpenRequest = 0;
@@ -176,10 +176,11 @@
       document.querySelector("#project-id").textContent = projectId;
       contentsModel.textContent = project.model_name;
       markdownFile = /\.(?:md|markdown)$/i.test(project.model_name);
-      csvFile = /\.csv$/i.test(project.model_name);
-      documentFile = markdownFile || csvFile || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
+      tableEndpoint = /\.tsv$/i.test(project.model_name) ? "file-tsv"
+        : /\.csv$/i.test(project.model_name) ? "file-csv" : null;
+      documentFile = markdownFile || tableEndpoint || /\.txt$/i.test(project.model_name) || /^(?:readme|licen[cs]e)$/i.test(project.model_name);
       pngFile = /\.png$/i.test(project.model_name);
-      document.querySelector("#project-file-kind").textContent = pngFile ? "Image" : csvFile ? "Table" : documentFile ? "Document" : "Model";
+      document.querySelector("#project-file-kind").textContent = pngFile ? "Image" : tableEndpoint ? "Table" : documentFile ? "Document" : "Model";
       if (pngFile) {
         compareButton.textContent = "Compare images";
         compareRecordsButton.hidden = true;
@@ -359,7 +360,7 @@
     return table;
   }
 
-  async function openDocument(revision, branchLabel, returnPanel, source = !(markdownFile || csvFile), downloadOnly = false) {
+  async function openDocument(revision, branchLabel, returnPanel, source = !(markdownFile || tableEndpoint), downloadOnly = false) {
     documentRequest?.abort();
     downloadRequest?.abort();
     downloadRequest = null;
@@ -375,12 +376,12 @@
     title.textContent = contentsModel.textContent;
     document.querySelector("#document-revision").textContent = `${branchLabel} · ${revision.slice(0, 12)}`;
     info.textContent = pngFile ? "Reading saved image…"
-      : source ? "Reading saved text…" : csvFile ? "Reading saved table…" : "Formatting saved Markdown…";
+      : source ? "Reading saved text…" : tableEndpoint ? "Reading saved table…" : "Formatting saved Markdown…";
     const download = document.querySelector("#document-download");
     download.disabled = false;
     download.onclick = () => downloadFile(revision, contentsModel.textContent, download, info);
-    mode.hidden = !(markdownFile || csvFile) || downloadOnly;
-    mode.textContent = source ? (csvFile ? "View table" : "View formatted Markdown") : "View source";
+    mode.hidden = !(markdownFile || tableEndpoint) || downloadOnly;
+    mode.textContent = source ? (tableEndpoint ? "View table" : "View formatted Markdown") : "View source";
     mode.onclick = () => openDocument(revision, branchLabel, returnPanel, !source);
     setViewerBack(document.querySelector("#document-back"), returnPanel);
     text.hidden = markdown.hidden = csv.hidden = true;
@@ -408,7 +409,7 @@
         info.textContent = `${image.naturalWidth} × ${image.naturalHeight} px`;
         return;
       }
-      const endpoint = source ? "file-text" : csvFile ? "file-csv" : "file-markdown";
+      const endpoint = source ? "file-text" : (tableEndpoint || "file-markdown");
       const response = await fetch(`${apiPrefix}/api/${endpoint}?${new URLSearchParams({ revision })}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit", cache: "no-store", signal: request.signal,
@@ -419,7 +420,7 @@
       if (source) {
         text.textContent = body;
         text.hidden = false;
-      } else if (csvFile) {
+      } else if (tableEndpoint) {
         if (body.headings.length > 0) {
           csv.replaceChildren(csvTable(body));
           csv.hidden = false;

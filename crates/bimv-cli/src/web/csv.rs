@@ -14,9 +14,9 @@ struct Preview {
     truncated: bool,
 }
 
-pub(super) fn document(text: &str) -> Result<Vec<u8>> {
+pub(super) fn document(text: &str, tab_separated: bool) -> Result<Vec<u8>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let delimiter = delimiter(text);
+    let delimiter = if tab_separated { '\t' } else { delimiter(text) };
     let mut input = text.chars().peekable();
     let headings = record(&mut input, delimiter)?.unwrap_or_default();
     let mut rows = Vec::new();
@@ -26,7 +26,7 @@ pub(super) fn document(text: &str) -> Result<Vec<u8>> {
         };
         if row.len() != headings.len() {
             return Err(Error::Invalid(
-                "CSV preview requires a consistent column count.".into(),
+                "Table preview requires a consistent column count.".into(),
             ));
         }
         rows.push(row);
@@ -37,7 +37,7 @@ pub(super) fn document(text: &str) -> Result<Vec<u8>> {
         rows,
         truncated,
     })
-    .map_err(|_| Error::Invalid("CSV preview encoding failed.".into()))
+    .map_err(|_| Error::Invalid("Table preview encoding failed.".into()))
 }
 
 fn delimiter(text: &str) -> char {
@@ -59,11 +59,11 @@ fn record(input: &mut Peekable<Chars<'_>>, delimiter: char) -> Result<Option<Vec
     if input.peek().is_none() {
         return Ok(None);
     }
-    let invalid = || Error::Invalid("Malformed quoted CSV field.".into());
+    let invalid = || Error::Invalid("Malformed quoted table field.".into());
     let mut row = Vec::new();
     loop {
         if row.len() == MAX_COLUMNS {
-            return Err(Error::Limit("CSV preview columns"));
+            return Err(Error::Limit("table preview columns"));
         }
         let mut field = String::new();
         if input.next_if_eq(&'"').is_some() {
@@ -106,6 +106,7 @@ mod tests {
     fn previews_bom_semicolons_and_quoted_cells_without_interpreting_them() {
         let bytes = document(
             "\u{feff}Item;Quantity\r\n\"Wall; \"\"A\"\"\";12,5\r\n\"<script>\ntext\";=1+1",
+            false,
         )
         .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -121,10 +122,11 @@ mod tests {
 
     #[test]
     fn rejects_ragged_or_malformed_rows_and_marks_the_row_limit() {
-        assert!(document("a,b\n1\n").is_err());
-        assert!(document("a,b\n\"one\"junk,2").is_err());
+        assert!(document("a,b\n1\n", false).is_err());
+        assert!(document("a,b\n\"one\"junk,2", false).is_err());
         let text = format!("a,b\n{}", "1,2\n".repeat(MAX_ROWS + 1));
-        let value: serde_json::Value = serde_json::from_slice(&document(&text).unwrap()).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&document(&text, false).unwrap()).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), MAX_ROWS);
         assert_eq!(value["truncated"], true);
     }
