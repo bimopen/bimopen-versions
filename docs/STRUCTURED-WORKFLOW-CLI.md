@@ -164,7 +164,11 @@ alternatives as null and includes the byte length and exact hex value
 for present alternatives up to 64 KiB each. Larger values report
 their byte length and `value_omitted: true`. The output is raw adapter
 payload data. The command records no choice and performs no semantic
-validation.
+validation. To inspect a larger alternative, add
+`--export-side base|ours|theirs --output PATH`. The command verifies
+the same pinned conflict before publishing the chosen raw bytes to a
+new file. It refuses an absent alternative or an existing destination
+and reports the exported byte count and raw payload SHA-256.
 
 ```sh
 bimv workflow resolve project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \

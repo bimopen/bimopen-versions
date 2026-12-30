@@ -35,6 +35,8 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -181,6 +183,23 @@ pub(crate) struct Resolution {
     transaction: TransactionId,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum ExportSide {
+    Base,
+    Ours,
+    Theirs,
+}
+
+impl ExportSide {
+    fn index(self) -> usize {
+        match self {
+            Self::Base => 0,
+            Self::Ours => 1,
+            Self::Theirs => 2,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum WorkflowCommand {
     /// Start Integration or LinearReplay from the host's canonical GBWF records.
@@ -248,6 +267,11 @@ pub(crate) enum WorkflowCommand {
         namespace_hex: String,
         #[arg(long)]
         key_hex: String,
+        /// Export one present raw alternative to a new file.
+        #[arg(long, value_enum, requires = "output")]
+        export_side: Option<ExportSide>,
+        #[arg(long, requires = "export_side")]
+        output: Option<PathBuf>,
     },
     /// Preview automatic changes and the effects of retained decisions.
     Preview {
@@ -805,6 +829,54 @@ pub(crate) fn conflict_values(
     })
 }
 
+fn export_conflict_value(
+    repo: &Repository,
+    at: WorkspaceAt,
+    [namespace_hex, key_hex]: [&str; 2],
+    side: ExportSide,
+    path: &Path,
+    limits: MaintenanceLimits,
+    cx: &mut OperationContext<'_>,
+) -> Result<Value> {
+    let namespace = from_hex(namespace_hex, cx.limits().max_namespace_bytes)?;
+    let key = from_hex(key_hex, cx.limits().max_key_bytes)?;
+    let address = RecordAddressRef {
+        namespace: &namespace,
+        key: &key,
+    };
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !fs::symlink_metadata(parent)?.is_dir() {
+        return Err(invalid("conflict output requires an existing real parent directory").into());
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let (bytes, hash) =
+        repo.inspect_workflow_conflict(at, address, limits, cx, |_, records, cx| {
+            let record = records[side.index()]
+                .ok_or_else(|| invalid("selected conflict alternative is absent"))?;
+            cx.charge_output(record.value.len())?;
+            cx.charge_work(record.value.len())?;
+            temporary.write_all(record.value)?;
+            Ok((record.value.len(), ContentId::hash(record.value)))
+        })?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            invalid("conflict output already exists").into()
+        } else {
+            Box::<dyn std::error::Error>::from(error.error)
+        }
+    })?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(json!({
+        "genesis": at.genesis, "checkpoint": at.checkpoint,
+        "bytes": bytes, "payload_sha256": hash, "semantically_validated": false,
+    }))
+}
+
 fn conflict_name(conflict: Conflict) -> &'static str {
     match conflict {
         Conflict::ConcurrentAdd => "concurrent-add",
@@ -1205,10 +1277,26 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             workspace,
             namespace_hex,
             key_hex,
+            export_side,
+            output,
         } => {
             let repo = Repository::open(&workspace.path)?;
             let at = workspace.at(&repo, limits, &mut cx)?;
-            conflict_values(&repo, at, &namespace_hex, &key_hex, limits, &mut cx)?
+            match (export_side, output.as_deref()) {
+                (Some(side), Some(path)) => export_conflict_value(
+                    &repo,
+                    at,
+                    [&namespace_hex, &key_hex],
+                    side,
+                    path,
+                    limits,
+                    &mut cx,
+                )?,
+                (None, None) => {
+                    conflict_values(&repo, at, &namespace_hex, &key_hex, limits, &mut cx)?
+                }
+                _ => return Err(invalid("conflict export requires both side and output").into()),
+            }
         }
         WorkflowCommand::Preview {
             workspace,

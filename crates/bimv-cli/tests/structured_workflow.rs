@@ -312,12 +312,13 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
             (b"ours only", b"keep"),
         ],
     );
+    let large_alternative = vec![b'T'; (64 << 10) + 1];
     let theirs = fixture.edit(
         "topic",
         3,
         &[
             (b"\x80\xff", b"theirs"),
-            (b"other", b"theirs other"),
+            (b"other", &large_alternative),
             (b"incoming", b"new"),
         ],
     );
@@ -434,6 +435,27 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
     assert_eq!(exact["semantically_validated"], false);
     *values.last_mut().unwrap() = "62617365";
     refusal(&values, "requires an exact conflict address");
+    let output = fixture.dir.path().join("conflict-value.bin");
+    *values.last_mut().unwrap() = "6f74686572";
+    let view = success(&values);
+    assert_eq!(view["theirs"]["value_omitted"], true);
+    assert_eq!(view["theirs"]["value_hex"], Value::Null);
+    let mut absent = values.clone();
+    *absent.last_mut().unwrap() = "80ff";
+    absent.extend(["--export-side", "base", "--output", p(&output)]);
+    refusal(&absent, "selected conflict alternative is absent");
+    assert!(!output.exists());
+    values.extend(["--export-side", "theirs", "--output", p(&output)]);
+    let exported = success(&values);
+    assert_eq!(exported["checkpoint"], genesis);
+    assert_eq!(exported["bytes"], large_alternative.len());
+    assert_eq!(
+        exported["payload_sha256"],
+        serde_json::json!(ContentId::hash(&large_alternative))
+    );
+    assert_eq!(fs::read(&output).unwrap(), large_alternative);
+    refusal(&values, "conflict output already exists");
+    assert_eq!(fs::read(&output).unwrap(), large_alternative);
 
     let pending = success(&selected(&fixture.path, "preview", genesis, genesis));
     assert_eq!(pending["verification_scope"], "affected-records");
