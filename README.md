@@ -12,7 +12,7 @@ BIMopen Versions began as a collaboration and version-control system for BIMopen
 
 - Save versions of exported BIMopen models, browse history and work on separate branches.
 - Compare added, changed and removed records. Integrate supported changes and resolve record conflicts by choosing or editing a record.
-- Use the BIMopen **2027 format** to archive, compare and reconstruct supported model records and resources, including saved and recovered states. See the [native format and adapter documentation](docs/BIMOPEN-ADAPTER.md#native-2027-archive).
+- Archive, compare and reconstruct supported BIMopen **2027** files, preserving saved rows, resources and the journal. [2027 format and adapter](docs/BIMOPEN-ADAPTER.md#native-2027-archive)
 - Back up and restore local history, exchange portable bundles offline and resume supported transfers over SSH.
 - Open a local browser view and compare revisions in 3D when the adapter supplies compatible scenes for both revisions.
 
@@ -28,15 +28,32 @@ cargo test --workspace --locked
 cargo run -p bimv-cli -- --help
 ```
 
-Create a local repository with `bimv init`. For a supported **2027**
-`.bpr` file, use `bimv bimopen archive import`, then use the archive
-commands to compare or export an exact set of native records. This is
-the archive workflow. For an older supported native export, the
-`bimv bimopen import`, `diff`, `integrate` and `export` commands provide
-the record-level workflow described in the [adapter guide](docs/BIMOPEN-ADAPTER.md).
-Both workflows run locally.
+### Try a 2027 model locally
 
-For a browser view of one local repository, run `bimv web <repository> --project <project-id>`. Use `bimv web --workspace <manifest>` for a local profile with multiple repositories. Choose a branch above the file list and select the model to open the viewer for that revision. Use branch history to open older revisions or compare a revision with its parent. With compatible adapter scenes, Compare in 3D highlights added, modified, and removed elements. Inspect element properties and use the section box to cut through the model. The viewer opens scenes exported by the format host and can retain them locally by revision. See the [viewer design](docs/WEB-MODEL-VIEWER.md) and [local web view guide](docs/LOCAL-WEB.md).
+Use `target/debug/bimv` if `bimv` is not on your path. Set `MODEL_FILE`
+to a closed or exported BIMopen 2027 `.bpr` file. The project and
+transaction IDs below are example values for a fresh local repository.
+
+```sh
+PROJECT_ID=00000000000000000000000000000001
+TRANSACTION_ID=00000000000000000000000000000002
+bimv init model-history --project "$PROJECT_ID"
+bimv bimopen archive import model-history "$MODEL_FILE" --transaction "$TRANSACTION_ID"
+bimv bimopen history model-history
+```
+
+The import reports a revision ID. To check a particular saved state,
+set `REVISION` to that ID and run `bimv verify model-history --revision "$REVISION"`.
+Use `bimv bimopen archive export model-history "$REVISION" restored.bpr`
+to reconstruct it in a new file. The [adapter guide](docs/BIMOPEN-ADAPTER.md)
+covers the archive limits and the older native record integration workflow.
+
+Run `bimv web model-history --project "$PROJECT_ID"` to browse the local
+project and its branches. With compatible adapter scenes attached to
+both revisions, Compare in 3D highlights added, modified and removed
+elements. The viewer also offers element selection, properties and a
+section box. Use `bimv web --workspace <manifest>` for several local
+repositories. [Local web view guide](docs/LOCAL-WEB.md)
 
 Use [opaque file commands](docs/OPAQUE-FILES.md) to save, compare and restore exact file bytes through the same local history.
 
