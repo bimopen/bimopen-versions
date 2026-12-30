@@ -594,7 +594,7 @@ impl Repository {
         remembered: &[ContentId],
     ) -> Result<PolicyState> {
         self.check_storage_health()?;
-        self.with_authority_policy(anchor, remembered, |entry| Ok(entry.current.clone()))
+        self.with_authority_policy(anchor, remembered, |entry, _| Ok(entry.current.clone()))
     }
 
     /// Verify a host pin and additional independently known floors against the
@@ -607,9 +607,23 @@ impl Repository {
         remembered: &[ContentId],
     ) -> Result<VerifiedCheckpointAdvance> {
         self.check_storage_health()?;
-        self.with_authority_policy(&pin.anchor(), remembered, |entry| {
+        self.with_authority_policy(&pin.anchor(), remembered, |entry, _| {
             require_checkpoint(entry, Some(pin.checkpoint().head))?;
             pin.advance_verified_policy(&entry.current).map_err(invalid)
+        })
+    }
+
+    /// Verify historical authorship from the caller's trust root and the exact
+    /// retained signing checkpoint. This does not grant current eligibility.
+    pub(crate) fn verify_historical_authority_action(
+        &self,
+        anchor: &TrustAnchor,
+        action: &SignedAction,
+    ) -> Result<()> {
+        self.with_authority_policy(anchor, &[], |entry, controls| {
+            let policy = signing_policy(entry, controls, action.body.policy)?;
+            verify_action(action, policy).map_err(invalid)?;
+            crate::identity::action::require_realization_device(action, policy).map_err(invalid)
         })
     }
 
@@ -617,7 +631,10 @@ impl Repository {
         &self,
         anchor: &TrustAnchor,
         remembered: &[ContentId],
-        evaluate: impl FnOnce(&CachedAuthority) -> Result<T>,
+        evaluate: impl FnOnce(
+            &mut CachedAuthority,
+            &redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+        ) -> Result<T>,
     ) -> Result<T> {
         self.check_storage_health()?;
         if remembered.len() > 16 {
@@ -654,11 +671,11 @@ impl Repository {
             .authority_cache
             .lock()
             .map_err(|_| Error::Storage("authority cache lock poisoned".into()))?;
-        let entry = load(&controls, anchor, &mut cache, lifecycle)?;
+        let mut entry = load(&controls, anchor, &mut cache, lifecycle)?;
         for checkpoint in remembered {
             require_checkpoint(&entry, Some(*checkpoint))?;
         }
-        let result = evaluate(&entry);
+        let result = evaluate(&mut entry, &controls);
         cache.store(entry);
         result
     }

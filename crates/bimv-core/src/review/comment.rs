@@ -297,6 +297,7 @@ impl Repository {
             packet.request.expected_policy,
             &prepared.operation,
         )?;
+        self.verify_historical_authority_action(anchor, &packet.request.action)?;
         let draft = comment_draft(
             self.project(),
             input,

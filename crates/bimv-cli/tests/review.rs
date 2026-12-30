@@ -1311,6 +1311,22 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         fs::read(late_replica.join(".bimv-storage/witness.json")).unwrap(),
         before_prepare
     );
+    let invalid_signature_file = temp.path().join("invalid-comment-signature.json");
+    let mut invalid_signature: Value = serde_json::from_slice(&fs::read(&packet).unwrap()).unwrap();
+    let signature = invalid_signature["request"]["action"]["signature"]
+        .as_str()
+        .unwrap();
+    let first = if signature.starts_with('0') { '1' } else { '0' };
+    invalid_signature["request"]["action"]["signature"] =
+        json!(format!("{first}{}", &signature[1..]));
+    fs::write(&invalid_signature_file, invalid_signature.to_string()).unwrap();
+    let mut invalid_preparation = prepare_import;
+    invalid_preparation[3] = p(&invalid_signature_file);
+    refuse(&invalid_preparation, "signature");
+    assert_eq!(
+        fs::read(late_replica.join(".bimv-storage/witness.json")).unwrap(),
+        before_prepare
+    );
     let import_preparation = success(&prepare_import);
     let importer_body: ActionBody =
         serde_json::from_value(import_preparation["local_review"]["body"].clone()).unwrap();
