@@ -174,6 +174,60 @@ The current account store serializes short local operations globally. It relies 
 | D-10 | Capacity and performance | Corpus, hardware, users, history/resource growth, measured end-to-end budgets and failure workloads. |
 | D-11 | Multi-artifact projects and viewers | Portable project paths, composed adapter roots, shared revision/merge semantics, safe per-format viewers and bounded previews. See [project artifacts](PROJECT-ARTIFACTS.md). |
 
+### D-04. Consensus library evaluation
+
+Two Rust libraries provide a starting point for the crash-fault consensus
+required by CON-01 through CON-09. This is a shortlist. Shared repository
+confirmation and the dependency choice remain open.
+
+| Candidate | Interfaces relevant to this project | Integration work |
+|---|---|---|
+| OpenRaft 0.9 | Learners, dynamic membership, an application state machine and snapshot replication. Upstream lists MIT and Apache-2.0 licenses. | Implement durable log and state-machine storage, authenticated RPC, portable snapshots and a model-content durability gate. The application must enforce catch-up of model content before a learner becomes a voter. [Upstream](https://github.com/databendlabs/openraft) [Membership API](https://docs.rs/openraft/0.9.26/openraft/docs/cluster_control/dynamic_membership/index.html) |
+| raft-rs | Low-level `RawNode`/`Ready` integration and `ConfChangeV2` for joint membership. Upstream uses Apache-2.0. | The host drives protocol ticks, persists and advances ready work, provides the state machine, and owns the network and snapshot plumbing. [Upstream](https://github.com/tikv/raft-rs) [Membership API](https://tikv.github.io/doc/raft/prelude/struct.ConfChangeV2.html) |
+
+Evaluate OpenRaft first. Its explicit learner and membership interfaces
+reduce the amount of consensus lifecycle plumbing required from the
+host. Keep raft-rs as a fallback if the storage, maintenance, portability
+or dependency audit fails. Select and pin an exact release only after
+reviewing its supported targets and resolved dependency notices. Keep
+the dependency outside the core and local editor path.
+
+#### Acceptance for the first proof of concept
+
+1. Replicate an exact project checkpoint identified by project, authority
+   domain, expected shared head and proposed revision. Network delivery
+   alone does not publish an application checkpoint. Validate every
+   state-machine transition against that exact context and deduplicate
+   replayed requests.
+2. With three voters, lose the leader and keep confirming with the other
+   two. With five voters, confirm with three. Partition a voter together
+   with two non-voters and prove that all three can keep local drafts
+   while the single original voter cannot confirm or promote a reserve.
+3. Before proposing the change, establish that a quorum of the effective
+   voter configuration durably retained the required model closure.
+   Each retention acknowledgement is bound to the exact candidate and
+   membership context. Keep it pinned until outcome and retention rules
+   allow release. During a joint configuration, check the required old
+   and new majorities. Restart between content flush, log commit, state
+   application and receipt publication and verify that no acknowledged
+   head is missing required content.
+4. Promote a caught-up learner through the library's membership API,
+   crash during the transition and ensure the old node cannot regain a
+   vote by restarting. Exercise snapshot installation with an incomplete
+   model closure and require an explicit pending or refusal result before
+   the node becomes eligible to confirm a new revision.
+5. Measure local save, content staging, quorum confirmation and application
+   separately. Compare the same revision and closure after each fault.
+   Run the local editor with no shared service and preserve its ability
+   to save, export and later reconcile.
+
+Questions before implementing the persistent shared profile include
+the authenticated RPC and enrollment mechanism, the independent
+durability evidence used for model closure, and the authority rules for
+genesis and permanent quorum loss. An experiment may exercise the
+library without deciding those contracts. LocalDraft revisions, ordinary
+SSH intake and local signed evidence do not imply shared confirmation.
+
 A potential relay is not a deployed relay. The experimental [local integration workflow](LOCAL-INTEGRATION.md) implements persistent raw-record conflicts and atomic local publication, with explicit semantic-validation absence. The separate [local DAG extension](MERGE-DAG.md) adds real multiple-parent model history and bounded all-parent graph queries. The separate [edited-resolution extension](EDITED-RESOLUTIONS.md) adds owned whole-record values, adapter-2 replay and incomplete recognized-reference consequences. These local subsets do not close D-07/D-08, permanent identity, qualified rebase semantics, shared review or the complete integration/admission contracts.
 
 The experimental [offline exchange](OFFLINE-EXCHANGE.md) implements full local-draft object/transaction union, stable forwarded observations and explicit received references without advancing local model branches. The later [local archive transfer](RESUMABLE-TRANSFER.md) adds whole-chunk resume and explicit [cache lifecycle operations](TRANSFER-CACHE-LIFECYCLE.md). The [pinned inventory](REPLICA-INVENTORY.md) and [paired inventory differences](PAIRED-REPLICA-INVENTORY.md) provide read-only native observations after complete verification. These subsets do not close D-03/D-09: source identity, signed-profile synchronization, sparse negotiated exchange, authenticated remote transport and LAN/WAN deployment remain open. Its append-only catalog audit now reads one current snapshot and audits changed rows through bounded adjacent-revision comparisons, with compact indexes charged to the existing shared scratch limit. The synthetic 80-publication regression stays within 300 record/revision work units; a separate single release run publishes and verifies the configured 10,000-advertisement ceiling, rejects the 10,001st, reopens cold for a full history audit and verifies every paged advertisement. This qualifies the local catalog ceiling and cold reopen for that fixture only; production latency, full-history transfer capacity, concurrency and real BIM workloads remain open. Protected replicas now detect an older database against their retained independent completed floor, including catalog-only intake. Rollback of the database together with all independent evidence remains undetectable without another anchor; general pending/fork administration and platform qualification remain open.
