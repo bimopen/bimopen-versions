@@ -219,6 +219,9 @@ pub(crate) enum WorkflowCommand {
         /// Also scan bounded pages across all refs for host-named W-01 workspaces.
         #[arg(long)]
         include_custom: bool,
+        /// Show only workflows that still require work or publication.
+        #[arg(long)]
+        pending: bool,
         #[command(flatten)]
         limits: WorkflowLimits,
     },
@@ -1098,6 +1101,7 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             after,
             limit,
             include_custom,
+            pending,
             ..
         } => {
             let repo = Repository::open(path)?;
@@ -1111,6 +1115,15 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             let workspaces = page
                 .workspaces
                 .into_iter()
+                .filter(|description| {
+                    !pending
+                        || match description.inspection.state {
+                            State::Integration(state) => state.phase == IntegrationPhase::Active,
+                            State::LinearReplay(state) => {
+                                matches!(state.phase, ReplayPhase::Active | ReplayPhase::Ready)
+                            }
+                        }
+                })
                 .map(|description| {
                     let mut summary = status(description.clone());
                     summary["destination_branch"] = json!(description.destination_branch);

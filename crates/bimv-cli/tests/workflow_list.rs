@@ -185,7 +185,7 @@ fn p(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-fn collect_pages(path: &Path, limit: &str) -> (Vec<Value>, Vec<Value>) {
+fn collect_pages(path: &Path, limit: &str, flags: &[&str]) -> (Vec<Value>, Vec<Value>) {
     let mut after: Option<String> = None;
     let mut pages = Vec::new();
     let mut workspaces = Vec::new();
@@ -195,6 +195,7 @@ fn collect_pages(path: &Path, limit: &str) -> (Vec<Value>, Vec<Value>) {
             args.extend(["--after".into(), cursor.clone()]);
         }
         args.extend(["--limit".into(), limit.into()]);
+        args.extend(flags.iter().map(|flag| (*flag).to_owned()));
         let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
         let page = success(&refs);
         workspaces.extend(page["workspaces"].as_array().unwrap().iter().cloned());
@@ -306,11 +307,18 @@ fn cli_lists_active_and_terminal_canonical_workflows_across_non_target_pages_rea
     ]
     .map(|branch| fixture.repo().head(branch).unwrap());
     fixture.close();
-    let (pages, workspaces) = collect_pages(&fixture.path, "2");
+    let (pages, workspaces) = collect_pages(&fixture.path, "2", &[]);
     assert!(pages.iter().any(|page| {
         page["workspaces"].as_array().unwrap().is_empty() && page["next_after"].is_string()
     }));
     assert_eq!(workspaces.len(), 2);
+    let (pending_pages, pending) = collect_pages(&fixture.path, "1", &["--pending"]);
+    assert!(pending_pages.iter().any(|page| {
+        page["workspaces"].as_array().unwrap().is_empty() && page["next_after"].is_string()
+    }));
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["workspace_branch"], replay_branch);
+    assert_eq!(pending[0]["checkpoint"], started_replay["checkpoint"]);
     let custom_scan = success(&["workflow", "list", p(&fixture.path), "--include-custom"]);
     assert_eq!(custom_scan["scope"], "all-w01-workspaces");
     assert_eq!(custom_scan["workspaces"].as_array().unwrap().len(), 2);

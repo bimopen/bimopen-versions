@@ -94,6 +94,7 @@ canonical files with `workflow start` to use their own branch names.
 
 ```sh
 bimv workflow list project --limit 16
+bimv workflow list project --pending --limit 16
 bimv workflow list project --after "$CURSOR" --limit 16
 bimv workflow list project --include-custom --limit 16
 bimv workflow list project --include-custom --after "$CURSOR" --limit 16
@@ -116,6 +117,12 @@ finds host-named workspaces outside `workflow/`; ordinary model branches and
 non-revision refs are skipped. The response scope changes to
 `all-w01-workspaces`. Keep the flag on every page request because it also
 changes the cursor's range and meaning.
+
+Use `--pending` to rediscover work after restarting. It shows active
+integrations and active or ready replays. A ready replay still requires
+explicit publication. Terminal workspaces remain available in the
+unfiltered list and through exact checkpoint inspection. The filter
+does not change the scan budget or cursor order.
 
 The limit counts every ref scanned under the selected range, so skipped refs
 still advance the cursor. BIMopen Versions may inspect one additional ref as a bounded
