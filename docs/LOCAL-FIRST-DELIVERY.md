@@ -448,7 +448,11 @@ the same independently enrolled authority. The saved event keeps the
 original packet and attributes the recipient separately. If the
 destination head or policy advances before confirmation, prepare a new
 action. For a lost successful response, retry with the exact original
-packet and signed action. Attachment leaves the model branch heads in place. Closed or presently ineligible comments can still
+packet and signed action. A test attaches a comment under a later
+compatible policy, then restores the repository, revokes the original
+author and repeats the accepted request. The original receipt and both
+historical signatures remain verifiable. Attachment leaves the model
+branch heads in place. Closed or presently ineligible comments can still
 be inspected as signed packets.
 Add `--output PACKET` to `review inspect-comment-packet` to retain a
 historically verified packet as a separate evidence file. The command

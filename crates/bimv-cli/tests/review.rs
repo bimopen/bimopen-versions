@@ -1531,6 +1531,28 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let attached_replica = temp.path().join("attached-replica");
     success(&["backup", p(&divergent), p(&divergent_backup)]);
     success(&["restore", p(&divergent_backup), p(&attached_replica)]);
+    let attachment_trust = temp.path().join("attachment-trust");
+    common::pin(&attachment_trust, std::slice::from_ref(&anchor));
+    let mut attachment_args = recipient_args;
+    *attachment_args.last_mut().unwrap() = p(&attachment_trust);
+    let mut attachment_policy = policy.clone();
+    let attached_repo = Repository::open(&attached_replica).unwrap();
+    let new_user = UserId::from_bytes([61; 16]);
+    let new_signer = MemorySigner::from_seed([62; 32]);
+    apply(
+        &attached_repo,
+        &mut attachment_policy,
+        ControlChange::Enroll {
+            subject: Subject::User(new_user),
+            public_key: new_signer.public_key(),
+            permissions: vec![Permission::Comment],
+        },
+    );
+    drop(attached_repo);
+    assert_ne!(
+        attachment_policy.head(),
+        attachment_packet.request.expected_policy
+    );
     let sign_attachment =
         |repo: &Repository, head, transaction, mark, signer: &mut MemorySigner| {
             let prepared = repo
@@ -1544,6 +1566,7 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
                 .unwrap();
             let mut body = importer_signed.body.clone();
             body.id = ActionId::from_bytes([mark; 16]);
+            body.policy = prepared.policy;
             body.operation = prepared.operation;
             body.sources = prepared.sources;
             sign_action(
@@ -1570,7 +1593,7 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             &attachment_tx,
         ]
         .as_slice(),
-        recipient_args.as_slice(),
+        attachment_args.as_slice(),
         &[
             "--action",
             &attachment_id,
@@ -1586,11 +1609,12 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     ]
     .concat();
     let attacher = sign(&prepare_attachment, &mut importer_signer);
+    assert_eq!(attacher.body.policy, attachment_policy.head());
     let attachment_file = temp.path().join("signed-attachment.json");
     fs::write(&attachment_file, serde_json::to_vec(&attacher).unwrap()).unwrap();
     let attach = [
         ["review", "attach-comment", p(&attached_replica), p(&packet)].as_slice(),
-        recipient_args.as_slice(),
+        attachment_args.as_slice(),
         &["--action", p(&attachment_file)],
     ]
     .concat();
@@ -1598,6 +1622,11 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let mut closed_preparation = prepare_attachment.clone();
     closed_preparation[2] = p(&closed_replica);
     closed_preparation[5] = &closed_head;
+    let closed_trust_flag = closed_preparation
+        .iter()
+        .position(|arg| *arg == "--trust-store")
+        .unwrap();
+    closed_preparation[closed_trust_flag + 1] = p(&recipient_trust);
     let closed_witness = closed_replica.join(".bimv-storage/witness.json");
     let before_closed_inspection = fs::read(&closed_witness).unwrap();
     refuse(&closed_preparation, "review is already closed");
@@ -1630,6 +1659,10 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     assert_eq!(attached["source_author"], json!({"kind":"user","id":user}));
     assert_eq!(attached["importer"], json!({"kind":"user","id":importer}));
     assert_eq!(attached["source_revision"], revision);
+    assert_eq!(
+        attached["applied_policy"],
+        attachment_policy.head().to_string()
+    );
     assert_eq!(attached["replayed"], false);
     let attached_revision: ContentId =
         serde_json::from_value(attached["revision"].clone()).unwrap();
@@ -1658,6 +1691,13 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let attached_restored = temp.path().join("attached-restored");
     success(&["backup", p(&attached_replica), p(&attached_backup)]);
     success(&["restore", p(&attached_backup), p(&attached_restored)]);
+    let restored_repository = Repository::open(&attached_restored).unwrap();
+    apply(
+        &restored_repository,
+        &mut attachment_policy,
+        ControlChange::Revoke { credential },
+    );
+    drop(restored_repository);
     let mut retry_attachment = attach;
     retry_attachment[2] = p(&attached_restored);
     let retry = success(&retry_attachment);
@@ -1682,7 +1722,7 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             &attachment_revision_text,
         ]
         .as_slice(),
-        recipient_args.as_slice(),
+        attachment_args.as_slice(),
         &["--output", p(&exported_attachment)],
     ]
     .concat();
