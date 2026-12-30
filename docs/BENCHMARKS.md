@@ -3957,3 +3957,27 @@ projection. The original sample checksum was identical before
 and after the probe. This qualifies the prepared copy as input
 for a future recovery measurement. No elapsed time from this
 copy-preparation probe is included in the benchmark.
+
+At `fd07126`, four Linux release trials alternated the prepared
+Villa Aurora copy and the original Garden archive. Each used a
+fresh repository, the same injected witness-publication failure,
+and the same 32 MiB per-object allowance. Timed calls exclude
+preparation of the Villa Aurora copy, import, injection and the
+final independent comparison.
+
+| Trial | Archive | Restored records | Inspect (s) | Inspect peak RSS (MiB) | Recover (s) | Recover peak RSS (MiB) |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | Villa Aurora | 1,904 | 0.64 | 29.77 | 1.57 | 34.78 |
+| 2 | Garden | 1,417 | 5.16 | 132.18 | 13.32 | 172.83 |
+| 3 | Garden | 1,417 | 5.23 | 132.13 | 14.00 | 172.89 |
+| 4 | Villa Aurora | 1,904 | 0.60 | 29.98 | 1.62 | 34.69 |
+
+Garden's database occupied 159,420,416 bytes. Villa Aurora's occupied
+12,603,392 bytes. The one-minute system load average ranged from
+19.31 at the start to 22.73 at the end. The recovered head matched
+the unfaulted control and every restored archive matched its exact
+native projection. The original samples and the quarantined source
+databases and witnesses were unchanged by recovery. These results
+characterize these two archives under concurrent system load.
+They do not establish a general latency bound or a speed comparison
+against the earlier single trial.
