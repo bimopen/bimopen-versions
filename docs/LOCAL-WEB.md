@@ -170,7 +170,17 @@ proposal is opened in the same tab. Return to the original proposal to
 retry it. On Casa, a Chrome check discarded an already accepted response,
 opened another proposal, then returned and retried the same request.
 The discussion retained one comment with its original anchor. A Chrome WebGL2 check on Casa saved a revision-anchored
-comment, opened its exact revision, and returned to the same discussion. The browser can open local review proposals without updating the model branch
+comment, opened its exact revision, and returned to the same discussion.
+From a received branch in History, **Start local review** can fill a
+proposal with that received revision as the source and the selected
+working branch as the destination. Enter a review title and submit to save
+the proposal. Preparing or saving the review leaves both model branch
+heads in place. The action is available when the viewer permits review
+writes and the two selected revisions differ.
+A Chrome check used an independently pulled Casa revision, selected
+its ancestor on a working branch, and opened and saved the prefilled
+proposal. Both model branch tips matched their original revision IDs
+after the server shut down. The browser can open local review proposals without updating the model branch
 heads. The home page has a branch selector
 above a single model entry. When opening a project with an empty main,
 the page prefers a saved working branch among the loaded branches, with

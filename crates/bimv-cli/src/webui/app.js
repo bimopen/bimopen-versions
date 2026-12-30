@@ -111,6 +111,10 @@
       action.hidden = !localHead || !receivedHead || localHead === receivedHead;
       if (!action.hidden) action.textContent = `Compare with ${branchDisplayName(selectedBranch)}`;
     }
+    for (const action of branchList.querySelectorAll("[data-received-review]")) {
+      const receivedHead = branchHeads.get(action.dataset.receivedReview);
+      action.hidden = !canOpenReviews || !localHead || !receivedHead || localHead === receivedHead;
+    }
   }
 
   function compareReceivedBranch(receivedBranch) {
@@ -123,6 +127,24 @@
     if (pngFile) compareImages(before, after, beforeLabel, afterLabel);
     else if (documentFile) compareText(before, after, beforeLabel, afterLabel);
     else openVisualComparison(before, after, beforeLabel, afterLabel, "code");
+  }
+
+  function reviewReceivedBranch(receivedBranch) {
+    const destination = selectedBranch;
+    const before = branchHeads.get(destination);
+    const after = branchHeads.get(receivedBranch);
+    if (!canOpenReviews || !isWorkingBranch(destination) || !before || !after || before === after) return;
+    if (pendingReview) {
+      showError(new Error("Retry the pending proposal before starting another review."));
+      return;
+    }
+    document.querySelector("#review-detail").hidden = true;
+    switchPanel("reviews");
+    document.querySelector("#review-source").value = receivedBranch;
+    document.querySelector("#review-destination").value = destination;
+    refreshReviewDraftBases();
+    document.querySelector("#review-create").hidden = false;
+    document.querySelector("#review-title").focus();
   }
 
   async function loadBranches(after = null, append = false) {
@@ -226,7 +248,12 @@
           compare.hidden = true;
           compare.dataset.receivedCompare = branch.name;
           compare.addEventListener("click", () => compareReceivedBranch(branch.name));
-          item.append(compare);
+          const review = el("button", "inline-action branch-comparison", "Start local review");
+          review.type = "button";
+          review.hidden = true;
+          review.dataset.receivedReview = branch.name;
+          review.addEventListener("click", () => reviewReceivedBranch(branch.name));
+          item.append(compare, review);
         }
       }
       branchList.append(item);
