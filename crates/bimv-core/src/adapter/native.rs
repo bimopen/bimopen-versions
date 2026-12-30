@@ -5,6 +5,7 @@
 //! Opening verifies a complete model once. Point reads and batch preparation
 //! then inspect only selected records; they do not certify application semantics.
 //! Returned ordinary core requests still require the guarded native writer.
+pub(crate) use super::codec::record_envelope_len as envelope_len;
 use super::{
     AdapterDeclaration, AdapterDescriptor, ByteSource, DecompositionReport, FileAdapter,
     IdentityKind, OperationContext, OperationLimits, OperationScope, ReconstructionKind,
@@ -43,9 +44,6 @@ fn check_scope(cx: &OperationContext<'_>, expected: &OperationScope) -> Result<(
 }
 fn add(a: usize, b: usize) -> Result<usize> {
     a.checked_add(b).ok_or(Error::Limit("adapter native bytes"))
-}
-pub(crate) fn envelope_len(namespace: usize, key: usize, value: usize) -> Result<usize> {
-    add(30, add(namespace, add(key, value)?)?)
 }
 fn record_envelope_cap(limits: OperationLimits) -> Result<usize> {
     envelope_len(

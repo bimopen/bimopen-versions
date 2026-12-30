@@ -556,7 +556,7 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
     );
     let session = client.open_edit(fixture.base).unwrap();
     let payload = vec![0xA7u8; 3 << 20];
-    let change = bimv_core::adapter::RecordBatch {
+    let mut change = bimv_core::adapter::RecordBatch {
         project: fixture.project,
         branch: target.branch.clone(),
         base: fixture.base,
@@ -572,6 +572,31 @@ fn editor_imports_a_large_batch_file_and_recovers_the_exact_receipt() {
         }],
         message: "Save large resource".into(),
     };
+    let row = &mut change.changes[0];
+    let overhead = bimv_core::adapter::codec::record_envelope_len(
+        row.address.namespace.len(),
+        row.address.key.len(),
+        0,
+    )
+    .unwrap();
+    row.value
+        .as_mut()
+        .unwrap()
+        .resize((4 << 20) - overhead + 1, 0xA7);
+    let mut rejected = Vec::new();
+    assert!(matches!(
+        client.write_edit_batch_file(&change, &mut rejected),
+        Err(bimv_editor_client::Error::Input(
+            "editor record exceeds envelope size"
+        ))
+    ));
+    assert!(rejected.is_empty());
+    change.changes[0]
+        .value
+        .as_mut()
+        .unwrap()
+        .truncate(payload.len());
+
     let mut temporary = tempfile::NamedTempFile::new_in(inbox.path()).unwrap();
     let file = client
         .write_edit_batch_file(&change, temporary.as_file_mut())

@@ -143,8 +143,9 @@ SHA-256 of the entire file. Publish the completed file before sending
 is resolved. After reconnecting, `recover_edit_file` with the same digest
 returns the same response shape as inline recovery. A Rust host can use
 `EditorClient::edit_batch_file_limits` and `write_edit_batch_file` to
-stream directly into a temporary file with a bounded buffer. For callers
-that need an in-memory copy, use `encode_edit_batch_file`. Publish the
+stream directly into a temporary file with a bounded buffer. The client
+rejects records above the advertised envelope limit before writing JSON.
+Use `encode_edit_batch_file` when you need an in-memory copy. Publish the
 completed file under `EditBatchFile::filename` before calling
 `prepare_edit_file`. Keep the descriptor for `recover_edit_file` after
 reconnecting. When the greeting advertises

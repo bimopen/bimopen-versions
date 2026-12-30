@@ -122,18 +122,22 @@ pub(crate) fn with_encoded_record<T>(
     Ok(output)
 }
 
+/// Canonical record envelope size, including field lengths and address bytes.
+/// This measures framing only and does not validate any record fields.
+pub fn record_envelope_len(namespace: usize, key: usize, value: usize) -> Result<usize> {
+    add(30, add(namespace, add(key, value)?)?)
+}
+
 fn record_encoded_length(record: RecordRef<'_>, cx: &mut OperationContext<'_>) -> Result<usize> {
     cx.charge_record(
         record.address.namespace.len(),
         record.address.key.len(),
         record.value.len(),
     )?;
-    let length = add(
-        6,
-        add(
-            field_len(record.address.namespace)?,
-            add(field_len(record.address.key)?, field_len(record.value)?)?,
-        )?,
+    let length = record_envelope_len(
+        record.address.namespace.len(),
+        record.address.key.len(),
+        record.value.len(),
     )?;
     cx.charge_output(length)?;
     cx.charge_work(add(

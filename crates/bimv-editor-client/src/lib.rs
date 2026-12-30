@@ -2411,6 +2411,18 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         let limits = self
             .edit_batch_file_limits
             .ok_or(Error::Input("editor batch file input is unavailable"))?;
+        for change in &batch.changes {
+            if let Some(value) = &change.value {
+                let size = codec::record_envelope_len(
+                    change.address.namespace.len(),
+                    change.address.key.len(),
+                    value.len(),
+                );
+                if !size.is_ok_and(|bytes| bytes <= limits.max_envelope_bytes) {
+                    return Err(Error::Input("editor record exceeds envelope size"));
+                }
+            }
+        }
         let mut writer = BatchFileWriter {
             output,
             hash: Sha256::new(),
