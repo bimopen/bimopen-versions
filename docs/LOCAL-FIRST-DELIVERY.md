@@ -435,8 +435,21 @@ Sign it with the normal explicit-confirmation flow, then use
 attribution event in one durable write. The original author signature and
 revision remain unchanged; the new event links the exact source revision and
 signed content to the recipient's signed action. Exact retries return the
-retained attribution. General signed replica synchronization and conflict
-handling remain separate work.
+retained attribution. General signed replica synchronization remains separate work.
+
+### Attach an offline comment to a divergent discussion
+
+Inspect the packet first and copy the observed open discussion head.
+Run `review prepare-comment-attachment REPOSITORY PACKET --expected-head HEAD
+--transaction TRANSACTION` with the authority and recipient actor
+arguments. Confirm and sign its returned action body. Then run
+`review attach-comment REPOSITORY PACKET --action SIGNED_ACTION` with
+the same independently enrolled authority. The saved event keeps the
+original packet and attributes the recipient separately. If the
+destination head or policy advances before confirmation, prepare a new
+action. For a lost successful response, retry with the exact original
+packet and signed action. Attachment leaves the model branch heads in place. Closed or presently ineligible comments can still
+be inspected as signed packets.
 
 ### Retain a signed approval
 

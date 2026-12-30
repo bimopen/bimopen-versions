@@ -167,6 +167,30 @@ pub(crate) enum ReviewCommand {
         #[arg(long)]
         action: PathBuf,
     },
+    /// Prepare a recipient signature to attach a signed offline comment.
+    PrepareCommentAttachment {
+        path: PathBuf,
+        packet: PathBuf,
+        #[arg(long)]
+        expected_head: ContentId,
+        #[arg(long)]
+        transaction: TransactionId,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Attach an offline comment using the recipient's signed action.
+    AttachComment {
+        path: PathBuf,
+        packet: PathBuf,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        action: PathBuf,
+    },
     /// Prepare an unsigned action and confirmation digest for the exact review candidate.
     PrepareApproval {
         path: PathBuf,
@@ -641,6 +665,60 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             let store = crate::trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
             let receipt = bimv_trust::repository::import_signed_review_comment_attributed(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                &packet,
+                &action,
+            )?;
+            return Ok(json!({
+                "local_review":receipt,"verified_user_identity":true,
+                "importer_attribution":"signed","shared_admission":false
+            }));
+        }
+        ReviewCommand::PrepareCommentAttachment {
+            path,
+            packet,
+            expected_head,
+            transaction,
+            authority,
+            actor,
+        } => {
+            let packet: SignedCommentPacket =
+                crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let preparation = bimv_trust::repository::prepare_signed_comment_attachment(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                &packet,
+                expected_head,
+                transaction,
+            )?;
+            let mut body = actor.body(
+                repo.project(),
+                authority.domain,
+                preparation.policy,
+                preparation.operation.clone(),
+            );
+            body.sources = preparation.sources.clone();
+            json!({"preparation": preparation,"confirmation": body.digest()?,"body": body})
+        }
+        ReviewCommand::AttachComment {
+            path,
+            packet,
+            authority,
+            remembered_policy,
+            action,
+        } => {
+            let packet: SignedCommentPacket =
+                crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            let action: SignedAction = crate::public_json(action, 64 << 10)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let receipt = bimv_trust::repository::attach_signed_review_comment(
                 &store,
                 &repo,
                 &authority.anchor(&repo)?,

@@ -341,8 +341,8 @@ by walking the exact destination ancestry, with a 4,096-event cap.
 Exceeding the cap refuses that attachment rather than assuming it is
 unique. A scalable index for long discussions remains open. The
 current backup path retains the complete event and signed action
-table. General signed-profile exchange, evidence-only retention and
-the host-facing command and WebUI integration remain open.
+table. The CLI exposes preparation and signed attachment. General signed-profile
+exchange, managed evidence-only retention and WebUI integration remain open.
 
 Qualification should create two replicas with one signed comment each
 at the same original parent. Exchange the source evidence, preserve

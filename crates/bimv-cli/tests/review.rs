@@ -1535,27 +1535,61 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             )
             .unwrap()
         };
+    let attachment_tx = tx(117).to_string();
+    let attachment_id = ActionId::from_bytes([117; 16]).to_string();
+    let divergent_head_text = divergent_head.to_string();
+    let prepare_attachment = [
+        [
+            "review",
+            "prepare-comment-attachment",
+            p(&attached_replica),
+            p(&packet),
+            "--expected-head",
+            &divergent_head_text,
+            "--transaction",
+            &attachment_tx,
+        ]
+        .as_slice(),
+        recipient_args.as_slice(),
+        &[
+            "--action",
+            &attachment_id,
+            "--user",
+            &importer_text,
+            "--credential",
+            &importer_credential_text,
+            "--node",
+            &node,
+            "--session",
+            &session,
+        ],
+    ]
+    .concat();
+    let attacher = sign(&prepare_attachment, &mut importer_signer);
+    let attachment_file = temp.path().join("signed-attachment.json");
+    fs::write(&attachment_file, serde_json::to_vec(&attacher).unwrap()).unwrap();
+    let attach = [
+        ["review", "attach-comment", p(&attached_replica), p(&packet)].as_slice(),
+        recipient_args.as_slice(),
+        &["--action", p(&attachment_file)],
+    ]
+    .concat();
+    let attached = success(&attach);
+    assert_eq!(attached["shared_admission"], false);
+    let attached = &attached["local_review"];
+    assert_eq!(attached["source_author"], json!({"kind":"user","id":user}));
+    assert_eq!(attached["importer"], json!({"kind":"user","id":importer}));
+    assert_eq!(attached["source_revision"], revision);
+    assert_eq!(attached["replayed"], false);
+    let attached_revision: ContentId =
+        serde_json::from_value(attached["revision"].clone()).unwrap();
     let attached_repo = Repository::open(&attached_replica).unwrap();
-    let attacher = sign_attachment(
-        &attached_repo,
-        divergent_head,
-        tx(117),
-        117,
-        &mut importer_signer,
-    );
-    let attached = attached_repo
-        .attach_signed_review_comment(&anchor, Some(policy.head()), &attachment_packet, &attacher)
-        .unwrap();
-    assert_eq!(attached.source_author, Subject::User(user));
-    assert_eq!(attached.importer, Subject::User(importer));
-    assert_eq!(attached.source_revision, attachment_packet.revision);
-    assert!(!attached.replayed);
     assert_eq!(attached_repo.head("main").unwrap(), Some(base));
     assert_eq!(attached_repo.head("feature").unwrap(), Some(source));
 
     let repeat = sign_attachment(
         &attached_repo,
-        attached.revision,
+        attached_revision,
         tx(118),
         118,
         &mut importer_signer,
@@ -1574,13 +1608,14 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let attached_restored = temp.path().join("attached-restored");
     success(&["backup", p(&attached_replica), p(&attached_backup)]);
     success(&["restore", p(&attached_backup), p(&attached_restored)]);
-    let restored_repo = Repository::open(&attached_restored).unwrap();
-    let retry = restored_repo
-        .attach_signed_review_comment(&anchor, Some(policy.head()), &attachment_packet, &attacher)
-        .unwrap();
-    assert!(retry.replayed);
-    assert_eq!(retry.revision, attached.revision);
-    drop(restored_repo);
+    let mut retry_attachment = attach;
+    retry_attachment[2] = p(&attached_restored);
+    let retry = success(&retry_attachment);
+    assert_eq!(retry["local_review"]["replayed"], true);
+    assert_eq!(
+        retry["local_review"]["revision"],
+        attached_revision.to_string()
+    );
     assert_eq!(
         success(&["review", "history", p(&attached_restored), &review]),
         history

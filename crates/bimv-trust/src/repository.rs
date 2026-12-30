@@ -15,9 +15,10 @@ use bimv_core::{
         trust::{PolicyCheckpoint, TrustPin, TrustPinRecord, VerifiedCheckpointAdvance},
     },
     review::{
-        ApprovalReceipt, ApprovalRequest, CommentEvidence, CommentImportPreparation,
-        CommentImportReceipt, CommentPacketObservation, PublicationEvidence, PublicationRequest,
-        SignedCommentExport, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
+        ApprovalReceipt, ApprovalRequest, CommentAttachmentPreparation, CommentAttachmentReceipt,
+        CommentEvidence, CommentImportPreparation, CommentImportReceipt, CommentPacketObservation,
+        PublicationEvidence, PublicationRequest, SignedCommentExport, SignedCommentPacket,
+        SignedCommentReceipt, SignedCommentRequest,
     },
 };
 use serde::Serialize;
@@ -554,6 +555,38 @@ pub fn import_signed_review_comment_attributed(
 ) -> Result<CommentImportReceipt> {
     write_signed_comment(store, repo, anchor, remembered, |floor| {
         repo.import_signed_review_comment_attributed(anchor, floor, packet, importer)
+    })
+}
+
+pub fn prepare_signed_comment_attachment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    packet: &SignedCommentPacket,
+    expected_head: ContentId,
+    transaction: TransactionId,
+) -> Result<CommentAttachmentPreparation> {
+    let guard = store.guard()?;
+    let pin = pinned(&guard, anchor, false)?;
+    Ok(repo.prepare_signed_comment_attachment(
+        anchor,
+        Some(pin.checkpoint().head),
+        packet,
+        expected_head,
+        transaction,
+    )?)
+}
+
+pub fn attach_signed_review_comment(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    packet: &SignedCommentPacket,
+    importer: &SignedAction,
+) -> Result<CommentAttachmentReceipt> {
+    write_signed_comment(store, repo, anchor, remembered, |floor| {
+        repo.attach_signed_review_comment(anchor, floor, packet, importer)
     })
 }
 
