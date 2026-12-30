@@ -821,6 +821,24 @@ pub(crate) fn verify_snapshot(
     Ok(report)
 }
 impl Repository {
+    /// Verify the immutable model and ancestry of one exact LocalDraft revision.
+    /// This does not inspect unrelated references, certify adapter semantics or
+    /// authorize publication.
+    pub fn verify_revision(
+        &self,
+        revision: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        let start = Instant::now();
+        let tx = self.db.begin_read()?;
+        if crate::schema::read_profile(&tx)?.base() != crate::schema::Profile::Draft {
+            return Err(Error::Invalid(
+                "revision verification requires a LocalDraft repository".into(),
+            ));
+        }
+        verify_selected_revisions(&tx, self.project, &[revision], limits, start)
+    }
+
     /// Inspect all retained content and references without modifying project data.
     pub fn verify(&self, limits: MaintenanceLimits) -> Result<VerificationReport> {
         let start = Instant::now();

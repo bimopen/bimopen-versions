@@ -105,6 +105,17 @@ fn binary_history_supports_retries_exact_restore_and_bounded_differences() {
     );
     assert_eq!(second["file_bytes"], updated.len());
 
+    let selected = ok(&["verify", p(&repository), "--revision", initial_revision]);
+    assert_eq!(selected["scope"], "revision_closure");
+    assert_eq!(selected["revision"], initial_revision);
+    assert_eq!(selected["verification"]["revisions"], 1);
+    assert_eq!(selected["verification"]["transactions"], 1);
+    assert_eq!(selected["shared_admission"], false);
+    assert_eq!(ok(&["verify", p(&repository)])["revisions"], 2);
+    assert_eq!(ok(&["head", p(&repository)])["head"], latest);
+    let absent = ContentId::from_bytes([110; 32]).to_string();
+    refuse(&["verify", p(&repository), "--revision", &absent], &absent);
+
     let diff = ok(&[
         "opaque",
         "diff",

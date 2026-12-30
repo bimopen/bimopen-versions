@@ -305,6 +305,9 @@ enum Command {
     /// Verify stored draft content, receipts, and public authority evidence.
     Verify {
         path: PathBuf,
+        /// Inspect only one exact LocalDraft revision and its ancestry.
+        #[arg(long)]
+        revision: Option<ContentId>,
         #[command(flatten)]
         limits: MaintenanceArgs,
     },
@@ -715,8 +718,24 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
             let evaluation = verified.evaluate_action(&dossier.action)?;
             json!({"evaluation":evaluation,"freshness_scope":"presented-policy-only","independent_policy_floor_enforced":true,"shared_admission":false})
         }
-        Command::Verify { path, limits } => {
-            serde_json::to_value(Repository::open(path)?.verify(limits.limits())?)?
+        Command::Verify {
+            path,
+            revision,
+            limits,
+        } => {
+            let repository = Repository::open(path)?;
+            let limits = limits.limits();
+            if let Some(revision) = revision {
+                json!({
+                    "scope": "revision_closure",
+                    "revision": revision,
+                    "verification": repository.verify_revision(revision, limits)?,
+                    "semantically_validated": false,
+                    "shared_admission": false,
+                })
+            } else {
+                serde_json::to_value(repository.verify(limits)?)?
+            }
         }
         Command::Backup {
             path,

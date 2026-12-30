@@ -10,6 +10,7 @@ The explicit [DAG capability family v5](MERGE-DAG.md) preserves each base profil
 
 ```sh
 bimv verify project-repository
+bimv verify project-repository --revision "$REVISION"
 bimv backup project-repository project.backup
 bimv restore project.backup restored-repository
 ```
@@ -17,6 +18,21 @@ bimv restore project.backup restored-repository
 The backup command reports a `snapshot` identifier. Keep that identifier separately when a known checkpoint is required, then supply it through `--expected-snapshot` on restore. A checksum in the same file detects accidental damage but does not authenticate the person who created it or prevent an attacker from replacing the entire file with another valid snapshot.
 
 The library exposes `Repository::verify`, `write_backup`, `export_backup`, and `restore_backup`. Restore accepts an optional expected snapshot and returns the new repository and its verified report. A stream caller owns output flushing and persistence; file export flushes, syncs, and publishes a new file without replacing an existing file.
+
+### Inspect one retained revision
+
+Use `verify --revision` on a LocalDraft replica to check the native model
+and all ancestors of one immutable revision ID. The command checks
+canonical objects and matching transaction receipts in a pinned read
+and returns `scope: revision_closure` with that exact revision. An
+unavailable revision fails the check. The check leaves branch heads
+in place and applies the ordinary maintenance budgets to the selected
+closure. The Rust API is `Repository::verify_revision`.
+
+This is a local integrity observation. It does not check unrelated
+references, validate format semantics, certify that the content will
+remain pinned, or provide an admission or durability receipt for a quorum.
+The default `verify` command still inspects the full repository.
 
 ## Inspection scope
 
