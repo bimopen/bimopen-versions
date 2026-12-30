@@ -520,15 +520,18 @@ impl Repository {
     }
     pub fn head(&self, branch: &str) -> Result<Option<ContentId>> {
         branch_name(branch)?;
-        Self::head_from_read(self.db.begin_read()?, branch)
+        Self::head_from_read(&self.db.begin_read()?, branch)
     }
     /// Observe the live branch head without waiting for a held storage floor.
     /// Successful reads pass the same storage checks as `head`.
     pub fn try_head(&self, branch: &str) -> Result<Option<ContentId>> {
         branch_name(branch)?;
-        Self::head_from_read(self.db.try_begin_read()?, branch)
+        Self::head_from_read(&self.db.try_begin_read()?, branch)
     }
-    fn head_from_read(tx: redb::ReadTransaction, branch: &str) -> Result<Option<ContentId>> {
+    pub(crate) fn head_from_read(
+        tx: &redb::ReadTransaction,
+        branch: &str,
+    ) -> Result<Option<ContentId>> {
         let refs = tx.open_table(REFS)?;
         let value = refs
             .get(branch)?

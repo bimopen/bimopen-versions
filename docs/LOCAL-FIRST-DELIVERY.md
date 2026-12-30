@@ -402,7 +402,10 @@ revision.
 Before importing, use `review inspect-comment-packet REPOSITORY PACKET`
 with the same authority arguments. It verifies historical authorship
 and the exact source revision, then reports the expected parent and
-observed local discussion head. This leaves repository history and
+observed local discussion head. The exact receipt flag distinguishes a
+previously recorded request from one that still needs attention, even
+when the discussion has advanced. It reports local retention and does
+not prove current admission or importer attribution. This leaves repository history and
 refs unchanged. The independent account trust floor can advance.
 A matching parent is an observation, not admission. Import still
 checks the current branch and policy in its writer.

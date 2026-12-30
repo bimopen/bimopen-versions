@@ -80,6 +80,15 @@ impl Repository {
             ));
         }
         crate::ref_namespace::ensure_model_read(tx, profile, request.transaction)?;
+        self.read_exact_draft_receipt(tx, request, fingerprint)
+    }
+
+    pub(crate) fn read_exact_draft_receipt(
+        &self,
+        tx: &redb::ReadTransaction,
+        request: &CommitRequest,
+        fingerprint: ContentId,
+    ) -> Result<Option<Receipt>> {
         let transactions = tx.open_table(crate::repository::TRANSACTIONS)?;
         let Some(stored) = transactions.get(request.transaction.as_bytes().as_slice())? else {
             return Ok(None);

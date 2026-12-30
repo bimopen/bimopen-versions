@@ -51,6 +51,7 @@ pub struct CommentPacketObservation {
     pub expected_parent: ContentId,
     pub observed_head: Option<ContentId>,
     pub parent_matches: bool,
+    pub exact_receipt_retained: bool,
     pub author: Subject,
     pub credential: CredentialId,
     pub signing_policy: ContentId,
@@ -296,9 +297,21 @@ impl Repository {
         remembered: Option<ContentId>,
         packet: &SignedCommentPacket,
     ) -> Result<CommentPacketObservation> {
-        let (prepared, _) = self.verify_comment_packet(anchor, remembered, packet)?;
+        let (prepared, _, draft, fingerprint) =
+            self.verify_comment_packet(anchor, remembered, packet)?;
+        let tx = self.db.begin_read()?;
+        let exact_receipt_retained = match self.read_exact_draft_receipt(&tx, &draft, fingerprint) {
+            Ok(Some(receipt)) if receipt.revision == packet.revision => true,
+            Ok(Some(_)) => {
+                return Err(Error::Integrity(
+                    "retained comment receipt names a different revision".into(),
+                ));
+            }
+            Ok(None) | Err(Error::TransactionReused) => false,
+            Err(error) => return Err(error),
+        };
         let input = &packet.request.input;
-        let observed_head = match self.head(&branch(input.review)) {
+        let observed_head = match Self::head_from_read(&tx, &draft.branch) {
             Ok(head) => head,
             Err(Error::BranchMissing(_)) => None,
             Err(error) => return Err(error),
@@ -311,6 +324,7 @@ impl Repository {
             expected_parent: input.expected_head,
             observed_head,
             parent_matches: observed_head == Some(input.expected_head),
+            exact_receipt_retained,
             author: action.actor,
             credential: action.credential,
             signing_policy: action.policy,
@@ -323,7 +337,7 @@ impl Repository {
         anchor: &TrustAnchor,
         remembered: Option<ContentId>,
         packet: &SignedCommentPacket,
-    ) -> Result<(CommentPreparation, ContentId)> {
+    ) -> Result<(CommentPreparation, ContentId, CommitRequest, ContentId)> {
         if packet.version != PACKET_VERSION {
             return Err(invalid("unsupported signed comment packet version"));
         }
@@ -375,14 +389,14 @@ impl Repository {
             parent: draft.expected_head,
             root: Some(root),
             request: fingerprint,
-            message: draft.message,
+            message: draft.message.clone(),
         };
         if ContentId::hash(&revision.encode()) != packet.revision {
             return Err(Error::Integrity(
                 "signed comment packet revision differs from reconstructed revision".into(),
             ));
         }
-        Ok((prepared, source_content))
+        Ok((prepared, source_content, draft, fingerprint))
     }
 
     /// Prepare a recipient signature for importing one exact signed comment.
@@ -398,7 +412,7 @@ impl Repository {
                 "comment import requires a distinct local transaction",
             ));
         }
-        let (prepared, source_content) = self.verify_comment_packet(anchor, None, packet)?;
+        let (prepared, source_content, _, _) = self.verify_comment_packet(anchor, None, packet)?;
         let review_branch = prepared.review_branch;
         let context = CommentImportContext {
             review: input.review,

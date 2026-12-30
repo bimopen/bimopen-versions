@@ -1258,6 +1258,10 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let observation = success(&inspect_packet);
     assert_eq!(observation["historical_author_verified"], true);
     assert_eq!(observation["packet_observation"]["parent_matches"], true);
+    assert_eq!(
+        observation["packet_observation"]["exact_receipt_retained"],
+        false
+    );
     assert_eq!(observation["packet_observation"]["revision"], revision);
     assert_eq!(
         observation["packet_observation"]["author"],
@@ -1332,6 +1336,10 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     );
     assert_eq!(observation["packet_observation"]["parent_matches"], false);
     assert_eq!(
+        observation["packet_observation"]["exact_receipt_retained"],
+        false
+    );
+    assert_eq!(
         observation["packet_observation"]["observed_head"],
         divergent_evidence["revision"]
     );
@@ -1352,6 +1360,10 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
     let observation = success(&inspect_packet);
     assert_eq!(observation["packet_observation"]["parent_matches"], false);
+    assert_eq!(
+        observation["packet_observation"]["exact_receipt_retained"],
+        true
+    );
     assert_eq!(observation["packet_observation"]["observed_head"], revision);
     assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
     let remote_history = success(&["review", "history", p(&replica), &review]);
