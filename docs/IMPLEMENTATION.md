@@ -1777,3 +1777,26 @@ work onto it and published only the working branch. Both tests passed.
 The Wine prefix and build directory were removed. These results cover
 execution through Wine on Linux, with native Windows runtime and
 installer qualification still open.
+
+## Workspace qualification after received-branch paging and recovery preflight
+
+At `142eb64`, the locked, offline Linux workspace suite passed 1,839
+Rust tests across 119 groups, with zero failures and 23 ignored entries.
+Of those entries, 19 are subprocess workers selected by their parent
+tests. The other four cover two catalog scale variants, an OpenSSH
+loopback fixture and a disposable operating-system credential store.
+Workspace formatting and all-target Clippy passed with warnings
+denied. The updated web application passed Node syntax checking and
+all 29 viewer tests passed.
+
+The run covered refusal of oversized recovery input before history
+reconstruction, exact discovery of a received head after editor
+intake, and resuming a received branch page at the original cursor
+after storage contention. A separate simulated browser fetch test
+exercised the retry delay, cursor preservation, newer-request
+replacement and permanent error handling for branch pages.
+
+Both SPDX tags were verified directly in the 12 files changed since
+`8567f9d`. The standalone REUSE utility was unavailable. The temporary
+build directory was removed. This checkpoint qualifies the Linux
+workspace test run and does not add native evidence for other hosts.

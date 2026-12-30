@@ -2453,6 +2453,26 @@ After the catalog-cache measurements above, the ordinary same-head `publish` pat
 
 The ignored release qualification `publishes_the_default_advertisement_ceiling` uses the public `publish` API for 10,000 unique advertisements under the default catalog limits, rejects the 10,001st without moving the catalog head, closes and reopens the repository to force a cold history audit, then reads all 10,000 advertisements through ten bounded pages and compares the complete result with the independently retained expected map. It passed in 27.75 seconds with 221,816 KiB peak process RSS on the same host. This is one synthetic local run; it validates the declared catalog ceiling and cold reopen path for this fixture, but it does not establish a latency distribution, concurrent-writer behavior, real BIM scale, or production performance. See [the raw report](benchmarks/catalog-ceiling-2026-12-01.json) for hashes and boundaries.
 
+A separate Linux x86-64 release run on 2026-12-30 at `142eb64` used
+`publishes_the_default_advertisement_ceiling_in_batches`. It published
+10,000 observations of the same model head in 100 batches, rejected
+the additional advertisement at the default limit, reopened the
+repository and checked the complete paginated catalog against the
+expected map.
+
+| Operation | Measured time |
+|---|---:|
+| Publish 100 batches of 100 observations | 6.422 s |
+| Cold reopen and history audit | 1.899 s |
+| Read and check all pages | 0.025 s |
+| Entire test, including fixture setup and teardown | 8.43 s |
+
+Peak process RSS was 69,560 KiB. One-minute load averages at the
+start and end were 12.51 and 11.35. This single synthetic run checks
+the batch API at the configured ceiling. It does not isolate a speedup
+against the earlier run or measure transfer throughput, model object
+capacity, or distributed collaboration latency.
+
 The December 24 rerun at `c5752e6ac576251d93511f26df4fac65c3db5f79`
 passed the same 10,000-publication test with the new catalog cursor lookup.
 It used Rust 1.99.0 release on Linux x86-64 on an Intel Core i9-9880H
