@@ -157,7 +157,9 @@ the proposal. A revision-anchored event can open the retained model or file.
 Element and property anchors can open their exact revision. Selecting a
 mesh directly requires an explicit adapter mapping from the anchored
 record to the retained scene. The review labels unattributed comments
-and signed comments separately. An attached signed comment shows its
+and signed comments separately. The browser enables local review writes
+on LocalDraft repositories; authority-enabled repositories expose review
+history for reading. An attached signed comment shows its
 original text and the link to the anchored revision. Its event details
 show the original author and author action, and the separate action of
 the user who attached it. The CLI currently performs the signing and

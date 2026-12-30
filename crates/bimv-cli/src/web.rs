@@ -4,7 +4,7 @@
 
 use crate::scenes::{LocalScenes, SceneLevel};
 use bimv_core::{
-    ContentId, Error, ProjectId, Repository, RevisionEnvelope, TransactionId,
+    ContentId, Error, ProjectId, Repository, RepositoryProfile, RevisionEnvelope, TransactionId,
     adapter::{
         Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
         native::read_revision_declaration,
@@ -444,6 +444,17 @@ impl WebService {
             return Response::text(status, message);
         }
         if request.method == "POST" {
+            match self.review_writes_available() {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Response::text(
+                        405,
+                        "This repository profile does not support local review writes.",
+                    )
+                    .header("Allow", "GET");
+                }
+                Err(error) => return review_write_response(Err(error)),
+            }
             return match request.target.as_str() {
                 "/api/review-comment" => match self.add_local_comment(&request.body) {
                     Ok(bytes) => Response::json(200, bytes),
@@ -674,11 +685,18 @@ impl WebService {
         }
     }
 
+    fn review_writes_available(&self) -> bimv_core::Result<bool> {
+        Ok(self.allow_review_writes && self.repo.profile()? == RepositoryProfile::LocalDraft)
+    }
+
     fn project(&self) -> Result<Vec<u8>, String> {
+        let review_writes = self
+            .review_writes_available()
+            .map_err(|error| error.to_string())?;
         serde_json::to_vec(&serde_json::json!({
             "project": self.repo.project(),
-            "write_comments": self.allow_review_writes,
-            "open_reviews": self.allow_review_writes,
+            "write_comments": review_writes,
+            "open_reviews": review_writes,
             "reference_events": self.repo.supports_ref_events().map_err(|error| error.to_string())?,
             "title": self.presentation.title.as_deref().unwrap_or("Local model project"),
             "model_name": self.presentation.model_name.as_deref().unwrap_or("Project model"),
@@ -2525,6 +2543,59 @@ mod tests {
         req.authorization = None;
         req.target = format!("/api/file-png?revision={image}");
         assert_eq!(service.respond(&req).status, 403);
+    }
+
+    #[test]
+    fn journal_profile_reads_reviews_without_advertising_local_review_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = Repository::create(
+            directory.path().join("project"),
+            ProjectId::from_bytes([110; 16]),
+        )
+        .unwrap();
+        let host = "127.0.0.1:1234";
+        let token = [8; 32];
+        let mut service = WebService {
+            repo: Arc::new(repo),
+            session: WebSession {
+                host: host.into(),
+                token,
+            },
+            presentation: ProjectPresentation::default(),
+            scene_files: LocalScenes::default(),
+            history_index: None,
+            merge_base_cache: Default::default(),
+            scene_provider: None,
+            allow_review_writes: true,
+        };
+        let project = |service: &WebService| -> serde_json::Value {
+            serde_json::from_slice(&service.project().unwrap()).unwrap()
+        };
+        assert_eq!(project(&service)["open_reviews"], true);
+        service.repo.enable_authority_journal().unwrap();
+        assert_eq!(project(&service)["open_reviews"], false);
+        assert_eq!(project(&service)["write_comments"], false);
+        let request = Request {
+            method: "POST".into(),
+            target: "/api/review-open".into(),
+            host: Some(host.into()),
+            origin: Some(format!("http://{host}")),
+            authorization: Some(format!("Bearer {}", hex::encode(token))),
+            content_type: Some("application/json".into()),
+            content_length: Some(2),
+            transfer_encoding: false,
+            body: b"{}".to_vec(),
+        };
+        assert_eq!(service.respond(&request).status, 405);
+        let read = Request {
+            method: "GET".into(),
+            target: "/api/reviews".into(),
+            content_type: None,
+            content_length: None,
+            body: Vec::new(),
+            ..request
+        };
+        assert_eq!(service.respond(&read).status, 200);
     }
 
     #[test]
