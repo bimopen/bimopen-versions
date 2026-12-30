@@ -52,6 +52,32 @@ The stable shared profile specifies 3 or 5 voters; a single workstation may work
 
 Do not imply that three people are needed to start modeling. If a smaller shared voter configuration is desired, adopting it is an additional explicit decision with reduced guarantees, not an implicit change to CON-01.
 
+Proposed migration for a project that started with one or two devices:
+
+| Stage | Required evidence | User-visible behavior |
+|---|---|---|
+| Local draft | A retained project ID and ordinary local heads. | Keep working and exchanging drafts while no shared authority exists. |
+| Prepared genesis | An explicit initial revision, authority domain, initial membership of 3 or 5 eligible voters, and the authority's initial policy. Each names the same project and exact initial revision. | Show the selected revision and participants. Preserve every local branch, including a second device's divergent head. |
+| Catch-up before confirmation | Each participating voter verifies the selected revision's complete retained closure and reports what it has made durable. | Keep the local branch editable. Show a pending bootstrap while the required confirmations or durable copies are missing. |
+| Confirmed genesis | The selected consensus protocol commits one bootstrap entry, with the required durability evidence for the initial revision. | Expose a distinct confirmed shared head. Advance the shared observation only from that committed entry. |
+| Resume or join | Discover the existing authority domain and verify membership and the committed checkpoint. | Join as authorized without treating a disconnected copy as a new authority. Reconcile local drafts through explicit integration or replay. |
+
+The initial shared head points to an existing retained revision. The
+transition preserves revision IDs, ancestry and attribution. Unsigned
+draft history stays unsigned. A source may continue drafting from its
+own head during bootstrap. A head selected for bootstrap is immutable,
+so a later local save does not silently change the proposed starting point.
+
+Before choosing a durable encoding, decide who authorizes genesis and how
+independently prepared genesis proposals for the same project are resolved.
+The consensus protocol only orders proposals within a configured authority
+domain. Separate disconnected genesis attempts need an explicit identity
+and trust rule. A client seeing incompatible authority evidence must stop
+shared confirmation and continue allowing local work. A lost response
+after successful confirmation must recover the same genesis by its exact
+request identity. Test both conflicting genesis proposals and a retry
+after losing the first response before claiming the transition is safe.
+
 ### C-04. Permanent loss of the original majority
 
 Temporary loss is handled by autonomous work and later integration. The case where the old majority never returns needs an administrative recovery protocol.
