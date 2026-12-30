@@ -135,6 +135,9 @@ pub(crate) enum ReviewCommand {
         authority: crate::AuthorityArgs,
         #[arg(long)]
         remembered_policy: Option<ContentId>,
+        /// Save the verified packet as evidence without attaching it.
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
     /// Receive an exact signed comment on a replica with the original parent.
     ImportComment {
@@ -588,6 +591,7 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             packet,
             authority,
             remembered_policy,
+            output,
         } => {
             let packet: SignedCommentPacket =
                 crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
@@ -600,8 +604,14 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
                 remembered_policy,
                 &packet,
             )?;
+            let evidence_saved = output.is_some();
+            if let Some(path) = output {
+                crate::credentials::PublicOutput::new(path)?
+                    .publish_bounded(&packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            }
             return Ok(json!({
                 "packet_observation": observation,
+                "evidence_saved": evidence_saved,
                 "historical_author_verified": true,
                 "shared_admission": false,
             }));

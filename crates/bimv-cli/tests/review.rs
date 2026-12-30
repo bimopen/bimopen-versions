@@ -1053,8 +1053,21 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         )
         .unwrap()
         .revision;
-    repo.enable_authority_journal().unwrap();
-    repo.register_authority(anchor.clone()).unwrap();
+    let closed_seed = temp.path().join("closed-seed-backup");
+    let closed_replica = temp.path().join("closed-replica");
+    repo.export_backup(&closed_seed, Default::default())
+        .unwrap();
+    let (closed_repo, _) =
+        Repository::restore_backup(&closed_seed, &closed_replica, None, Default::default())
+            .unwrap();
+    let closed_head = closed_repo
+        .close_local_review(review, opening, tx(119), "Review completed".into())
+        .unwrap()
+        .revision;
+    for replica in [&repo, &closed_repo] {
+        replica.enable_authority_journal().unwrap();
+        replica.register_authority(anchor.clone()).unwrap();
+    }
     let mut policy = PolicyState::new(anchor.clone());
     let mut apply = |repo: &Repository, policy: &mut PolicyState, change: ControlChange| {
         let digest = policy
@@ -1067,7 +1080,7 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         policy.apply(record.clone()).unwrap();
         record
     };
-    apply(
+    let first_enrollment = apply(
         &repo,
         &mut policy,
         ControlChange::Enroll {
@@ -1076,7 +1089,7 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             permissions: vec![Permission::Comment],
         },
     );
-    apply(
+    let second_enrollment = apply(
         &repo,
         &mut policy,
         ControlChange::Enroll {
@@ -1085,19 +1098,26 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             permissions: vec![Permission::Comment, Permission::Import],
         },
     );
-    repo.enable_signed_realization(
-        &[
-            ("main".into(), 46),
-            ("feature".into(), 47),
-            (format!("review/{review}"), 48),
-        ]
-        .map(|(name, mark)| BranchBinding {
-            name,
-            domain,
-            branch: BranchId::from_bytes([mark; 16]),
-        }),
-    )
-    .unwrap();
+    let initial_policy = PolicyState::new(anchor.clone()).head();
+    closed_repo
+        .append_control(&anchor, initial_policy, first_enrollment.clone())
+        .unwrap();
+    closed_repo
+        .append_control(&anchor, first_enrollment.id().unwrap(), second_enrollment)
+        .unwrap();
+    let bindings = [
+        ("main".into(), 46),
+        ("feature".into(), 47),
+        (format!("review/{review}"), 48),
+    ]
+    .map(|(name, mark)| BranchBinding {
+        name,
+        domain,
+        branch: BranchId::from_bytes([mark; 16]),
+    });
+    repo.enable_signed_realization(&bindings).unwrap();
+    closed_repo.enable_signed_realization(&bindings).unwrap();
+    drop(closed_repo);
     drop(repo);
 
     let review = review.to_string();
@@ -1574,6 +1594,36 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         &["--action", p(&attachment_file)],
     ]
     .concat();
+    let closed_head = closed_head.to_string();
+    let mut closed_preparation = prepare_attachment.clone();
+    closed_preparation[2] = p(&closed_replica);
+    closed_preparation[5] = &closed_head;
+    let closed_witness = closed_replica.join(".bimv-storage/witness.json");
+    let before_closed_inspection = fs::read(&closed_witness).unwrap();
+    refuse(&closed_preparation, "review is already closed");
+    let archived_packet = temp.path().join("closed-review-evidence.json");
+    let archive = [
+        [
+            "review",
+            "inspect-comment-packet",
+            p(&closed_replica),
+            p(&packet),
+        ]
+        .as_slice(),
+        recipient_args.as_slice(),
+        &["--output", p(&archived_packet)],
+    ]
+    .concat();
+    let archived = success(&archive);
+    assert_eq!(archived["historical_author_verified"], true);
+    assert_eq!(archived["evidence_saved"], true);
+    assert_eq!(archived["packet_observation"]["observed_status"], "closed");
+    assert_eq!(
+        fs::read(&archived_packet).unwrap(),
+        fs::read(&packet).unwrap()
+    );
+    assert_eq!(fs::read(&closed_witness).unwrap(), before_closed_inspection);
+
     let attached = success(&attach);
     assert_eq!(attached["shared_admission"], false);
     let attached = &attached["local_review"];
