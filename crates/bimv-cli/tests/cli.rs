@@ -339,6 +339,21 @@ fn command_line_backup_restore_and_inspection_use_explicit_budgets() {
         "ffffffffffffffffffffffffffffffff",
     ]));
     assert_eq!(result(&call(&["verify", source]))["result"]["objects"], 0);
+    assert_eq!(
+        result(&call(&[
+            "verify",
+            source,
+            "--verification-cache-mib",
+            "256"
+        ]))["result"]["objects"],
+        0
+    );
+    for invalid in ["15", "257"] {
+        let output = call(&["verify", source, "--verification-cache-mib", invalid]);
+        assert_eq!(output.status.code(), Some(2));
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "invalid_arguments");
+    }
     // No signed structural replay is needed for an empty local repository.
     assert_eq!(
         result(&call(&["verify", source, "--max-shape-reads", "0"]))["result"]["objects"],

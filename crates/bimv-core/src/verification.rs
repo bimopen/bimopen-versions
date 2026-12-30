@@ -33,6 +33,8 @@ pub struct MaintenanceLimits {
     pub max_scratch_bytes: u64,
     pub max_bytes: u64,
     pub max_pending_work: usize,
+    /// Cache capacity in MiB for the disposable verification summary index.
+    pub verification_cache_mib: u16,
     /// Additional resulting-depth node reads shared across one complete signed-history pass.
     /// Independent of the fixed per-request writer allowance and generated replay scratch.
     pub max_shape_reads: usize,
@@ -53,6 +55,7 @@ impl Default for MaintenanceLimits {
             max_scratch_bytes: 64 * 1024 * 1024,
             max_bytes: 4 * 1024 * 1024 * 1024,
             max_pending_work: 100_000,
+            verification_cache_mib: Self::MIN_VERIFICATION_CACHE_MIB,
             max_shape_reads: tree::DEFAULT_MAX_SHAPE_READS,
             max_revision_edges: 16_000_000,
             max_duration: Duration::from_secs(600),
@@ -91,6 +94,9 @@ pub struct VerificationReport {
     pub realization_bytes: u64,
 }
 impl MaintenanceLimits {
+    pub const MIN_VERIFICATION_CACHE_MIB: u16 = 16;
+    pub const MAX_VERIFICATION_CACHE_MIB: u16 = 256;
+
     pub(crate) fn deadline(&self, start: Instant) -> Result<()> {
         if start.elapsed() >= self.max_duration {
             return Err(Error::Limit("maintenance duration"));
@@ -582,6 +588,20 @@ pub(crate) fn verify_selected_tables<T: ReadableTable<&'static [u8], &'static [u
     )
 }
 
+fn open_summary_database(limits: MaintenanceLimits) -> Result<Database> {
+    let mib = limits.verification_cache_mib;
+    if !(MaintenanceLimits::MIN_VERIFICATION_CACHE_MIB
+        ..=MaintenanceLimits::MAX_VERIFICATION_CACHE_MIB)
+        .contains(&mib)
+    {
+        return Err(Error::Limit("verification summary cache size"));
+    }
+    let file = tempfile::tempfile()?;
+    Ok(Database::builder()
+        .set_cache_size(usize::from(mib) * 1024 * 1024)
+        .create_file(file)?)
+}
+
 /// Use the completed object set while the selected verification's scratch is pinned.
 pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'static [u8]>, U>(
     tables: IntegrityTables<'_, T>,
@@ -600,10 +620,7 @@ pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'stat
     {
         return Err(Error::Limit("selected revision count"));
     }
-    let file = tempfile::tempfile()?;
-    let scratch = Database::builder()
-        .set_cache_size(16 * 1024 * 1024)
-        .create_file(file)?;
+    let scratch = open_summary_database(limits)?;
     let mut scratch_tx = scratch.begin_write()?;
     scratch_tx.set_durability(Durability::None)?;
     let mut inspector = Inspector {
@@ -660,10 +677,7 @@ pub(crate) fn verify_snapshot(
     limits.counts(objects.len()?, refs.len()?, transactions.len()?)?;
     // Disk-backed summaries reuse immutable subtrees across every retained root.
     // Scratch state is disposable and is never a durability source.
-    let file = tempfile::tempfile()?;
-    let scratch = Database::builder()
-        .set_cache_size(16 * 1024 * 1024)
-        .create_file(file)?;
+    let scratch = open_summary_database(limits)?;
     let mut scratch_tx = scratch.begin_write()?;
     scratch_tx.set_durability(Durability::None)?;
     let mut inspector = Inspector {

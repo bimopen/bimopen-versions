@@ -79,6 +79,15 @@ Completed and prepared storage recovery additionally expose `--max-floors` (10,0
 
 `max_scratch_bytes` is independent of the aggregate authoritative `max_bytes` quota. It bounds generated key plus canonical object bytes in each temporary model-transition overlay, not retained repository data or all process memory. A valid repository at its exact authoritative byte allowance must not fail merely because deterministic verification also needs scratch space. Allocator/map overhead, fetched values, descriptor decoding, policy state, and the sequential 16 MiB scratch database caches remain separate. `max_pending_work` also bounds the number of overlay entries; this does not turn the scratch-byte quota into a total RSS cap.
 
+The shared maintenance flag `--verification-cache-mib` configures the
+cache for the temporary summary index used by full and selected native
+verification. The default is 16 MiB and accepted values are 16 through
+256 MiB. It changes neither verification coverage nor the logical replay,
+deadline and object limits. This is a cache capacity setting, not a
+limit on total memory or temporary disk usage. The
+[cache sizing benchmark](BENCHMARKS.md#verification-summary-cache-sizing-at-one-million-records)
+measured the tradeoff on Linux.
+
 `MaintenanceLimits::max_shape_reads` is shared across the complete signed-history realization loop, not reset per descriptor or change. It counts repeated additional structural fetch attempts needed to prove final depths after promotions and two-child joins, excluding ordinary edit paths and value payload reads. The same `--max-shape-reads` argument is available to recovery and exchange commands that use shared maintenance limits. Separate snapshot inspections own separate history-pass allowances. This configurable inspection budget does not change the fixed 32,000,000 allowance for a native write or exact single-request replay, the depth-256 invariant, `max_scratch_bytes`, authoritative byte/count limits or deadlines. It is not a total I/O, RSS or elapsed-time cap. See [tree edit limits](TREE-EDIT-LIMITS.md) for the valid-baseline assumption and possible full-subtree work.
 
 Deadlines are cooperative checks between operations, not cancellation of a blocked kernel call. The format uses no compression, archive paths, symbolic links, or executable hooks. Lengths and counts are checked before allocating or inserting records; duplicate or unordered records are rejected. No part of a failed archive is published to an existing project.

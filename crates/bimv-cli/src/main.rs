@@ -413,6 +413,13 @@ struct MaintenanceArgs {
     /// Bound key and canonical content bytes in one verification replay overlay.
     #[arg(long, default_value_t = 64_u64 * 1024 * 1024)]
     max_scratch_bytes: u64,
+    /// Set the cache capacity for the disposable verification summary index (MiB).
+    #[arg(long, default_value_t = MaintenanceLimits::MIN_VERIFICATION_CACHE_MIB,
+        value_parser = clap::value_parser!(u16).range(
+            i64::from(MaintenanceLimits::MIN_VERIFICATION_CACHE_MIB)
+                ..=i64::from(MaintenanceLimits::MAX_VERIFICATION_CACHE_MIB)
+        ))]
+    verification_cache_mib: u16,
     /// Bound additional shape-node reads across the complete signed-history replay.
     #[arg(long, default_value_t = bimv_core::tree::DEFAULT_MAX_SHAPE_READS)]
     max_shape_reads: usize,
@@ -454,6 +461,7 @@ impl MaintenanceArgs {
             max_resource_bytes: self.max_resource_bytes,
             max_descriptor_bytes: self.max_descriptor_bytes,
             max_scratch_bytes: self.max_scratch_bytes,
+            verification_cache_mib: self.verification_cache_mib,
             max_shape_reads: self.max_shape_reads,
             max_pending_work: self.max_pending_work,
             max_duration: std::time::Duration::from_secs(self.max_seconds),
