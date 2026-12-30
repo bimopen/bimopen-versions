@@ -4001,3 +4001,26 @@ databases and witnesses were unchanged by recovery. These results
 characterize these two archives under concurrent system load.
 They do not establish a general latency bound or a speed comparison
 against the earlier single trial.
+
+### Verified 64 MiB opaque WebUI download (2026-12-30)
+
+A Linux x86-64 release run tested the verification-budget adjustment on
+top of `a6ba847`. One local HTTP server served three sequential requests
+for the same retained 64 MiB revision while the working head pointed
+to the 64 MiB + 1 byte revision. The fixture used seeded synthetic
+bytes. Each successful response reported the exact length and the
+streamed body matched the expected SHA-256. Completion time includes
+the client checksum.
+
+| Request | Headers received (s) | Completion (s) |
+|---|---:|---:|
+| 1 | 1.307 | 1.464 |
+| 2 | 1.338 | 1.600 |
+| 3 | 1.411 | 1.595 |
+
+The larger revision returned HTTP 413 in 0.360 s without an attachment
+response. Peak server RSS was 147,552 KiB. One-minute load averages
+were 15.17 before and 14.68 after the requests. This measures the
+local server and checksum client without browser rendering or WAN
+transport. Server RSS includes repository caches and temporary
+verification allocations. The test did not measure browser memory.

@@ -293,14 +293,19 @@ fn reconstruct_bytes(
     writer: impl Write,
 ) -> CoreResult<usize> {
     let clock = ProcessClock(Instant::now());
+    let defaults = OperationLimits::default();
     let limits = OperationLimits {
-        max_records: 512,
+        // The snapshot scan, inventory and point reads all charge records.
+        max_records: 512
+            .max(8 * (max_bytes.div_ceil(bimv_core::adapter::opaque::DEFAULT_CHUNK_BYTES) + 1)),
+        // Opening and recomposing charge cumulative verification work.
+        max_work: defaults.max_work.max(8 * max_bytes),
         max_record_bytes: 8 * max_bytes,
         max_value_bytes: max_bytes + 4096,
         max_input_bytes: 8 * max_bytes,
         max_output_bytes: max_bytes,
         max_duration,
-        ..OperationLimits::default()
+        ..defaults
     };
     let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
     let adapter = OpaqueAdapter::default();
