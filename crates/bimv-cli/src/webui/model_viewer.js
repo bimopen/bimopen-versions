@@ -1945,7 +1945,7 @@
       });
       if (partial) {
         coverage.push(counts.unknown
-          ? "Elements visible in only one scene are gray because their addition or removal cannot be confirmed."
+          ? "Unmatched elements or mesh parts are gray where a modification, addition or removal cannot be confirmed."
           : "The comparison covers only the supplied geometry and properties.");
       }
       coverageMessage.hidden = coverage.length === 0;

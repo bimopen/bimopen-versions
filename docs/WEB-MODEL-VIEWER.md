@@ -240,6 +240,10 @@ center the camera on either version without changing the selection,
 zoom, orientation or section box. Use the previous geometry control in
 the changes panel to show all previous meshes, only the selected element
 or hide the overlay. The setting affects both the fill and dashed outline.
+When either scene is partial, grouped elements with unmatched parts are
+marked as coverage unknown unless a mesh present in both scenes shows a
+confirmed change. The previous overlay draws only the matched parts whose
+geometry is different in this case.
 Elements present on just one side have unknown coverage. A change that
 moves an element outside the loaded blocks can therefore remain unclassified.
 

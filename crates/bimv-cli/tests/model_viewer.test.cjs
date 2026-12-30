@@ -659,6 +659,27 @@ test("partial coverage does not claim additions or removals", async () => {
   assert.equal(node("#model-diff-results").children.length, 1);
 });
 
+test("partial grouped comparisons distinguish missing parts from confirmed geometry changes", async () => {
+  const { viewer, requests, node, ranges } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [
+    [1, "Wall", 0, "3 m", "aa"], [2, "Wall", 1, "3 m", "aa"],
+    [3, "Column", 4, "3 m", "bb"], [4, "Column", 5, "3 m", "bb"],
+  ], { geometry_coverage: "partial" }, 3));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [
+    [1, "Wall", 0, "3 m", "aa"], [3, "Column", 6, "3 m", "bb"],
+  ], { geometry_coverage: "partial" }, 3));
+  await tick();
+  assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
+    ["Added 0", "Modified 1", "Removed 0", "Unchanged 0", "Coverage unknown 1", "Previous geometry"]);
+  assert.equal(node("#model-diff-results").children.length, 1);
+  assert.equal(node("#model-diff-results").children[0].children[0].textContent, "Column");
+  const ghosts = ranges.filter(({ pass }) => pass === 8);
+  assert.ok(ghosts.length > 0 && ghosts.every(({ count }) => count === 3));
+});
+
 test("incompatible scene identities, generators and duplicate keys fail before drawing", async () => {
   for (const [settings, objects, message] of [
     [{ identity_coverage: "representation_only" }, [[1, "Shared", 0, "3 m"]], /permanent element identities/],

@@ -152,6 +152,30 @@
     };
   }
 
+  function comparePartialElement(before, after) {
+    const single = before.length === 1 ? before[0] : null;
+    const byKey = single ? null : new Map(before.map((mesh) => [keyString(mesh.key), mesh]));
+    const singleKey = single ? keyString(single.key) : null;
+    let matched = 0;
+    let priorChanged;
+    const moved = [];
+    for (const mesh of after) {
+      const key = keyString(mesh.key);
+      const prior = single ? (key === singleKey ? single : null) : byKey.get(key);
+      if (!prior) continue;
+      matched += 1;
+      if (compareGeometry(prior, mesh)) {
+        moved.push(prior);
+        priorChanged ??= prior;
+      } else if (!samePresentation(prior, mesh) &&
+          presentationKey(prior) !== presentationKey(mesh)) {
+        priorChanged ??= prior;
+      }
+    }
+    if (priorChanged) return { kind: "modified", before: [priorChanged], moved };
+    return { kind: matched === before.length && matched === after.length ? "unchanged" : "unknown" };
+  }
+
   function createGroupedDiff(emit) {
     const base = new Map();
     const target = new Map();
@@ -205,6 +229,9 @@
             let upload;
             if (!before) {
               upload = output(parts, complete ? "added" : "unknown", undefined, undefined, pause);
+            } else if (!complete) {
+              const comparison = comparePartialElement(before, parts);
+              upload = output(parts, comparison.kind, comparison.before, comparison.moved, pause);
             } else {
               const { geometryChanged, presentationChanged } = compareElement(before, parts);
               if (geometryChanged || presentationChanged) {
