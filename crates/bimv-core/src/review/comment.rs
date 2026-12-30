@@ -129,6 +129,7 @@ pub struct CommentAttachmentReceipt {
 #[derive(Debug)]
 pub struct SignedCommentAttachmentExport {
     pub packet: SignedCommentPacket,
+    pub recipient_action: SignedAction,
     pub evidence: CommentAttachmentReceipt,
 }
 
@@ -603,6 +604,7 @@ impl Repository {
             self.apply_comment_attachment(anchor, remembered, &packet, action, Some(revision))?;
         Ok(SignedCommentAttachmentExport {
             packet: *packet,
+            recipient_action: retained.action,
             evidence,
         })
     }

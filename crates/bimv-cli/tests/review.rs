@@ -1553,6 +1553,10 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         attachment_policy.head(),
         attachment_packet.request.expected_policy
     );
+    let transfer_backup = temp.path().join("attachment-transfer-backup");
+    let transfer_repo = temp.path().join("attachment-transfer-repo");
+    success(&["backup", p(&attached_replica), p(&transfer_backup)]);
+    success(&["restore", p(&transfer_backup), p(&transfer_repo)]);
     let sign_attachment =
         |repo: &Repository, head, transaction, mark, signer: &mut MemorySigner| {
             let prepared = repo
@@ -1744,6 +1748,42 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     assert_eq!(
         fs::read(&restored_witness).unwrap(),
         before_attachment_inspection
+    );
+
+    let bundle_file = temp.path().join("signed-attachment-bundle.json");
+    let mut export_bundle = inspect_attachment.clone();
+    let output_flag = export_bundle.len() - 2;
+    export_bundle[output_flag] = "--bundle-output";
+    export_bundle[output_flag + 1] = p(&bundle_file);
+    success(&export_bundle);
+    refuse(&export_bundle, "already exists");
+
+    let transfer_trust = temp.path().join("attachment-transfer-trust");
+    common::pin(&transfer_trust, std::slice::from_ref(&anchor));
+    let mut transfer_args = attachment_args;
+    *transfer_args.last_mut().unwrap() = p(&transfer_trust);
+    let transfer = [
+        [
+            "review",
+            "attach-comment",
+            p(&transfer_repo),
+            p(&bundle_file),
+        ]
+        .as_slice(),
+        transfer_args.as_slice(),
+        &["--bundle"],
+    ]
+    .concat();
+    let transferred = success(&transfer);
+    assert_eq!(
+        transferred["local_review"]["revision"],
+        attachment_revision_text
+    );
+    let replayed = success(&transfer);
+    assert_eq!(replayed["local_review"]["replayed"], true);
+    assert_eq!(
+        success(&["review", "history", p(&transfer_repo), &review]),
+        history
     );
 
     let importer_file = temp.path().join("signed-importer-action.json");

@@ -461,6 +461,12 @@ Use `review inspect-comment-attachment REPOSITORY REVIEW REVISION` with
 the authority arguments to verify both historical actions at a retained
 attachment revision. Add `--output PACKET` to save the original packet
 to a new file without overwriting an existing file.
+Use `--bundle-output BUNDLE` to save both signed actions in one file.
+`review attach-comment REPOSITORY BUNDLE --bundle` with the authority
+arguments applies the exact attachment on a compatible replica. The
+recipient action binds the expected discussion head and policy. A
+repeat of the same attachment returns the retained revision.
+
 
 ### Retain a signed approval
 

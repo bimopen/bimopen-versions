@@ -20,6 +20,17 @@ use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const COMMENT_ATTACHMENT_BUNDLE_BYTES: u64 = MAX_SIGNED_COMMENT_PACKET_BYTES as u64 + (64 << 10);
+const COMMENT_ATTACHMENT_BUNDLE_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentAttachmentBundle {
+    version: u32,
+    packet: SignedCommentPacket,
+    recipient_action: SignedAction,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum ReviewCommand {
     /// List local proposals and whether their source and destination heads moved.
@@ -170,6 +181,9 @@ pub(crate) enum ReviewCommand {
         remembered_policy: Option<ContentId>,
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Save the original packet and recipient action in one file.
+        #[arg(long, conflicts_with = "output")]
+        bundle_output: Option<PathBuf>,
     },
     /// Import a signed comment and record its recipient's signed attribution.
     ImportCommentAttributed {
@@ -203,8 +217,11 @@ pub(crate) enum ReviewCommand {
         authority: crate::AuthorityArgs,
         #[arg(long)]
         remembered_policy: Option<ContentId>,
-        #[arg(long)]
-        action: PathBuf,
+        #[arg(long, required_unless_present = "bundle")]
+        action: Option<PathBuf>,
+        /// Read the packet and recipient action from a single bundle.
+        #[arg(long, conflicts_with = "action")]
+        bundle: bool,
     },
     /// Prepare an unsigned action and confirmation digest for the exact review candidate.
     PrepareApproval {
@@ -681,6 +698,7 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             authority,
             remembered_policy,
             output,
+            bundle_output,
         } => {
             let store = crate::trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
@@ -695,6 +713,15 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             if let Some(path) = output {
                 crate::credentials::PublicOutput::new(path)?
                     .publish_bounded(&export.packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            }
+            if let Some(path) = bundle_output {
+                let bundle = CommentAttachmentBundle {
+                    version: COMMENT_ATTACHMENT_BUNDLE_VERSION,
+                    packet: export.packet,
+                    recipient_action: export.recipient_action,
+                };
+                crate::credentials::PublicOutput::new(path)?
+                    .publish_bounded(&bundle, COMMENT_ATTACHMENT_BUNDLE_BYTES)?;
             }
             return Ok(json!({
                 "local_review":export.evidence,
@@ -763,10 +790,22 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             authority,
             remembered_policy,
             action,
+            bundle,
         } => {
-            let packet: SignedCommentPacket =
-                crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
-            let action: SignedAction = crate::public_json(action, 64 << 10)?;
+            let (packet, action) = if bundle {
+                let bundle: CommentAttachmentBundle =
+                    crate::public_json(packet, COMMENT_ATTACHMENT_BUNDLE_BYTES)?;
+                if bundle.version != COMMENT_ATTACHMENT_BUNDLE_VERSION {
+                    return Err("unsupported comment attachment bundle version".into());
+                }
+                (bundle.packet, bundle.recipient_action)
+            } else {
+                let action = action.ok_or("a separate comment packet requires --action")?;
+                (
+                    crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?,
+                    crate::public_json(action, 64 << 10)?,
+                )
+            };
             let store = crate::trust::independent_store(&authority.trust_store, &path)?;
             let repo = Repository::open(path)?;
             let receipt = bimv_trust::repository::attach_signed_review_comment(
