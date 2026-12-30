@@ -14,6 +14,32 @@ SYN-01 separates synchronization from integration, while COL-01 and COL-02 requi
 
 Preserve pending local work, check its dependencies, and expose any reapplication or conflict. Define a state machine for preview, locally durable, pending, admitted/confirmed, conflict, and autonomous work. This must explain when the editor advances a working view and when integration requires a decision. The state sketch in the specification is not that completed contract.
 
+Proposed editor transitions for a followed branch:
+
+| Event | Visible result | Working model and refs |
+|---|---|---|
+| An update is only announced or its transfer is interrupted | Transfer pending, with the last complete revision still available. | Leave the working model and refs at their previous revisions. |
+| An exact update and its complete closure are retained | Show the received revision and whether it is equal, ahead, behind or diverged. Indicate the source verification state independently. | Store the received observation separately from the editor base. |
+| An explicitly followed head advances linearly from the displayed base | Preview the exact target. Automatic application requires a clean document, compatible adapter declaration, and the agreed host application protocol. | Compare the expected base again immediately before application. Advance the displayed base only after the host acknowledges the new document state. |
+| The host has unsaved edits, a pending save, or an incompatible adapter | Keep the incoming preview available and show the reason application stopped. | Preserve the editing session and exact received revision. Require an explicit action to integrate or replay. |
+| The received revision diverges | Show both endpoints and offer the existing integration or replay workflow. | Keep working and received refs distinct until a guarded local operation completes. |
+| The followed device or quorum is unavailable | Show the last verified observation as stale and allow durable local drafts. | Continue on the local draft branch. Reconnection starts by comparing exact revision IDs. |
+
+A shared confirmation and a successful editor application are distinct
+events. The first is evidence about an authoritative ref. The second
+reports the host document state. A receiver must be able to recover after
+either event without implying that unsaved work was published. A delayed
+application acknowledgement must include exact base and target IDs, so a
+reply from an earlier follow operation cannot acknowledge a newer one.
+
+The existing editor preview checks its pinned working head on both sides
+of the graph query and reports matching adapter declarations and a prepared
+edit. This is a read-only input to the proposed transitions. The host still
+needs to report unsaved document edits and its application outcome. Before
+enabling automatic following, decide which confirmed sources are eligible,
+whether a clean editor can opt in per branch, and how the host persists and
+reconciles an interrupted application across restarts.
+
 ### C-02. Signed intent, admission result, and reapplication
 
 A signature cannot remain valid after changing signed base, data, or references. Proposed clarification: keep the original envelope immutable, separate admission and revision-container receipts, and create a new signed action when reapplication changes signed content or requires resolution. Automatic operations require explicit delegation and source provenance.
