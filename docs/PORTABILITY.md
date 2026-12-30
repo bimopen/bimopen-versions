@@ -87,3 +87,15 @@ This covers compilation of the exact conflict-alternative protocol,
 including portable record commitment verification in the client. The
 temporary build directory was removed. Native runtime, installers and
 operating-system credential provider behavior were outside this run.
+
+### Cross-target compilation of localized diagnostic codes
+
+At `5702337`, a locked, offline check of all CLI and editor-client Cargo
+targets passed with warnings denied for Windows x86-64 GNU and MSVC,
+macOS ARM64, and Android ARM64 and x86-64. The portable core and editor
+client passed on `wasm32-unknown-unknown` with default features disabled.
+Linux Clippy on all targets for the core, CLI, editor client and trust
+crate also passed with warnings denied, as did workspace formatting.
+The disposable build directory was removed. These checks cover
+compilation and linting. Native execution and translated host
+interfaces have separate qualification requirements.
