@@ -404,8 +404,9 @@ head and policy. Divergence, missing predecessors or a later known
 policy prevent fresh activation. A packet from an older policy remains
 historical evidence. The legacy `import-comment` path records no verified
 importer attribution. When recipient accountability is needed,
-`prepare-comment-import` creates a separate action for a user with `Import`
-permission; sign it with the normal explicit-confirmation flow, then use
+`prepare-comment-import` reconstructs and checks the source revision ID
+before creating a separate action for a user with `Import` permission.
+Sign it with the normal explicit-confirmation flow, then use
 `import-comment-attributed`. BIMopen Versions appends the original comment and a distinct
 attribution event in one durable write. The original author signature and
 revision remain unchanged; the new event links the exact source revision and

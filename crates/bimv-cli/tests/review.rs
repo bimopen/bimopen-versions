@@ -1300,6 +1300,17 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         "--session",
         &session,
     ];
+    let before_prepare = fs::read(late_replica.join(".bimv-storage/witness.json")).unwrap();
+    let mut forged_preparation = prepare_import;
+    forged_preparation[3] = p(&forged_file);
+    refuse(
+        &forged_preparation,
+        "revision differs from reconstructed revision",
+    );
+    assert_eq!(
+        fs::read(late_replica.join(".bimv-storage/witness.json")).unwrap(),
+        before_prepare
+    );
     let import_preparation = success(&prepare_import);
     let importer_body: ActionBody =
         serde_json::from_value(import_preparation["local_review"]["body"].clone()).unwrap();

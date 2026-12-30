@@ -290,13 +290,59 @@ impl Repository {
                 "comment import requires a distinct local transaction",
             ));
         }
-        let (prepared, _) = self.prepare_comment(anchor.domain(), input)?;
+        let (prepared, before) = self.prepare_comment(anchor.domain(), input)?;
         let source_content = match_action(
             &packet.request.action,
             anchor,
             packet.request.expected_policy,
             &prepared.operation,
         )?;
+        let draft = comment_draft(
+            self.project(),
+            input,
+            before,
+            prepared.opening,
+            &packet.request.action,
+            source_content,
+        )?;
+        let fingerprint = ContentId::hash(&draft::request_bytes(
+            self.project(),
+            &draft,
+            self.draft_limits(),
+        )?);
+        // Review revisions contain exactly one canonical event leaf.
+        // Rebuild its commitment without staging an event or checking out its parent.
+        let [change] = draft.changes.as_slice() else {
+            return Err(Error::Integrity(
+                "signed comment has multiple event changes".into(),
+            ));
+        };
+        let value = change
+            .value
+            .as_deref()
+            .ok_or_else(|| Error::Integrity("signed comment has no retained event value".into()))?;
+        let root = ContentId::hash(
+            &tree::Node {
+                key: change.element,
+                value: Self::blob_id(value),
+                left: None,
+                right: None,
+            }
+            .encode(),
+        );
+        let revision = crate::Revision {
+            project: self.project(),
+            transaction: draft.transaction,
+            parent: draft.expected_head,
+            root: Some(root),
+            request: fingerprint,
+            message: draft.message,
+        };
+        if ContentId::hash(&revision.encode()) != packet.revision {
+            return Err(Error::Integrity(
+                "signed comment packet revision differs from reconstructed revision".into(),
+            ));
+        }
         let review_branch = prepared.review_branch;
         let context = CommentImportContext {
             review: input.review,
