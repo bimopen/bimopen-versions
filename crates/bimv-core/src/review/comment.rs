@@ -43,6 +43,14 @@ pub struct SignedCommentPacket {
     pub request: SignedCommentRequest,
 }
 
+struct VerifiedCommentPacket {
+    preparation: CommentPreparation,
+    signed_content: ContentId,
+    draft: CommitRequest,
+    fingerprint: ContentId,
+    observed_policy: ContentId,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CommentPacketObservation {
     pub review: TransactionId,
@@ -297,8 +305,12 @@ impl Repository {
         remembered: Option<ContentId>,
         packet: &SignedCommentPacket,
     ) -> Result<CommentPacketObservation> {
-        let (prepared, _, draft, fingerprint) =
-            self.verify_comment_packet(anchor, remembered, packet)?;
+        let VerifiedCommentPacket {
+            preparation,
+            draft,
+            fingerprint,
+            ..
+        } = self.verify_comment_packet(anchor, remembered, packet)?;
         let tx = self.db.begin_read()?;
         let exact_receipt_retained = match self.read_exact_draft_receipt(&tx, &draft, fingerprint) {
             Ok(Some(receipt)) if receipt.revision == packet.revision => true,
@@ -319,7 +331,7 @@ impl Repository {
         let action = &packet.request.action.body;
         Ok(CommentPacketObservation {
             review: input.review,
-            opening: prepared.opening,
+            opening: preparation.opening,
             revision: packet.revision,
             expected_parent: input.expected_head,
             observed_head,
@@ -337,7 +349,7 @@ impl Repository {
         anchor: &TrustAnchor,
         remembered: Option<ContentId>,
         packet: &SignedCommentPacket,
-    ) -> Result<(CommentPreparation, ContentId, CommitRequest, ContentId)> {
+    ) -> Result<VerifiedCommentPacket> {
         if packet.version != PACKET_VERSION {
             return Err(invalid("unsupported signed comment packet version"));
         }
@@ -349,7 +361,8 @@ impl Repository {
             packet.request.expected_policy,
             &prepared.operation,
         )?;
-        self.verify_historical_authority_action(anchor, &packet.request.action, remembered)?;
+        let observed_policy =
+            self.verify_historical_authority_action(anchor, &packet.request.action, remembered)?;
         let draft = comment_draft(
             self.project(),
             input,
@@ -396,7 +409,13 @@ impl Repository {
                 "signed comment packet revision differs from reconstructed revision".into(),
             ));
         }
-        Ok((prepared, source_content, draft, fingerprint))
+        Ok(VerifiedCommentPacket {
+            preparation: prepared,
+            signed_content: source_content,
+            draft,
+            fingerprint,
+            observed_policy,
+        })
     }
 
     /// Prepare a recipient signature for importing one exact signed comment.
@@ -406,12 +425,16 @@ impl Repository {
         packet: &SignedCommentPacket,
         import_transaction: TransactionId,
     ) -> Result<CommentImportPreparation> {
-        let preparation = self.comment_import_context(anchor, None, packet, import_transaction)?;
+        let (preparation, observed_policy) =
+            self.comment_import_context(anchor, None, packet, import_transaction)?;
         let head = self.head(&branch(packet.request.input.review))?;
         // A legacy exact import may already have retained the comment at
         // the tip. It can still receive attribution at that exact revision.
         if head != Some(packet.request.input.expected_head) && head != Some(packet.revision) {
             return Err(Error::HeadChanged);
+        }
+        if observed_policy != packet.request.expected_policy {
+            return Err(invalid("comment import policy head changed"));
         }
         Ok(preparation)
     }
@@ -422,15 +445,19 @@ impl Repository {
         remembered: Option<ContentId>,
         packet: &SignedCommentPacket,
         import_transaction: TransactionId,
-    ) -> Result<CommentImportPreparation> {
+    ) -> Result<(CommentImportPreparation, ContentId)> {
         let input = &packet.request.input;
         if import_transaction == input.transaction {
             return Err(invalid(
                 "comment import requires a distinct local transaction",
             ));
         }
-        let (prepared, source_content, _, _) =
-            self.verify_comment_packet(anchor, remembered, packet)?;
+        let VerifiedCommentPacket {
+            preparation: prepared,
+            signed_content: source_content,
+            observed_policy,
+            ..
+        } = self.verify_comment_packet(anchor, remembered, packet)?;
         let review_branch = prepared.review_branch;
         let context = CommentImportContext {
             review: input.review,
@@ -445,12 +472,15 @@ impl Repository {
         let mut sources = vec![context.source_content, context.source_revision];
         sources.sort_unstable();
         sources.dedup();
-        Ok(CommentImportPreparation {
-            opening: prepared.opening,
-            review_branch,
-            operation: Operation::CommentImport(context),
-            sources,
-        })
+        Ok((
+            CommentImportPreparation {
+                opening: prepared.opening,
+                review_branch,
+                operation: Operation::CommentImport(context),
+                sources,
+            },
+            observed_policy,
+        ))
     }
 
     /// Import the original signed comment and append a separate signed
@@ -467,7 +497,7 @@ impl Repository {
             Operation::CommentImport(context) => context.import_transaction,
             _ => return Err(invalid("recipient action is not a comment import")),
         };
-        let prepared_import =
+        let (prepared_import, _) =
             self.comment_import_context(anchor, remembered, packet, import_transaction)?;
         let importer_content = match_action(
             importer,

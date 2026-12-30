@@ -1565,7 +1565,16 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     let late = Repository::open(&late_replica).unwrap();
     assert_eq!(late.head("main").unwrap(), Some(base));
     assert_eq!(late.head("feature").unwrap(), Some(source));
-    late.append_control(&anchor, prior_policy, revoke).unwrap();
+    late.append_control(&anchor, prior_policy, revoke.clone())
+        .unwrap();
+    let replica_repository = Repository::open(&replica).unwrap();
+    replica_repository
+        .append_control(&anchor, prior_policy, revoke)
+        .unwrap();
+    drop(replica_repository);
+    let revoked_tip_witness = fs::read(&replica_witness).unwrap();
+    refuse(&exact_tip_preparation, "comment import policy head changed");
+    assert_eq!(fs::read(&replica_witness).unwrap(), revoked_tip_witness);
     drop(late);
     let late_witness = late_replica.join(".bimv-storage/witness.json");
     let before_late_import = fs::read(&late_witness).unwrap();
