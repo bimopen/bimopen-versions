@@ -260,6 +260,34 @@ principles, and keep path ordering independent of artifact identity.
 An inventory prototype may use disposable encodings until the path policy,
 node bounds and compatibility rules are approved.
 
+#### Compressed radix prototype
+
+An in-memory prototype used the same sorted path fixture with a compressed
+byte radix tree, ordered outgoing byte labels and 32-byte child digests.
+Each node contained a bounded prefix, an optional synthetic payload
+identifier and labeled child links. In these measurements the initial
+tree was built through copy-on-write insertion. A deletion coalesced a
+single-child internal node. Each cell below shows the count and total
+encoded bytes of new distinct inventory objects relative to the original
+root. The radix encoding differs from the compact JSON above, so the
+object count and growth pattern are the primary comparisons.
+
+| Entries | Replace first payload root | Insert near start | Delete middle entry | Rename middle entry to end |
+|---:|---:|---:|---:|---:|
+| 1,000 | 4 / 1,064 B | 3 / 469 B | 3 / 990 B | 5 / 1,105 B |
+| 10,000 | 5 / 1,398 B | 3 / 468 B | 4 / 1,324 B | 6 / 1,439 B |
+| 100,000 | 6 / 1,732 B | 3 / 467 B | 5 / 1,658 B | 7 / 1,773 B |
+
+Forward and reverse insertion produced identical roots at all three
+sizes. Ordered traversal reproduced the original path sequence. Undoing
+the tested replacement, insertion and deletion recovered the original
+root. This experiment used ASCII paths with a common directory prefix.
+It did not qualify path normalization, adversarial fanout, storage I/O,
+listing cursors, or network transfer. The 100,000-entry initial inventory
+contained 111,111 distinct objects. That object count makes it important
+to measure a paged ordered alternative before choosing: small deltas
+alone do not establish acceptable cold traversal or replica overhead.
+
 ### Qualification gates
 
 1. Preserve a model, README, license, drawing and report in the same project
