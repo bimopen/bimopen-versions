@@ -1229,7 +1229,7 @@
       }
       nextReviewAfter = data.next_after;
       document.querySelector("#reviews-older").hidden = nextReviewAfter === null;
-      status.textContent = "Connected. Review events are stored locally; comments are unattributed.";
+      status.textContent = "Connected to the local review history.";
       status.classList.remove("error");
     } catch (error) {
       container.append(el("p", "error", error.message));
@@ -1418,11 +1418,37 @@
     const data = item.event.data ?? {};
     if (kind === "open") return { title: "Review opened", text: data.title ?? "Proposal recorded" };
     if (kind === "open_replacement") return { title: "Replacement review opened", text: data.proposal?.title ?? "Proposal recorded" };
-    if (kind === "comment" || kind === "signed_comment") return { title: kind === "signed_comment" ? "Signed comment" : "Comment", text: data.text ?? "" };
+    if (kind === "comment") return { title: "Unattributed comment", text: data.text ?? "" };
+    if (kind === "signed_comment") return { title: "Signed comment", text: data.text ?? "" };
     if (kind === "close") return { title: "Review closed", text: data.reason ?? "" };
     if (kind === "supersede") return { title: "Review superseded", text: data.reason ?? "" };
     if (kind === "import_attribution") return { title: "Comment import recorded", text: "Import attribution retained in this event." };
     return { title: "Review event", text: "An event was retained." };
+  }
+
+  function reviewEventDetails(item) {
+    const { kind } = item.event;
+    const data = item.event.data ?? {};
+    const fields = [["Event revision", item.revision]];
+    if (kind === "signed_comment") {
+      fields.push(["Authority domain", data.domain], ["Author action", data.action],
+        ["Signed content", data.signed_content], ["Applied policy", data.applied_policy]);
+    } else if (kind === "import_attribution") {
+      fields.push(["Source comment", data.source_revision], ["Author action", data.source_action],
+        ["Importer action", data.importer_action], ["Applied policy", data.applied_policy]);
+    }
+    if (data.anchor?.element) fields.push(["Anchored record", data.anchor.element]);
+    const details = el("details", "technical-change");
+    details.append(el("summary", "", "Event details"));
+    const list = el("dl");
+    for (const [label, value] of fields) {
+      if (typeof value !== "string") continue;
+      const description = el("dd");
+      description.append(el("code", "full-id", value));
+      list.append(el("dt", "", label), description);
+    }
+    details.append(list);
+    return details;
   }
 
   async function loadReviewEvents(start, replace) {
@@ -1456,7 +1482,6 @@
         const summary = eventSummary(item);
         const heading = el("div", "revision-heading");
         heading.append(el("strong", "", summary.title));
-        heading.append(el("code", "full-id", item.revision));
         card.append(heading);
         if (summary.text) card.append(el("p", "event-text", summary.text));
         if (item.event.data?.anchor) {
@@ -1464,18 +1489,21 @@
           const label = anchor.kind === "property" ? `${anchor.kind}: ${anchor.path}` : anchor.kind;
           card.append(el("p", "event-anchor", `Anchor: ${label}`));
           if (/^[0-9a-f]{64}$/.test(anchor.revision ?? "")) {
-            const open = el("button", "inline-action", "Open anchored revision");
+            const recordAnchor = anchor.kind === "element" || anchor.kind === "property";
+            const open = el("button", "inline-action",
+              recordAnchor ? "Open revision containing the anchored record" : "Open anchored revision");
             open.type = "button";
             open.addEventListener("click", () => openModel(anchor.revision, "", "Review anchor", "reviews"));
             card.append(open);
           }
         }
+        card.append(reviewEventDetails(item));
         events.append(card);
       }
       if (replace && page.events.length === 0) events.append(el("p", "empty", "This review has no retained events."));
       nextReviewEvent = page.next;
       document.querySelector("#review-older").hidden = nextReviewEvent === null;
-      status.textContent = "Connected. Review events are stored locally; comments are unattributed.";
+      status.textContent = "Connected to the local review history.";
       status.classList.remove("error");
     } catch (error) {
       if (reviewId !== selectedReview) return;

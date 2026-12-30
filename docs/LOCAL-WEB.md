@@ -153,7 +153,15 @@ revision history, and local review summaries. A review can be opened to inspect
 its observed branch revisions and bounded, newest-first immutable event
 history, including comments and their declared anchors. An open review accepts
 an unattributed local comment on the whole project or an exact revision from
-the proposal. A revision-anchored event can open the retained model or file. The write route requires the per-run bearer
+the proposal. A revision-anchored event can open the retained model or file.
+Element and property anchors can open their exact revision. Selecting a
+mesh directly requires an explicit adapter mapping from the anchored
+record to the retained scene. The review labels unattributed comments
+and signed comments separately, and keeps the original event, author
+action and importer action identifiers in the event details. These
+identifiers are retained evidence; use the signed comment inspection
+command to verify historical authorship against independent trust.
+The write route requires the per-run bearer
 token, an exact same-origin header, JSON content and a bounded request body;
 the core checks the exact review head and transaction ID. Reusing the same
 request after a lost reply is idempotent. The browser keeps the pending
