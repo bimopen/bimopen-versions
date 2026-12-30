@@ -342,7 +342,7 @@
 
       const context = change === "unchanged" || change === "unknown";
       const category = details?.category || "Uncategorized elements";
-      const searchText = `${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`.toLocaleLowerCase();
+      const searchText = searchKey(`${label} ${category} ${details?.name ?? ""} ${details?.type_name ?? ""}`);
       const index = state.objects.length;
       const elementKey = details?.element_key;
       const primary = elements.get(elementKey) ?? index;
@@ -653,6 +653,10 @@
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.depthFunc(gl.LESS);
+  }
+
+  function searchKey(text) {
+    return text.normalize("NFC").toLocaleLowerCase().normalize("NFC");
   }
 
   function objectCenter(parts) {
@@ -1864,7 +1868,7 @@
     }
 
     function renderMatches() {
-      const query = search.value.trim().toLocaleLowerCase();
+      const query = searchKey(search.value.trim());
       const groups = new Map();
       for (const [index, object] of objects.entries()) {
         if (object.primary !== index || (query && !object.searchText.includes(query))) continue;
@@ -1885,12 +1889,14 @@
         const group = document.createElement("details");
         const title = document.createElement("summary");
         title.textContent = `${category} (${matches.length.toLocaleString()})`;
+        title.setAttribute("dir", "auto");
         group.append(title);
         function renderCategory() {
           renderMatchPages(group, matches, 30, (index) => {
             const button = document.createElement("button");
             button.type = "button";
             button.textContent = objects[index].label;
+            button.setAttribute("dir", "auto");
             button.title = objects[index].label;
             button.setAttribute("aria-pressed", String(renderer?.selected === index));
             button.dataset.objectIndex = String(index);
@@ -1955,12 +1961,15 @@
     }
 
     function filterChanges() {
-      const query = diffSearch.value.trim().toLocaleLowerCase();
+      const query = searchKey(diffSearch.value.trim());
       const styles = window.BimvSceneDiff.styles;
       const changed = renderer?.changedElements ?? [];
+      const matchingKinds = new Set(query ? Object.keys(styles).filter(
+        (kind) => searchKey(styles[kind].label).includes(query)
+      ) : []);
       changeMatches = query ? changed.filter((index) => {
         const object = objects[index];
-        return object.searchText.includes(query) || styles[object.change].label.toLowerCase().includes(query);
+        return object.searchText.includes(query) || matchingKinds.has(object.change);
       }) : changed;
       const lastPage = Math.max(0, Math.ceil(changeMatches.length / changePageSize) - 1);
       changePage = Math.min(changePage, lastPage);
@@ -1983,6 +1992,7 @@
         button.setAttribute("aria-pressed", String(renderer.selected === index));
         const name = document.createElement("strong");
         name.textContent = object.label;
+        name.setAttribute("dir", "auto");
         const kind = document.createElement("span");
         kind.textContent = label;
         button.append(name, kind);
@@ -2086,7 +2096,9 @@
         const key = document.createElement("dt");
         const value = document.createElement("dd");
         key.textContent = field.name;
+        key.setAttribute("dir", "auto");
         value.textContent = field.value;
+        value.setAttribute("dir", "auto");
         rows.append(key, value);
       }
     }

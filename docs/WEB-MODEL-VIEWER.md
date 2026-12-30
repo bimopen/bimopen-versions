@@ -125,7 +125,9 @@ update pending. The orientation cube follows the camera and
 its faces choose one of six orthographic directions. Home resets rotation,
 zoom and pan. Click a visible surface or use the category search to select an
 element and inspect its adapter-supplied properties. The search covers all
-loaded elements. The list shows up to 64 categories per page and up to
+loaded elements and matches canonically equivalent Unicode spellings.
+Labels retain the adapter spelling and derive text direction from their
+contents. The list shows up to 64 categories per page and up to
 30 elements per opened category page. Categories that start closed
 build their element controls when first opened. A Chrome component
 check exercised search, paging and selection on a synthetic 100,000-element

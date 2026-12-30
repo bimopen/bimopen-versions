@@ -147,7 +147,7 @@ h1 { margin: 0 0 9px; font-size: clamp(24px, 4vw, 32px); }
 .diff-search input, .diff-search select { width: 100%; padding: 7px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; }
 .model-diff-results { display: grid; gap: 4px; max-height: 208px; overflow: auto; margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .model-diff-row { display: grid; justify-items: start; gap: 2px; min-width: 0; border: 1px solid var(--border); border-left: 3px solid var(--diff-color); border-radius: 4px; background: var(--surface); padding: 6px 8px; text-align: left; color: var(--text); cursor: pointer; }
-.model-diff-row strong { overflow-wrap: anywhere; font-weight: 650; }
+.model-diff-row strong { text-align: start; overflow-wrap: anywhere; font-weight: 650; }
 .model-diff-row span { color: var(--muted); font-size: 11px; }
 .model-diff-row:hover, .model-diff-row[aria-pressed="true"] { background: color-mix(in srgb, var(--diff-color) 12%, var(--surface)); }
 .model-diff-pagination { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-bottom: 8px; font-size: 12px; }

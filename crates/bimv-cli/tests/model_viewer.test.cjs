@@ -643,6 +643,28 @@ test("the overlay classifies stable identities and a list row centers the change
   assert.ok(previous.children[1].children.some((row) => row.textContent === "3 m"));
 });
 
+test("comparison search matches canonical text and preserves bidirectional names", async () => {
+  const { viewer, requests, node } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "مخطط Café", 0, "3 m"]]));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [[1, "مخطط Café", 1, "3 m"]]));
+  await tick();
+  const search = node("#model-diff-search");
+  search.value = "CAFE\u0301";
+  search.fire("input");
+  const results = node("#model-diff-results");
+  assert.equal(results.children.length, 1);
+  const label = results.children[0].children[0];
+  assert.equal(label.textContent, "مخطط Café");
+  assert.equal(label.attributes.get("dir"), "auto");
+  results.children[0].fire("click");
+  const properties = node("#model-properties").children[0];
+  const name = properties.children.find((field) => field.textContent === "مخطط Café");
+  assert.equal(name.attributes.get("dir"), "auto");
+});
+
 test("partial coverage does not claim additions or removals", async () => {
   const { viewer, requests, node } = browser();
   viewer.selectComparison("project", "before", "after", "base", "target");
