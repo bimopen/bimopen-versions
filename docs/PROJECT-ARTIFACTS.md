@@ -226,6 +226,40 @@ incremental delta. A complete initial verification still has to read
 the selected closure. The representation and budgets for a bounded
 large-inventory traversal are part of the pending profile decision.
 
+### Inventory layout experiment
+
+A synthetic sizing experiment compared one sorted list with fixed pages of
+128 entries and a flat directory of page roots. Each entry had a path
+`reports/report-NNNNNN.tsv` and a 64-digit payload identifier. Objects
+used compact JSON for the experiment. Changed bytes count only inventory
+objects absent from the previous snapshot; model payloads, transport
+framing and database overhead are excluded.
+
+| Entries | Layout | Replace first payload root | Insert near start | Insert at end |
+|---:|---|---:|---:|---:|
+| 1,000 | Flat | 97,001 B | 97,098 B | 97,097 B |
+| 1,000 | Fixed pages | 13,194 B | 97,882 B | 10,962 B |
+| 10,000 | Flat | 970,001 B | 970,098 B | 970,097 B |
+| 10,000 | Fixed pages | 20,081 B | 977,840 B | 9,313 B |
+| 100,000 | Flat | 9,700,001 B | 9,700,098 B | 9,700,097 B |
+| 100,000 | Fixed pages | 88,272 B | 9,776,734 B | 79,056 B |
+
+Fixed pages reuse most objects for a payload replacement, but an early
+insertion moves entries across every subsequent page boundary. Their flat
+directory also grows with the inventory. Neither layout gives bounded
+rewrite work for insertions. These are sizing results for an illustrative
+encoding, without timing or memory evidence for the Rust implementation.
+
+Prototype a persistent ordered radix index over canonical path segments
+before selecting an encoding. The alternative is a balanced ordered tree
+over canonical paths with deterministic page boundaries. Compare updates,
+inserts, deletes, renames, listing and sparse exchange on the same fixtures.
+The native record treap uses fixed-size element keys and its traversal
+rules apply to record trees. Reuse its bounded immutable traversal
+principles, and keep path ordering independent of artifact identity.
+An inventory prototype may use disposable encodings until the path policy,
+node bounds and compatibility rules are approved.
+
 ### Qualification gates
 
 1. Preserve a model, README, license, drawing and report in the same project
