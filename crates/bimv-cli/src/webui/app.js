@@ -53,8 +53,7 @@
   let pngFile = false;
   let imageUrl = null;
   let imageComparison = null;
-  let comparisonRequest = 0;
-  let comparisonPending = false;
+  let comparisonRequest = null;
   let visualComparison = null;
   const contentsBranch = document.querySelector("#contents-branch-select");
   const contentsModel = document.querySelector("#project-model-name");
@@ -505,14 +504,36 @@
     }
   }
 
+  function cancelPendingComparison() {
+    if (!comparisonRequest) return;
+    comparisonRequest.abort();
+    comparisonRequest = null;
+    compareResults.replaceChildren();
+    compareResults.hidden = true;
+    updateComparisonButton();
+  }
+
+  function startComparison() {
+    cancelPendingComparison();
+    comparisonRequest = new AbortController();
+    updateComparisonButton();
+    return comparisonRequest;
+  }
+
+  function finishComparison(request) {
+    if (comparisonRequest !== request) return;
+    comparisonRequest = null;
+    updateComparisonButton();
+  }
+
   async function compareText(before, after, beforeLabel, afterLabel) {
-    const current = ++comparisonRequest;
     switchPanel("changes");
+    const request = startComparison();
     compareResults.hidden = false;
     compareResults.replaceChildren(el("p", "muted", "Comparing saved text…"));
     try {
-      const diff = await api(`/api/file-diff?${new URLSearchParams({ before, after })}`);
-      if (current !== comparisonRequest) return;
+      const diff = await api(`/api/file-diff?${new URLSearchParams({ before, after })}`, { signal: request.signal });
+      if (request.signal.aborted) return;
       const title = el("h3", "", `${beforeLabel} → ${afterLabel}`);
       const totals = el("p", "muted",
         !diff.added && !diff.removed ? "The saved texts are identical."
@@ -540,9 +561,11 @@
       compareResults.replaceChildren(title, totals, list, more);
       appendLines();
     } catch (error) {
-      if (current === comparisonRequest) {
+      if (!request.signal.aborted) {
         compareResults.replaceChildren(el("p", "error", error.message));
       }
+    } finally {
+      finishComparison(request);
     }
   }
 
@@ -561,7 +584,10 @@
     activePanel = panel;
     const displayedTab = panel === "model" ? modelBack.dataset.openPanel
       : panel === "document" ? document.querySelector("#document-back").dataset.openPanel : panel;
-    if (panel !== "changes") clearImageComparison();
+    if (panel !== "changes") {
+      clearImageComparison();
+      cancelPendingComparison();
+    }
     if (panel !== "document") {
       documentRequest?.abort();
       downloadRequest?.abort();
@@ -731,7 +757,7 @@
       !branchHeads.get(compareAfter.value);
     compareButton.disabled = unavailable;
     historyDistanceButton.disabled = unavailable || historyDistancePending;
-    compareRecordsButton.disabled = unavailable || comparisonPending;
+    compareRecordsButton.disabled = unavailable || comparisonRequest !== null;
   }
 
   function appendComparisonRows() {
@@ -811,15 +837,13 @@
   }
 
   async function compareRevisions(before, after, beforeLabel, afterLabel) {
-    const request = ++comparisonRequest;
-    comparisonPending = true;
-    updateComparisonButton();
+    const request = startComparison();
     compareResults.hidden = false;
     compareResults.replaceChildren(el("p", "muted", "Comparing selected revisions…"));
     try {
       const query = new URLSearchParams({ before, after });
-      const data = await api(`/api/compare?${query}`);
-      if (request !== comparisonRequest) return;
+      const data = await api(`/api/compare?${query}`, { signal: request.signal });
+      if (request.signal.aborted) return;
       compareResults.replaceChildren();
       compareResults.append(el("p", "comparison-title", beforeLabel + " → " + afterLabel));
       const endpoints = el("details", "technical-change");
@@ -851,15 +875,12 @@
       status.textContent = "Comparison complete. These are raw record changes, not BIM validation.";
       status.classList.remove("error");
     } catch (error) {
-      if (request !== comparisonRequest) return;
+      if (request.signal.aborted) return;
       compareResults.replaceChildren(el("p", "error", error.message));
       status.textContent = "Unable to compare the selected revisions.";
       status.classList.add("error");
     } finally {
-      if (request === comparisonRequest) {
-        comparisonPending = false;
-        updateComparisonButton();
-      }
+      finishComparison(request);
     }
   }
 
