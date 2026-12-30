@@ -187,6 +187,43 @@ the exact artifact root and generator information. A preview failure
 leaves the retained artifact readable and eligible for exact export
 where its adapter supports it.
 
+### Storage and transfer implementation sequence
+
+The current native object codec has four kinds: blob, record-tree node,
+linear revision and merge revision. A model revision root leads to a
+record tree. The verifier follows node children and blob values with
+explicit kind checks, and follows all revision parents. Ordinary blobs
+are leaves even if their payload contains an object identifier. Storing
+an inventory as a blob would therefore leave its artifact roots outside
+the revision's verified closure.
+
+| Existing path | Required change for typed artifact roots |
+|---|---|
+| `codec.rs`, `revision.rs` and `revision_graph.rs` | Define the new revision and inventory object boundaries after the profile is approved. Keep existing revision bytes and IDs. Graph walks still follow revision parents only. Inventory edges contribute to content closure, without becoming ancestors or merge bases. |
+| `verification.rs` | Teach the selected and full walks the same typed edges. Verify each inventory entry and its declared root kind. Charge entry decoding and edge work even when several entries point to one already visited root. Keep the existing tree structure checks for payloads. |
+| `replica_delta.rs` | Plan from verified closures using the existing selected verifier callbacks. Admit the new wire object kinds only with negotiated reader support. In the intake verifier, resolve dependencies against the staged objects and verified receiver base before publishing a received ref. Sorted object IDs do not imply dependency order. |
+| `backup.rs`, `replica_inventory.rs` and `replica_intake.rs` | These paths already use full snapshot verification directly or during restore. Carry the profile capability through header checks, backup, restore and replica intake. Verify the destination before publishing it. A full table export containing a root is insufficient unless its linkage to the revision is checked. |
+| Native adapters and WebUI | Resolve the artifact once from the selected project revision. Pass the pinned payload root to the adapter and page inventory entries independently of payload traversal. Keep old single-artifact entry points available for legacy revisions. |
+
+Implement read and closure support before enabling a persistent writer.
+Use the same small fixture graph across verify, sparse delta, full backup
+and intake. It should include two revisions sharing an artifact root, two
+different artifact entries using the same immutable payload, and a legacy
+parent. For each storage and transport path, remove one required root or
+replace its edge with a valid object of the wrong kind. The expected
+failure is before any project or received ref becomes visible. A negative
+fixture should include a blob that merely contains a valid root identifier,
+so the test also checks that arbitrary bytes do not create new reachability.
+
+Count distinct verified objects and bytes separately from inventory
+entries and dependency edges. Measure a change confined to one report
+against a large unchanged model. Report inventory bytes read, changed
+and transferred, distinct payload objects visited, elapsed time and
+peak memory. An unchanged payload must be reusable in a verified
+incremental delta. A complete initial verification still has to read
+the selected closure. The representation and budgets for a bounded
+large-inventory traversal are part of the pending profile decision.
+
 ### Qualification gates
 
 1. Preserve a model, README, license, drawing and report in the same project
