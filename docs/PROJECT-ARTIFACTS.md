@@ -138,6 +138,48 @@ without traversing symlinks or replacing existing files by default.
 Decide the exact comparison algorithm, reserved names and independent
 segment, total path and inventory limits before defining canonical bytes.
 
+#### Proposed portable path policy for the first profile
+
+Use a versioned, platform-independent policy for new inventory entries.
+Keep the display path in Unicode NFC. Compare sibling names by applying
+Unicode default full case folding and then NFC, using a fixed Unicode
+version recorded by the profile. Validate every implied directory as
+well as the leaf name. A case-only rename updates the display spelling
+of the same artifact. Two different spellings of a shared directory
+in one revision require an explicit choice.
+
+Reject backslashes, ASCII control characters, the portable Windows
+forbidden characters and segments ending in an ASCII dot or space.
+Check Windows device names case-insensitively before the first dot,
+including the documented superscript digit aliases. Reject absolute
+paths, empty segments and dot segments before constructing the key.
+Keep artifact identity independent of the comparison key.
+
+| Input in one revision | Proposed result |
+|---|---|
+| `Docs/README.md` and `docs/notes.md` | Directory spelling conflict. |
+| `reports` and `reports/takeoff.csv` | File versus directory conflict. |
+| `Plans/Café.png` and the decomposed spelling of the same name | One canonical key. |
+| `Images/Straße.png` and `Images/STRASSE.png` | Case-fold collision. |
+| `Plans/AUX.pdf` or `Plans/COM¹.txt` | Reserved device name. |
+| `plans/roof.png` renamed to `plans/Roof.png` | Same artifact identifier with updated display spelling. |
+
+Proposed starting bounds are 64 segments, 255 UTF-8 bytes per segment
+and 1,024 UTF-8 bytes per path. Apply the same byte bounds to the folded
+key, because folding can expand a segment. Bound inventory entries and
+total encoded inventory bytes separately from payload and viewer limits.
+A portable inventory key is not a guarantee that every local path can
+be materialized. Preflight the selected destination, including actual
+filesystem name and path limits, and use no-replace operations at
+publication. A failure leaves the retained project revision readable.
+
+Before adopting this policy, choose the fixed Unicode version, the
+inventory entry and byte caps, and whether a conflicting imported name
+requires an explicit rename or a reversible mapping. The initial
+recommendation is an explicit rename recorded by the importer, with
+the original name shown to the user. Confirm these choices before
+adding a persistent writer.
+
 Start with the existing text, Markdown, PNG, CSV and exact-download
 capabilities. Add other viewers only with explicit media validation,
 decode limits and isolation. A structured scene cache is derived from
