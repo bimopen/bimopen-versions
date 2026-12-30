@@ -975,7 +975,9 @@ its exact workspace, namespace and key. Each present raw alternative
 reports its byte length and includes exact hex up to 64 KiB. Absent
 values are null. The Rust client exposes `integration_conflict_values`
 and `replay_conflict_values`, both bound to a row from the corresponding
-conflict list. The request keeps the workspace and edit baseline in place.
+conflict list. The client verifies inline payloads against the exact
+projected record commitments in that row. Omitted payloads remain
+size reports. The request keeps the workspace and edit baseline in place.
 
 For a conflict-only list, use `EditorClient::integration_conflicts` or
 `EditorClient::replay_conflicts` with the exact current checkpoint. These

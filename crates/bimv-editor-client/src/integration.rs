@@ -3,7 +3,14 @@
 //! Plan and inspect an exact integration before applying model changes.
 
 use super::{DraftReceipt, EditorClient, Error, Request, Result, present_option};
-use bimv_core::{ContentId, ElementId, TransactionId, WorkflowOperationId};
+use bimv_core::{
+    ContentId, ElementId, TransactionId, WorkflowOperationId,
+    adapter::{
+        Clock, NeverCancelled, OperationContext, OperationLimits, RecordAddressRef, RecordRef,
+        codec,
+    },
+    draft::blob_id,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
@@ -265,17 +272,54 @@ pub struct WorkflowConflictAlternative {
     pub value_omitted: bool,
 }
 
+// Only bounded local work runs during reply verification, including on WASM.
+struct ConflictClock;
+impl Clock for ConflictClock {
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+fn decode_conflict_hex(text: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2)
+        || text.len() / 2 > max_bytes
+        || !text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    text.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
+
 impl WorkflowConflictAlternative {
-    fn valid(&self) -> bool {
+    fn matches_blob(
+        &self,
+        address: RecordAddressRef<'_>,
+        expected: ContentId,
+        cx: &mut OperationContext<'_>,
+    ) -> bool {
         const INLINE_LIMIT: usize = 64 << 10;
         match &self.value_hex {
             Some(hex) => {
                 !self.value_omitted
                     && self.bytes <= INLINE_LIMIT
                     && hex.len() == 2 * self.bytes
-                    && hex
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    && decode_conflict_hex(hex, INLINE_LIMIT).is_some_and(|value| {
+                        codec::encode_record(
+                            RecordRef {
+                                address,
+                                value: &value,
+                            },
+                            cx,
+                        )
+                        .is_ok_and(|record| blob_id(&record) == expected)
+                    })
             }
             None => self.value_omitted && self.bytes > INLINE_LIMIT,
         }
@@ -300,23 +344,42 @@ pub struct WorkflowConflictValues {
 
 impl WorkflowConflictValues {
     pub(super) fn matches(&self, workspace: IntegrationWorkspace, row: &WorkflowConflict) -> bool {
-        self.workspace == workspace
-            && self.namespace_hex == row.namespace_hex
-            && self.key_hex == row.key_hex
-            && self.conflict == row.conflict
-            && !self.semantically_validated
-            && [
-                (&self.base, row.base),
-                (&self.ours, row.ours),
-                (&self.theirs, row.theirs),
-            ]
-            .into_iter()
-            .all(|(value, blob)| {
-                value.is_some() == blob.is_some()
-                    && value
-                        .as_ref()
-                        .is_none_or(WorkflowConflictAlternative::valid)
-            })
+        if self.workspace != workspace
+            || self.namespace_hex != row.namespace_hex
+            || self.key_hex != row.key_hex
+            || self.conflict != row.conflict
+            || self.semantically_validated
+        {
+            return false;
+        }
+        let limits = OperationLimits::default();
+        let (Some(namespace), Some(key)) = (
+            decode_conflict_hex(&row.namespace_hex, limits.max_namespace_bytes),
+            decode_conflict_hex(&row.key_hex, limits.max_key_bytes),
+        ) else {
+            return false;
+        };
+        let address = RecordAddressRef {
+            namespace: &namespace,
+            key: &key,
+        };
+        let Ok(mut cx) = OperationContext::new(limits, &ConflictClock, &NeverCancelled) else {
+            return false;
+        };
+        if !codec::record_id(address, &mut cx).is_ok_and(|element| element == row.element) {
+            return false;
+        }
+        [
+            (&self.base, row.base),
+            (&self.ours, row.ours),
+            (&self.theirs, row.theirs),
+        ]
+        .into_iter()
+        .all(|(value, blob)| match (value, blob) {
+            (Some(value), Some(blob)) => value.matches_blob(address, blob, &mut cx),
+            (None, None) => true,
+            _ => false,
+        })
     }
 }
 
@@ -856,5 +919,34 @@ impl<R: Read, W: Write> EditorClient<R, W> {
             workspace_receipt: checkpoint.workspace_receipt,
             edit_session_closed: reply.edit_session_closed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_conflict_payload_must_match_the_listed_record_commitment() {
+        let address = RecordAddressRef {
+            namespace: b"elements",
+            key: b"wall",
+        };
+        let mut cx =
+            OperationContext::new(OperationLimits::default(), &ConflictClock, &NeverCancelled)
+                .unwrap();
+        let value = RecordRef {
+            address,
+            value: b"wall",
+        };
+        let commitment = blob_id(&codec::encode_record(value, &mut cx).unwrap());
+        let mut inline = WorkflowConflictAlternative {
+            bytes: 4,
+            value_hex: Some("77616c6c".into()),
+            value_omitted: false,
+        };
+        assert!(inline.matches_blob(address, commitment, &mut cx));
+        inline.value_hex = Some("77616c6d".into());
+        assert!(!inline.matches_blob(address, commitment, &mut cx));
     }
 }
