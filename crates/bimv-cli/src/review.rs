@@ -127,6 +127,15 @@ pub(crate) enum ReviewCommand {
         #[arg(long)]
         remembered_policy: Option<ContentId>,
     },
+    /// Verify a signed comment packet and observe the local discussion head.
+    InspectCommentPacket {
+        path: PathBuf,
+        packet: PathBuf,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+    },
     /// Receive an exact signed comment on a replica with the original parent.
     ImportComment {
         path: PathBuf,
@@ -536,6 +545,29 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
             return Ok(json!({
                 "local_review":export.evidence,"packet_version":export.packet.version,
                 "verified_user_identity":true,"shared_admission":false
+            }));
+        }
+        ReviewCommand::InspectCommentPacket {
+            path,
+            packet,
+            authority,
+            remembered_policy,
+        } => {
+            let packet: SignedCommentPacket =
+                crate::public_json(packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let observation = bimv_trust::repository::inspect_signed_comment_packet(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                &packet,
+            )?;
+            return Ok(json!({
+                "packet_observation": observation,
+                "historical_author_verified": true,
+                "shared_admission": false,
             }));
         }
         ReviewCommand::ImportComment {

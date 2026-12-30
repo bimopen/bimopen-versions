@@ -1250,6 +1250,21 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     .concat();
     let replica_witness = replica.join(".bimv-storage/witness.json");
     let before_import = fs::read(&replica_witness).unwrap();
+    let inspect_packet = [
+        ["review", "inspect-comment-packet", p(&replica), p(&packet)].as_slice(),
+        recipient_args.as_slice(),
+    ]
+    .concat();
+    let observation = success(&inspect_packet);
+    assert_eq!(observation["historical_author_verified"], true);
+    assert_eq!(observation["packet_observation"]["parent_matches"], true);
+    assert_eq!(observation["packet_observation"]["revision"], revision);
+    assert_eq!(
+        observation["packet_observation"]["author"],
+        evidence["author"]
+    );
+    assert_eq!(fs::read(&replica_witness).unwrap(), before_import);
+
     let mut forged: Value = serde_json::from_slice(&fs::read(&packet).unwrap()).unwrap();
     forged["revision"] = json!(ContentId::hash(b"Wrong comment revision"));
     let forged_file = temp.path().join("forged-packet.json");
@@ -1268,6 +1283,10 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     assert_eq!(imported["local_review"]["replayed"], false);
     let after_import = fs::read(&replica_witness).unwrap();
     assert_eq!(success(&import)["local_review"]["replayed"], true);
+    assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
+    let observation = success(&inspect_packet);
+    assert_eq!(observation["packet_observation"]["parent_matches"], false);
+    assert_eq!(observation["packet_observation"]["observed_head"], revision);
     assert_eq!(fs::read(&replica_witness).unwrap(), after_import);
     let remote_history = success(&["review", "history", p(&replica), &review]);
     assert_eq!(remote_history, history);

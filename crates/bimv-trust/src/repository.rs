@@ -16,8 +16,8 @@ use bimv_core::{
     },
     review::{
         ApprovalReceipt, ApprovalRequest, CommentEvidence, CommentImportReceipt,
-        PublicationEvidence, PublicationRequest, SignedCommentExport, SignedCommentPacket,
-        SignedCommentReceipt, SignedCommentRequest,
+        CommentPacketObservation, PublicationEvidence, PublicationRequest, SignedCommentExport,
+        SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
     },
 };
 use serde::Serialize;
@@ -556,6 +556,18 @@ fn write_signed_comment<T: Serialize>(
         error
     })?;
     Ok(receipt)
+}
+
+pub fn inspect_signed_comment_packet(
+    store: &TrustStore,
+    repo: &Repository,
+    anchor: &TrustAnchor,
+    remembered: Option<ContentId>,
+    packet: &SignedCommentPacket,
+) -> Result<CommentPacketObservation> {
+    let guard = store.guard()?;
+    let pin = observe(&guard, repo, anchor, remembered)?;
+    Ok(repo.inspect_signed_comment_packet(anchor, Some(pin.checkpoint().head), packet)?)
 }
 
 pub fn inspect_signed_review_comment(

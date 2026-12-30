@@ -619,8 +619,9 @@ impl Repository {
         &self,
         anchor: &TrustAnchor,
         action: &SignedAction,
+        remembered: Option<ContentId>,
     ) -> Result<()> {
-        self.with_authority_policy(anchor, &[], |entry, controls| {
+        self.with_authority_policy(anchor, remembered.as_slice(), |entry, controls| {
             let policy = signing_policy(entry, controls, action.body.policy)?;
             verify_action(action, policy).map_err(invalid)?;
             crate::identity::action::require_realization_device(action, policy).map_err(invalid)

@@ -399,6 +399,14 @@ original revision ID and publishes the comment and envelope atomically.
 It leaves the model branches intact. Exact retries return the original
 revision.
 
+Before importing, use `review inspect-comment-packet REPOSITORY PACKET`
+with the same authority arguments. It verifies historical authorship
+and the exact source revision, then reports the expected parent and
+observed local discussion head. This leaves repository history and
+refs unchanged. The independent account trust floor can advance.
+A matching parent is an observation, not admission. Import still
+checks the current branch and policy in its writer.
+
 For a first import, the recipient must still be at the expected review
 head and policy. Divergence, missing predecessors or a later known
 policy prevent fresh activation. A packet from an older policy remains

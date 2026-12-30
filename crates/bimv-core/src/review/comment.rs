@@ -43,6 +43,20 @@ pub struct SignedCommentPacket {
     pub request: SignedCommentRequest,
 }
 
+#[derive(Debug, Serialize)]
+pub struct CommentPacketObservation {
+    pub review: TransactionId,
+    pub opening: ContentId,
+    pub revision: ContentId,
+    pub expected_parent: ContentId,
+    pub observed_head: Option<ContentId>,
+    pub parent_matches: bool,
+    pub author: Subject,
+    pub credential: CredentialId,
+    pub signing_policy: ContentId,
+    pub action: ActionId,
+}
+
 #[derive(Debug)]
 pub struct SignedCommentExport {
     pub packet: SignedCommentPacket,
@@ -274,22 +288,46 @@ impl Repository {
         )
     }
 
-    /// Prepare a recipient signature for importing one exact signed comment.
-    pub fn prepare_signed_comment_import(
+    /// Verify a remote packet at its signing checkpoint and observe the local
+    /// discussion head. This does not append an event or grant current eligibility.
+    pub fn inspect_signed_comment_packet(
         &self,
         anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
         packet: &SignedCommentPacket,
-        import_transaction: TransactionId,
-    ) -> Result<CommentImportPreparation> {
+    ) -> Result<CommentPacketObservation> {
+        let (prepared, _) = self.verify_comment_packet(anchor, remembered, packet)?;
+        let input = &packet.request.input;
+        let observed_head = match self.head(&branch(input.review)) {
+            Ok(head) => head,
+            Err(Error::BranchMissing(_)) => None,
+            Err(error) => return Err(error),
+        };
+        let action = &packet.request.action.body;
+        Ok(CommentPacketObservation {
+            review: input.review,
+            opening: prepared.opening,
+            revision: packet.revision,
+            expected_parent: input.expected_head,
+            observed_head,
+            parent_matches: observed_head == Some(input.expected_head),
+            author: action.actor,
+            credential: action.credential,
+            signing_policy: action.policy,
+            action: action.id,
+        })
+    }
+
+    fn verify_comment_packet(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+    ) -> Result<(CommentPreparation, ContentId)> {
         if packet.version != PACKET_VERSION {
             return Err(invalid("unsupported signed comment packet version"));
         }
         let input = &packet.request.input;
-        if import_transaction == input.transaction {
-            return Err(invalid(
-                "comment import requires a distinct local transaction",
-            ));
-        }
         let (prepared, before) = self.prepare_comment(anchor.domain(), input)?;
         let source_content = match_action(
             &packet.request.action,
@@ -297,7 +335,7 @@ impl Repository {
             packet.request.expected_policy,
             &prepared.operation,
         )?;
-        self.verify_historical_authority_action(anchor, &packet.request.action)?;
+        self.verify_historical_authority_action(anchor, &packet.request.action, remembered)?;
         let draft = comment_draft(
             self.project(),
             input,
@@ -344,6 +382,23 @@ impl Repository {
                 "signed comment packet revision differs from reconstructed revision".into(),
             ));
         }
+        Ok((prepared, source_content))
+    }
+
+    /// Prepare a recipient signature for importing one exact signed comment.
+    pub fn prepare_signed_comment_import(
+        &self,
+        anchor: &TrustAnchor,
+        packet: &SignedCommentPacket,
+        import_transaction: TransactionId,
+    ) -> Result<CommentImportPreparation> {
+        let input = &packet.request.input;
+        if import_transaction == input.transaction {
+            return Err(invalid(
+                "comment import requires a distinct local transaction",
+            ));
+        }
+        let (prepared, source_content) = self.verify_comment_packet(anchor, None, packet)?;
         let review_branch = prepared.review_branch;
         let context = CommentImportContext {
             review: input.review,
