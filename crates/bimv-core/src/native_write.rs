@@ -1310,6 +1310,34 @@ mod guarded_tests {
     }
 
     #[test]
+    fn received_page_reports_contention_without_advancing_its_cursor() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = crate::Repository::create(
+            directory.path().join("repo"),
+            crate::ProjectId::from_bytes([82; 16]),
+        )
+        .unwrap();
+        for name in ["received/a", "received/b"] {
+            repo.create_branch(name, None).unwrap();
+        }
+        let first = repo.try_received_branch_page(None, 1).unwrap();
+        let cursor = first.next_after.as_deref();
+        assert_eq!(cursor, Some("received/a"));
+
+        let floor = repo.db.guard.as_ref().unwrap().floor.lock().unwrap();
+        assert!(matches!(
+            repo.try_received_branch_page(cursor, 1),
+            Err(Error::StorageBusy("repository storage floor"))
+        ));
+        drop(floor);
+
+        let next = repo.try_received_branch_page(cursor, 1).unwrap();
+        assert_eq!(next.branches.len(), 1);
+        assert_eq!(next.branches[0].name, "received/b");
+        assert_eq!(next.next_after, None);
+    }
+
+    #[test]
     fn first_initialization_and_later_write_publish_complete_floors_and_redo() {
         let (dir, db) = fixture();
         assert_eq!(db.capture_count(), 1);
