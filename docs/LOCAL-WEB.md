@@ -311,8 +311,10 @@ Open a saved file from Project files or History and choose **Download
 saved file**. Files with no built-in viewer open in a download-only
 panel. The browser requests the selected immutable revision, verifies
 through the opaque adapter and saves the original bytes as a local
-attachment. The server requires the local session and limits this
-path to 4 MiB. Use `bimv opaque export` for larger files.
+attachment. The server requires the local session, verifies and stages
+up to 64 MiB in a private temporary file, and sends the attachment only
+after successful verification. Preview limits are independent. Use
+`bimv opaque export` for larger files.
 
 ### Preview a saved CSV table
 

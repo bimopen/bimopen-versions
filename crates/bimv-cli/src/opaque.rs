@@ -19,7 +19,7 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -262,11 +262,36 @@ fn validate_preview_png(bytes: &[u8]) -> CoreResult<()> {
     Err(Error::Limit("PNG preview chunks"))
 }
 
-pub(crate) fn downloadable_bytes(repo: &Repository, revision: ContentId) -> CoreResult<Vec<u8>> {
-    preview_bytes(repo, revision, 4 << 20)
+/// Reconstruct and verify the whole attachment before the server sends headers.
+pub(crate) fn prepare_download(
+    repo: &Repository,
+    revision: ContentId,
+) -> CoreResult<(fs::File, usize)> {
+    let mut file = tempfile::tempfile()?;
+    let bytes = reconstruct_bytes(repo, revision, 64 << 20, Duration::from_secs(10), &mut file)?;
+    file.rewind()?;
+    Ok((file, bytes))
 }
 
 fn preview_bytes(repo: &Repository, revision: ContentId, max_bytes: usize) -> CoreResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reconstruct_bytes(
+        repo,
+        revision,
+        max_bytes,
+        Duration::from_secs(3),
+        &mut bytes,
+    )?;
+    Ok(bytes)
+}
+
+fn reconstruct_bytes(
+    repo: &Repository,
+    revision: ContentId,
+    max_bytes: usize,
+    max_duration: Duration,
+    writer: impl Write,
+) -> CoreResult<usize> {
     let clock = ProcessClock(Instant::now());
     let limits = OperationLimits {
         max_records: 512,
@@ -274,19 +299,15 @@ fn preview_bytes(repo: &Repository, revision: ContentId, max_bytes: usize) -> Co
         max_value_bytes: max_bytes + 4096,
         max_input_bytes: 8 * max_bytes,
         max_output_bytes: max_bytes,
-        max_duration: Duration::from_secs(3),
+        max_duration,
         ..OperationLimits::default()
     };
     let mut cx = OperationContext::new(limits, &clock, &NeverCancelled)?;
     let adapter = OpaqueAdapter::default();
     let snapshot = open_opaque(repo, revision, &adapter, &mut cx)?;
-    let mut bytes = Vec::new();
-    let mut output = Output {
-        writer: &mut bytes,
-        bytes: 0,
-    };
+    let mut output = Output { writer, bytes: 0 };
     export_file_model(&snapshot, &adapter, &mut output, &mut cx)?;
-    Ok(bytes)
+    Ok(output.bytes)
 }
 
 fn export(

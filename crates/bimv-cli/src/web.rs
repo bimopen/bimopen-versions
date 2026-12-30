@@ -474,10 +474,13 @@ impl WebService {
                 Ok(revision) => revision,
                 Err(message) => return Response::text(400, &message),
             };
-            return match crate::opaque::downloadable_bytes(&self.repo, revision) {
-                Ok(bytes) => Response::asset(200, "application/octet-stream", "")
-                    .header("Content-Disposition", "attachment")
-                    .with_body(bytes),
+            return match crate::opaque::prepare_download(&self.repo, revision) {
+                Ok((file, length)) => {
+                    let mut response = Response::asset(200, "application/octet-stream", "")
+                        .header("Content-Disposition", "attachment");
+                    response.attachment = Some((file, length));
+                    response
+                }
                 Err(Error::Limit(_)) => {
                     Response::text(413, "File exceeds the browser download limits.")
                 }
@@ -1498,6 +1501,7 @@ struct Response {
     extra_headers: Vec<(&'static str, String)>,
     scene: Option<SceneResponse>,
     scene_file: Option<Arc<Vec<u8>>>,
+    attachment: Option<(std::fs::File, usize)>,
 }
 
 struct SceneResponse {
@@ -1515,6 +1519,7 @@ impl Response {
             extra_headers: Vec::new(),
             scene: None,
             scene_file: None,
+            attachment: None,
         }
     }
     fn json(status: u16, body: Vec<u8>) -> Self {
@@ -1538,6 +1543,7 @@ impl Response {
             body: Vec::new(),
             extra_headers: Vec::new(),
             scene_file: None,
+            attachment: None,
             scene: Some(SceneResponse {
                 provider,
                 project,
@@ -1585,7 +1591,11 @@ fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()
     if response.scene.is_some() {
         stream.write_all(b"Transfer-Encoding: chunked\r\n")?;
     } else {
-        write!(stream, "Content-Length: {}\r\n", body.len())?;
+        let length = response
+            .attachment
+            .as_ref()
+            .map_or(body.len(), |(_, length)| *length);
+        write!(stream, "Content-Length: {length}\r\n")?;
     }
     for (name, value) in response.extra_headers {
         write!(stream, "{name}: {value}\r\n")?;
@@ -1612,6 +1622,11 @@ fn write_response<W: Write>(stream: &mut W, response: Response) -> io::Result<()
         )
         .map_err(|error| io::Error::other(error.to_string()))?;
         writer.finish().map(|_| ())
+    } else if let Some((mut file, length)) = response.attachment {
+        if io::copy(&mut file, stream)? != length as u64 {
+            return Err(io::Error::other("verified attachment length changed"));
+        }
+        stream.flush()
     } else {
         stream.write_all(body)?;
         stream.flush()
@@ -2356,7 +2371,8 @@ mod tests {
         let first = b"# Casa\n<script>text only</script>\n";
         let initial = save(1, first, None);
         let second = save(2, b"# Casa\nSecond revision\n", Some(&initial));
-        let oversized = save(3, &vec![b'a'; (1 << 20) + 1], Some(&second));
+        let large_file = vec![b'a'; (5 << 20) + 1];
+        let oversized = save(3, &large_file, Some(&second));
         let png = hex::decode(concat!(
             "89504e470d0a1a0a0000000d494844520000000100000001",
             "08060000001f15c4890000000d49444154789c63606060f80f",
@@ -2428,7 +2444,7 @@ mod tests {
         let details = service.respond(&req);
         let details: serde_json::Value = serde_json::from_slice(&details.body).unwrap();
         assert_eq!(details["opaque_file"], true);
-        req.target = format!("/api/file-download?revision={image}");
+        req.target = format!("/api/file-download?revision={oversized}");
         let downloaded = service.respond(&req);
         assert_eq!(downloaded.status, 200);
         assert_eq!(downloaded.content_type, "application/octet-stream");
@@ -2437,7 +2453,16 @@ mod tests {
                 .extra_headers
                 .contains(&("Content-Disposition", "attachment".into()))
         );
-        assert_eq!(downloaded.body, png);
+        assert!(downloaded.body.is_empty());
+        let mut wire = Vec::new();
+        write_response(&mut wire, downloaded).unwrap();
+        let boundary = wire
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let headers = std::str::from_utf8(&wire[..boundary]).unwrap();
+        assert!(headers.contains(&format!("Content-Length: {}", large_file.len())));
+        assert_eq!(&wire[boundary + 4..], large_file);
         req.target = format!("/api/file-png?revision={image}");
         let rendered = service.respond(&req);
         assert_eq!(rendered.status, 200);
