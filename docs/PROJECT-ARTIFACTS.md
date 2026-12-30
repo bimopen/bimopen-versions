@@ -189,6 +189,36 @@ the exact artifact root and generator information. A preview failure
 leaves the retained artifact readable and eligible for exact export
 where its adapter supports it.
 
+### Locale-independent identity and localized display
+
+The project path key must match across clients regardless of operating
+system, display language or machine locale. Use the same versioned default
+folding on every client. Locale-sensitive collation may sort presentation
+labels when it is independent of inventory traversal. Persisted keys,
+collision checks and pagination cursors use the canonical order. Preserve
+the spelling and script of display names, including bidirectional text.
+A localized error should show the conflicting paths as isolated user text
+and carry a stable error code for the host application.
+
+Qualification should cover the 15 current BIMopen locale catalogs,
+including the Arabic right-to-left layout, both English and Chinese
+variants, and the supported European and East Asian scripts. Separate
+cases for Unicode path equivalence, display and keyboard interaction,
+translated diagnostics, and materialization on native filesystems. A
+portable key agreed by every client still requires native checks at export
+for destination-specific name and path limits.
+
+An independent local reference check used Unicode 16.0.0. The Python
+default folding agreed with the 1,557 common and full mappings from the
+local Unicode data for all 1,112,064 scalar values. NFC passed 19,965
+conformance rows. Additional path examples covered composed accents,
+German sharp S, Greek final sigma, a ligature and dotted I. The folded
+UTF-8 length can exceed the display length: 100 capital dotted I
+characters grow from 200 to 300 bytes. Both lengths need their own checks.
+This verifies the proposed algorithm against one reference version.
+The production Rust dependency, pinned Unicode version and native
+filesystem qualification remain open.
+
 ### Storage and transfer implementation sequence
 
 The current native object codec has four kinds: blob, record-tree node,
