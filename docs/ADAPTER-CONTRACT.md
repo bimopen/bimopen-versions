@@ -736,7 +736,7 @@ writes one workspace receipt.
 
 BIMopen Versions-owned contract, suite and opaque implementation use `AGPL-3.0-or-later`, matching the package manifests and the [LICENSE](../LICENSE) file. An adapter can be maintained and licensed separately where the AGPL allows it.
 
-Every actual external adapter, codec, SDK, binding and redistributed asset still needs its own compatibility/notice review. No external codec has been selected or cleared by this proposal. Separate repositories or IPC are not automatic licensing exemptions. Existing third-party notices remain; the project's dual license is not a claim that all current dependencies have that exact license. The source-code license does not relicense imported models, embedded resources or other user/third-party content retained as artifacts.
+Every actual external adapter, codec, SDK, binding and redistributed asset still needs its own compatibility/notice review. No external codec has been selected or cleared by this proposal. Separate repositories or IPC are not automatic licensing exemptions. Dependencies retain their own licenses and applicable third-party notices. The source-code license does not relicense imported models, embedded resources or other user/third-party content retained as artifacts.
 
 ## Decisions resolved by the user on 2026-10-24
 
