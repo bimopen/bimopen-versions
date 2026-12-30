@@ -4153,3 +4153,29 @@ is evidence about this controlled comparison, not a causal breakdown.
 The fixture is synthetic. The test did not verify full graph traversal,
 recovery, networking or geometry. Both repositories, the historical
 source snapshot and the disposable build were removed.
+
+### Full Linux verification after a ten-million-record load
+
+The opt-in `local_scale 10000000 --verify` run at `8e0b0c7` inspected
+the complete synthetic LocalDraft repository after the initial commit and
+twenty point edits. It checked the report against 21 retained
+transactions, 21 revisions, 20 parent edges and 10,000,020 blobs. The
+verification budgets were explicitly raised to 25 million objects,
+16 GiB of logical bytes and one hour. Production defaults were unchanged.
+
+| Initial records | Verified objects | Verified canonical bytes | Initial commit (s) | Full verification (s) | Whole process (s) | Peak RSS (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000,000 | 20,000,678 | 1,060,077,821 | 401.641 | 576.259 | 979.98 | 2,167.70 |
+
+The native verifier used a disk-backed redb summary
+index. One in-flight sample showed an apparent scratch size of
+2,155,876,352 bytes; it was not a peak disk measurement. The corpus,
+scratch state and build were removed. The release executable SHA-256 was
+`f860e2ec52a0dbda67698b8f34d8a8a0e650789017288ba53334355d8e070669`.
+Clippy passed for the benchmark example, and the same executable passed
+a 100-record verification smoke run.
+
+This was a separate run under ordinary host load. Its initial commit
+time is not directly comparable with the paired run above. This phase
+checks full native repository integrity. It does not measure backup,
+restore, exchange, signed replay or BIM geometry.
