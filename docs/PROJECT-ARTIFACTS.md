@@ -343,6 +343,21 @@ long diverging paths, extreme fanout and both sides of page size
 thresholds. Compare incremental roots against full reconstruction before
 adding a persistent writer. The exact leaf thresholds remain open.
 
+#### Incremental reconstruction check
+
+A disposable Rust prototype compared the incremental tree structure
+against full reconstruction after every operation. Seven operations passed
+at each of 127, 128, 129, 1,000, 10,000 and 100,000 starting entries.
+The cases covered insertion at the start, payload replacement, deletion,
+rename by delete and insert, and insertion and removal in a different
+directory. Ordered traversal matched the expected entries. Additional
+cases passed with 254 outgoing labels and a shared prefix of 1,000 bytes.
+
+This was an in-memory structural equality test with synthetic byte keys.
+It did not define canonical disk bytes, exercise Unicode path policy or
+measure storage, transport or memory peaks. The prototype was compiled
+with warnings denied and the temporary source and binary were removed.
+
 ### Qualification gates
 
 1. Preserve a model, README, license, drawing and report in the same project
