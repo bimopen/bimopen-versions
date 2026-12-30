@@ -74,3 +74,16 @@ See [implementation status](IMPLEMENTATION.md) and [open contracts](OPEN-QUESTIO
 ## Independent host trust targets
 
 `bimv-trust` is a native account-state backend, separate from portable root/checkpoint verification in `bimv-core`. Unix protection checks exact account ownership, owner-only modes, hard links and ancestor replacement rights. It supports protected system ancestor aliases through bounded ordered target expansion while rejecting unsafe original or intermediate locations and final-directory aliases. Windows uses safe host bindings for explicit current-user ownership of new files and owner-only protected ACLs, rejects reparse points and unsafe ancestor replacement rights, and writes the redo witness through an atomic write-through replacement. Existing files are validated without repairing ownership; only documented non-authorizing descriptor metadata is normalized when comparing otherwise exact ACLs. Unsupported protection fails closed. The native store is not a browser persistence backend. Compilation, functional platform CI and physical filesystem/reboot qualification are separate evidence levels; neither safe bindings nor a cross-check certifies native durability.
+
+### Cross-target compilation of editor conflict inspection
+
+At `3c5d7b7`, the locked offline workspace and all Cargo targets
+passed `cargo check` with warnings denied for Windows x86-64 GNU and
+MSVC, macOS ARM64, and Android ARM64 and x86-64. The portable core,
+BIMopen adapter, exchange, and Rust editor client also passed on
+`wasm32-unknown-unknown` with default features disabled.
+
+This covers compilation of the exact conflict-alternative protocol,
+including portable record commitment verification in the client. The
+temporary build directory was removed. Native runtime, installers and
+operating-system credential provider behavior were outside this run.
