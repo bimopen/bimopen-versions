@@ -308,21 +308,32 @@ reader.
 | A separate retained import into the destination discussion | Keep the original signed action and source revision as immutable evidence. An explicit import event on the destination discussion links to that evidence and records the recipient and current policy separately. Existing discussion order remains stable. Closure verification, backup and exchange must retain the original evidence with the import. |
 | A discussion DAG with explicit integration | Keep both independently authored paths as discussion ancestry. Every reader, cursor, approval context and export must handle multiple parents and give a stable order to concurrent comments. Exact legacy histories remain readable as linear discussions. |
 
-The initial recommendation is a separate retained import for comments.
-Preserve the exact source envelope and verify its original review,
-anchor, policy and revision before presenting an import. Bind the new
-action to the destination review and exact destination discussion head.
-The displayed author comes from verified source evidence. The person
-or delegated service that attaches the comment is recorded separately.
-Import does not reopen a closed proposal, transfer an approval to a
-different candidate, or move a model branch. The current version-1
-exact importer can remain available for linear transfers.
+The accepted policy is a separate, explicit attachment to an open
+destination discussion. The local recipient must have current
+`Import` permission, and the original comment must be eligible under
+current policy. Verify the exact original envelope, review, anchor,
+signing policy and source revision before showing the attachment for
+confirmation. Bind the new action to the exact destination discussion
+head. Retain the original author and the recipient who attaches the
+comment as separate verified identities.
 
-Questions to settle before writing this path are whether historical
-comments from a superseded policy may become visible on an active
-proposal, which current permission is needed to attach them, and
-whether a closed proposal accepts archival attachment. Automatic
-attachment would require an explicit delegation policy.
+A comment from a superseded policy is eligible for attachment only
+when current policy permits it. Comments incompatible with current
+policy and packets for closed proposals remain available for evidence
+inspection outside the active discussion. Attachment does not reopen
+the proposal, move a model branch or transfer an approval to a
+different candidate. The existing version-1 exact importer remains
+available for linear transfers.
+
+The persistent representation, evidence retention and exchange closure
+for divergent attachments remain open implementation work. The initial
+implementation should verify the packet independently of destination
+activation, then prepare an explicit guarded attachment. Finalization
+must recheck the expected destination head and current policy in the
+writer and make the event, evidence and retry receipt durable together.
+An already accepted retry must return its original result even after
+the discussion has advanced. Inspected evidence alone does not grant
+permission to attach.
 
 Qualification should create two replicas with one signed comment each
 at the same original parent. Exchange the source evidence, preserve

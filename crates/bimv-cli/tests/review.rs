@@ -1595,6 +1595,22 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     );
     assert_eq!(fs::read(&late_witness).unwrap(), before_late_import);
 
+    let store = bimv_trust::TrustStore::open_existing(&recipient_trust).unwrap();
+    let trusted_head = store.pin(project, domain).unwrap().checkpoint().head;
+    assert_eq!(trusted_head, policy.head());
+    refuse(
+        &divergent_preparation,
+        "remembered policy checkpoint is absent from the verified history",
+    );
+    assert_eq!(
+        store.pin(project, domain).unwrap().checkpoint().head,
+        trusted_head
+    );
+    assert_eq!(
+        fs::read(&divergent_witness).unwrap(),
+        before_divergent_inspection
+    );
+
     let backup = temp.path().join("backup");
     let restored = temp.path().join("restored");
     success(&["backup", p(&path), p(&backup)]);
