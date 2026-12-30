@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Project artifacts and format viewers
 
-Status: **accepted product direction; architecture and implementation remain
-open**. BIMopen Versions should manage a project that contains several kinds of
+Status: **accepted product direction and shared revision boundary; the
+persistent profile and implementation remain open**. BIMopen Versions should manage a project that contains several kinds of
 versioned artifact, not only one model projection. Examples include models,
 drawings, reports, images, bills of quantities, README files and licenses.
 Each supported format may provide a read-only viewer for its artifact.
@@ -49,10 +49,11 @@ and implicit network requests. Adapter viewers must state their isolation and
 resource limits. A missing or rejected viewer must not affect stored bytes or
 revision history.
 
-## Recommended project revision model
+## Accepted project revision model
 
-BIMopen Versions should have one project history whose immutable revisions can reference
-multiple named artifact roots. Each root declares its format adapter and
+BIMopen Versions uses one project history for the complete artifact set.
+Each new multi-artifact revision pins a complete inventory of named artifact
+roots, reusing unchanged roots. Each root declares its format adapter and
 version. A project revision can then update a report or image while preserving
 the model root, or update model and documents together in one reviewable
 change. Branches, exchange, backups and review proposals continue to address
@@ -95,7 +96,8 @@ a path against a branch again after it has started loading.
 | One flat model tree with artifact-scoped record namespaces | Existing native tree walkers can reach all records. Composition must handle per-artifact declarations, slot replacement and existing adapter lookup rules. A rename must not rewrite payload addresses. |
 | Independent artifact branches with a project checkpoint | Each artifact can advance separately. A usable project checkpoint still needs an atomic completeness rule and independent branch movement complicates project review and offline reconciliation. |
 
-The first design is recommended because an existing model adapter can
+The shared project revision is the accepted boundary. The first design is
+the recommended encoding because an existing model adapter can
 retain its namespace, keys and declaration unchanged. A commitment stored
 as bytes inside an ordinary record is not a traversable storage edge.
 If the inventory provides typed edges, the verifier, delta planner,
@@ -250,11 +252,10 @@ but it must not invent a license when the project has not supplied one.
 
 ## Decisions required before implementation
 
-1. Should every branch revision pin a complete set of artifact roots, with
-   unchanged roots shared immutably, or should each artifact have an
-   independent branch reference and an explicit project checkpoint combine
-   them? The recommendation above is a shared project revision, but the
-   ancestry and merge consequences need review.
+1. Which inventory layout and persistent profile should encode the accepted
+   shared project revision? Both update cost and verifiable sparse exchange
+   must be measured before fixing the writer. Independent artifact branch
+   refs are outside the accepted revision model.
 2. Which path normalization, case-collision, Unicode and rename rules are
    portable across supported operating systems?
 3. Which viewers belong in BIMopen Versions, which in format crates, and which remain in
