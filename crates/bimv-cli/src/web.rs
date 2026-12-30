@@ -642,6 +642,9 @@ impl WebService {
             "/api/project" => self.project(),
             _ if request.target.starts_with("/api/revision?") => self.revision(&request.target),
             "/api/branches" => return self.branches("/api/branches"),
+            _ if request.target.starts_with("/api/branch?") => {
+                return self.branch(&request.target);
+            }
             _ if request.target.starts_with("/api/branches?") => {
                 return self.branches(&request.target);
             }
@@ -719,6 +722,31 @@ impl WebService {
         .map_err(|error| error.to_string())
     }
 
+    fn branch(&self, target: &str) -> Response {
+        let Some(encoded) = target.strip_prefix("/api/branch?name=") else {
+            return Response::text(400, "Expected one branch name.");
+        };
+        if encoded.contains('&') {
+            return Response::text(400, "Expected one branch name.");
+        }
+        let name = match percent_decode(encoded) {
+            Ok(name) => name,
+            Err(error) => return Response::text(400, &error),
+        };
+        match self.repo.try_head(&name) {
+            Ok(head) => match serde_json::to_vec(&bimv_core::BranchHead { name, head }) {
+                Ok(bytes) => Response::json(200, bytes),
+                Err(_) => Response::text(500, "Could not encode branch reference."),
+            },
+            Err(Error::BranchMissing(_)) => Response::text(404, "Branch no longer exists."),
+            Err(Error::StorageBusy(_)) => Response::branches_busy(),
+            Err(Error::Invalid(message)) => Response::text(400, &message),
+            Err(error) => {
+                Response::text(500, &format!("Could not verify branch reference: {error}"))
+            }
+        }
+    }
+
     fn branches(&self, target: &str) -> Response {
         let (after, limit) = match branches_query(target) {
             Ok(query) => query,
@@ -729,10 +757,7 @@ impl WebService {
                 Ok(bytes) => Response::json(200, bytes),
                 Err(_) => Response::text(500, "Could not encode branch references."),
             },
-            Err(Error::StorageBusy(_)) => {
-                Response::text(503, "Branch references are briefly unavailable.")
-                    .header("Retry-After", "1")
-            }
+            Err(Error::StorageBusy(_)) => Response::branches_busy(),
             Err(Error::Invalid(message)) => Response::text(400, &message),
             Err(error) => {
                 Response::text(500, &format!("Could not verify branch references: {error}"))
@@ -1521,6 +1546,9 @@ impl Response {
             scene_file: None,
             attachment: None,
         }
+    }
+    fn branches_busy() -> Self {
+        Self::text(503, "Branch references are briefly unavailable.").header("Retry-After", "1")
     }
     fn json(status: u16, body: Vec<u8>) -> Self {
         Self::asset(status, "application/json; charset=utf-8", "").with_body(body)
@@ -3089,6 +3117,19 @@ mod tests {
         };
         let first = page("/api/branches?limit=1");
         assert_eq!(first["branches"][0]["name"], "alpha");
+        let selected = service.branch("/api/branch?name=beta%2Fphase");
+        assert_eq!(selected.status, 200);
+        let selected: serde_json::Value = serde_json::from_slice(&selected.body).unwrap();
+        assert_eq!(
+            selected,
+            serde_json::json!({"name":"beta/phase","head":null})
+        );
+        assert_eq!(service.branch("/api/branch?name=missing").status, 404);
+        assert_eq!(
+            service.branch("/api/branch?name=main&name=alpha").status,
+            400
+        );
+
         let cursor = first["next_after"].as_str().unwrap();
         let second = page(&format!(
             "/api/branches?after={}&limit=1",

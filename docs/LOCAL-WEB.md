@@ -176,6 +176,9 @@ above a single model entry. When opening a project with an empty main,
 the page prefers a saved working branch among the loaded branches, with
 received revisions still accessible in the selector. Refresh retains the
 loaded history when the selected branch and exact head are unchanged.
+If that branch falls outside the first page, the browser checks it
+by name and keeps it above the page results. The continuation cursor
+still follows the ordinary branch pages.
 If a native publication holds the storage floor, the branch page
 returns a retryable response without replacing the visible branch list
 or selection. The browser retries the same page up to twice using the

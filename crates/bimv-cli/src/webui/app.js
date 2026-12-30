@@ -129,10 +129,21 @@
     const request = ++branchRequest;
     const query = new URLSearchParams({ limit: "64" });
     if (after) query.set("after", after);
+    const requestedSelection = append ? "" : selectedBranch;
     let data;
+    let pinnedSelection = null;
     for (let attempt = 0; request === branchRequest; attempt++) {
       try {
         data = await api(`/api/branches?${query}`);
+        if (request !== branchRequest) return;
+        if (requestedSelection && data.next_after !== null &&
+            !data.branches.some(branch => branch.name === requestedSelection)) {
+          try {
+            pinnedSelection = await api(`/api/branch?${new URLSearchParams({ name: requestedSelection })}`);
+          } catch (error) {
+            if (error.status !== 404) throw error;
+          }
+        }
         break;
       } catch (error) {
         if (request !== branchRequest) return;
@@ -154,7 +165,7 @@
       if (request !== branchRequest) return;
       throw error;
     }
-    if (request !== branchRequest) return;
+    if (request !== branchRequest || (!append && requestedSelection !== selectedBranch)) return;
     if (project) {
       projectId = project.project;
       canWriteComments = project.write_comments === true;
@@ -187,7 +198,8 @@
       branchList.replaceChildren();
       branchHeads.clear();
     }
-    for (const branch of data.branches) {
+    const visibleBranches = pinnedSelection ? [pinnedSelection, ...data.branches] : data.branches;
+    for (const branch of visibleBranches) {
       if (branchHeads.has(branch.name)) continue;
       branchHeads.set(branch.name, branch.head);
       const item = el("li");
