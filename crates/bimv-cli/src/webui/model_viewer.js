@@ -2049,13 +2049,7 @@
       }
       const rows = document.createElement("dl");
       const detail = object.details;
-      const fields = detail ? [
-        { name: "Category", value: detail.category },
-        { name: "Name", value: detail.name },
-        ...(detail.type_name ? [{ name: "Type", value: detail.type_name }] : []),
-        ...(detail.material?.name ? [{ name: "Material", value: detail.material.name }] : []),
-        ...detail.properties,
-      ] : [{ name: "Element", value: object.label }];
+      const fields = detail ? elementFields(detail) : [{ name: "Element", value: object.label }];
       if (object.change) fields.unshift({ name: "Comparison", value: window.BimvSceneDiff.styles[object.change].label });
       appendProperties(rows, fields);
       properties.append(rows);
@@ -2080,15 +2074,76 @@
         const summary = document.createElement("summary");
         summary.textContent = "Base element properties";
         const baseRows = document.createElement("dl");
-        appendProperties(baseRows, [
-          { name: "Category", value: object.previousDetails.category },
-          { name: "Name", value: object.previousDetails.name },
-          ...(object.previousDetails.type_name ? [{ name: "Type", value: object.previousDetails.type_name }] : []),
-          ...object.previousDetails.properties,
-        ]);
+        const baseFields = elementFields(object.previousDetails);
+        appendProperties(baseRows, baseFields);
         previous.append(summary, baseRows);
         properties.append(previous);
+        if (detail) showChangedProperties(baseFields, elementFields(detail));
       }
+    }
+
+    function elementFields(detail) {
+      return [
+        { name: "Category", value: detail.category, builtin: true },
+        { name: "Name", value: detail.name, builtin: true },
+        ...(detail.type_name ? [{ name: "Type", value: detail.type_name, builtin: true }] : []),
+        ...(detail.material?.name ? [{ name: "Material", value: detail.material.name, builtin: true }] : []),
+        ...detail.properties,
+      ];
+    }
+
+    function showChangedProperties(before, after) {
+      function group(fields) {
+        const groups = new Map();
+        for (const { name, value, builtin } of fields) {
+          const key = (builtin ? "field:" : "property:") + name;
+          const values = groups.get(key);
+          if (values) values.values.push(value);
+          else groups.set(key, { name, values: [value] });
+        }
+        return groups;
+      }
+      const base = group(before);
+      const target = group(after);
+      const table = document.createElement("table");
+      table.className = "model-property-diff";
+      const body = document.createElement("tbody");
+      for (const key of new Set([...target.keys(), ...base.keys()])) {
+        const old = base.get(key);
+        const current = target.get(key);
+        for (let i = 0; i < Math.max(old?.values.length ?? 0, current?.values.length ?? 0); i += 1) {
+          const earlier = old?.values[i];
+          const later = current?.values[i];
+          if (earlier === later) continue;
+          const row = document.createElement("tr");
+          const name = document.createElement("th");
+          name.scope = "row";
+          name.setAttribute("dir", "auto");
+          name.textContent = current?.name ?? old.name;
+          row.append(name);
+          for (const value of [earlier, later]) {
+            const cell = document.createElement("td");
+            cell.setAttribute("dir", "auto");
+            cell.textContent = value ?? "Absent";
+            row.append(cell);
+          }
+          body.append(row);
+        }
+      }
+      if (!body.children.length) return;
+      const caption = document.createElement("caption");
+      caption.textContent = "Changed properties";
+      const headings = document.createElement("thead");
+      const heading = document.createElement("tr");
+      for (const label of ["Property", "Previous", "Current"]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = label;
+        heading.append(cell);
+      }
+      headings.append(heading);
+      table.append(caption, headings, body);
+      properties.append(table);
     }
 
     function appendProperties(rows, fields) {

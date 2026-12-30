@@ -257,7 +257,9 @@ and a block-backed target.
 
 The 3D comparison uses one camera, a legend, and a searchable, paged list
 of changed elements. Selecting a change centers its mesh and opens its
-properties. Matched modified elements show base properties where available.
+properties. Where both versions supply properties, the viewer lists the
+changed values side by side and retains the full base properties.
+Repeated property names are paired in adapter order.
 The base and target models also open individually. The legend and list
 identify changes in text as well as color:
 

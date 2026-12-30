@@ -545,7 +545,7 @@ function comparisonScene(revision, objects, settings = {}, wireVersion = 2) {
   let bytes = 0;
   for (const [key, name, x, height, element_key] of objects) {
     frames.push(json(5, { category: "Walls", name, type_name: "Brick", material: null, element_key,
-      properties: [{ name: "Height", value: height }] }));
+      properties: Array.isArray(height) ? height : [{ name: "Height", value: height }] }));
     const label = Buffer.from(name);
     const mesh = Buffer.alloc(20 + 1 + label.length + 36 + 12);
     for (const [index, value] of [1, label.length, 3, 3].entries()) mesh.writeUInt32BE(value, index * 4);
@@ -622,11 +622,23 @@ test("the overlay classifies stable identities and a list row centers the change
   viewer.selectComparison("project", "before", "after", "base", "target");
   viewer.setActive(true);
   assert.match(requests[0].url, /revision=before$/);
-  requests[0].resolve(comparisonScene("before", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, "3 m"], [3, "Old wall", 4, "3 m"]]));
+  const oldProperties = [
+    { name: "Height", value: "3 m" },
+    { name: "Tag", value: "A" },
+    { name: "Tag", value: "B" },
+    { name: "Legacy", value: "Retired" },
+  ];
+  const newProperties = [
+    { name: "Height", value: "4 m" },
+    { name: "Tag", value: "A" },
+    { name: "Tag", value: "C" },
+    { name: "New", value: "" },
+  ];
+  requests[0].resolve(comparisonScene("before", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, oldProperties], [3, "Old wall", 4, "3 m"]]));
   await tick();
   assert.equal(draws(), 0);
   assert.match(requests[1].url, /revision=after$/);
-  requests[1].resolve(comparisonScene("after", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, "4 m"], [4, "New wall", 6, "3 m"]]));
+  requests[1].resolve(comparisonScene("after", [[1, "Courtyard", 0, "3 m"], [2, "Divider", 2, newProperties], [4, "New wall", 6, "3 m"]]));
   await tick();
   assert.equal(node("#model-scene-status").textContent, "3D comparison");
   assert.deepEqual(node("#model-diff-legend").children.map((child) => child.textContent),
@@ -638,9 +650,12 @@ test("the overlay classifies stable identities and a list row centers the change
   list.children[0].fire("click");
   assert.equal(node("#model-selection").textContent, "Selected: Divider");
   assert.ok(camera.get("panOffset").some((value) => value !== 0));
-  const [present, previous] = node("#model-properties").children;
+  const [present, previous, changed] = node("#model-properties").children;
   assert.ok(present.children.some((row) => row.textContent === "4 m"));
   assert.ok(previous.children[1].children.some((row) => row.textContent === "3 m"));
+  assert.equal(changed.children[0].textContent, "Changed properties");
+  assert.deepEqual(changed.children[2].children.map((row) => row.children.map((cell) => cell.textContent)),
+    [["Height", "3 m", "4 m"], ["Tag", "B", "C"], ["New", "Absent", ""], ["Legacy", "Retired", "Absent"]]);
 });
 
 test("comparison search matches canonical text and preserves bidirectional names", async () => {
