@@ -316,6 +316,33 @@ are required before adopting either paged encoding. The table measures
 object reuse on synthetic inputs, without disk, memory peak or transport
 qualification.
 
+#### Compressed radix branches with bounded leaf pages
+
+A third prototype used the longest common path prefix of a subtree, with
+ordered child labels. A subtree with at most 128 entries was stored in a
+single leaf page. A larger subtree used a branch and partitioned entries
+by the next byte. The encoder stored one common prefix per subtree and
+suffixes in a leaf. It compared fresh builds and did not implement
+incremental updates.
+
+| Entries | Initial objects / bytes | Replace first payload root | Insert near start | Delete middle entry | Rename middle entry to end |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 11 / 40,402 B | 2 / 4,357 B | 3 / 469 B | 2 / 4,317 B | 4 / 4,433 B |
+| 10,000 | 111 / 404,191 B | 3 / 4,690 B | 3 / 468 B | 3 / 4,650 B | 5 / 4,766 B |
+| 100,000 | 1,111 / 4,042,090 B | 4 / 5,023 B | 3 / 467 B | 4 / 4,983 B | 6 / 5,099 B |
+
+Prefer this layout for the next disposable Rust prototype. Its page
+boundaries follow path prefixes rather than ordinal rank. A leaf
+overflow splits at most that leaf's prior entries and the insertion.
+A branch collapse on deletion can be bounded by authenticated subtree
+entry counts and a leaf byte ceiling. Rename changes at most two paths
+before recomputing shared ancestors. These properties depend on canonical
+prefix compression, verified counts and an explicit depth and work budget.
+The synthetic fixture favors shared prefixes; test mixed directories,
+long diverging paths, extreme fanout and both sides of page size
+thresholds. Compare incremental roots against full reconstruction before
+adding a persistent writer. The exact leaf thresholds remain open.
+
 ### Qualification gates
 
 1. Preserve a model, README, license, drawing and report in the same project
