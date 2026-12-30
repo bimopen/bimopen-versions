@@ -89,6 +89,22 @@ pub(super) fn with_record_address(
     cx: &mut OperationContext<'_>,
     visit: impl FnOnce(RecordAddressRef<'_>, &mut OperationContext<'_>) -> Result<()>,
 ) -> Result<()> {
+    with_records(store, element, versions, cx, |address, _, cx| {
+        visit(address, cx)
+    })
+}
+
+pub(super) fn with_records<T>(
+    store: &Store<'_>,
+    element: ElementId,
+    versions: [Option<ContentId>; 3],
+    cx: &mut OperationContext<'_>,
+    visit: impl FnOnce(
+        RecordAddressRef<'_>,
+        [Option<RecordRef<'_>>; 3],
+        &mut OperationContext<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
     let mut records = [None, None, None];
     let mut remaining = cx.remaining_input_bytes();
     for (slot, blob) in records.iter_mut().zip(versions) {
@@ -101,15 +117,20 @@ pub(super) fn with_record_address(
         }
     }
     let mut address = None;
-    for value in records.iter().flatten() {
-        let decoded = codec::decode_record(element, &value.value()[4..], cx)?;
-        if address.is_some_and(|previous| previous != decoded.address) {
-            return Err(corrupt("workflow model projected address collision"));
+    let mut decoded_records = [None, None, None];
+    for (record, slot) in records.iter().zip(&mut decoded_records) {
+        if let Some(value) = record {
+            let decoded = codec::decode_record(element, &value.value()[4..], cx)?;
+            if address.is_some_and(|previous| previous != decoded.address) {
+                return Err(corrupt("workflow model projected address collision"));
+            }
+            address = Some(decoded.address);
+            *slot = Some(decoded);
         }
-        address = Some(decoded.address);
     }
     visit(
         address.ok_or_else(|| corrupt("empty workflow model record"))?,
+        decoded_records,
         cx,
     )
 }

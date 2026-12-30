@@ -150,6 +150,22 @@ include projected element IDs and `next_offset` for paging. Continue
 on the same checkpoint until the offset is null. Conflict listing
 reports `verification_scope: "affected-records"`.
 
+To inspect exact alternatives for one conflict, use the same checkpoint
+and address returned by the listing:
+
+```sh
+bimv workflow conflict-values project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
+  --namespace-hex "$NAMESPACE" --key-hex "$KEY"
+```
+
+This checks only the selected conflict's record at the three pinned
+model endpoints after auditing the workspace. It reports absent
+alternatives as null and includes the byte length and exact hex value
+for present alternatives up to 64 KiB each. Larger values report
+their byte length and `value_omitted: true`. The output is raw adapter
+payload data. The command records no choice and performs no semantic
+validation.
+
 ```sh
 bimv workflow resolve project --genesis "$GENESIS" --checkpoint "$CHECKPOINT" \
   --namespace-hex "$NAMESPACE" --key-hex "$KEY" --take theirs \

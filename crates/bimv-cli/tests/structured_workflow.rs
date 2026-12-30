@@ -423,6 +423,18 @@ fn integration_resumes_choices_and_exact_retry_after_independent_restore() {
         .unwrap();
     assert_eq!(entry["namespace_hex"], "656c656d656e7473");
     assert_eq!(entry["choice_recorded"], false);
+    let mut values = selected(&fixture.path, "conflict-values", genesis, genesis);
+    values.extend(["--namespace-hex", "656c656d656e7473", "--key-hex", "80ff"]);
+    let exact = success(&values);
+    assert_eq!(exact["checkpoint"], genesis);
+    assert_eq!(exact["base"], Value::Null);
+    assert_eq!(exact["ours"]["value_hex"], "6f757273");
+    assert_eq!(exact["theirs"]["value_hex"], "746865697273");
+    assert_eq!(exact["theirs"]["bytes"], 6);
+    assert_eq!(exact["semantically_validated"], false);
+    *values.last_mut().unwrap() = "62617365";
+    refusal(&values, "requires an exact conflict address");
+
     let pending = success(&selected(&fixture.path, "preview", genesis, genesis));
     assert_eq!(pending["verification_scope"], "affected-records");
     assert_eq!(pending["total_rows"], 4);

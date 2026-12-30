@@ -240,6 +240,15 @@ pub(crate) enum WorkflowCommand {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_WORKFLOW_PAGE_ROWS)))]
         limit: u16,
     },
+    /// Read the exact alternatives of one conflict without recording a choice.
+    ConflictValues {
+        #[command(flatten)]
+        workspace: WorkspaceArgs,
+        #[arg(long)]
+        namespace_hex: String,
+        #[arg(long)]
+        key_hex: String,
+    },
     /// Preview automatic changes and the effects of retained decisions.
     Preview {
         #[command(flatten)]
@@ -319,6 +328,7 @@ impl WorkflowCommand {
             Self::List { limits, .. } => limits,
             Self::Status { workspace } => &workspace.limits,
             Self::Conflicts { workspace, .. }
+            | Self::ConflictValues { workspace, .. }
             | Self::Preview { workspace, .. }
             | Self::Resolve { workspace, .. }
             | Self::Finish { workspace, .. }
@@ -1151,6 +1161,42 @@ pub(crate) fn run(command: WorkflowCommand) -> Result<Value> {
             let repo = Repository::open(&workspace.path)?;
             let description = workspace.describe(&repo, limits, &mut cx)?;
             conflicts(&repo, description, limit, offset, limits, &mut cx)?
+        }
+        WorkflowCommand::ConflictValues {
+            workspace,
+            namespace_hex,
+            key_hex,
+        } => {
+            let repo = Repository::open(&workspace.path)?;
+            let at = workspace.at(&repo, limits, &mut cx)?;
+            let namespace = from_hex(&namespace_hex, cx.limits().max_namespace_bytes)?;
+            let key = from_hex(&key_hex, cx.limits().max_key_bytes)?;
+            let address = RecordAddressRef {
+                namespace: &namespace,
+                key: &key,
+            };
+            repo.inspect_workflow_conflict(at, address, limits, &mut cx, |conflict, records, cx| {
+                let mut values = [Value::Null, Value::Null, Value::Null];
+                for (value, record) in values.iter_mut().zip(records) {
+                    if let Some(record) = record {
+                        let bytes = record.value;
+                        let inline = bytes.len() <= 64 << 10;
+                        cx.charge_output(128 + if inline { 2 * bytes.len() } else { 0 })?;
+                        *value = json!({
+                            "bytes": bytes.len(),
+                            "value_hex": inline.then(|| hex(bytes)),
+                            "value_omitted": !inline,
+                        });
+                    }
+                }
+                let [base, ours, theirs] = values;
+                Ok(json!({
+                    "genesis": at.genesis, "checkpoint": at.checkpoint,
+                    "namespace_hex": hex(&namespace), "key_hex": hex(&key),
+                    "conflict": conflict_name(conflict), "base": base, "ours": ours, "theirs": theirs,
+                    "semantically_validated": false,
+                }))
+            })?
         }
         WorkflowCommand::Preview {
             workspace,

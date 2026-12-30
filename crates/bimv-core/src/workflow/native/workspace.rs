@@ -7,7 +7,8 @@ use crate::{
     Change, CommitRequest, ElementId, MaintenanceLimits, Receipt, Revision, TransactionId,
     WriteStats,
     adapter::{
-        RecordAddressRef,
+        RecordAddressRef, RecordRef,
+        merge::{self, Conflict, Decision},
         native::{RecordMergeContext, RecordMergeLimits, RecordMergePlan, RecordMergeRowRef},
     },
     rebase_store::{check_guards, check_ref_table, stage_workspace, verify_workspace_update},
@@ -475,6 +476,42 @@ impl Repository {
             cx,
             |store, audit, row, cx| visit_retained_conflict(store, audit, row, cx, &mut visit),
         )
+    }
+
+    /// Read exact base, ours and theirs payloads of one verified conflict.
+    /// The callback result is provisional until the pinned audit completes.
+    pub fn inspect_workflow_conflict<T>(
+        &self,
+        at: WorkspaceAt,
+        address: RecordAddressRef<'_>,
+        limits: MaintenanceLimits,
+        cx: &mut OperationContext<'_>,
+        visit: impl FnOnce(Conflict, [Option<RecordRef<'_>>; 3], &mut OperationContext<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let budget = WriterBudget::new(limits, Instant::now())?;
+        let result = self.audit_workspace(at, limits, cx, &budget, |store, audit, cx| {
+            ensure_active(audit.inspection.state)?;
+            let element = crate::adapter::codec::record_id(address, cx)?;
+            let roots = model_points::model_roots(store, &audit, cx)?;
+            let versions = model_points::point_versions(store, roots, element, cx)?;
+            let [base, ours, theirs] = versions;
+            let Decision::Conflict(conflict) = merge::classify(base, ours, theirs) else {
+                return Err(invalid(
+                    "workflow inspection requires an exact conflict address",
+                ));
+            };
+            model_points::with_records(store, element, versions, cx, |actual, records, cx| {
+                if address != actual {
+                    return Err(invalid(
+                        "workflow inspection requires an exact conflict address",
+                    ));
+                }
+                visit(conflict, records, cx)
+            })
+        })?;
+        budget.finish()?;
+        cx.check()?;
+        Ok(result)
     }
 
     /// Record a checked conflict decision. Exact retained success precedes live
