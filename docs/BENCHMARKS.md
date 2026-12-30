@@ -4132,3 +4132,24 @@ initial commit at one million records. This is not a paired measurement
 at ten million or a breakdown of the changes responsible. No concurrency,
 geometry, recovery or storage-fault claim follows from these runs. The
 historical snapshot, binaries and repositories were removed.
+
+### Paired independent-floor comparison at ten million records
+
+The same two release executables were rebuilt reproducibly and run
+sequentially on the same Linux host. The current executable ran first.
+Each process used a fresh repository and verified twenty point edits
+against the original and new revisions. Both created 20,000,001 native
+objects in the initial commit.
+
+| Revision | Initial commit (s) | Point edit median (ms) | Point edit p95 (ms) | Max model object reads/edit | Peak RSS (MiB) | Whole process (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Current | 249.846 | 9.163 | 10.816 | 81 | 2,167.25 | 252.43 |
+| Historical | 321.545 | 8.349 | 9.803 | 95 | 4,153.48 | 323.13 |
+
+The current initial commit was 22.3% shorter and peak RSS was 47.8%
+lower in this pair. Median point edit latency was 9.8% higher. Each
+row is one observation and run order was not reversed, so the difference
+is evidence about this controlled comparison, not a causal breakdown.
+The fixture is synthetic. The test did not verify full graph traversal,
+recovery, networking or geometry. Both repositories, the historical
+source snapshot and the disposable build were removed.
