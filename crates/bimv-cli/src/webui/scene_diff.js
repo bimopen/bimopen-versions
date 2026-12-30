@@ -153,6 +153,15 @@
   }
 
   function comparePartialElement(before, after) {
+    if (before.length === 1 && after.length === 1) {
+      const prior = before[0];
+      const next = after[0];
+      if (!sameArray(prior.key, next.key)) return { kind: "unknown" };
+      if (compareGeometry(prior, next)) return { kind: "modified", before, moved: before };
+      if (!samePresentation(prior, next) &&
+          presentationKey(prior) !== presentationKey(next)) return { kind: "modified", before };
+      return { kind: "unchanged" };
+    }
     const single = before.length === 1 ? before[0] : null;
     const byKey = single ? null : new Map(before.map((mesh) => [keyString(mesh.key), mesh]));
     const singleKey = single ? keyString(single.key) : null;

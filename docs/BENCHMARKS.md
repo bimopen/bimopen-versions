@@ -4051,3 +4051,24 @@ it yields little wall-time improvement on this fixture. Selecting Casa
 avoids that unrelated payload. The comparison measures local integrity
 inspection of raw records, with no geometry regeneration, remote
 replication or native editor application.
+
+### Partial grouped comparison with 100,000 input meshes
+
+A Node.js 22.22.1 microbenchmark drove the viewer's grouped comparison
+directly. Two partial input scenes each held 50,000 single-mesh elements
+with stable keys. Exactly 500 geometries changed. Mesh data was prepared
+before timing. The measured interval covered the asynchronous
+`finish` operation, including its event-loop yields, with a counting
+output callback. Ten measured runs per variant followed two warmups,
+with alternating order. Each run verified 500 modified elements,
+49,500 unchanged elements and 500 previous meshes.
+
+| Comparison path | Median finish | Observed range |
+|---|---:|---:|
+| Baseline at `d370a5f` | 351.5 ms | 287.0–580.1 ms |
+| Direct match for pairs with one mesh each | 152.6 ms | 125.9–259.9 ms |
+
+The direct path compares mesh keys without constructing transient lookup
+data. This synthetic measurement excludes collection, parsing, network,
+GPU upload and rendering. It does not represent browser interaction
+latency or a complete large BIM model.
