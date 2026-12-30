@@ -1367,6 +1367,12 @@ mod tests {
             repo.bounded_revision_envelope(merged).unwrap().root(),
             repo.bounded_revision_envelope(ours).unwrap().root()
         );
+        let limits = MaintenanceLimits::default();
+        let closure = repo.verify_revision(merged, limits).unwrap();
+        assert_eq!(closure.revisions, 4);
+        assert_eq!(closure.merge_revisions, 1);
+        assert_eq!(closure.revision_parent_edges, 4);
+
         let extra_payload = Repository::blob_id(b"theirs");
         let tx = repo.db.begin_write().unwrap();
         tx.open_table(OBJECTS)
@@ -1376,11 +1382,13 @@ mod tests {
         tx.commit().unwrap();
         let witness =
             std::fs::read(directory.path().join("repo/.bimv-storage/witness.json")).unwrap();
+        assert_eq!(repo.verify_revision(ours, limits).unwrap().revisions, 2);
+        assert!(matches!(
+            repo.verify_revision(merged, limits),
+            Err(Error::Missing(id)) if id == extra_payload
+        ));
         let destination = directory.path().join("incomplete.backup");
-        assert!(
-            repo.export_backup(&destination, MaintenanceLimits::default())
-                .is_err()
-        );
+        assert!(repo.export_backup(&destination, limits).is_err());
         assert!(!destination.exists());
         assert_eq!(repo.head("main").unwrap(), Some(merged));
         assert_eq!(
