@@ -99,6 +99,7 @@ pub enum Operation {
         resource_root: ContentId,
     },
     CommentImport(CommentImportContext),
+    CommentAttachment(CommentImportContext),
     WorkerResult {
         job: ContentId,
         input_root: ContentId,
@@ -119,7 +120,7 @@ impl Operation {
             Self::Deliver { .. } => Permission::Deliver,
             Self::Publish { .. } => Permission::Publish,
             Self::Import { .. } => Permission::Import,
-            Self::CommentImport(_) => Permission::Import,
+            Self::CommentImport(_) | Self::CommentAttachment(_) => Permission::Import,
             Self::WorkerResult { .. } => Permission::Compute,
         }
     }
@@ -133,6 +134,7 @@ impl Operation {
                 | Self::Deliver { .. }
                 | Self::Publish { .. }
                 | Self::CommentImport(_)
+                | Self::CommentAttachment(_)
         )
     }
 
@@ -209,8 +211,12 @@ impl Operation {
                 }
                 roots(out, &[*identity_mapping, *change_set, *resource_root]);
             }
-            Self::CommentImport(context) => {
-                out.push(10);
+            Self::CommentImport(context) | Self::CommentAttachment(context) => {
+                out.push(if matches!(self, Self::CommentImport(_)) {
+                    10
+                } else {
+                    11
+                });
                 out.extend_from_slice(context.review.as_bytes());
                 out.extend_from_slice(context.review_branch.as_bytes());
                 out.extend_from_slice(context.import_transaction.as_bytes());
@@ -292,7 +298,9 @@ impl ActionBody {
                 "reapplication requires preserved source action references".into(),
             ));
         }
-        if let Operation::CommentImport(context) = &self.operation {
+        if let Operation::CommentImport(context) | Operation::CommentAttachment(context) =
+            &self.operation
+        {
             let mut required = vec![context.source_content, context.source_revision];
             required.sort_unstable();
             required.dedup();

@@ -1320,6 +1320,43 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
     );
     assert_ne!(divergent_evidence["revision"], revision);
 
+    let attachment_packet: bimv_core::review::SignedCommentPacket =
+        serde_json::from_slice(&fs::read(&packet).unwrap()).unwrap();
+    let divergent_head: ContentId =
+        serde_json::from_value(divergent_evidence["revision"].clone()).unwrap();
+    let divergent_repo = Repository::open(&divergent).unwrap();
+    let attachment = divergent_repo
+        .prepare_signed_comment_attachment(
+            &anchor,
+            Some(policy.head()),
+            &attachment_packet,
+            divergent_head,
+            tx(117),
+        )
+        .unwrap();
+    assert_eq!(attachment.policy, policy.head());
+    assert_eq!(attachment.sources.len(), 2);
+    assert!(attachment.sources.contains(&attachment_packet.revision));
+    let bimv_core::identity::action::Operation::CommentAttachment(context) = attachment.operation
+    else {
+        panic!("expected a distinct attachment operation");
+    };
+    assert_eq!(context.observed_head, divergent_head);
+    assert_eq!(context.opening.to_string(), opening);
+    assert_eq!(
+        divergent_repo
+            .prepare_signed_comment_attachment(
+                &anchor,
+                Some(policy.head()),
+                &attachment_packet,
+                attachment_packet.request.input.expected_head,
+                tx(117)
+            )
+            .unwrap_err()
+            .code(),
+        "head_changed"
+    );
+    drop(divergent_repo);
     let divergent_witness = divergent.join(".bimv-storage/witness.json");
     let before_divergent_inspection = fs::read(&divergent_witness).unwrap();
     let mut divergent_inspect = inspect_packet.clone();
@@ -1599,6 +1636,18 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
             .unwrap()
     );
     assert_eq!(fs::read(&late_witness).unwrap(), before_late_import);
+    let revoked_repository = Repository::open(&replica).unwrap();
+    let denied = revoked_repository
+        .prepare_signed_comment_attachment(
+            &anchor,
+            Some(policy.head()),
+            &attachment_packet,
+            attachment_packet.revision,
+            tx(118),
+        )
+        .unwrap_err();
+    assert!(denied.to_string().contains("ineligible"));
+    drop(revoked_repository);
     let revoked_observation = success(&inspect_packet);
     assert_eq!(revoked_observation["historical_author_verified"], true);
     assert_eq!(

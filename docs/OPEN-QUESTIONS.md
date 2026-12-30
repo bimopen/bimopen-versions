@@ -325,10 +325,14 @@ the proposal, move a model branch or transfer an approval to a
 different candidate. The existing version-1 exact importer remains
 available for linear transfers.
 
-The persistent representation, evidence retention and exchange closure
-for divergent attachments remain open implementation work. The initial
-implementation should verify the packet independently of destination
-activation, then prepare an explicit guarded attachment. Finalization
+The Rust preflight now verifies the packet, current source eligibility
+and exact open destination head, and constructs a distinct
+`comment_attachment` intent. The intent carries the same provenance
+fields as the linear importer with its own operation tag and requires
+explicit confirmation and the recipient's `Import` permission. A
+linear import signature cannot authorize an attachment. The persistent
+representation, evidence retention and exchange closure remain open
+implementation work. Finalization
 must recheck the expected destination head and current policy in the
 writer and make the event, evidence and retry receipt durable together.
 An already accepted retry must return its original result even after

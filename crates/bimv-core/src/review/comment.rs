@@ -110,6 +110,13 @@ pub struct CommentImportPreparation {
 }
 
 #[derive(Debug, Serialize)]
+pub struct CommentAttachmentPreparation {
+    pub policy: ContentId,
+    pub operation: Operation,
+    pub sources: Vec<ContentId>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct CommentImportReceipt {
     pub evidence: CommentEvidence,
     pub attribution_revision: ContentId,
@@ -469,6 +476,57 @@ impl Repository {
             return Err(invalid("comment import policy head changed"));
         }
         Ok(preparation)
+    }
+
+    /// Prepare a distinct attachment intent at an exact open discussion head.
+    /// The caller must supply the independently pinned minimum authority checkpoint.
+    pub fn prepare_signed_comment_attachment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+        expected_head: ContentId,
+        transaction: TransactionId,
+    ) -> Result<CommentAttachmentPreparation> {
+        let input = &packet.request.input;
+        if transaction == input.transaction {
+            return Err(invalid(
+                "comment attachment requires a distinct local transaction",
+            ));
+        }
+        let verified = self.verify_comment_packet(anchor, remembered, packet)?;
+        if let PresentedPolicyDecision::Denied { reason } = verified.source_policy_decision {
+            return Err(invalid(&format!(
+                "comment is ineligible under the observed policy: {reason}"
+            )));
+        }
+        let (opening, _, _) = self.review_append_base(input.review, expected_head)?;
+        if opening != verified.preparation.opening {
+            return Err(invalid(
+                "comment attachment requires the original review opening",
+            ));
+        }
+        if self.head(&branch(input.review))? != Some(expected_head) {
+            return Err(Error::HeadChanged);
+        }
+        let context = CommentImportContext {
+            review: input.review,
+            review_branch: verified.preparation.review_branch,
+            opening,
+            observed_head: expected_head,
+            source_revision: packet.revision,
+            source_action: packet.request.action.body.id,
+            source_content: verified.signed_content,
+            import_transaction: transaction,
+        };
+        let mut sources = vec![context.source_content, context.source_revision];
+        sources.sort_unstable();
+        sources.dedup();
+        Ok(CommentAttachmentPreparation {
+            policy: verified.observed_policy,
+            operation: Operation::CommentAttachment(context),
+            sources,
+        })
     }
 
     fn comment_import_context(
