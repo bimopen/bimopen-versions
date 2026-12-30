@@ -741,3 +741,20 @@ working branch. The partial comparison reported one modified element and
 the modified element was selectable from the list. Returning from the
 viewer retained the selected working branch; reopening the repository
 confirmed both reference tips were unchanged.
+
+### Previous-geometry controls on the retained Casa pair
+
+At `679bc21`, a disposable copy of the retained Casa comparison pair
+was served locally and opened in headless Chrome with WebGL 2 through
+SwiftShader. The partial comparison reported one modified sofa and 58
+unchanged elements. Selecting the sofa exposed the controls to center on
+its previous and current geometry. The browser exercised the all,
+selected-only and hidden overlay modes and retained the sofa selection
+after moving the view. Rendered page frames differed when the overlay was
+hidden and when the view moved to the previous position. The Node suite
+separately verifies the exact draw ranges for selected-only mode.
+
+The local repository witness was unchanged. The copied repository,
+temporary browser profile and build directory were removed. This run
+covers the interaction on the retained partial Casa pair with software
+rendering.
