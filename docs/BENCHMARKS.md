@@ -4179,3 +4179,27 @@ This was a separate run under ordinary host load. Its initial commit
 time is not directly comparable with the paired run above. This phase
 checks full native repository integrity. It does not measure backup,
 restore, exchange, signed replay or BIM geometry.
+
+### Verification summary cache sizing at one million records
+
+A disposable experimental build from `03df641` changed only the full
+snapshot verifier's redb summary-cache setting from 16 MiB to 256 MiB.
+The selected-revision verifier was unchanged. Each run created a fresh
+repository with one million synthetic records and twenty point edits,
+then ran full verification. Both cache sizes reported the same
+2,000,589 objects, 106,067,581 canonical bytes and 21 revisions.
+
+| Run order | Summary cache (MiB) | Full verification (s) | Whole process peak RSS (MiB) |
+|---:|---:|---:|---:|
+| 1 | 16 | 40.171 | 443.79 |
+| 2 | 256 | 27.170 | 473.17 |
+| 3 | 256 | 24.753 | 473.21 |
+| 4 | 16 | 37.409 | 443.63 |
+
+Median verification time decreased from 38.790 s to 25.962 s, while
+median whole-process peak RSS increased by 29.5 MiB. Whole-process peak
+RSS includes both commit and verification and is different from the
+cache capacity setting. This is a small Linux experiment under ordinary
+host load, not a ten-million-record or low-memory-platform result. The
+production default was unchanged. The two builds and their corpora
+were removed.
