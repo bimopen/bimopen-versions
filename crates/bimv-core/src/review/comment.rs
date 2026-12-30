@@ -126,6 +126,12 @@ pub struct CommentAttachmentReceipt {
     pub replayed: bool,
 }
 
+#[derive(Debug)]
+pub struct SignedCommentAttachmentExport {
+    pub packet: SignedCommentPacket,
+    pub evidence: CommentAttachmentReceipt,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CommentImportReceipt {
     pub evidence: CommentEvidence,
@@ -547,6 +553,68 @@ impl Repository {
         packet: &SignedCommentPacket,
         importer: &SignedAction,
     ) -> Result<CommentAttachmentReceipt> {
+        self.apply_comment_attachment(anchor, remembered, packet, importer, None)
+    }
+
+    /// Verify both retained actions for one exact attachment and recover its packet.
+    /// The exact receipt must exist before any native write can be attempted.
+    pub fn export_signed_comment_attachment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        review: TransactionId,
+        revision: ContentId,
+    ) -> Result<SignedCommentAttachmentExport> {
+        let (item, _) = self.review_event(review, revision)?;
+        let Event::CommentAttachment {
+            opening,
+            packet,
+            importer_action,
+            importer_content,
+            applied_policy,
+        } = item.event
+        else {
+            return Err(invalid(
+                "review revision is not a signed comment attachment",
+            ));
+        };
+        if packet.request.input.review != review {
+            return Err(Error::Integrity(
+                "attachment packet belongs to a different review".into(),
+            ));
+        }
+        let retained = self.retained_action(anchor.domain(), importer_action)?;
+        let action = &retained.action;
+        let Operation::CommentAttachment(intent) = &action.body.operation else {
+            return Err(Error::Integrity(
+                "retained action is not a comment attachment".into(),
+            ));
+        };
+        if intent.opening != opening
+            || Some(intent.observed_head) != item.parent
+            || match_action(action, anchor, applied_policy, &action.body.operation)?
+                != importer_content
+        {
+            return Err(Error::Integrity(
+                "attachment event does not match the retained action".into(),
+            ));
+        }
+        let evidence =
+            self.apply_comment_attachment(anchor, remembered, &packet, action, Some(revision))?;
+        Ok(SignedCommentAttachmentExport {
+            packet: *packet,
+            evidence,
+        })
+    }
+
+    fn apply_comment_attachment(
+        &self,
+        anchor: &TrustAnchor,
+        remembered: Option<ContentId>,
+        packet: &SignedCommentPacket,
+        importer: &SignedAction,
+        required_receipt: Option<ContentId>,
+    ) -> Result<CommentAttachmentReceipt> {
         let Operation::CommentAttachment(intent) = &importer.body.operation else {
             return Err(invalid("recipient action is not a comment attachment"));
         };
@@ -595,13 +663,18 @@ impl Repository {
             &draft,
             self.draft_limits(),
         )?);
-        let replayed = {
+        let retained_revision = {
             let tx = self.db.begin_read()?;
             self.read_exact_draft_receipt(&tx, &draft, fingerprint)?
-                .is_some()
+                .map(|receipt| receipt.revision)
         };
+        if required_receipt.is_some() && required_receipt != retained_revision {
+            return Err(Error::Integrity(
+                "comment attachment does not match the retained receipt".into(),
+            ));
+        }
         let source = &packet.request.action;
-        if !replayed {
+        if retained_revision.is_none() {
             self.check_attachment_uniqueness(input.review, intent.observed_head, source)?;
         }
         let mut tx = self.db.begin_write()?;
@@ -609,6 +682,13 @@ impl Repository {
         check_comment_binding(&tx, input.review, anchor.domain(), review_branch)?;
         let receipt =
             self.draft_in_transaction(&tx, &draft, fingerprint, &mut tree::EditBudget::default())?;
+        if let Some(revision) = required_receipt
+            && (!receipt.replayed || receipt.revision != revision)
+        {
+            return Err(Error::Integrity(
+                "comment attachment receipt changed during inspection".into(),
+            ));
+        }
         let mut authority = self.authority_in_transaction(&tx, anchor, remembered)?;
         for action in [source, importer] {
             if receipt.replayed {

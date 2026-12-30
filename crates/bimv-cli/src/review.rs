@@ -156,6 +156,18 @@ pub(crate) enum ReviewCommand {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Verify a retained attachment and optionally save its original signed packet.
+    InspectCommentAttachment {
+        path: PathBuf,
+        review: TransactionId,
+        revision: ContentId,
+        #[command(flatten)]
+        authority: crate::AuthorityArgs,
+        #[arg(long)]
+        remembered_policy: Option<ContentId>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Import a signed comment and record its recipient's signed attribution.
     ImportCommentAttributed {
         path: PathBuf,
@@ -651,6 +663,35 @@ pub(crate) fn run(command: ReviewCommand) -> Result<Value> {
                 "confirmation": body.digest()?,
                 "body": body
             })
+        }
+        ReviewCommand::InspectCommentAttachment {
+            path,
+            review,
+            revision,
+            authority,
+            remembered_policy,
+            output,
+        } => {
+            let store = crate::trust::independent_store(&authority.trust_store, &path)?;
+            let repo = Repository::open(path)?;
+            let export = bimv_trust::repository::export_signed_comment_attachment(
+                &store,
+                &repo,
+                &authority.anchor(&repo)?,
+                remembered_policy,
+                review,
+                revision,
+            )?;
+            if let Some(path) = output {
+                crate::credentials::PublicOutput::new(path)?
+                    .publish_bounded(&export.packet, MAX_SIGNED_COMMENT_PACKET_BYTES as u64)?;
+            }
+            return Ok(json!({
+                "local_review":export.evidence,
+                "historical_author_verified":true,
+                "historical_importer_verified":true,
+                "shared_admission":false
+            }));
         }
         ReviewCommand::ImportCommentAttributed {
             path,

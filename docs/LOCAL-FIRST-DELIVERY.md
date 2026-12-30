@@ -450,6 +450,10 @@ destination head or policy advances before confirmation, prepare a new
 action. For a lost successful response, retry with the exact original
 packet and signed action. Attachment leaves the model branch heads in place. Closed or presently ineligible comments can still
 be inspected as signed packets.
+Use `review inspect-comment-attachment REPOSITORY REVIEW REVISION` with
+the authority arguments to verify both historical actions at a retained
+attachment revision. Add `--output PACKET` to save the original packet
+to a new file without overwriting an existing file.
 
 ### Retain a signed approval
 

@@ -30,8 +30,8 @@ pub use lifecycle::{ReplacementReceipt, ReplacementRequest};
 pub use comment::{
     CommentAttachmentPreparation, CommentAttachmentReceipt, CommentEvidence,
     CommentImportPreparation, CommentImportReceipt, CommentPacketObservation, CommentPreparation,
-    MAX_SIGNED_COMMENT_PACKET_BYTES, SignedCommentExport, SignedCommentInput, SignedCommentPacket,
-    SignedCommentReceipt, SignedCommentRequest,
+    MAX_SIGNED_COMMENT_PACKET_BYTES, SignedCommentAttachmentExport, SignedCommentExport,
+    SignedCommentInput, SignedCommentPacket, SignedCommentReceipt, SignedCommentRequest,
 };
 pub use publication::{PublicationEvidence, PublicationRequest, VerifiedReviewApproval};
 

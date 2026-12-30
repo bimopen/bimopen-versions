@@ -1621,6 +1621,41 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         history
     );
 
+    let attachment_revision_text = attached_revision.to_string();
+    let exported_attachment = temp.path().join("restored-attachment-packet.json");
+    let inspect_attachment = [
+        [
+            "review",
+            "inspect-comment-attachment",
+            p(&attached_restored),
+            &review,
+            &attachment_revision_text,
+        ]
+        .as_slice(),
+        recipient_args.as_slice(),
+        &["--output", p(&exported_attachment)],
+    ]
+    .concat();
+    let restored_witness = attached_restored.join(".bimv-storage/witness.json");
+    let before_attachment_inspection = fs::read(&restored_witness).unwrap();
+    let inspected = success(&inspect_attachment);
+    assert_eq!(inspected["historical_author_verified"], true);
+    assert_eq!(inspected["historical_importer_verified"], true);
+    assert_eq!(
+        inspected["local_review"]["source_author"],
+        attached["source_author"]
+    );
+    assert_eq!(inspected["local_review"]["importer"], attached["importer"]);
+    assert_eq!(
+        fs::read(&exported_attachment).unwrap(),
+        fs::read(&packet).unwrap()
+    );
+    refuse(&inspect_attachment, "already exists");
+    assert_eq!(
+        fs::read(&restored_witness).unwrap(),
+        before_attachment_inspection
+    );
+
     let importer_file = temp.path().join("signed-importer-action.json");
     fs::write(
         &importer_file,
