@@ -4072,3 +4072,34 @@ The direct path compares mesh keys without constructing transient lookup
 data. This synthetic measurement excludes collection, parsing, network,
 GPU upload and rendering. It does not represent browser interaction
 latency or a complete large BIM model.
+
+### Independent-floor storage scale repeat
+
+The locked offline Linux x86-64 release example `bimv-core/local_scale`
+was rerun at `ecf965b53cc2b9b91ab48404e461a03c1217ea8c`. The built
+executable SHA-256 was
+`9f3123ac9a0c2d726faad902aff714049ae31ba56a7e45ce7777d3e642b0c38a`.
+Each size ran in a separate fresh repository with the independent floor
+enabled and twenty point edits. Each edit checked its old and new values
+at the corresponding exact revisions. Commit timing excludes generation
+of the initial input vector. Peak RSS and wall time cover the full
+process, including construction and cleanup.
+
+| Records | Initial commit (s) | Edit median (ms) | Edit p95 (ms) | Max model object reads/edit | Peak RSS (MiB) | Whole process (s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 1.152 | 8.029 | 8.961 | 69 | 60.16 | 1.34 |
+| 1,000,000 | 17.882 | 10.282 | 22.078 | 73 | 442.89 | 18.43 |
+| 10,000,000 | 226.873 | 10.333 | 13.059 | 81 | 2,167.22 | 229.15 |
+
+The largest run inserted 20,000,001 native objects in its initial
+commit. Its database had an apparent length of 4,294,971,392 bytes and
+retained redo occupied 2,200,122,680 bytes. The maximum new canonical
+object bytes per single edit was 4,848. Model object reads exclude native
+database page I/O. The temporary repositories and executable were removed.
+
+The 10-million-record initial commit took longer than the historical
+155.084 s measurement above, while peak RSS was lower. These are separate
+runs on different source revisions and machine conditions. A paired run
+would be needed to attribute either difference to code. This repeat uses
+synthetic opaque 16-byte values and does not qualify geometry, full
+repository verification, recovery, exchange or native BIM session latency.
