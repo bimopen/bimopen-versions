@@ -216,8 +216,14 @@ German sharp S, Greek final sigma, a ligature and dotted I. The folded
 UTF-8 length can exceed the display length: 100 capital dotted I
 characters grow from 200 to 300 bytes. Both lengths need their own checks.
 This verifies the proposed algorithm against one reference version.
-The production Rust dependency, pinned Unicode version and native
-filesystem qualification remain open.
+The production Rust dependency and pinned Unicode version remain open.
+A native Linux ext4 probe created distinct entries for each of the
+case-only, composed-accent and sharp-S pairs that collide under the
+proposed key. It also read back exact UTF-8 filenames in Arabic, Chinese,
+Japanese, Korean, Czech, Polish and Russian. This confirms why import
+needs portable collision checks even when the source filesystem allows
+both names. It does not qualify the application exporter or other native
+filesystems.
 
 ### Storage and transfer implementation sequence
 
