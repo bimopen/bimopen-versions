@@ -4024,3 +4024,30 @@ were 15.17 before and 14.68 after the requests. This measures the
 local server and checksum client without browser rendering or WAN
 transport. Server RSS includes repository caches and temporary
 verification allocations. The test did not measure browser memory.
+
+### Exact revision verification on two native sample branches (2026-12-30)
+
+A Linux x86-64 release run at `b17cfdd` imported disposable copies of
+Casa and Garden into independent branches in one LocalDraft replica.
+Each verification opened the same replica in a fresh CLI process.
+All six calls used a 32 MiB per-object allowance. Wall time includes
+process startup, and peak RSS is per process.
+
+| Selection | Trials (s) | Peak RSS (KiB) | Verified objects | Verified object bytes |
+|---|---:|---:|---:|---:|
+| Exact Casa revision | 0.03 / 0.01 | 20,256 / 20,400 | 1,651 | 290,753 |
+| Exact Garden revision | 0.24 / 0.25 | 73,980 / 74,124 | 2,839 | 47,404,418 |
+| Entire replica | 0.24 / 0.26 | 74,036 / 73,936 | 4,480 | 47,694,487 |
+
+Trial order was Casa, full, Garden, Garden, full, Casa. One-minute
+load averages were 9.95 at the start and 9.39 at the end. Exact
+verification returned only the requested revision; full verification
+returned both branch heads and both revisions. The native samples
+were used only as local test inputs. Both original archive checksums
+and both retained branch heads matched before and after the test.
+
+The Garden closure accounts for almost all verified bytes, so selecting
+it yields little wall-time improvement on this fixture. Selecting Casa
+avoids that unrelated payload. The comparison measures local integrity
+inspection of raw records, with no geometry regeneration, remote
+replication or native editor application.
