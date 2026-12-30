@@ -170,7 +170,9 @@ received revisions still accessible in the selector. Refresh retains the
 loaded history when the selected branch and exact head are unchanged.
 If a native publication holds the storage floor, the branch page
 returns a retryable response without replacing the visible branch list
-or selection. Refresh again to retrieve verified live references.
+or selection. The browser retries the same page up to twice using the
+server's retry delay. If the floor remains busy, refresh or retry loading
+the next page.
 The page reads the exact head's message without
 traversing the revision graph. Selecting the model opens its read-only viewer
 at that revision. Branch history allows opening an older revision and

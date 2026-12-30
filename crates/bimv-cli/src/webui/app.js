@@ -79,7 +79,10 @@
     if (!response.ok) {
       const error = new Error(await response.text());
       error.status = response.status;
-      error.retryable = response.status === 503 && response.headers.has("Retry-After");
+      const retryAfter = response.headers.get("Retry-After");
+      if (response.status === 503 && /^\d+$/.test(retryAfter ?? "")) {
+        error.retryDelay = Math.min(5, Math.max(1, Number(retryAfter))) * 1000;
+      }
       throw error;
     }
     return response.json();
@@ -126,18 +129,30 @@
     const request = ++branchRequest;
     const query = new URLSearchParams({ limit: "64" });
     if (after) query.set("after", after);
-    let data, project;
+    let data;
+    for (let attempt = 0; request === branchRequest; attempt++) {
+      try {
+        data = await api(`/api/branches?${query}`);
+        break;
+      } catch (error) {
+        if (request !== branchRequest) return;
+        if (error.retryDelay === undefined) throw error;
+        status.classList.remove("error");
+        if (attempt === 2) {
+          status.textContent = "Branch update is still busy. Select Refresh or retry loading the next page.";
+          return;
+        }
+        status.textContent = "Branch update is busy. Retrying…";
+        await new Promise(resolve => setTimeout(resolve, error.retryDelay));
+      }
+    }
+    if (request !== branchRequest) return;
+    let project = null;
     try {
-      [data, project] = await Promise.all([
-        api(`/api/branches?${query}`),
-        projectId === null ? api("/api/project") : null,
-      ]);
+      if (projectId === null) project = await api("/api/project");
     } catch (error) {
       if (request !== branchRequest) return;
-      if (!error.retryable) throw error;
-      status.textContent = "Branch update is temporarily busy. Select Refresh to retry.";
-      status.classList.remove("error");
-      return;
+      throw error;
     }
     if (request !== branchRequest) return;
     if (project) {
