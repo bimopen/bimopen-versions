@@ -320,6 +320,17 @@
       batch.indicesUsed += indices.length;
     }
 
+    function addPrevious(object, mesh) {
+      state.previous ??= meshBuffers();
+      const buffers = state.previous;
+      object.previousRange ??= {
+        start: buffers.indexCount + (buffers.batch?.indicesUsed ?? 0),
+        count: 0,
+      };
+      queueMesh(buffers, mesh);
+      object.previousRange.count += mesh.indices.length;
+    }
+
     const elements = new Map();
     state.elementCount = 0;
     state.changedElements = [];
@@ -354,8 +365,7 @@
       state.objects.push(object);
       if (previousMesh) {
         object.previousCenter = objectCenter([previousMesh]);
-        state.previous ??= meshBuffers();
-        queueMesh(state.previous, previousMesh);
+        addPrevious(object, previousMesh);
       }
     };
 
@@ -374,8 +384,7 @@
             object.count += mesh.positions.length / 3;
             object.indexCount += mesh.indices.length;
           } else {
-            state.previous ??= meshBuffers();
-            queueMesh(state.previous, previousParts[next - parts.length]);
+            addPrevious(object, previousParts[next - parts.length]);
           }
           next += 1;
           if (next % 32 === 0) {
@@ -611,20 +620,23 @@
 
   function drawComparison(state, width, height) {
     const { gl, previous } = state;
+    const previousRange = !previous || state.previousVisibility === "hidden" ? null
+      : state.previousVisibility === "selected" ? state.objects[state.selected]?.previousRange
+      : { start: 0, count: previous.indexCount };
     filterSurfaces(state, 1);
     drawTranslucent(state, () => drawComparisonLayer(state, pass.comparison, "context"));
-    if (previous) {
+    if (previousRange) {
       // Put the translucent fill behind solid changes and keep the dashed outline visible.
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.bindVertexArray(previous.vao);
       filterSurfaces(state, 0);
-      drawTranslucent(state, () => drawRange(state, pass.previous, 0, previous.indexCount));
+      drawTranslucent(state, () => drawRange(state, pass.previous, previousRange.start, previousRange.count));
       bindGeometry(state, state.colorBuffer, width / height);
     }
     gl.clear(gl.DEPTH_BUFFER_BIT);
     filterSurfaces(state, 2);
     drawComparisonLayer(state, pass.comparison, "changes");
-    if (previous) drawOutline(state, width, height);
+    if (previousRange) drawOutline(state, width, height, null, previousRange);
   }
 
   function drawTranslucent(state, drawLayer) {
@@ -872,7 +884,7 @@
     gl.deleteProgram(outline.program);
   }
 
-  function drawOutline(state, width, height, selected) {
+  function drawOutline(state, width, height, selected, previousRange) {
     if (state.outlineUnavailable) return;
     const { gl } = state;
     const scale = Math.min(1, 2048 / Math.max(width, height));
@@ -911,7 +923,7 @@
         drawElement(state, selected, pass.mask);
       } else {
         gl.bindVertexArray(state.previous.vao);
-        drawRange(state, pass.mask, 0, state.previous.indexCount);
+        drawRange(state, pass.mask, previousRange.start, previousRange.count);
       }
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1182,6 +1194,8 @@
     const diffSidebar = document.querySelector("#model-diff-sidebar");
     const diffSearch = document.querySelector("#model-diff-search");
     const diffResults = document.querySelector("#model-diff-results");
+    const previousOptions = document.querySelector("#model-previous-options");
+    const previousVisibility = document.querySelector("#model-previous-visibility");
     const diffPagination = document.querySelector("#model-diff-pagination");
     const diffPrevious = document.querySelector("#model-diff-previous");
     const diffNext = document.querySelector("#model-diff-next");
@@ -1223,6 +1237,7 @@
       results.replaceChildren();
       diffResults.replaceChildren();
       diffLegend.hidden = true;
+      previousOptions.hidden = true;
       diffPagination.hidden = true;
       diffSearch.disabled = true;
       changeMatches = [];
@@ -1921,6 +1936,9 @@
         diffLegend.append(previous);
       }
       diffLegend.hidden = false;
+      previousOptions.hidden = !renderer.previous;
+      renderer.previousVisibility = "all";
+      previousVisibility.value = "all";
       const coverage = comparison.flatMap(({ scene, label }) => {
         const omissions = sceneOmissions(scene);
         return omissions.length ? [`${label}: ${omissions.join(" · ")}`] : [];
@@ -1983,6 +2001,12 @@
       diffNext.disabled = changePage + 1 >= pages;
       document.querySelector("#model-diff-page").textContent = pages ? `${changePage + 1} / ${pages}` : "";
     }
+
+    previousVisibility.addEventListener("change", () => {
+      if (!renderer?.comparison) return;
+      renderer.previousVisibility = previousVisibility.value;
+      scheduleDraw();
+    });
 
     diffSearch.addEventListener("input", () => {
       changePage = 0;

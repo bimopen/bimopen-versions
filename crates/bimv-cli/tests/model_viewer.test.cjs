@@ -845,6 +845,39 @@ test("grouped comparisons ignore mesh reorder and retain all previous parts of a
   assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
 });
 
+test("previous geometry can be limited to the selected element or hidden", async () => {
+  const { viewer, requests, node, passes, ranges } = browser();
+  viewer.selectComparison("project", "before", "after", "base", "target");
+  viewer.setActive(true);
+  requests[0].resolve(comparisonScene("before", [[1, "Wall", 0, "3 m"], [2, "Column", 2, "3 m"]]));
+  await tick();
+  requests[1].resolve(comparisonScene("after", [[1, "Wall", 1, "3 m"], [2, "Column", 3, "3 m"]]));
+  await tick();
+  const control = node("#model-previous-visibility");
+  assert.equal(node("#model-previous-options").hidden, false);
+  assert.equal(control.value, "all");
+  passes.length = 0;
+  ranges.length = 0;
+  control.value = "selected";
+  control.fire("change");
+  assert.ok(passes.every(([mode]) => mode !== 8));
+
+  node("#model-diff-results").children[1].fire("click");
+  assert.equal(node("#model-selection").textContent, "Selected: Column");
+  assert.deepEqual(passes.filter(([mode]) => mode === 8), [[8, 0, 0], [8, 0, 0]]);
+  assert.ok(passes.some(([mode, , , dashed]) => mode === 3 && dashed === 1));
+  assert.deepEqual(ranges.filter(({ pass }) => pass === 8), [
+    { pass: 8, count: 3, offset: 12 },
+    { pass: 8, count: 3, offset: 12 },
+  ]);
+
+  passes.length = 0;
+  control.value = "hidden";
+  control.fire("change");
+  assert.ok(passes.every(([mode, , , dashed]) => mode !== 8 && !(mode === 3 && dashed === 1)));
+  assert.equal(node("#model-selection").textContent, "Selected: Column");
+});
+
 test("one element row and selection survive refinement with interleaved mesh parts", async () => {
   const { viewer, requests, node } = browser();
   viewer.selectRevision("project", "saved", "main");

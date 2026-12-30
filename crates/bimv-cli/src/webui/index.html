@@ -144,6 +144,13 @@
           <aside class="model-project-sidebar">
             <section id="model-diff-sidebar" hidden>
               <h2>Changed elements</h2>
+              <label id="model-previous-options" class="diff-search" hidden>Previous geometry
+                <select id="model-previous-visibility">
+                  <option value="all">All modified elements</option>
+                  <option value="selected">Selected element only</option>
+                  <option value="hidden">Hidden</option>
+                </select>
+              </label>
               <label class="diff-search">Find a change <input id="model-diff-search" type="search" autocomplete="off" placeholder="Name, category or change"></label>
               <div id="model-diff-results" class="model-diff-results"></div>
               <div id="model-diff-pagination" class="model-diff-pagination" hidden>

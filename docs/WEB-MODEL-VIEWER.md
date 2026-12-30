@@ -237,7 +237,9 @@ block. Both sides share the browser's scene
 budget. Matching elements can show changes and previous geometry.
 When a selected change has previous geometry, the properties panel can
 center the camera on either version without changing the selection,
-zoom, orientation or section box.
+zoom, orientation or section box. Use the previous geometry control in
+the changes panel to show all previous meshes, only the selected element
+or hide the overlay. The setting affects both the fill and dashed outline.
 Elements present on just one side have unknown coverage. A change that
 moves an element outside the loaded blocks can therefore remain unclassified.
 
