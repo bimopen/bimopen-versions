@@ -293,6 +293,46 @@ retained at the presented policy after native closure verification.
 External validation, profile transition ergonomics and protected
 publication remain separate.
 
+### D-08. Reconcile divergent signed review comments
+
+A reviewer can sign a comment offline against a retained review opening,
+model anchor, parent discussion event, transaction and policy. If two
+reviewers do this independently from the same parent, the current exact
+packet importer can activate one path only. The existing discussion
+reader walks first parents. Giving the discussion a second parent alone
+would leave comments on that path undiscoverable through the current
+reader.
+
+| Option | Consequence |
+|---|---|
+| A separate retained import into the destination discussion | Keep the original signed action and source revision as immutable evidence. An explicit import event on the destination discussion links to that evidence and records the recipient and current policy separately. Existing discussion order remains stable. Closure verification, backup and exchange must retain the original evidence with the import. |
+| A discussion DAG with explicit integration | Keep both independently authored paths as discussion ancestry. Every reader, cursor, approval context and export must handle multiple parents and give a stable order to concurrent comments. Exact legacy histories remain readable as linear discussions. |
+
+The initial recommendation is a separate retained import for comments.
+Preserve the exact source envelope and verify its original review,
+anchor, policy and revision before presenting an import. Bind the new
+action to the destination review and exact destination discussion head.
+The displayed author comes from verified source evidence. The person
+or delegated service that attaches the comment is recorded separately.
+Import does not reopen a closed proposal, transfer an approval to a
+different candidate, or move a model branch. The current version-1
+exact importer can remain available for linear transfers.
+
+Questions to settle before writing this path are whether historical
+comments from a superseded policy may become visible on an active
+proposal, which current permission is needed to attach them, and
+whether a closed proposal accepts archival attachment. Automatic
+attachment would require an explicit delegation policy.
+
+Qualification should create two replicas with one signed comment each
+at the same original parent. Exchange the source evidence, preserve
+both authors and anchors, retry a lost import response, and verify
+backup and restore. Exercise a stale destination, a changed source
+envelope, repeated source delivery, a closed proposal and a revoked
+source author. For a transfer outside the accepted policy, test that
+the packet can be retained as evidence without becoming an active
+discussion entry.
+
 The [signed publication evaluator](LOCAL-FIRST-DELIVERY.md#prepare-and-inspect-signed-publication-evidence)
 checks a caller-selected approval set and publisher signature without
 moving refs. Registered branch identities still permit ordinary
