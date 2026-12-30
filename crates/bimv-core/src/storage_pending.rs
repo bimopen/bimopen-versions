@@ -155,15 +155,10 @@ fn read_only(database: Database, floor: &Floor) -> Result<Repository> {
         authority_cache: Default::default(),
     })
 }
-fn image(
-    source: &Path,
-    output: &mut impl Write,
-    limits: PreparedRecoveryLimits,
-    start: Instant,
-) -> Result<SourceImage> {
+fn image_metadata(source: &Path, max_bytes: u64) -> Result<Option<fs::Metadata>> {
     let metadata = match fs::symlink_metadata(source) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SourceImage::Absent),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -171,9 +166,21 @@ fn image(
             "prepared source database is not a real regular file",
         ));
     }
-    if metadata.len() > limits.max_database_bytes {
+    if metadata.len() > max_bytes {
         return Err(Error::Limit("prepared recovery native file bytes"));
     }
+    Ok(Some(metadata))
+}
+
+fn image(
+    source: &Path,
+    output: &mut impl Write,
+    limits: PreparedRecoveryLimits,
+    start: Instant,
+) -> Result<SourceImage> {
+    let Some(metadata) = image_metadata(source, limits.max_database_bytes)? else {
+        return Ok(SourceImage::Absent);
+    };
     let mut input = File::open(source)?;
     let opened = input.metadata()?;
     if !opened.is_file() || opened.len() != metadata.len() {
@@ -258,6 +265,10 @@ impl Repository {
             return Err(quarantine("prepared recovery requires a prepared witness"));
         };
         let source = fs::canonicalize(source.as_ref())?;
+        let source_database = source.join("repository.redb");
+        // Refuse an unusable source before reconstructing retained history.
+        // Copying and final revalidation still check the live file independently.
+        image_metadata(&source_database, limits.max_database_bytes)?;
         let temporary_root = staging_root(&source, &std::env::temp_dir())?;
         let staging =
             crate::private_temp::directory("bimv-prepared-recovery-", Some(&temporary_root))?;
@@ -318,7 +329,7 @@ impl Repository {
             .snapshot;
         let actual_path = staging.path().join("actual.redb");
         let mut copied = File::create(&actual_path)?;
-        let source_image = image(&source.join("repository.redb"), &mut copied, limits, start)?;
+        let source_image = image(&source_database, &mut copied, limits, start)?;
         copied.flush()?;
         drop(copied);
         let (actual, actual_snapshot, reason) = if source_image == SourceImage::Absent {
@@ -1300,6 +1311,24 @@ mod tests {
         }
         assert_eq!(snapshot(&fixture.path), before);
     }
+    #[test]
+    fn oversized_source_is_refused_before_replaying_retained_history() {
+        let fixture = fixture();
+        let before = snapshot(&fixture.path);
+        let limits = PreparedRecoveryLimits {
+            max_database_bytes: 1,
+            recovery: RecoveryLimits {
+                max_redo_bytes: 0,
+                ..RecoveryLimits::default()
+            },
+        };
+        assert!(matches!(
+            Repository::prepare_storage_recovery(&fixture.path, limits),
+            Err(Error::Limit("prepared recovery native file bytes"))
+        ));
+        assert_eq!(snapshot(&fixture.path), before);
+    }
+
     #[test]
     fn missing_or_corrupt_retained_evidence_does_not_prepare_candidates() {
         for missing in [true, false] {
