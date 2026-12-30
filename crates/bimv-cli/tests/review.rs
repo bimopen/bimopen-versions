@@ -1081,7 +1081,7 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         ControlChange::Enroll {
             subject: Subject::User(importer),
             public_key: importer_signer.public_key(),
-            permissions: vec![Permission::Import],
+            permissions: vec![Permission::Comment, Permission::Import],
         },
     );
     repo.enable_signed_realization(
@@ -1276,6 +1276,72 @@ fn signed_comment_and_author_evidence_survive_revocation_and_restore() {
         "revision differs from reconstructed revision",
     );
     assert_eq!(fs::read(&replica_witness).unwrap(), before_import);
+
+    let divergent = temp.path().join("divergent-replica");
+    success(&["restore", p(&base_backup), p(&divergent)]);
+    let divergent_tx = tx(115).to_string();
+    let divergent_action = ActionId::from_bytes([116; 16]).to_string();
+    let mut divergent_prepare = prepare;
+    divergent_prepare[2] = p(&divergent);
+    divergent_prepare[7] = &divergent_tx;
+    divergent_prepare[9] = "Check the clearance.";
+    divergent_prepare[17] = &divergent_action;
+    divergent_prepare[19] = &importer_text;
+    divergent_prepare[21] = &importer_credential_text;
+    let divergent_signature = sign(&divergent_prepare, &mut importer_signer);
+    let divergent_action_file = temp.path().join("divergent-action.json");
+    fs::write(
+        &divergent_action_file,
+        serde_json::to_vec(&divergent_signature).unwrap(),
+    )
+    .unwrap();
+    let divergent_add = [
+        ["review", "add-signed-comment"].as_slice(),
+        &divergent_prepare[2..12],
+        recipient_args.as_slice(),
+        &[
+            "--expected-policy",
+            &policy_text,
+            "--action",
+            p(&divergent_action_file),
+        ],
+    ]
+    .concat();
+    let divergent_saved = success(&divergent_add);
+    let divergent_evidence = &divergent_saved["local_review"]["evidence"];
+    assert_eq!(
+        divergent_evidence["author"],
+        json!({"kind":"user","id":importer})
+    );
+    assert_ne!(divergent_evidence["revision"], revision);
+
+    let divergent_witness = divergent.join(".bimv-storage/witness.json");
+    let before_divergent_inspection = fs::read(&divergent_witness).unwrap();
+    let mut divergent_inspect = inspect_packet.clone();
+    divergent_inspect[2] = p(&divergent);
+    let observation = success(&divergent_inspect);
+    assert_eq!(observation["historical_author_verified"], true);
+    assert_eq!(observation["shared_admission"], false);
+    assert_eq!(
+        observation["packet_observation"]["author"],
+        evidence["author"]
+    );
+    assert_eq!(
+        observation["packet_observation"]["expected_parent"],
+        opening
+    );
+    assert_eq!(observation["packet_observation"]["parent_matches"], false);
+    assert_eq!(
+        observation["packet_observation"]["observed_head"],
+        divergent_evidence["revision"]
+    );
+    let mut divergent_import = import.clone();
+    divergent_import[2] = p(&divergent);
+    refuse(&divergent_import, "head changed");
+    assert_eq!(
+        fs::read(&divergent_witness).unwrap(),
+        before_divergent_inspection
+    );
 
     let imported = success(&import);
     assert_eq!(imported["importer_attribution"], "unattributed-local");
