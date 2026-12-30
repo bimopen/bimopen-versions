@@ -1513,11 +1513,7 @@ impl<'repo> Service<'repo> {
                     &mut cx,
                 )?;
                 Ok(Reply::IntegrationWorkspaces {
-                    workspaces: page
-                        .workspaces
-                        .into_iter()
-                        .map(crate::workflow::status)
-                        .collect(),
+                    workspaces: page.workspaces.into_iter().map(replay::status).collect(),
                     next_after: page.next_after,
                 })
             }

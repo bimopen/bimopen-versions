@@ -113,6 +113,13 @@ pub(super) struct Response {
     pub model_changed: bool,
 }
 
+pub(super) fn status(description: WorkflowWorkspaceDescription) -> Value {
+    let source_branch = description.destination_branch.clone();
+    let mut status = commands::status(description);
+    status["source_branch"] = json!(source_branch);
+    status
+}
+
 impl Replay<'_> {
     fn describe(
         &self,
@@ -206,7 +213,7 @@ impl Replay<'_> {
                 json!({"genesis":receipt.revision,"checkpoint":receipt.revision,"workspace_receipt":receipt,
                     "workspace_branch":workspace,"candidate_branch":candidate,"archive_branch":archive,"source_revisions":sources.len()})
             }
-            Request::Status { workspace } => commands::status(self.describe(workspace, cx)?),
+            Request::Status { workspace } => status(self.describe(workspace, cx)?),
             Request::Conflicts {
                 workspace,
                 offset,

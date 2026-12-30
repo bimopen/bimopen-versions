@@ -963,7 +963,10 @@ choices with `resolve_replay`. Use `advance_replay` for each step and call
 `publish_replay` on the ready checkpoint only after confirmation. The
 publication result supplies the mapped working tip and whether the edit
 baseline closed. `cancel_replay` closes the workspace without moving the
-working branch. After a restart, `EditorClient::replay_workspaces` can
+working branch. Replay rows and exact status replies report the
+`source_branch`. The Rust client checks it against its configured branch
+when present. Older owners may omit the field.
+After a restart, `EditorClient::replay_workspaces` can
 recover the current checkpoint even if the previous response was lost.
 
 For a conflict-only list, use `EditorClient::integration_conflicts` or

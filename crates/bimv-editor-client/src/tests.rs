@@ -1169,3 +1169,39 @@ fn edit_open_progress_is_optional_but_cannot_regress_or_mismatch_completion() {
         assert!(matches!(client.head(), Err(Error::Closed)));
     }
 }
+
+#[test]
+fn replay_discovery_refuses_a_mismatched_source_branch() {
+    let target = target();
+    let mut ready = greeting(&target, MAX_FRAME_BYTES);
+    ready["replay_workspace_pages"] = json!(true);
+    let operation = bimv_core::WorkflowOperationId::from_bytes([1; 16]);
+    let revision = ContentId::hash(b"revision");
+    let row = json!({
+        "kind": "linear-replay",
+        "workspace_branch": format!("workflow/editor-replay/{operation}"),
+        "model_branch": format!("workflow/candidate/{operation}"),
+        "genesis": revision, "checkpoint": revision,
+        "state": {"phase": "ready", "next_index": 1, "mapped_tip": revision, "mapping_digest": revision},
+    });
+    for source in [None, Some("main"), Some("other")] {
+        let mut row = row.clone();
+        if let Some(source) = source {
+            row["source_branch"] = json!(source);
+        }
+        let reply =
+            json!({"version":1,"id":1,"ok":true,"result":{"workspaces":[row],"next_after":null}});
+        let mut client =
+            EditorClient::connect(frames(&[ready.clone(), reply]), Vec::new(), target.clone())
+                .unwrap();
+        let page = client.replay_workspaces(None, 1);
+        if source == Some("other") {
+            assert!(matches!(
+                page,
+                Err(Error::Protocol("invalid replay workspace row"))
+            ));
+        } else {
+            assert_eq!(page.unwrap().workspaces[0].source_branch.as_deref(), source);
+        }
+    }
+}

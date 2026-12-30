@@ -2939,6 +2939,7 @@ fn rust_client_rebases_onto_an_offline_received_branch_and_publishes_only_local_
     assert_eq!(saved.state.phase, ReplayPhase::Ready);
     assert_eq!(saved.workspace, advanced.checkpoint.workspace);
     assert_eq!(saved.candidate_branch, started.candidate_branch);
+    assert_eq!(saved.source_branch.as_deref(), Some("main"));
     let workspace = saved.workspace;
     client.open_edit(source_tip).unwrap();
     assert!(matches!(

@@ -38,13 +38,19 @@ pub struct SavedReplay {
     pub workspace_branch: String,
     #[serde(rename = "model_branch")]
     pub candidate_branch: String,
+    /// Absent when the owner predates source branch reporting.
+    pub source_branch: Option<String>,
     pub state: ReplayState,
     kind: String,
 }
 
 impl SavedReplay {
-    fn valid(&self) -> bool {
+    fn matches_branch(&self, branch: &str) -> bool {
         self.kind == "linear-replay"
+            && self
+                .source_branch
+                .as_deref()
+                .is_none_or(|source| source == branch)
             && self
                 .workspace_branch
                 .strip_prefix(REPLAY_PREFIX)
@@ -228,7 +234,8 @@ impl<R: Read, W: Write> EditorClient<R, W> {
         let mut previous = after;
         for row in &page.workspaces {
             let name = row.workspace_branch.as_str();
-            if !row.valid() || previous.is_some_and(|prev| name <= prev) {
+            if !row.matches_branch(&self.target.branch) || previous.is_some_and(|prev| name <= prev)
+            {
                 return self.protocol_error("invalid replay workspace row");
             }
             previous = Some(name);
@@ -247,7 +254,9 @@ impl<R: Read, W: Write> EditorClient<R, W> {
 
     pub fn replay_status(&mut self, workspace: ReplayWorkspace) -> Result<ReplayState> {
         let reply: Reply<SavedReplay> = self.replay_request(Command::Status { workspace })?;
-        if reply.edit_session_closed || reply.replay.workspace != workspace || !reply.replay.valid()
+        if reply.edit_session_closed
+            || reply.replay.workspace != workspace
+            || !reply.replay.matches_branch(&self.target.branch)
         {
             return self.protocol_error("invalid replay workspace status");
         }
