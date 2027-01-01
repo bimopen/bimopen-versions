@@ -62,13 +62,6 @@ fn artifact(identity: &[u8], record_root: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
-fn directory(bytes: &[u8], id: ContentId) -> Result<ProjectDirectory> {
-    if ContentId::hash(bytes) != id {
-        return Err(Error::Integrity("fixture directory ID mismatch".into()));
-    }
-    ProjectDirectory::decode_experimental(bytes, LIMITS)
-}
-
 fn apply(db: &Database, revision: ContentId, incoming: &[&[u8]]) -> Result<()> {
     let write = db.begin_write()?;
     {
@@ -110,18 +103,19 @@ fn apply(db: &Database, revision: ContentId, incoming: &[&[u8]]) -> Result<()> {
         }
         let mut context =
             OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)?;
-        let root = envelope.directory_root;
-        directory(load(root)?.value(), root)?.visit_artifacts(
+        envelope.verify_experimental_content(
+            LIMITS,
             4,
             &mut context,
-            |id, _| directory(load(id)?.value(), id),
-            |id, context| {
+            |id, max_bytes| {
                 let value = load(id)?;
                 let bytes = value.value();
-                if ContentId::hash(bytes) != id {
-                    return Err(Error::Integrity("fixture artifact ID mismatch".into()));
+                if bytes.len() > max_bytes {
+                    return Err(Error::Limit("fixture object bytes"));
                 }
-                let descriptor = ProjectArtifact::decode_experimental(bytes, PROJECT, context)?;
+                Ok(bytes.to_vec())
+            },
+            |descriptor, _| {
                 let root = descriptor.record_root.ok_or_else(|| {
                     Error::Integrity("missing fixture record root commitment".into())
                 })?;

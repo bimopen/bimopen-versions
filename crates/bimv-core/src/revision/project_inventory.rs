@@ -6,7 +6,9 @@ use super::{
 };
 use crate::{
     ContentId, Error, ProjectId, Result, TransactionId,
+    adapter::OperationContext,
     codec::{Reader, put_bytes},
+    project_directory::{DirectoryEncodingLimits, ProjectArtifact, ProjectDirectory},
 };
 
 const PREFIX: &[u8] = b"BIMV-PROJECT-REVISION-EXPERIMENT\x01";
@@ -25,6 +27,41 @@ pub struct ProjectInventoryRevision {
 impl ProjectInventoryRevision {
     pub fn content(&self) -> RevisionContent {
         RevisionContent::Inventory(self.directory_root)
+    }
+
+    /// Verify the directory and artifact descriptor closure. The object
+    /// loader must check the supplied byte ceiling before copying bytes.
+    /// The record verifier checks the payload against the exact declaration.
+    /// Parent ancestry is checked separately.
+    pub fn verify_experimental_content(
+        &self,
+        directory_limits: DirectoryEncodingLimits,
+        max_depth: usize,
+        context: &mut OperationContext<'_>,
+        load_object: impl Fn(ContentId, usize) -> Result<Vec<u8>>,
+        mut verify_records: impl FnMut(&ProjectArtifact, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let load_directory = |id, context: &mut OperationContext<'_>| {
+            let bytes = checked_object(
+                id,
+                directory_limits.max_encoded_bytes,
+                &load_object,
+                context,
+            )?;
+            context.charge_input(bytes.len())?;
+            ProjectDirectory::decode_experimental(&bytes, directory_limits)
+        };
+        let root = load_directory(self.directory_root, context)?;
+        root.visit_artifacts(max_depth, context, load_directory, |id, context| {
+            let bytes = checked_object(
+                id,
+                context.limits().max_metadata_bytes,
+                &load_object,
+                context,
+            )?;
+            let artifact = ProjectArtifact::decode_experimental(&bytes, self.project, context)?;
+            verify_records(&artifact, context)
+        })
     }
 
     /// Encode a standalone experimental envelope for qualification fixtures.
@@ -81,6 +118,26 @@ impl ProjectInventoryRevision {
             message,
         })
     }
+}
+
+fn checked_object(
+    id: ContentId,
+    max_bytes: usize,
+    load: &impl Fn(ContentId, usize) -> Result<Vec<u8>>,
+    context: &mut OperationContext<'_>,
+) -> Result<Vec<u8>> {
+    context.check()?;
+    let bytes = load(id, max_bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(Error::Limit("project inventory object bytes"));
+    }
+    context.charge_work(bytes.len())?;
+    if ContentId::hash(&bytes) != id {
+        return Err(Error::Integrity(
+            "project inventory object ID mismatch".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
