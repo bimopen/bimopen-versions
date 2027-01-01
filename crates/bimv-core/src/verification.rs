@@ -621,13 +621,36 @@ pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'stat
     start: Instant,
     done: impl FnOnce(&redb::Table<'_, &'static [u8], &'static [u8]>, VerificationReport) -> Result<U>,
 ) -> Result<U> {
+    verify_selected_objects_then(
+        tables,
+        project,
+        allow_merge,
+        (revisions, ExpectedKind::RevisionFamily),
+        limits,
+        start,
+        done,
+    )
+}
+
+fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, U>(
+    tables: IntegrityTables<'_, T>,
+    project: ProjectId,
+    allow_merge: bool,
+    selected: (&[ContentId], ExpectedKind),
+    limits: MaintenanceLimits,
+    start: Instant,
+    done: impl FnOnce(&redb::Table<'_, &'static [u8], &'static [u8]>, VerificationReport) -> Result<U>,
+) -> Result<U> {
+    let (roots, kind) = selected;
     limits.deadline(start)?;
-    if revisions.is_empty() {
-        return Err(Error::Invalid("empty selected revision closure".into()));
+    if roots.is_empty() {
+        return Err(Error::Invalid("empty selected object closure".into()));
     }
-    if revisions.len() > limits.max_pending_work || revisions.len() as u64 > limits.max_transactions
+    if roots.len() > limits.max_pending_work
+        || matches!(kind, ExpectedKind::RevisionFamily)
+            && roots.len() as u64 > limits.max_transactions
     {
-        return Err(Error::Limit("selected revision count"));
+        return Err(Error::Limit("selected root count"));
     }
     let scratch = open_summary_database(limits)?;
     let mut scratch_tx = scratch.begin_write()?;
@@ -645,8 +668,8 @@ pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'stat
         allow_merge,
         selected: true,
     };
-    for revision in revisions {
-        inspector.inspect(*revision, Some(ExpectedKind::RevisionFamily))?;
+    for root in roots {
+        inspector.inspect(*root, Some(kind))?;
     }
     done(&inspector.summaries, inspector.report)
 }
@@ -860,6 +883,42 @@ impl Repository {
             ));
         }
         verify_selected_revisions(&tx, self.project, &[revision], limits, start)
+    }
+
+    /// Verify the immutable record trees at these exact roots in one read.
+    /// This checks the storage closure and deduplicates shared objects.
+    /// Adapter semantics, revision ancestry, and permissions are independent.
+    pub fn verify_record_roots(
+        &self,
+        roots: &[ContentId],
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        let start = Instant::now();
+        let tx = self.db.begin_read()?;
+        crate::schema::read_profile(&tx)?;
+        if tx
+            .open_table(META)?
+            .get("project")?
+            .is_none_or(|value| value.value() != self.project.as_bytes())
+        {
+            return Err(Error::Integrity(
+                "selected record roots project mismatch".into(),
+            ));
+        }
+        verify_selected_objects_then(
+            IntegrityTables {
+                source_ref_events: None,
+                objects: tx.open_table(OBJECTS)?,
+                transactions: tx.open_table(TRANSACTIONS)?,
+                ref_events: None,
+            },
+            self.project,
+            false,
+            (roots, ExpectedKind::Exact(codec::NODE)),
+            limits,
+            start,
+            |_, report| Ok(report),
+        )
     }
 
     /// Inspect all retained content and references without modifying project data.

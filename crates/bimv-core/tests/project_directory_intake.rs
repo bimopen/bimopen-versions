@@ -260,3 +260,33 @@ fn admits_only_complete_typed_fixture_closures() {
     assert_eq!(retained.value(), legacy_bytes);
     assert_eq!(RevisionEnvelope::decode(retained.value()).unwrap(), legacy);
 }
+
+#[test]
+fn verifies_real_repository_record_roots_for_artifacts() {
+    use bimv_core::{Change, CommitRequest, ElementId, MaintenanceLimits, Repository};
+    let temp = tempfile::tempdir().unwrap();
+    let repo = Repository::create(temp.path().join("repo"), PROJECT).unwrap();
+    let receipt = repo
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            expected_head: None,
+            transaction: TransactionId::from_bytes([6; 16]),
+            message: "Artifact payload".into(),
+            changes: vec![Change {
+                element: ElementId::from_bytes([1; 16]),
+                expected: None,
+                value: Some(b"retained contents".to_vec()),
+            }],
+        })
+        .unwrap();
+    let root = repo.revision(receipt.revision).unwrap().root.unwrap();
+    let limits = MaintenanceLimits::default();
+    let report = repo.verify_record_roots(&[root, root], limits).unwrap();
+    assert_eq!(report.nodes, 1);
+    assert_eq!(report.blobs, 1);
+    assert_eq!(report.revisions, 0);
+    assert!(matches!(
+        repo.verify_record_roots(&[receipt.revision], limits),
+        Err(Error::Integrity(_))
+    ));
+}
