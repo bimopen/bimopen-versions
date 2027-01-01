@@ -1,20 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use bimv_core::{
-    ContentId, MaintenanceLimits, ProjectId, Repository, TransactionId,
-    adapter::{
-        AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
-        opaque::OpaqueAdapter,
-    },
-    project_directory::{
-        DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, InventoryPackEndpoints,
-        InventoryPackLimits, ProjectArtifact, ProjectDirectory, write_experimental_inventory_pack,
-    },
-    revision::{ProjectInventoryRevision, StoredRevisionEnvelope},
-};
+use bimv_core::{ContentId, MaintenanceLimits, ProjectId, Repository, TransactionId};
 use serde_json::Value;
-use std::{path::Path, process::Command, time::Duration};
+use std::{path::Path, process::Command};
 
 fn path(path: &Path) -> &str {
     path.to_str().unwrap()
@@ -36,13 +25,6 @@ fn run(args: &[&str], success: bool) -> Value {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
     } else {
         Value::Null
-    }
-}
-
-struct FixedClock;
-impl Clock for FixedClock {
-    fn now(&self) -> Duration {
-        Duration::ZERO
     }
 }
 
@@ -72,78 +54,38 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         .parse()
         .unwrap();
     let repo = Repository::open(&repository_path).unwrap();
-    let declaration = AdapterDeclaration {
-        project,
-        lineage: Vec::new(),
-        descriptor: OpaqueAdapter::default().descriptor().clone(),
-    };
-    let mut context =
-        OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled).unwrap();
     repo.upgrade_merge_dag(MaintenanceLimits::default())
         .unwrap();
     repo.upgrade_ref_events(MaintenanceLimits::default())
         .unwrap();
-    let artifact = ProjectArtifact {
-        identity: ContentId::hash(b"model artifact"),
-        declaration,
-        record_root: repo.revision(base).unwrap().root,
-    }
-    .encode_native_object(&mut context)
-    .unwrap();
-    let artifact_id = ContentId::hash(&artifact);
-    let entries = vec![
-        DirectoryEntry::new(
-            "model".into(),
-            "model".into(),
-            DirectoryTarget::Artifact(artifact_id),
-        )
-        .unwrap(),
-    ];
+    let record_root = repo.revision(base).unwrap().root.unwrap();
     drop(repo);
-
-    let inventory = ProjectDirectory::new(entries, 4, 64)
-        .unwrap()
-        .encode_native_object(DirectoryEncodingLimits {
-            max_entries: 4,
-            max_name_bytes: 64,
-            max_encoded_bytes: 512,
-        })
-        .unwrap();
-    let root = ContentId::hash(&inventory);
-    let revision = StoredRevisionEnvelope::Inventory(ProjectInventoryRevision {
-        project,
-        transaction: TransactionId::from_bytes([34; 16]),
-        parents: vec![base],
-        directory_root: root,
-        request: ContentId::hash(b"inventory CLI transition"),
-        message: "First project inventory".into(),
-    })
-    .encode()
-    .unwrap();
-    let head = ContentId::hash(&revision);
-    let endpoints = InventoryPackEndpoints { base, head };
-    let mut frames = [
-        (root, inventory.as_slice()),
-        (head, revision.as_slice()),
-        (artifact_id, artifact.as_slice()),
-    ];
-    frames.sort_unstable_by_key(|frame| frame.0);
     let pack_path = directory.path().join("transition.pack");
-    let file = std::fs::File::create(&pack_path).unwrap();
-    write_experimental_inventory_pack(
-        file,
-        endpoints,
-        &frames,
-        InventoryPackLimits {
-            max_objects: 3,
-            max_object_bytes: 1024,
-            max_total_bytes: 2048,
-        },
-    )
-    .unwrap();
-
     let base_text = base.to_string();
-    let head_text = head.to_string();
+    let identity = ContentId::hash(b"model artifact").to_string();
+    let transaction = TransactionId::from_bytes([34; 16]).to_string();
+    let prepare_args = [
+        "inventory-pack",
+        "prepare",
+        path(&repository_path),
+        path(&pack_path),
+        "--base",
+        &base_text,
+        "--identity",
+        &identity,
+        "--name",
+        "model",
+        "--key",
+        "model",
+        "--transaction",
+        &transaction,
+    ];
+    let prepared = run(&prepare_args, true);
+    run(&prepare_args, false);
+    assert_eq!(prepared["published"], false);
+    let head_text = prepared["head"].as_str().unwrap().to_owned();
+    let root: ContentId = prepared["directory"].as_str().unwrap().parse().unwrap();
+    let artifact_id: ContentId = prepared["artifact"].as_str().unwrap().parse().unwrap();
     let mut args = vec![
         "inventory-pack",
         "transition",
@@ -193,6 +135,8 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         ],
         true,
     );
+    assert_eq!(saved_artifact["record_root"], record_root.to_string());
+    assert_eq!(saved_artifact["identity"], identity);
     assert_eq!(saved_artifact["artifact"], artifact_id.to_string());
     assert_eq!(
         saved_artifact["declaration"]["project"],

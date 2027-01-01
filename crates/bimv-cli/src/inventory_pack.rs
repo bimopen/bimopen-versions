@@ -24,6 +24,8 @@ pub(crate) const LIMITS: InventoryPackLimits = InventoryPackLimits {
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryPackCommand {
+    /// Prepare a first inventory pack reusing the existing model records.
+    Prepare(crate::inventory_prepare::PrepareArgs),
     /// Prepare a compact artifact rename pack without moving a branch.
     Rename(crate::inventory_rename::InventoryRenameArgs),
     /// Apply a revision to a protected local inventory branch.
@@ -66,6 +68,7 @@ pub(crate) enum InventoryPackCommand {
 
 pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
     match command {
+        InventoryPackCommand::Prepare(args) => crate::inventory_prepare::prepare(args),
         InventoryPackCommand::Rename(args) => crate::inventory_rename::rename(args),
         InventoryPackCommand::Apply(args) => crate::inventory_apply::apply(args),
         InventoryPackCommand::Inspect { path, base, head } => {

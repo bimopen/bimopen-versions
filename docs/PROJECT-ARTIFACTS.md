@@ -564,6 +564,13 @@ reopen the cache, receive missing blocks and stream frames into a
 disposable database with bounded reads. Successful framing and staging
 do not authorize native publication. The generic archive publication
 route refuses this experimental carrier.
+To prepare the first pack from a saved local reference-event draft, use
+`bimv inventory-pack prepare REPO OUTPUT --base BASE --identity ID --name NAME
+--key KEY --transaction TX`. Supply the artifact identity commitment and
+lookup key explicitly. The pack carries the descriptor, directory and revision.
+The adapter declaration comes from the retained manifest and the record
+tree stays in the repository. Preparation leaves the branch at its old head.
+
 For local testing, `bimv inventory-pack verify REPO PACK --base BASE --head HEAD`
 checks the native object closure. An explicit `inventory-pack transition` with
 the branch name and `--confirm-transition` can publish the first inventory in a
