@@ -34,10 +34,13 @@ pub(crate) enum InventoryPackCommand {
         base: ContentId,
         #[arg(long)]
         head: ContentId,
+        /// Retain a contiguous linear range of inventory advances.
+        #[arg(long)]
+        range: bool,
         #[command(flatten)]
         maintenance: crate::MaintenanceArgs,
     },
-    /// Export one saved inventory advance against its exact parent.
+    /// Export an exact inventory advance or an explicitly selected linear range.
     Export(crate::inventory_export::InventoryExportArgs),
     /// Prepare one inventory revision from multiple file changes.
     Batch(crate::inventory_batch::InventoryBatchArgs),
@@ -95,12 +98,17 @@ pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
             pack,
             base,
             head,
+            range,
             maintenance,
         } => {
             let limits = maintenance.limits();
             let repo = bimv_core::InventoryRepository::open(repository)?;
             let (staged, size) = stage_pack(&pack, InventoryPackEndpoints { base, head }, limits)?;
-            let (branch, receipt) = repo.receive_pack(&staged, limits)?;
+            let (branch, receipt) = if range {
+                repo.receive_range(&staged, limits)?
+            } else {
+                repo.receive_pack(&staged, limits)?
+            };
             Ok(
                 json!({"project":repo.project(),"branch":branch,"base":base,"head":head,
                 "pack_bytes":size,"receipt":receipt,"shared_admission":false}),

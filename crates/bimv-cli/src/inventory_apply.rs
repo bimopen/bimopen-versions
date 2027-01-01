@@ -19,6 +19,9 @@ pub(crate) struct InventoryApplyArgs {
     /// Exact new inventory revision carried by the pack.
     #[arg(long)]
     head: ContentId,
+    /// Use a contiguous linear range of inventory advances.
+    #[arg(long)]
+    range: bool,
     #[command(flatten)]
     maintenance: crate::MaintenanceArgs,
 }
@@ -32,7 +35,11 @@ pub(crate) fn apply(args: InventoryApplyArgs) -> Result<Value> {
     let repo = InventoryRepository::open(&args.repository)?;
     let project = repo.project();
     let (staged, size) = crate::inventory_pack::stage_pack(&args.pack, endpoints, limits)?;
-    let receipt = repo.apply_pack(&args.branch, &staged, limits)?;
+    let receipt = if args.range {
+        repo.apply_range(&args.branch, &staged, limits)?
+    } else {
+        repo.apply_pack(&args.branch, &staged, limits)?
+    };
     Ok(json!({
         "project": project,
         "branch": args.branch,

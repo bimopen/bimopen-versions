@@ -241,7 +241,8 @@ impl InventoryVerification {
 }
 
 #[derive(Clone, Copy)]
-struct StagedInventoryVerification {
+struct StagedInventoryVerification<'a> {
+    range: Option<&'a std::collections::BTreeSet<ContentId>>,
     endpoints: crate::project_directory::InventoryPackEndpoints,
     legacy_root: Option<ContentId>,
 }
@@ -250,6 +251,7 @@ struct Inspector<'a, T> {
     objects: T,
     alternate_objects: Option<PinnedObjectTable>,
     inventory: InventoryVerification,
+    range: Option<&'a std::collections::BTreeSet<ContentId>>,
     inventory_edges: u64,
     missing_inventory_root: Option<ContentId>,
     transactions: T,
@@ -566,6 +568,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                             }
                             if let Some(endpoints) = self.inventory.staged_endpoints()
                                 && endpoints.head == id
+                                && self.range.is_none()
                                 && revision.parents.first() != Some(&endpoints.base)
                             {
                                 return Err(Error::Integrity(
@@ -619,11 +622,15 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                                         ));
                                     }
                                 }
-                                None if self
-                                    .inventory
-                                    .staged_endpoints()
-                                    .is_some_and(|endpoints| endpoints.head == id)
-                                    && self.objects.get(id.as_bytes().as_slice())?.is_none() => {}
+                                None if self.inventory.staged_endpoints().is_some_and(
+                                    |endpoints| {
+                                        endpoints.head == id
+                                            || self.range.is_some_and(|ids| ids.contains(&id))
+                                    },
+                                ) && self
+                                    .objects
+                                    .get(id.as_bytes().as_slice())?
+                                    .is_none() => {}
                                 None => {
                                     return Err(Error::Integrity(
                                         "revision has no transaction receipt".into(),
@@ -956,6 +963,7 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     let mut inspector = Inspector {
         objects: tables.objects,
         alternate_objects,
+        range: provisional_inventory.and_then(|scope| scope.range),
         inventory: match provisional_inventory {
             Some(scope) => InventoryVerification::Staged(scope.endpoints),
             None if matches!(kind, ExpectedKind::Exact(codec::PROJECT_REVISION)) => {
@@ -1035,6 +1043,7 @@ pub(crate) fn verify_snapshot(
         objects,
         alternate_objects: None,
         inventory,
+        range: None,
         inventory_edges: 0,
         missing_inventory_root: None,
         transactions,
@@ -1348,7 +1357,7 @@ impl Repository {
         staged: &crate::project_directory::StagedInventoryPack,
         limits: MaintenanceLimits,
     ) -> Result<PreparedNativeInventoryClosure> {
-        self.prepare_staged_native_inventory_transition(head, staged, limits, None)
+        self.prepare_staged_native_inventory_transition(head, staged, limits, None, None)
     }
 
     pub(crate) fn prepare_staged_native_inventory_transition(
@@ -1356,6 +1365,7 @@ impl Repository {
         head: ContentId,
         staged: &crate::project_directory::StagedInventoryPack,
         limits: MaintenanceLimits,
+        range: Option<&std::collections::BTreeSet<ContentId>>,
         legacy_root: Option<ContentId>,
     ) -> Result<PreparedNativeInventoryClosure> {
         let start = Instant::now();
@@ -1395,6 +1405,7 @@ impl Repository {
                 ExpectedKind::Exact(codec::PROJECT_REVISION),
                 Some(staged_objects),
                 Some(StagedInventoryVerification {
+                    range,
                     endpoints: staged.endpoints(),
                     legacy_root,
                 }),

@@ -30,7 +30,27 @@ impl InventorySnapshot {
         endpoints: InventoryPackEndpoints,
         pack_limits: InventoryPackLimits,
         limits: MaintenanceLimits,
+        output: impl Write,
+    ) -> Result<u32> {
+        self.export_span(endpoints, pack_limits, limits, output, false)
+    }
+    /// Export a contiguous interval of single-parent inventory revisions.
+    pub fn export_inventory_range(
+        &self,
+        endpoints: InventoryPackEndpoints,
+        pack_limits: InventoryPackLimits,
+        limits: MaintenanceLimits,
+        output: impl Write,
+    ) -> Result<u32> {
+        self.export_span(endpoints, pack_limits, limits, output, true)
+    }
+    fn export_span(
+        &self,
+        endpoints: InventoryPackEndpoints,
+        pack_limits: InventoryPackLimits,
+        limits: MaintenanceLimits,
         mut output: impl Write,
+        range: bool,
     ) -> Result<u32> {
         let start = Instant::now();
         if HEADER_BYTES > pack_limits.max_total_bytes {
@@ -46,7 +66,36 @@ impl InventorySnapshot {
                 "inventory export requires an inventory head".into(),
             ));
         };
-        if head.parents.as_slice() != [endpoints.base] {
+        if range {
+            let mut cursor = endpoints.head;
+            let mut steps = 0u64;
+            loop {
+                limits.deadline(start)?;
+                steps += 1;
+                if steps
+                    > limits
+                        .max_revision_edges
+                        .min(limits.max_transactions)
+                        .min(pack_limits.max_objects as u64)
+                {
+                    return Err(Error::Limit("inventory range revisions"));
+                }
+                let StoredRevisionEnvelope::Inventory(revision) = self.revision(cursor)? else {
+                    return Err(Error::Invalid(
+                        "inventory range crosses a profile boundary".into(),
+                    ));
+                };
+                let [parent] = revision.parents.as_slice() else {
+                    return Err(Error::Invalid(
+                        "inventory range requires linear history".into(),
+                    ));
+                };
+                if *parent == endpoints.base {
+                    break;
+                }
+                cursor = *parent;
+            }
+        } else if head.parents.as_slice() != [endpoints.base] {
             return Err(Error::Invalid(
                 "inventory export requires a direct single-parent advance".into(),
             ));

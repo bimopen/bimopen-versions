@@ -1204,6 +1204,21 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     );
     assert_eq!(std::fs::read(returned_output).unwrap(), report);
     exercise_inventory_diff(&edited_peer, &base, tip, edited_tip, move_base, moved_tip);
+    let mut before_local_edit = report.clone();
+    before_local_edit[10] = 1;
+    exercise_inventory_range(RangeFixture {
+        scratch: directory.path(),
+        source: &edited_peer,
+        archive: &archive,
+        snapshot,
+        project,
+        base: &base,
+        intermediate: local_tip,
+        tip: edited_tip,
+        alternate_pack: &independent,
+        alternate_tip: other_tip,
+        intermediate_bytes: &before_local_edit,
+    });
     exercise_artifact_removal(
         directory.path(),
         &edited_peer,
@@ -1529,4 +1544,276 @@ fn inventory_diff_stream(
             envelope["result"].clone()
         })
         .collect()
+}
+
+struct RangeFixture<'a> {
+    scratch: &'a Path,
+    source: &'a Path,
+    archive: &'a Path,
+    snapshot: &'a str,
+    project: ProjectId,
+    base: &'a str,
+    intermediate: &'a str,
+    tip: &'a str,
+    alternate_pack: &'a Path,
+    alternate_tip: &'a str,
+    intermediate_bytes: &'a [u8],
+}
+
+fn exercise_inventory_range(fixture: RangeFixture<'_>) {
+    let RangeFixture {
+        scratch,
+        source,
+        archive,
+        snapshot,
+        project,
+        base,
+        intermediate,
+        tip,
+        alternate_pack,
+        alternate_tip,
+        intermediate_bytes,
+    } = fixture;
+    let project = project.to_string();
+    let pack = scratch.join("inventory-range.pack");
+    let reversed = scratch.join("reversed-inventory-range.pack");
+    run(
+        &[
+            "inventory-pack",
+            "export",
+            path(source),
+            path(&reversed),
+            "--base",
+            tip,
+            "--head",
+            base,
+            "--range",
+        ],
+        false,
+    );
+    assert!(!reversed.exists());
+    run(
+        &[
+            "inventory-pack",
+            "export",
+            path(source),
+            path(&pack),
+            "--base",
+            base,
+            "--head",
+            tip,
+            "--range",
+        ],
+        true,
+    );
+    let restore = |archive: &Path, snapshot: &str, repository: &Path| {
+        run(
+            &[
+                "inventory",
+                "restore",
+                path(archive),
+                path(repository),
+                "--project",
+                &project,
+                "--snapshot",
+                snapshot,
+            ],
+            true,
+        );
+    };
+    let direct = scratch.join("inventory-range-direct");
+    restore(archive, snapshot, &direct);
+    let mut apply = vec![
+        "inventory-pack",
+        "apply",
+        path(&direct),
+        path(&pack),
+        "main",
+        "--base",
+        base,
+        "--head",
+        tip,
+    ];
+    run(&apply, false);
+    assert_eq!(
+        run(&["inventory", "inspect", path(&direct)], true)["head"],
+        base
+    );
+    apply.push("--range");
+    assert_eq!(run(&apply, true)["receipt"]["replayed"], false);
+    assert_eq!(run(&apply, true)["receipt"]["replayed"], true);
+
+    let assert_checkout = |repository: &Path, filename: &str, revision: &str, bytes: &[u8]| {
+        let output = scratch.join(filename);
+        run(
+            &[
+                "inventory",
+                "checkout",
+                path(repository),
+                path(&output),
+                "--path",
+                "local-report",
+                "--revision",
+                revision,
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read(output).unwrap(), bytes);
+    };
+    let latest_bytes = b"Local report edited after rename";
+    assert_eq!(
+        run(&["inventory", "inspect", path(&direct)], true)["head"],
+        tip
+    );
+    assert_checkout(
+        &direct,
+        "range-intermediate.bin",
+        intermediate,
+        intermediate_bytes,
+    );
+    assert_checkout(&direct, "range-tip.bin", tip, latest_bytes);
+
+    let backup = scratch.join("inventory-range.backup");
+    let saved = run(&["inventory", "backup", path(&direct), path(&backup)], true);
+    let restored = scratch.join("inventory-range-restored");
+    restore(
+        &backup,
+        saved["inventory_backup"]["snapshot"].as_str().unwrap(),
+        &restored,
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(&restored)], true)["head"],
+        tip
+    );
+    assert_checkout(
+        &restored,
+        "range-restored-intermediate.bin",
+        intermediate,
+        intermediate_bytes,
+    );
+    assert_checkout(&restored, "range-restored-tip.bin", tip, latest_bytes);
+
+    // A competing edit used the intermediate transaction on another copy.
+    let conflict = scratch.join("range-conflict");
+    restore(archive, snapshot, &conflict);
+    let competing = scratch.join("competing.pack");
+    let other = run(
+        &[
+            "inventory-pack",
+            "rename",
+            path(&conflict),
+            path(&competing),
+            "--base",
+            base,
+            "--path",
+            "report.bin",
+            "--name",
+            "Other report",
+            "--key",
+            "other-report",
+            "--transaction",
+            &TransactionId::from_bytes([42; 16]).to_string(),
+        ],
+        true,
+    );
+    let other_head = other["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&conflict),
+            path(&competing),
+            "main",
+            "--base",
+            base,
+            "--head",
+            other_head,
+        ],
+        true,
+    );
+    let capture = |file: &str| {
+        run(
+            &[
+                "inventory",
+                "backup",
+                path(&conflict),
+                path(&scratch.join(file)),
+            ],
+            true,
+        )["inventory_backup"]["snapshot"]
+            .clone()
+    };
+    let before = capture("before-conflict.backup");
+    assert!(before.is_string());
+    run(
+        &[
+            "inventory-pack",
+            "receive",
+            path(&conflict),
+            path(&pack),
+            "--base",
+            base,
+            "--head",
+            tip,
+            "--range",
+        ],
+        false,
+    );
+    assert_eq!(capture("after-conflict.backup"), before);
+
+    let divergent = scratch.join("inventory-range-divergent");
+    restore(archive, snapshot, &divergent);
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&divergent),
+            path(alternate_pack),
+            "main",
+            "--base",
+            base,
+            "--head",
+            alternate_tip,
+        ],
+        true,
+    );
+    let receive = [
+        "inventory-pack",
+        "receive",
+        path(&divergent),
+        path(&pack),
+        "--base",
+        base,
+        "--head",
+        tip,
+        "--range",
+    ];
+    let received = run(&receive, true);
+    let received_branch = received["branch"].as_str().unwrap();
+    assert_eq!(received_branch, format!("received/closure/{tip}"));
+    assert_eq!(run(&receive, true)["receipt"]["replayed"], true);
+    assert_eq!(
+        run(&["inventory", "inspect", path(&divergent)], true)["head"],
+        alternate_tip
+    );
+    assert_eq!(
+        run(
+            &[
+                "inventory",
+                "inspect",
+                path(&divergent),
+                "--branch",
+                received_branch
+            ],
+            true
+        )["head"],
+        tip
+    );
+    assert_checkout(
+        &divergent,
+        "range-received-intermediate.bin",
+        intermediate,
+        intermediate_bytes,
+    );
+    assert_checkout(&divergent, "range-received-tip.bin", tip, latest_bytes);
 }

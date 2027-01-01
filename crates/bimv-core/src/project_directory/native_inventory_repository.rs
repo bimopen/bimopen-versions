@@ -51,4 +51,28 @@ impl InventoryRepository {
     ) -> Result<(String, Receipt)> {
         self.repository.receive_native_inventory(staged, limits)
     }
+
+    /// Apply a complete linear interval and all its receipts atomically.
+    pub fn apply_range(
+        &self,
+        branch: &str,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<Receipt> {
+        self.repository
+            .publish_inventory_range(branch, staged, limits, false)
+    }
+
+    /// Keep a linear interval on its own received reference.
+    pub fn receive_range(
+        &self,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<(String, Receipt)> {
+        let branch = format!("received/closure/{}", staged.endpoints().head);
+        let receipt = self
+            .repository
+            .publish_inventory_range(&branch, staged, limits, true)?;
+        Ok((branch, receipt))
+    }
 }

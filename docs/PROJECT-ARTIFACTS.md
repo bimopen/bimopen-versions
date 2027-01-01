@@ -658,7 +658,15 @@ missing parents and declarations unused by files reject the entire batch.
 Apply the completed pack once to advance the branch. To transfer an already saved change between copies, use
 `bimv inventory-pack export REPO OUTPUT --base BASE --head HEAD` and apply
 the pack on the destination at BASE. Both revisions must be inventory
-revisions and BASE must be HEAD's sole parent. Export verifies both full
+revisions. By default BASE must be HEAD's sole parent. To send several
+consecutive revisions in one pack, add `--range` to both `export` and
+the destination command (`apply` or `receive`). Every revision after BASE
+through HEAD must have exactly one parent. This excludes merges and
+profile transitions within the interval. The receiver verifies the chain
+and commits intermediate transaction receipts, objects and the destination
+reference atomically. A conflicting transaction rejects the entire pack.
+Historical files remain available by revision after restore.
+Export verifies both full
 closures from a pinned read and streams only the objects absent from BASE.
 Verification cost therefore still depends on retained history.
 If the destination has advanced independently, use

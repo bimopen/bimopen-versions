@@ -23,6 +23,9 @@ pub(crate) struct InventoryExportArgs {
     /// Exact retained head inventory revision.
     #[arg(long)]
     head: ContentId,
+    /// Use a contiguous linear range of inventory advances.
+    #[arg(long)]
+    range: bool,
     #[command(flatten)]
     maintenance: crate::MaintenanceArgs,
 }
@@ -46,12 +49,22 @@ pub(crate) fn export(args: InventoryExportArgs) -> Result<Value> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     let objects = {
         let mut output = BufWriter::new(temporary.as_file_mut());
-        let objects = snapshot.export_inventory_pack(
-            endpoints,
-            crate::inventory_pack::LIMITS,
-            args.maintenance.limits(),
-            &mut output,
-        )?;
+        let limits = args.maintenance.limits();
+        let objects = if args.range {
+            snapshot.export_inventory_range(
+                endpoints,
+                crate::inventory_pack::LIMITS,
+                limits,
+                &mut output,
+            )?
+        } else {
+            snapshot.export_inventory_pack(
+                endpoints,
+                crate::inventory_pack::LIMITS,
+                limits,
+                &mut output,
+            )?
+        };
         output.flush()?;
         objects
     };
