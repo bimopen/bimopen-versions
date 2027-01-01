@@ -1194,6 +1194,7 @@ pub fn publish_batch(
     let mut advertisements = Vec::new();
     let mut observed = BTreeSet::new();
     let mut expected_heads = BTreeMap::new();
+    let mut verified_heads = BTreeSet::new();
     for observation in observations {
         deadline(limits, start)?;
         if !observed.insert((observation.origin, observation.branch.as_str())) {
@@ -1215,7 +1216,9 @@ pub fn publish_batch(
             head: observation.expected_head,
         };
         ad.validate()?;
-        if let Some(head) = ad.head {
+        if let Some(head) = ad.head
+            && verified_heads.insert(head)
+        {
             repo.bounded_revision_envelope(head)?;
         }
         advertisements.push(ad);
