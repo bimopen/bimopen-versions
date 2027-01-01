@@ -179,6 +179,24 @@ fn check_binding(
     Ok(())
 }
 
+impl Manifest {
+    /// Check the exact project and endpoint commitments before opening a cache.
+    pub fn check_inventory_binding(
+        &self,
+        project: ProjectId,
+        endpoints: InventoryPackEndpoints,
+        limits: Limits,
+    ) -> Result<()> {
+        check_binding(
+            self,
+            project,
+            endpoints,
+            limits,
+            Deadline::new(limits.max_duration),
+        )
+    }
+}
+
 impl super::Receiver {
     /// Stage an exact retained transfer without modifying repository state.
     /// Cached blocks are checked as they are read. The caller must still

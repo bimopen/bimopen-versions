@@ -722,6 +722,9 @@ interruptions. Other errors stop the process. This command requires two
 trusted, accessible local copies. It does not discover network peers,
 modify the source or merge automatically.
 
+For a remote read-only branch, use the [inventory SSH watcher](RESUMABLE-TRANSFER.md#follow-a-published-inventory-branch-over-ssh).
+It always receives on separate references.
+
 ### Merge divergent copies
 
 Use `bimv inventory-pack merge REPO OUTPUT --ours LOCAL --theirs INCOMING

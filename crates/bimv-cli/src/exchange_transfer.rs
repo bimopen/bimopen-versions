@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit local artifact transfer. Content identities do not authenticate peers.
 use super::{ExchangeBudget, Result, model_scope, staging};
+#[path = "inventory_remote.rs"]
+mod inventory_remote;
+#[path = "inventory_server.rs"]
+mod inventory_server;
 #[path = "exchange_ssh.rs"]
 mod ssh;
 pub(crate) use ssh::is_interruption as is_ssh_interruption;
@@ -40,6 +44,10 @@ pub(crate) enum TransferCommand {
 // large flat enum reserve stack for all of its variants in debug builds.
 #[derive(Subcommand)]
 pub(crate) enum ArtifactCommand {
+    /// Serve one configured inventory branch over a read-only SSH subsystem.
+    ServeInventory(Box<inventory_server::ServeArgs>),
+    /// Poll an authenticated SSH endpoint and retain inventory revisions for review.
+    WatchInventorySsh(Box<inventory_remote::WatchArgs>),
     /// Bind an exported inventory pack to its project and revision endpoints.
     PrepareInventory(Box<PrepareInventoryArgs>),
     /// Verify cached inventory blocks and retain the history on a received branch.
@@ -1363,6 +1371,8 @@ pub(super) fn owns_stdout(command: &TransferCommand) -> bool {
         command,
         TransferCommand::Artifact(
             ArtifactCommand::Serve { .. }
+                | ArtifactCommand::ServeInventory(_)
+                | ArtifactCommand::WatchInventorySsh(_)
                 | ArtifactCommand::ServeScenes(_)
                 | ArtifactCommand::ServeReplica { .. }
         ) | TransferCommand::DeltaCache(
@@ -1456,6 +1466,14 @@ impl InventoryScope {
 
 fn run_artifact(command: ArtifactCommand, started: Instant) -> Result<Value> {
     Ok(match command {
+        ArtifactCommand::ServeInventory(args) => {
+            inventory_server::serve(*args, started)?;
+            Value::Null
+        }
+        ArtifactCommand::WatchInventorySsh(args) => {
+            inventory_remote::watch(*args)?;
+            Value::Null
+        }
         ArtifactCommand::PrepareInventory(args) => {
             let scope = &args.scope;
             let limits = scope.transfer.limits(scope.native.exchange());

@@ -71,7 +71,7 @@ pub(super) fn serve_delta(
     })
 }
 
-fn with_server(
+pub(super) fn with_server(
     limits: Limits,
     started: Instant,
     operation: impl FnOnce(BufReader<io::StdinLock<'_>>, BufWriter<io::StdoutLock<'_>>) -> Result<()>,
@@ -385,7 +385,7 @@ pub(crate) fn is_interruption(mut error: &(dyn std::error::Error + 'static)) -> 
     }
 }
 
-struct SshPipe<T>(T);
+pub(super) struct SshPipe<T>(T);
 
 impl<T: Read> Read for SshPipe<T> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
@@ -421,8 +421,8 @@ impl<T: Write> Write for SshPipe<T> {
     }
 }
 
-type SshInput = SshPipe<BufReader<ChildStdout>>;
-type SshOutput = SshPipe<BufWriter<ChildStdin>>;
+pub(super) type SshInput = SshPipe<BufReader<ChildStdout>>;
+pub(super) type SshOutput = SshPipe<BufWriter<ChildStdin>>;
 type Session = stream::DeltaSession<SshInput, SshOutput>;
 
 struct SessionOwner {
@@ -545,7 +545,7 @@ impl Drop for SshMonitor {
     }
 }
 
-fn with_ssh<T>(
+pub(super) fn with_ssh<T>(
     endpoint: Endpoint<'_>,
     limits: Limits,
     started: Instant,

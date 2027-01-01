@@ -57,6 +57,48 @@ receipts before retaining HEAD under `received/closure/HEAD`. It leaves
 the working branch in place. SSH authentication does not certify authorship
 or authorize shared publication.
 
+### Follow a published inventory branch over SSH
+
+Configure a dedicated SSH subsystem named `bimv-inventory` with the equivalent
+of this command, using administrator-selected absolute paths and identifiers.
+
+```sh
+bimv exchange transfer serve-inventory SOURCE --project PROJECT --branch main
+```
+
+Only expose a branch to accounts permitted to read its entire ancestry,
+including merged histories and deleted documents. The client cannot choose
+the source directory or branch. Use a trusted SSH host alias with a known
+host key and a public key accepted by the server.
+
+```sh
+bimv exchange transfer watch-inventory-ssh HOST LOCAL CACHE --project PROJECT --base BASE
+```
+
+Start at an inventory revision already retained locally and reachable
+from the published tip. Each pass opens an SSH connection and emits one
+JSON line. The eight-byte `BIMVIN01` request tag precedes a 16-byte project,
+32-byte base and 32-byte pending head (zero selects the current tip).
+The server replies with byte zero for an unchanged tip, or byte one,
+a 32-byte selected head and a 32-byte manifest ID followed by the standard
+transfer protocol. A resumed head must remain in the configured ancestry.
+The server regenerates a temporary pack for each download attempt and
+can leave a private temporary file if forcibly terminated during preparation.
+
+- `partial` retains verified blocks. After a restart, use the reported
+  `base` with `--resume-head HEAD --resume-transfer ID` to finish that
+  exact selection, including when the published tip has advanced.
+- `received` saves the verified revision on `received/closure/HEAD` and
+  uses it as the next base. On restart supply this head as `--base`.
+- `up_to_date` transfers no pack. The working branch never advances here.
+
+Use `--attempts N` for bounded operation, `--interval-seconds N` to
+change the default five-second interval and `--max-chunks-per-run N`
+to bound each download. SSH interruptions back off for up to eight
+consecutive failures by default. Local validation errors stop the watcher.
+Retained transfers count against cache limits. This is a one-way draft
+feed. It does not merge histories or confer shared write authority.
+
 ### Portable delta manifests
 
 A delta has a separate manifest magic, `GBDTMAN1`. The 106-byte

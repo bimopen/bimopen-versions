@@ -1867,6 +1867,13 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     let inspect = |repo: &Path| run(&["inventory", "inspect", path(repo)], true)["head"].clone();
     assert_eq!(inspect(&direct), tip);
     assert_eq!(inspect(&divergent), alternate_tip);
+    #[cfg(unix)]
+    {
+        let local = scratch.join("inventory-watch-ssh");
+        restore(archive, snapshot, &local);
+        exercise_inventory_ssh_watch(scratch, &local, &direct, &project, base, intermediate, tip);
+        assert_eq!(inspect(&direct), tip);
+    }
     for fetch_only in [false, true] {
         let local = scratch.join(format!("inventory-watch-{fetch_only}"));
         restore(archive, snapshot, &local);
@@ -2170,6 +2177,144 @@ fn exercise_inventory_transfer(
     );
     assert_eq!(
         run(&["inventory", "inspect", path(recipient)], true)["head"],
+        base
+    );
+}
+
+#[cfg(unix)]
+fn exercise_inventory_ssh_watch(
+    scratch: &Path,
+    local: &Path,
+    source: &Path,
+    project: &str,
+    base: &str,
+    intermediate: &str,
+    tip: &str,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Substitute only the transport. Both processes run the real inventory protocol.
+    let wrapper = scratch.join("ssh");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+exec "$TEST_BIMV" exchange transfer serve-inventory "$TEST_SOURCE" --project "$TEST_PROJECT"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cache = scratch.join("inventory-watch-ssh-cache");
+    let watch = |expected: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bimv"))
+            .args([
+                "exchange",
+                "transfer",
+                "watch-inventory-ssh",
+                "test-peer",
+                path(local),
+                path(&cache),
+                "--project",
+                expected,
+                "--base",
+                base,
+                "--attempts",
+                "2",
+                "--interval-seconds",
+                "1",
+            ])
+            .args(extra)
+            .env("PATH", scratch)
+            .env("TEST_BIMV", env!("CARGO_BIN_EXE_bimv"))
+            .env("TEST_SOURCE", source)
+            .env("TEST_PROJECT", project)
+            .output()
+            .unwrap()
+    };
+    let wrong = ProjectId::from_bytes([99; 16]).to_string();
+    assert_ne!(wrong, project);
+    assert!(!watch(&wrong, &[]).status.success());
+    let branch = format!("received/closure/{tip}");
+    let received = ["inventory", "inspect", path(local), "--branch", &branch];
+    assert_eq!(run(&received, true)["head"], Value::Null);
+    assert_eq!(
+        run(&["inventory", "inspect", path(local)], true)["head"],
+        base
+    );
+    // Resume an earlier selection even though the source has advanced.
+    let partial = scratch.join("pinned.pack");
+    let manifest = scratch.join("pinned.manifest");
+    run(
+        &[
+            "inventory-pack",
+            "export",
+            path(source),
+            path(&partial),
+            "--base",
+            base,
+            "--head",
+            intermediate,
+            "--range",
+        ],
+        true,
+    );
+    let prepared = run(
+        &[
+            "exchange",
+            "transfer",
+            "prepare-inventory",
+            path(&partial),
+            path(&manifest),
+            "--base",
+            base,
+            "--head",
+            intermediate,
+            "--project",
+            project,
+        ],
+        true,
+    );
+    let id = prepared["transfer_id"].as_str().unwrap();
+    let wrong_id = ContentId::hash(b"incorrect selection").to_string();
+    let resume = |selection: &str| {
+        watch(
+            project,
+            &[
+                "--resume-head",
+                intermediate,
+                "--resume-transfer",
+                selection,
+            ],
+        )
+    };
+    assert!(!resume(&wrong_id).status.success());
+    let pinned = format!("received/closure/{intermediate}");
+    let inspect_pinned = ["inventory", "inspect", path(local), "--branch", &pinned];
+    assert_eq!(run(&inspect_pinned, true)["head"], Value::Null);
+    let resumed = resume(id);
+    assert!(resumed.status.success(), "{resumed:?}");
+    let passes: Vec<Value> = std::str::from_utf8(&resumed.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(passes.len(), 2);
+    assert_eq!(passes[0]["result"]["head"], intermediate);
+    assert_eq!(passes[1]["result"]["base"], intermediate);
+    assert_eq!(passes[1]["result"]["head"], tip);
+    assert_eq!(run(&inspect_pinned, true)["head"], intermediate);
+    let output = watch(project, &[]);
+    assert!(output.status.success(), "{output:?}");
+    let events: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["result"]["action"], "received");
+    assert_eq!(events[1]["result"]["action"], "up_to_date");
+    assert_eq!(run(&received, true)["head"], tip);
+    assert_eq!(
+        run(&["inventory", "inspect", path(local)], true)["head"],
         base
     );
 }
