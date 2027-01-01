@@ -21,6 +21,7 @@ pub(crate) enum Profile {
     RefJournal,
     RefRealization,
     RefCredentialLifecycle,
+    InventoryDraft,
 }
 pub(crate) const FORMAT_DAG_DRAFT: &[u8] = b"bimv-local-draft-dag-v5";
 pub(crate) const FORMAT_DAG_JOURNAL: &[u8] = b"bimv-authority-journal-dag-v5";
@@ -33,11 +34,12 @@ pub(crate) const FORMAT_REF_DRAFT: &[u8] = b"bimv-local-draft-dag-ref-events-v6"
 pub(crate) const FORMAT_REF_JOURNAL: &[u8] = b"bimv-authority-journal-dag-ref-events-v6";
 pub(crate) const FORMAT_REF_REALIZATION: &[u8] = b"bimv-signed-realization-dag-ref-events-v6";
 pub(crate) const FORMAT_REF_LIFECYCLE: &[u8] = b"bimv-credential-lifecycle-dag-ref-events-v6";
+const FORMAT_INVENTORY_DRAFT: &[u8] = b"bimv-local-draft-project-inventory-v7";
 impl Profile {
     /// Stable base role, kept distinct from revision-graph capability.
     pub(crate) fn base(self) -> Self {
         match self {
-            Self::DagDraft | Self::RefDraft => Self::Draft,
+            Self::DagDraft | Self::RefDraft | Self::InventoryDraft => Self::Draft,
             Self::DagJournal | Self::RefJournal => Self::Journal,
             Self::DagRealization | Self::RefRealization => Self::Realization,
             Self::DagCredentialLifecycle | Self::RefCredentialLifecycle => {
@@ -52,10 +54,17 @@ impl Profile {
     pub(crate) fn has_ref_events(self) -> bool {
         matches!(
             self,
-            Self::RefDraft | Self::RefJournal | Self::RefRealization | Self::RefCredentialLifecycle
+            Self::RefDraft
+                | Self::RefJournal
+                | Self::RefRealization
+                | Self::RefCredentialLifecycle
+                | Self::InventoryDraft
         )
     }
     pub(crate) fn with_ref_events(self) -> Result<Self> {
+        if self.has_ref_events() {
+            return Ok(self);
+        }
         if !self.has_dag() {
             return Err(Error::Invalid(
                 "reference events require explicit DAG capability".into(),
@@ -69,9 +78,14 @@ impl Profile {
             _ => unreachable!("base role is linear"),
         })
     }
-    /// Every enumerated family has complete native inventory dispatch. Unknown
-    /// markers are refused before construction by from_marker.
+    /// Ordinary repository entry points require complete support for the
+    /// recognized format, including its writer, backup and recovery paths.
     pub(crate) fn require_operational(self) -> Result<Self> {
+        if self == Self::InventoryDraft {
+            return Err(Error::Integrity(
+                "project inventory repository profile is not operational".into(),
+            ));
+        }
         Ok(self)
     }
     pub(crate) fn with_dag(self) -> Self {
@@ -87,6 +101,9 @@ impl Profile {
         }
     }
     pub(crate) fn with_base(self, base: Self) -> Self {
+        if self == Self::InventoryDraft {
+            return self;
+        }
         if self.has_ref_events() {
             return match base.base() {
                 Self::Draft => Self::RefDraft,
@@ -116,6 +133,7 @@ impl Profile {
             Self::RefJournal => FORMAT_REF_JOURNAL,
             Self::RefRealization => FORMAT_REF_REALIZATION,
             Self::RefCredentialLifecycle => FORMAT_REF_LIFECYCLE,
+            Self::InventoryDraft => FORMAT_INVENTORY_DRAFT,
         }
     }
     pub(crate) fn base_tag(self) -> u8 {
@@ -137,6 +155,9 @@ impl Profile {
         }
     }
     pub(crate) fn from_marker(marker: &[u8]) -> Result<Self> {
+        if marker == FORMAT_INVENTORY_DRAFT {
+            return Ok(Self::InventoryDraft);
+        }
         for profile in [
             Self::Draft,
             Self::Journal,
@@ -217,7 +238,7 @@ impl Profile {
                 REF_EVENTS_NAME,
                 "transactions",
             ],
-            Self::RefDraft => &[
+            Self::RefDraft | Self::InventoryDraft => &[
                 "branches",
                 "metadata",
                 "objects",
@@ -335,6 +356,15 @@ mod staged_reference_tests {
         Profile::Realization,
         Profile::CredentialLifecycle,
     ];
+    #[test]
+    fn inventory_marker_is_recognized_but_remains_closed_to_normal_open() {
+        let profile = Profile::from_marker(FORMAT_INVENTORY_DRAFT).unwrap();
+        assert_eq!(profile, Profile::InventoryDraft);
+        assert!(profile.has_dag() && profile.has_ref_events());
+        assert_eq!(profile.tables(), Profile::RefDraft.tables());
+        assert!(profile.require_operational().is_err());
+    }
+
     #[test]
     fn all_twelve_markers_are_exact_and_old_families_keep_their_inventories() {
         let old = [

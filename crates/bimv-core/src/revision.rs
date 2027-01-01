@@ -15,6 +15,8 @@ mod stored;
 pub use stored::StoredRevisionEnvelope;
 mod project_history;
 pub use project_history::walk_experimental_project_history;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) use project_history::walk_stored_project_history;
 
 pub const MAX_LINEAR_REVISION_BYTES: usize = 4238;
 pub const MAX_MERGE_REVISION_BYTES: usize = 4464;

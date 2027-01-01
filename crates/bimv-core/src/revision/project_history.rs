@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{MAX_REVISION_BYTES, ProjectInventoryRevision, RevisionEnvelope};
+use super::{
+    MAX_REVISION_BYTES, ProjectInventoryRevision, RevisionEnvelope, StoredRevisionEnvelope,
+};
 use crate::{
     ContentId, Error, ProjectId, Result,
     revision_graph::{GraphLimits, GraphReport, GraphResult, RevisionStore},
@@ -26,6 +28,46 @@ pub fn walk_experimental_project_history(
     project: ProjectId,
     head: ContentId,
     limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    walk_project_history(store, project, head, limits, |bytes, is_head| {
+        if !is_head && let Ok(revision) = RevisionEnvelope::decode(bytes) {
+            return Ok((revision.project(), revision.parents().to_vec()));
+        }
+        let revision = ProjectInventoryRevision::decode_experimental(bytes)?;
+        Ok((revision.project, revision.parents))
+    })
+}
+
+/// Walk exact native inventory and legacy model revision parents. The head
+/// must be a native inventory revision. Experimental envelopes are rejected.
+pub(crate) fn walk_stored_project_history(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    head: ContentId,
+    limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    walk_project_history(store, project, head, limits, |bytes, is_head| {
+        let revision = StoredRevisionEnvelope::decode(bytes)?;
+        if is_head && matches!(&revision, StoredRevisionEnvelope::Model(_)) {
+            return Err(Error::Integrity(
+                "stored inventory history requires an inventory head".into(),
+            ));
+        }
+        let project = revision.project();
+        let parents = match revision {
+            StoredRevisionEnvelope::Inventory(revision) => revision.parents,
+            StoredRevisionEnvelope::Model(revision) => revision.parents().to_vec(),
+        };
+        Ok((project, parents))
+    })
+}
+
+fn walk_project_history(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    head: ContentId,
+    limits: GraphLimits,
+    decode: impl Fn(&[u8], bool) -> Result<(ProjectId, Vec<ContentId>)>,
 ) -> Result<GraphResult<Vec<ContentId>>> {
     let mut report = GraphReport::default();
     let mut pending = Vec::new();
@@ -72,15 +114,7 @@ pub fn walk_experimental_project_history(
                 "project history revision ID mismatch".into(),
             ));
         }
-        let (actual_project, parents) = if id == head {
-            let revision = ProjectInventoryRevision::decode_experimental(&bytes)?;
-            (revision.project, revision.parents)
-        } else if let Ok(revision) = RevisionEnvelope::decode(&bytes) {
-            (revision.project(), revision.parents().to_vec())
-        } else {
-            let revision = ProjectInventoryRevision::decode_experimental(&bytes)?;
-            (revision.project, revision.parents)
-        };
+        let (actual_project, parents) = decode(&bytes, id == head)?;
         if actual_project != project {
             return Err(Error::Integrity("foreign project revision history".into()));
         }

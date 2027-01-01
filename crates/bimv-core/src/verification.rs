@@ -166,17 +166,26 @@ impl Summary {
 enum Finish {
     Node(Node),
     Revision(u8),
+    ProjectArtifact {
+        record_root: ContentId,
+        declaration: ContentId,
+    },
 }
 #[derive(Clone, Copy)]
 enum ExpectedKind {
     Exact(u8),
     RevisionFamily,
+    InventoryRevisionFamily,
 }
 impl ExpectedKind {
     fn accepts(self, kind: u8) -> bool {
         match self {
             Self::Exact(value) => value == kind,
             Self::RevisionFamily => matches!(kind, codec::REVISION | codec::MERGE_REVISION),
+            Self::InventoryRevisionFamily => matches!(
+                kind,
+                codec::REVISION | codec::MERGE_REVISION | codec::PROJECT_REVISION
+            ),
         }
     }
 }
@@ -184,11 +193,21 @@ enum Work {
     Enter(ContentId, Option<ExpectedKind>),
     Finish(ContentId, Finish),
 }
+struct InventoryInspectionClock(Instant);
+
+impl crate::adapter::Clock for InventoryInspectionClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
 type PinnedObjectTable = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
 
 struct Inspector<'a, T> {
     objects: T,
     alternate_objects: Option<PinnedObjectTable>,
+    provisional_inventory: Option<crate::project_directory::InventoryPackEndpoints>,
+    inventory_edges: u64,
     transactions: T,
     // Optional only in declared event formats; selected closures must enforce
     // the same namespace exclusion as complete-snapshot transaction scans.
@@ -205,6 +224,28 @@ struct Inspector<'a, T> {
     selected: bool,
 }
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
+    fn object(&self, id: ContentId) -> Result<redb::AccessGuard<'_, &'static [u8]>> {
+        let key = id.as_bytes().as_slice();
+        match self.objects.get(key)? {
+            Some(row) => Ok(row),
+            None => self
+                .alternate_objects
+                .as_ref()
+                .ok_or(Error::Missing(id))?
+                .get(key)?
+                .ok_or(Error::Missing(id)),
+        }
+    }
+
+    fn charge_inventory_edges(&mut self, count: usize) -> Result<()> {
+        self.inventory_edges = self
+            .inventory_edges
+            .checked_add(count as u64)
+            .filter(|&count| count <= self.limits.max_revision_edges)
+            .ok_or(Error::Limit("inventory inspection edges"))?;
+        Ok(())
+    }
+
     fn cached(&self, id: ContentId) -> Result<Option<Summary>> {
         self.summaries
             .get(id.as_bytes().as_slice())?
@@ -313,6 +354,17 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                     if expected.is_some_and(|want| !want.accepts(kind)) {
                         return Err(Error::Integrity(
                             "dependency references the wrong object kind".into(),
+                        ));
+                    }
+                    if matches!(
+                        kind,
+                        codec::PROJECT_REVISION
+                            | codec::PROJECT_DIRECTORY
+                            | codec::PROJECT_ARTIFACT
+                    ) && self.provisional_inventory.is_none()
+                    {
+                        return Err(Error::Integrity(
+                            "inventory inspection is not enabled".into(),
                         ));
                     }
                     if kind == codec::MERGE_REVISION && !self.allow_merge {
@@ -461,11 +513,195 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                                 work.push(Work::Enter(*parent, Some(ExpectedKind::RevisionFamily)));
                             }
                         }
+                        codec::PROJECT_REVISION => {
+                            let revision =
+                                crate::revision::ProjectInventoryRevision::decode_stored(bytes)?;
+                            drop(row);
+                            if revision.project != self.report.project {
+                                return Err(Error::Integrity("foreign project revision".into()));
+                            }
+                            if let Some(endpoints) = self.provisional_inventory
+                                && endpoints.head == id
+                                && revision.parents.first() != Some(&endpoints.base)
+                            {
+                                return Err(Error::Integrity(
+                                    "inventory pack base disagrees with head parent".into(),
+                                ));
+                            }
+                            if revision.parents.len() > 1 {
+                                if !self.allow_merge {
+                                    return Err(Error::Integrity(
+                                        "inventory merge requires declared DAG capability".into(),
+                                    ));
+                                }
+                                self.report.merge_revisions += 1;
+                            }
+                            self.report.revisions += 1;
+                            self.report.transactions += 1;
+                            self.limits.counts(
+                                self.report.objects,
+                                self.report.branches,
+                                self.report.transactions,
+                            )?;
+                            self.report.revision_parent_edges = self
+                                .report
+                                .revision_parent_edges
+                                .checked_add(revision.parents.len() as u64)
+                                .filter(|&count| count <= self.limits.max_revision_edges)
+                                .ok_or(Error::Limit("inspection revision parent edges"))?;
+                            if let Some(events) = &self.ref_events
+                                && events
+                                    .get(revision.transaction.as_bytes().as_slice())?
+                                    .is_some()
+                            {
+                                return Err(Error::Integrity(
+                                    "revision transaction belongs to a reference event".into(),
+                                ));
+                            }
+                            match self
+                                .transactions
+                                .get(revision.transaction.as_bytes().as_slice())?
+                            {
+                                Some(receipt) => {
+                                    let receipt = receipt.value();
+                                    if receipt.len() != 64
+                                        || receipt[..32] != revision.request.as_bytes()[..]
+                                        || receipt[32..] != id.as_bytes()[..]
+                                    {
+                                        return Err(Error::Integrity(
+                                            "revision and transaction receipt disagree".into(),
+                                        ));
+                                    }
+                                }
+                                None if self
+                                    .provisional_inventory
+                                    .is_some_and(|endpoints| endpoints.head == id)
+                                    && self.objects.get(id.as_bytes().as_slice())?.is_none() => {}
+                                None => {
+                                    return Err(Error::Integrity(
+                                        "revision has no transaction receipt".into(),
+                                    ));
+                                }
+                            }
+                            self.charge_inventory_edges(1)?;
+                            self.reserve_work(work.len(), 2 + revision.parents.len())?;
+                            self.begin_structural(id)?;
+                            work.push(Work::Finish(id, Finish::Revision(kind)));
+                            work.push(Work::Enter(
+                                revision.directory_root,
+                                Some(ExpectedKind::Exact(codec::PROJECT_DIRECTORY)),
+                            ));
+                            for parent in revision.parents.into_iter().rev() {
+                                work.push(Work::Enter(
+                                    parent,
+                                    Some(ExpectedKind::InventoryRevisionFamily),
+                                ));
+                            }
+                        }
+                        codec::PROJECT_DIRECTORY => {
+                            let cap = self
+                                .limits
+                                .max_object_bytes
+                                .min(self.limits.max_scratch_bytes);
+                            let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+                            let directory =
+                                crate::project_directory::ProjectDirectory::decode_native_object(
+                                    bytes,
+                                    crate::project_directory::DirectoryEncodingLimits {
+                                        max_entries: self.limits.max_pending_work,
+                                        max_name_bytes: cap,
+                                        max_encoded_bytes: cap,
+                                    },
+                                )?;
+                            drop(row);
+                            self.charge_inventory_edges(directory.entries().len())?;
+                            self.reserve_work(work.len(), 1 + directory.entries().len())?;
+                            self.begin_structural(id)?;
+                            work.push(Work::Finish(id, Finish::Revision(kind)));
+                            for entry in directory.entries().iter().rev() {
+                                use crate::project_directory::DirectoryTarget;
+                                let (child, kind) = match entry.target() {
+                                    DirectoryTarget::Directory(child) => {
+                                        (child, codec::PROJECT_DIRECTORY)
+                                    }
+                                    DirectoryTarget::Artifact(child) => {
+                                        (child, codec::PROJECT_ARTIFACT)
+                                    }
+                                };
+                                work.push(Work::Enter(child, Some(ExpectedKind::Exact(kind))));
+                            }
+                        }
+                        codec::PROJECT_ARTIFACT => {
+                            if bytes.len() as u64 > self.limits.max_descriptor_bytes {
+                                return Err(Error::Limit("inventory inspection descriptor bytes"));
+                            }
+                            let clock = InventoryInspectionClock(self.start);
+                            let mut context = crate::adapter::OperationContext::new(
+                                crate::adapter::OperationLimits {
+                                    max_duration: self.limits.max_duration,
+                                    ..Default::default()
+                                },
+                                &clock,
+                                &crate::adapter::NeverCancelled,
+                            )?;
+                            let artifact =
+                                crate::project_directory::ProjectArtifact::decode_native_object(
+                                    bytes,
+                                    self.report.project,
+                                    &mut context,
+                                )?;
+                            drop(row);
+                            let record_root = artifact.record_root.ok_or_else(|| {
+                                Error::Integrity("missing project artifact declaration tree".into())
+                            })?;
+                            let expected = crate::adapter::codec::encode_declaration(
+                                &artifact.declaration,
+                                &mut context,
+                            )?;
+                            let declaration = Repository::blob_id(&expected);
+                            self.charge_inventory_edges(1)?;
+                            self.reserve_work(work.len(), 2)?;
+                            self.begin_structural(id)?;
+                            work.push(Work::Finish(
+                                id,
+                                Finish::ProjectArtifact {
+                                    record_root,
+                                    declaration,
+                                },
+                            ));
+                            work.push(Work::Enter(
+                                record_root,
+                                Some(ExpectedKind::Exact(codec::NODE)),
+                            ));
+                        }
                         _ => return Err(Error::Integrity("unsupported object kind".into())),
                     }
                 }
                 Work::Finish(id, Finish::Revision(kind)) => {
                     self.finish_structural(id, Summary::simple(kind))?;
+                }
+                Work::Finish(
+                    id,
+                    Finish::ProjectArtifact {
+                        record_root,
+                        declaration,
+                    },
+                ) => {
+                    let actual = tree::get_with(
+                        Some(record_root),
+                        crate::adapter::codec::manifest_id(),
+                        |id| {
+                            self.limits.deadline(self.start)?;
+                            let row = self.object(id)?;
+                            Node::decode(row.value())
+                        },
+                    )?;
+                    if actual != Some(declaration) {
+                        return Err(Error::Integrity(
+                            "project artifact declaration disagrees with record tree".into(),
+                        ));
+                    }
+                    self.finish_structural(id, Summary::simple(codec::PROJECT_ARTIFACT))?;
                 }
                 Work::Finish(id, Finish::Node(node)) => {
                     let mut summary = Summary {
@@ -632,7 +868,7 @@ pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'stat
         tables,
         project,
         allow_merge,
-        (revisions, ExpectedKind::RevisionFamily, None),
+        (revisions, ExpectedKind::RevisionFamily, None, None),
         limits,
         start,
         done,
@@ -643,12 +879,17 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     tables: IntegrityTables<'_, T>,
     project: ProjectId,
     allow_merge: bool,
-    selected: (&[ContentId], ExpectedKind, Option<PinnedObjectTable>),
+    selected: (
+        &[ContentId],
+        ExpectedKind,
+        Option<PinnedObjectTable>,
+        Option<crate::project_directory::InventoryPackEndpoints>,
+    ),
     limits: MaintenanceLimits,
     start: Instant,
     done: impl FnOnce(&redb::Table<'_, &'static [u8], &'static [u8]>, VerificationReport) -> Result<U>,
 ) -> Result<U> {
-    let (roots, kind, alternate_objects) = selected;
+    let (roots, kind, alternate_objects, provisional_inventory) = selected;
     limits.deadline(start)?;
     if roots.is_empty() {
         return Err(Error::Invalid("empty selected object closure".into()));
@@ -665,6 +906,8 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     let mut inspector = Inspector {
         objects: tables.objects,
         alternate_objects,
+        provisional_inventory,
+        inventory_edges: 0,
         transactions: tables.transactions,
         ref_events: tables.ref_events,
         source_ref_events: tables.source_ref_events,
@@ -724,6 +967,8 @@ pub(crate) fn verify_snapshot(
         source_ref_events: None,
         objects,
         alternate_objects: None,
+        provisional_inventory: None,
+        inventory_edges: 0,
         transactions,
         ref_events: if profile.has_ref_events() {
             Some(tx.open_table(crate::schema::REF_EVENTS)?)
@@ -980,6 +1225,55 @@ impl Repository {
         Ok(report)
     }
 
+    /// Verify a native inventory revision and all typed dependencies in one
+    /// retained snapshot and one staged snapshot. Only the exact staged head
+    /// may lack a transaction receipt. Any existing receipt must match, and
+    /// every ancestor requires a retained receipt. No objects are published.
+    pub fn verify_staged_native_inventory_closure(
+        &self,
+        head: ContentId,
+        staged: &crate::project_directory::StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        let start = Instant::now();
+        if staged.endpoints().head != head {
+            return Err(Error::Integrity("inventory pack head disagrees".into()));
+        }
+        self.check_storage_health()?;
+        let tx = self.db.begin_read()?;
+        let profile = crate::schema::read_profile(&tx)?;
+        crate::merge_store::project(&tx.open_table(META)?, self)?;
+        let staged_tx = staged.begin_read()?;
+        let staged_objects =
+            crate::project_directory::StagedInventoryPack::open_frames(&staged_tx)?;
+        let report = verify_selected_objects_then(
+            IntegrityTables {
+                source_ref_events: None,
+                objects: tx.open_table(OBJECTS)?,
+                transactions: tx.open_table(TRANSACTIONS)?,
+                ref_events: if profile.has_ref_events() {
+                    Some(tx.open_table(crate::schema::REF_EVENTS)?)
+                } else {
+                    None
+                },
+            },
+            self.project,
+            profile.has_dag(),
+            (
+                &[head],
+                ExpectedKind::Exact(codec::PROJECT_REVISION),
+                Some(staged_objects),
+                Some(staged.endpoints()),
+            ),
+            limits,
+            start,
+            |_, report| Ok(report),
+        )?;
+        self.check_storage_health()?;
+        limits.deadline(start)?;
+        Ok(report)
+    }
+
     /// Verify exact native record roots across retained objects and staged pack
     /// frames, using one pinned read per store. Staging fills only absences.
     /// No repository objects or references are changed.
@@ -1100,7 +1394,12 @@ impl Repository {
             },
             self.project,
             false,
-            (roots, ExpectedKind::Exact(codec::NODE), alternate_objects),
+            (
+                roots,
+                ExpectedKind::Exact(codec::NODE),
+                alternate_objects,
+                None,
+            ),
             limits,
             start,
             |_, report| Ok(report),
@@ -1175,6 +1474,122 @@ mod tests {
         assert!(
             matches!(repository.verify_record_roots(&[root], limits), Err(Error::Missing(id)) if id == root)
         );
+    }
+
+    #[test]
+    fn verifies_staged_native_inventory_with_retained_ancestor() {
+        use crate::adapter::{
+            AdapterDeclaration, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
+            opaque::OpaqueAdapter,
+        };
+        use crate::project_directory::{
+            DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, InventoryPackEndpoints,
+            InventoryPackLimits, ProjectArtifact, ProjectDirectory, StagedInventoryPack,
+            write_experimental_inventory_pack,
+        };
+        use crate::revision::ProjectInventoryRevision;
+
+        let (_temp, repository) = repo();
+        let base = repository
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                expected_head: None,
+                transaction: TransactionId::from_bytes([1; 16]),
+                message: "Initial model".into(),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([1; 16]),
+                    expected: None,
+                    value: Some(b"retained contents".to_vec()),
+                }],
+            })
+            .unwrap()
+            .revision;
+        let clock = InventoryInspectionClock(Instant::now());
+        let mut context =
+            OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled).unwrap();
+        let adapter = OpaqueAdapter::default();
+        let declaration = AdapterDeclaration {
+            project: repository.project(),
+            lineage: Vec::new(),
+            descriptor: adapter.descriptor().clone(),
+        };
+        let manifest =
+            crate::adapter::codec::encode_declaration(&declaration, &mut context).unwrap();
+        let blob = [codec::header(codec::BLOB), manifest].concat();
+        let node = Node {
+            key: crate::adapter::codec::manifest_id(),
+            value: ContentId::hash(&blob),
+            left: None,
+            right: None,
+        }
+        .encode();
+        let artifact = ProjectArtifact {
+            identity: ContentId::hash(b"birth"),
+            declaration,
+            record_root: Some(ContentId::hash(&node)),
+        }
+        .encode_native_object(&mut context)
+        .unwrap();
+        let directory = ProjectDirectory::new(
+            vec![
+                DirectoryEntry::new(
+                    "model".into(),
+                    "model".into(),
+                    DirectoryTarget::Artifact(ContentId::hash(&artifact)),
+                )
+                .unwrap(),
+            ],
+            2,
+            64,
+        )
+        .unwrap()
+        .encode_native_object(DirectoryEncodingLimits {
+            max_entries: 2,
+            max_name_bytes: 64,
+            max_encoded_bytes: 256,
+        })
+        .unwrap();
+        let revision = ProjectInventoryRevision {
+            project: repository.project(),
+            transaction: TransactionId::from_bytes([2; 16]),
+            parents: vec![base],
+            directory_root: ContentId::hash(&directory),
+            request: ContentId::hash(b"request"),
+            message: "First inventory".into(),
+        }
+        .encode_stored()
+        .unwrap();
+        let head = ContentId::hash(&revision);
+        let stage = |omit_blob: bool| {
+            let endpoints = InventoryPackEndpoints { base, head };
+            let pack_limits = InventoryPackLimits {
+                max_objects: 5,
+                max_object_bytes: 1024,
+                max_total_bytes: 65536,
+            };
+            let mut frames = vec![&revision[..], &directory, &artifact, &node];
+            if !omit_blob {
+                frames.push(&blob);
+            }
+            let mut frames: Vec<_> = frames
+                .into_iter()
+                .map(|bytes| (ContentId::hash(bytes), bytes))
+                .collect();
+            frames.sort_unstable_by_key(|frame| frame.0);
+            let mut bytes = Vec::new();
+            write_experimental_inventory_pack(&mut bytes, endpoints, &frames, pack_limits).unwrap();
+            StagedInventoryPack::stage(bytes.as_slice(), endpoints, pack_limits).unwrap()
+        };
+        let limits = MaintenanceLimits::default();
+        let verified = repository
+            .verify_staged_native_inventory_closure(head, &stage(false), limits)
+            .unwrap();
+        assert_eq!(verified.revisions, 2);
+        assert!(matches!(
+            repository.verify_staged_native_inventory_closure(head, &stage(true), limits),
+            Err(Error::Missing(id)) if id == ContentId::hash(&blob)
+        ));
+        assert_eq!(repository.head("main").unwrap(), Some(base));
     }
 
     fn repo() -> (tempfile::TempDir, Repository) {
