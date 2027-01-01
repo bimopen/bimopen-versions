@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{MAX_MERGE_PARENTS, MAX_REVISION_MESSAGE_BYTES, message, validate_parents};
+use super::{
+    MAX_MERGE_PARENTS, MAX_REVISION_MESSAGE_BYTES, RevisionContent, message, validate_parents,
+};
 use crate::{
     ContentId, Error, ProjectId, Result, TransactionId,
     codec::{Reader, put_bytes},
@@ -21,6 +23,10 @@ pub struct ProjectInventoryRevision {
 }
 
 impl ProjectInventoryRevision {
+    pub fn content(&self) -> RevisionContent {
+        RevisionContent::Inventory(self.directory_root)
+    }
+
     /// Encode a standalone experimental envelope for qualification fixtures.
     pub fn encode_experimental(&self) -> Result<Vec<u8>> {
         if self.parents.len() > 1 {
@@ -108,8 +114,13 @@ mod tests {
         let reopened = ProjectInventoryRevision::decode_experimental(&encoded).unwrap();
         assert_eq!(reopened, transition);
         assert_eq!(reopened.parents, [parent]);
+        assert_eq!(
+            reopened.content(),
+            RevisionContent::Inventory(reopened.directory_root)
+        );
         assert_ne!(reopened.directory_root, parent);
         let old = RevisionEnvelope::decode(&legacy_bytes).unwrap();
+        assert_eq!(old.content(), RevisionContent::Records(None));
         assert_eq!(old.encode().unwrap(), legacy_bytes);
         assert_eq!(ContentId::hash(&old.encode().unwrap()), parent);
         assert!(RevisionEnvelope::decode(&encoded).is_err());

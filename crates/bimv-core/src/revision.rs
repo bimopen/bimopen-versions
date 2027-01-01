@@ -147,6 +147,13 @@ impl MergeRevision {
         })
     }
 }
+/// The content edge of a revision, independent of its history parents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RevisionContent {
+    Records(Option<ContentId>),
+    Inventory(ContentId),
+}
+
 /// A revision family whose extra parent edges are never projected away.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "revision", rename_all = "snake_case")]
@@ -202,6 +209,9 @@ impl RevisionEnvelope {
             Self::Linear(r) => r.root,
             Self::Merge(r) => r.root,
         }
+    }
+    pub fn content(&self) -> RevisionContent {
+        RevisionContent::Records(self.root())
     }
     pub fn request(&self) -> ContentId {
         match self {

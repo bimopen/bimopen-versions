@@ -6,6 +6,7 @@ use crate::{
 use crate::{
     codec,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
+    revision::RevisionContent,
     tree::{self, Node},
 };
 use redb::{
@@ -428,14 +429,22 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                                 ));
                             }
                             drop(receipt);
+                            let record_root = match revision.content() {
+                                RevisionContent::Records(root) => root,
+                                RevisionContent::Inventory(_) => {
+                                    return Err(Error::Integrity(
+                                        "project inventory requires a supported repository profile"
+                                            .into(),
+                                    ));
+                                }
+                            };
                             self.reserve_work(
                                 work.len(),
-                                1 + usize::from(revision.root().is_some())
-                                    + revision.parents().len(),
+                                1 + usize::from(record_root.is_some()) + revision.parents().len(),
                             )?;
                             self.begin_structural(id)?;
                             work.push(Work::Finish(id, Finish::Revision(kind)));
-                            if let Some(root) = revision.root() {
+                            if let Some(root) = record_root {
                                 work.push(Work::Enter(
                                     root,
                                     Some(ExpectedKind::Exact(codec::NODE)),
