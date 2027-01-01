@@ -39,6 +39,13 @@ pub struct InventoryFileRequest<'a> {
     pub message: &'a str,
 }
 
+/// A new directory required by at least one file in this revision.
+/// Keys include the directory itself. Display spelling is provided separately.
+pub struct InventoryDirectoryInput<'a> {
+    pub keys: &'a [&'a str],
+    pub name: &'a str,
+}
+
 pub struct InventoryFileInput<'a> {
     pub request: InventoryFileRequest<'a>,
     pub input: &'a mut dyn ByteSource,
@@ -77,8 +84,30 @@ impl InventorySnapshot {
         context: &mut OperationContext<'_>,
         output: impl Write,
     ) -> Result<InventoryPackEndpoints> {
+        self.write_inventory_batch_with_directories(
+            files,
+            &[],
+            limits,
+            pack_limits,
+            context,
+            output,
+        )
+    }
+
+    /// Create explicitly named parent directories and save their files in one
+    /// revision. Existing, duplicate and unused declarations are errors.
+    pub fn write_inventory_batch_with_directories(
+        &self,
+        files: &mut [InventoryFileInput<'_>],
+        create: &[InventoryDirectoryInput<'_>],
+        limits: InventoryPathLimits,
+        pack_limits: InventoryPackLimits,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
         let baseline = context.work().staging_bytes;
-        let result = self.prepare_inventory_batch(files, limits, pack_limits, context, output);
+        let result =
+            self.prepare_inventory_batch(files, create, limits, pack_limits, context, output);
         let staged = context.work().staging_bytes.saturating_sub(baseline);
         context.release_staging(staged)?;
         result
@@ -87,6 +116,7 @@ impl InventorySnapshot {
     fn prepare_inventory_batch(
         &self,
         files: &mut [InventoryFileInput<'_>],
+        create: &[InventoryDirectoryInput<'_>],
         limits: InventoryPathLimits,
         pack_limits: InventoryPackLimits,
         context: &mut OperationContext<'_>,
@@ -96,8 +126,24 @@ impl InventorySnapshot {
             .first()
             .ok_or_else(|| Error::Invalid("inventory file batch is empty".into()))?
             .request;
-        if files.len() > context.limits().max_records {
+        if files.len().saturating_add(create.len()) > context.limits().max_records {
             return Err(Error::Limit("inventory file batch requests"));
+        }
+        let mut pending = BTreeMap::new();
+        for directory in create {
+            check_path(directory.keys, limits, context)?;
+            check_key(directory.name, context)?;
+            if directory.keys.is_empty() || directory.keys.len() >= limits.max_path_segments {
+                return Err(Error::Invalid(
+                    "invalid new inventory directory depth".into(),
+                ));
+            }
+            context.reserve_staging(96)?;
+            if pending.insert(directory.keys, directory.name).is_some() {
+                return Err(Error::Invalid(
+                    "duplicate inventory directory declaration".into(),
+                ));
+            }
         }
         let order_bytes = files
             .len()
@@ -165,23 +211,38 @@ impl InventorySnapshot {
                 let parent = directories.get(&path[..index]).ok_or_else(|| {
                     Error::Integrity("missing inventory file batch parent".into())
                 })?;
-                let child = match parent.retained.get(key).map(DirectoryEntry::target) {
-                    Some(DirectoryTarget::Directory(id)) => id,
-                    _ => {
+                let declared = pending.remove(prefix);
+                let child = match (
+                    parent.retained.get(key).map(DirectoryEntry::target),
+                    declared,
+                ) {
+                    (Some(DirectoryTarget::Directory(id)), None) => BatchDirectory::new(
+                        read_retained_directory(&objects, id, limits.directory, context)?,
+                    ),
+                    (None, Some(name)) => {
+                        let mut directory =
+                            BatchDirectory::new((ProjectDirectory::new(Vec::new(), 0, 0)?, 0));
+                        directory.new_name = Some(name);
+                        directory
+                    }
+                    (None, None) => {
                         return Err(Error::Invalid(
                             "inventory file directory does not exist".into(),
+                        ));
+                    }
+                    _ => {
+                        return Err(Error::Invalid(
+                            "inventory directory path is occupied".into(),
                         ));
                     }
                 };
                 let bytes = prefix
                     .len()
                     .checked_mul(size_of::<&str>())
-                    .and_then(|bytes| bytes.checked_add(96))
+                    .and_then(|bytes| bytes.checked_add(96 + size_of::<BatchDirectory>()))
                     .ok_or(Error::Limit("inventory file batch directory key bytes"))?;
                 context.reserve_staging(bytes)?;
-                let directory =
-                    read_retained_directory(&objects, child, limits.directory, context)?;
-                directories.insert(prefix.to_vec(), BatchDirectory::new(directory));
+                directories.insert(prefix.to_vec(), child);
             }
             let target = directories
                 .get_mut(path)
@@ -204,10 +265,16 @@ impl InventorySnapshot {
             )?;
         }
 
+        if !pending.is_empty() {
+            return Err(Error::Invalid(
+                "unused inventory directory declaration".into(),
+            ));
+        }
         // Every prefix sorts before its descendants. Popping from the back
         // rewrites each changed directory exactly once, after its children.
         while let Some((mut path, mut directory)) = directories.pop_last() {
             let new_root = directory.encode(limits, &mut pack, context)?;
+            let new_name = directory.new_name;
             let stored_bytes = directory.retained_bytes + directory.replacement_bytes;
             drop(directory);
             context.release_staging(stored_bytes)?;
@@ -217,13 +284,15 @@ impl InventorySnapshot {
             let parent = directories
                 .get_mut(path.as_slice())
                 .ok_or_else(|| Error::Integrity("missing inventory file batch parent".into()))?;
-            let previous = parent.retained.get(key).ok_or_else(|| {
-                Error::Integrity("missing inventory file batch parent edge".into())
-            })?;
+            let name = new_name
+                .or_else(|| parent.retained.get(key).map(DirectoryEntry::name))
+                .ok_or_else(|| {
+                    Error::Integrity("missing inventory file batch parent edge".into())
+                })?;
             parent.push(
                 DirectoryEntry::new(
-                    previous.name().into(),
-                    previous.key().into(),
+                    name.into(),
+                    key.into(),
                     DirectoryTarget::Directory(new_root),
                 )?,
                 context,
@@ -486,16 +555,18 @@ fn validate_file_request(
     Ok(())
 }
 
-struct BatchDirectory {
+struct BatchDirectory<'a> {
+    new_name: Option<&'a str>,
     retained: ProjectDirectory,
     retained_bytes: usize,
     replacements: Vec<DirectoryEntry>,
     replacement_bytes: usize,
 }
 
-impl BatchDirectory {
+impl BatchDirectory<'_> {
     fn new((retained, retained_bytes): (ProjectDirectory, usize)) -> Self {
         Self {
+            new_name: None,
             retained,
             retained_bytes,
             replacements: Vec::new(),

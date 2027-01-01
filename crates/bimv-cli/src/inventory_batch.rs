@@ -8,7 +8,7 @@ use crate::{
 use bimv_core::{
     ContentId, Error, InventorySnapshot, Result, TransactionId,
     adapter::{NeverCancelled, OperationContext, OperationLimits},
-    project_directory::{InventoryFileInput, InventoryFileRequest},
+    project_directory::{InventoryDirectoryInput, InventoryFileInput, InventoryFileRequest},
 };
 use clap::Args;
 use serde::Deserialize;
@@ -21,7 +21,8 @@ use std::{
 };
 
 const MAX_FILES: usize = 64;
-const MAX_FILE_SPEC_BYTES: usize = 16 << 10;
+const MAX_DIRECTORIES: usize = 256;
+const MAX_SPEC_BYTES: usize = 16 << 10;
 const MAX_BATCH_BYTES: usize = 64 << 20;
 
 #[derive(Args)]
@@ -38,6 +39,9 @@ pub(crate) struct InventoryBatchArgs {
     /// One JSON object per file: input, path, name, identity and optional expected descriptor.
     #[arg(long = "file", required = true)]
     files: Vec<String>,
+    /// One JSON object per new directory used by the batch, with exact path and display name.
+    #[arg(long = "directory")]
+    directories: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,16 +55,37 @@ struct FileSpec {
 }
 
 fn parse_file(spec: &str) -> Result<FileSpec> {
-    if spec.len() > MAX_FILE_SPEC_BYTES {
+    if spec.len() > MAX_SPEC_BYTES {
         return Err(Error::Limit("inventory file specification bytes"));
     }
     serde_json::from_str(spec)
         .map_err(|error| Error::Invalid(format!("invalid inventory file specification: {error}")))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectorySpec {
+    path: String,
+    name: String,
+}
+
+fn parse_directory(spec: &str) -> Result<DirectorySpec> {
+    if spec.len() > MAX_SPEC_BYTES {
+        return Err(Error::Limit("inventory directory specification bytes"));
+    }
+    serde_json::from_str(spec).map_err(|error| {
+        Error::Invalid(format!(
+            "invalid inventory directory specification: {error}"
+        ))
+    })
+}
+
 pub(crate) fn batch(args: InventoryBatchArgs) -> Result<Value> {
     if !(1..=MAX_FILES).contains(&args.files.len()) {
         return Err(Error::Limit("inventory file batch count"));
+    }
+    if args.directories.len() > MAX_DIRECTORIES {
+        return Err(Error::Limit("inventory directory batch count"));
     }
     let clock = BrowseClock(Instant::now());
     let specs = args
@@ -72,6 +97,24 @@ pub(crate) fn batch(args: InventoryBatchArgs) -> Result<Value> {
         .iter()
         .map(|spec| path_keys(&spec.path, false))
         .collect::<Result<Vec<_>>>()?;
+
+    let directory_specs = args
+        .directories
+        .iter()
+        .map(|spec| parse_directory(spec))
+        .collect::<Result<Vec<_>>>()?;
+    let directory_paths = directory_specs
+        .iter()
+        .map(|spec| path_keys(&spec.path, false))
+        .collect::<Result<Vec<_>>>()?;
+    let directories: Vec<_> = directory_specs
+        .iter()
+        .zip(&directory_paths)
+        .map(|(spec, keys)| InventoryDirectoryInput {
+            keys,
+            name: &spec.name,
+        })
+        .collect();
 
     let parent = args
         .output
@@ -132,8 +175,9 @@ pub(crate) fn batch(args: InventoryBatchArgs) -> Result<Value> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     let endpoints = {
         let mut output = BufWriter::new(temporary.as_file_mut());
-        let endpoints = snapshot.write_inventory_batch_pack(
+        let endpoints = snapshot.write_inventory_batch_with_directories(
             &mut files,
+            &directories,
             PATH_LIMITS,
             crate::inventory_pack::LIMITS,
             &mut context,
@@ -156,6 +200,7 @@ pub(crate) fn batch(args: InventoryBatchArgs) -> Result<Value> {
         "head": endpoints.head,
         "transaction": args.transaction,
         "files": specs.len(),
+        "new_directories": directories.len(),
         "file_bytes": MAX_BATCH_BYTES - remaining,
         "pack_bytes": pack_bytes,
         "published": false,

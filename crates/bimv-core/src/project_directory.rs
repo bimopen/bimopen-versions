@@ -21,7 +21,7 @@ mod native_history;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_merge;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use native_file_pack::{InventoryFileInput, InventoryFileRequest};
+pub use native_file_pack::{InventoryDirectoryInput, InventoryFileInput, InventoryFileRequest};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_inventory_repository;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

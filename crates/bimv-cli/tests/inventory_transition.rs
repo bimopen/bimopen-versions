@@ -916,4 +916,107 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         );
         assert_eq!(std::fs::read(checked_out).unwrap(), expected);
     }
+
+    let directory_base = resolved_edit["head"].as_str().unwrap();
+    let nested_input = directory.path().join("nested-input.bin");
+    let nested_bytes = b"Nested inventory plan";
+    std::fs::write(&nested_input, nested_bytes).unwrap();
+    let nested_file = |key| {
+        serde_json::json!({
+            "input": nested_input,
+            "path": key,
+            "name": "Détail 東京.bin",
+            "identity": ContentId::hash(b"nested plan birth"),
+        })
+        .to_string()
+    };
+    let nested = nested_file("plans/details/detail.bin");
+    let occupied = nested_file("notes.md/detail.bin");
+    let plans = r#"{"path":"plans","name":"Plans"}"#;
+    let details = r#"{"path":"plans/details","name":"Details"}"#;
+    let unused = r#"{"path":"unused","name":"Unused"}"#;
+    let occupied_path = r#"{"path":"notes.md","name":"Directory over a file"}"#;
+    let directory_tx = TransactionId::from_bytes([49; 16]).to_string();
+    let directory_batch = |output: &Path, file: &str, directories: &[&str], success| {
+        let mut args = vec![
+            "inventory-pack",
+            "batch",
+            path(&edited_peer),
+            path(output),
+            "--base",
+            directory_base,
+            "--transaction",
+            &directory_tx,
+            "--message",
+            "Add nested drawings",
+            "--file",
+            file,
+        ];
+        for directory in directories {
+            args.extend(["--directory", directory]);
+        }
+        run(&args, success)
+    };
+    let nested_pack = directory.path().join("nested-directories.pack");
+    for (file, directories) in [
+        (nested.as_str(), vec![details]),
+        (nested.as_str(), vec![plans, details, unused]),
+        (occupied.as_str(), vec![occupied_path]),
+        (nested.as_str(), vec![plans, details, plans]),
+    ] {
+        directory_batch(&nested_pack, file, &directories, false);
+        assert!(!nested_pack.exists());
+    }
+    assert_eq!(
+        run(&["inventory", "inspect", path(&edited_peer)], true)["head"],
+        directory_base
+    );
+    let nested_result = directory_batch(&nested_pack, &nested, &[plans, details], true);
+    let reversed_directories = directory.path().join("reversed-directories.pack");
+    let reversed_result = directory_batch(&reversed_directories, &nested, &[details, plans], true);
+    assert_eq!(nested_result["head"], reversed_result["head"]);
+    assert_eq!(
+        std::fs::read(&nested_pack).unwrap(),
+        std::fs::read(reversed_directories).unwrap()
+    );
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&edited_peer),
+            path(&nested_pack),
+            "main",
+            "--base",
+            directory_base,
+            "--head",
+            nested_result["head"].as_str().unwrap(),
+        ],
+        true,
+    );
+    let entries = run(
+        &[
+            "inventory",
+            "list",
+            path(&edited_peer),
+            "--path",
+            "plans/details",
+        ],
+        true,
+    );
+    assert_eq!(entries["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(entries["entries"][0]["key"], "detail.bin");
+    assert_eq!(entries["entries"][0]["name"], "Détail 東京.bin");
+    let nested_output = directory.path().join("nested-output.bin");
+    run(
+        &[
+            "inventory",
+            "checkout",
+            path(&edited_peer),
+            path(&nested_output),
+            "--path",
+            "plans/details/detail.bin",
+        ],
+        true,
+    );
+    assert_eq!(std::fs::read(nested_output).unwrap(), nested_bytes);
 }

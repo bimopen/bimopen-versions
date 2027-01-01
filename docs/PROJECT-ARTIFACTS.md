@@ -611,7 +611,14 @@ To group changes in one revision, use `bimv inventory-pack batch REPO OUTPUT
 Each JSON object specifies `input` (a local file), `path` (exact inventory
 keys), `name` (display name) and `identity` (artifact commitment). For an
 update, include `expected` with the current descriptor ID. Each batch
-accepts up to 64 files totaling at most 64 MiB in existing directories.
+accepts up to 64 files totaling at most 64 MiB. To create new parents in
+the same revision, repeat `--directory` once for each missing path, for
+example `--directory '{"path":"plans","name":"Plans"}'` and
+`--directory '{"path":"plans/details","name":"Details"}'` for a file at
+`plans/details/detail.bin`. Supply exact keys and display names separately.
+The CLI accepts up to 256 new directories and 16 KiB per JSON specification.
+Declaration order does not affect the pack. Existing paths, duplicates,
+missing parents and declarations unused by files reject the entire batch.
 Apply the completed pack once to advance the branch. To transfer an already saved change between copies, use
 `bimv inventory-pack export REPO OUTPUT --base BASE --head HEAD` and apply
 the pack on the destination at BASE. Both revisions must be inventory
