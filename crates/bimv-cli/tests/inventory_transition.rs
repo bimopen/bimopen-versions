@@ -176,6 +176,33 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     assert_eq!(inspection["parents"], serde_json::json!([base_text]));
     assert_eq!(inspection["content"]["root"], root.to_string());
 
+    let page = run(&["inventory", "list", path(&repository_path)], true);
+    assert_eq!(page["revision"], head_text);
+    assert_eq!(
+        page["entries"],
+        serde_json::json!([
+            {"name": "model", "key": "model", "kind": "artifact", "id": artifact_id}
+        ])
+    );
+    assert!(page["next_after"].is_null());
+    let saved_artifact = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&repository_path),
+            "--path",
+            "model",
+            "--revision",
+            &head_text,
+        ],
+        true,
+    );
+    assert_eq!(saved_artifact["artifact"], artifact_id.to_string());
+    assert_eq!(
+        saved_artifact["declaration"]["project"],
+        project.to_string()
+    );
+
     let archive = directory.path().join("inventory.backup");
     let backup = run(
         &[

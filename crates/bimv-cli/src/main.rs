@@ -11,6 +11,7 @@ mod exchange;
 mod import_records;
 mod input;
 mod inventory;
+mod inventory_browse;
 mod inventory_pack;
 mod merge_base_cache;
 mod opaque;

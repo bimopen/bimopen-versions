@@ -29,8 +29,15 @@ mod native_preflight;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_publish;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_snapshot_artifacts;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native_preflight::{
     InventoryMetadataPreflight, InventoryPayloadCommitment, InventoryPreflightLimits,
+};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use native_snapshot_artifacts::{
+    InventoryDirectoryPage, InventoryPathLimits, MAX_INVENTORY_DIRECTORY_PAGE,
+    ResolvedInventoryArtifact,
 };
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};

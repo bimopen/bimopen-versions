@@ -8,6 +8,10 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryCommand {
+    /// List the entries of a directory in a saved project revision.
+    List(crate::inventory_browse::InventoryDirectoryArgs),
+    /// Read the declaration and record root of a saved artifact.
+    Artifact(crate::inventory_browse::InventoryArtifactArgs),
     /// Inspect a protected inventory repository through an exact branch head.
     Inspect {
         repository: PathBuf,
@@ -36,6 +40,8 @@ pub(crate) enum InventoryCommand {
 
 pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
     match command {
+        InventoryCommand::List(args) => crate::inventory_browse::list(args),
+        InventoryCommand::Artifact(args) => crate::inventory_browse::artifact(args),
         InventoryCommand::Inspect { repository, branch } => {
             use bimv_core::revision::RevisionContent;
             let snapshot = InventorySnapshot::open(repository)?;

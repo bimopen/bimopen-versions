@@ -572,7 +572,11 @@ as its sole parent and must include the same model record tree when that tree
 is nonempty. The artifact declaration must match the tree's retained manifest.
 The transition commits the objects, receipt, branch head and profile marker
 together. Use `bimv inventory inspect`, `inventory backup` and
-`inventory restore` for the resulting profile. Routine inventory editing,
+`inventory restore` for the resulting profile. `bimv inventory list` lists
+one directory at a branch head or exact revision, and `inventory artifact`
+returns a selected artifact's declaration and record root. Use the same
+exact revision and directory path for each page when passing `--after`.
+Paths use the exact keys stored in the inventory. Routine inventory editing,
 pack generation from a working directory and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;
