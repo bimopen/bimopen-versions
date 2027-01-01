@@ -128,6 +128,44 @@ impl ProjectDirectory {
         })
     }
 
+    /// Resolve an artifact against this directory and its exact child targets.
+    ///
+    /// The caller supplies canonical path segment keys and a loader that
+    /// verifies the requested directory ID, kind and resource limits.
+    /// Missing entries and paths that end at a directory return `None`.
+    pub fn resolve_artifact(
+        &self,
+        keys: &[&str],
+        max_segments: usize,
+        mut load_directory: impl FnMut(ContentId) -> Result<Self>,
+    ) -> Result<Option<ContentId>> {
+        if keys.len() > max_segments {
+            return Err(Error::Limit("project artifact path segments"));
+        }
+        let Some((leaf, parents)) = keys.split_last() else {
+            return Ok(None);
+        };
+        let mut loaded = None;
+        for key in parents {
+            let directory = loaded.as_ref().unwrap_or(self);
+            let Some(DirectoryTarget::Directory(id)) =
+                directory.get(key).map(DirectoryEntry::target)
+            else {
+                return Ok(None);
+            };
+            loaded = Some(load_directory(id)?);
+        }
+        match loaded
+            .as_ref()
+            .unwrap_or(self)
+            .get(leaf)
+            .map(DirectoryEntry::target)
+        {
+            Some(DirectoryTarget::Artifact(id)) => Ok(Some(id)),
+            _ => Ok(None),
+        }
+    }
+
     /// Find a child by its portable name key.
     pub fn get(&self, key: &str) -> Option<&DirectoryEntry> {
         self.entries
@@ -197,6 +235,51 @@ mod tests {
             ]
         );
         assert_eq!(old.changes(&old).next(), None);
+    }
+
+    #[test]
+    fn resolves_only_directories_on_the_selected_path() {
+        let directory_id = ContentId::from_bytes([1; 32]);
+        let artifact_id = ContentId::from_bytes([2; 32]);
+        let child =
+            |name: &str, target| DirectoryEntry::new(name.into(), name.into(), target).unwrap();
+        let root = ProjectDirectory::new(
+            vec![
+                child("models", DirectoryTarget::Directory(directory_id)),
+                child("readme", DirectoryTarget::Artifact(artifact_id)),
+            ],
+            2,
+            64,
+        )
+        .unwrap();
+        let load = |id| {
+            assert_eq!(id, directory_id);
+            ProjectDirectory::new(
+                vec![child("house", DirectoryTarget::Artifact(artifact_id))],
+                1,
+                64,
+            )
+        };
+        assert_eq!(
+            root.resolve_artifact(&["models", "house"], 2, load)
+                .unwrap(),
+            Some(artifact_id)
+        );
+        assert_eq!(
+            root.resolve_artifact(&["readme", "house"], 2, |_| panic!("unexpected load"))
+                .unwrap(),
+            None
+        );
+        assert!(
+            root.resolve_artifact(&["models", "house"], 1, |_| panic!("unexpected load"))
+                .is_err()
+        );
+        assert!(
+            root.resolve_artifact(&["models", "house"], 2, |_| {
+                Err(Error::Integrity("missing directory object".into()))
+            })
+            .is_err()
+        );
     }
 
     #[test]
