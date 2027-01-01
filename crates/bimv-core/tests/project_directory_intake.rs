@@ -4,9 +4,12 @@
 
 use bimv_core::{
     ContentId, Error, ProjectId, Result, TransactionId,
-    adapter::{Clock, NeverCancelled, OperationContext, OperationLimits},
+    adapter::{
+        AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
+        opaque::{DEFAULT_CHUNK_BYTES, OpaqueAdapter},
+    },
     project_directory::{
-        DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, ProjectDirectory,
+        DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, ProjectArtifact, ProjectDirectory,
     },
     revision::{ProjectInventoryRevision, Revision, RevisionEnvelope},
 };
@@ -39,6 +42,24 @@ fn encode(entries: &[(&str, DirectoryTarget)]) -> Vec<u8> {
         .unwrap()
         .encode_experimental(LIMITS)
         .unwrap()
+}
+
+fn artifact(identity: &[u8], record_root: &[u8]) -> Vec<u8> {
+    let adapter = OpaqueAdapter::new(DEFAULT_CHUNK_BYTES).unwrap();
+    ProjectArtifact {
+        identity: ContentId::hash(identity),
+        declaration: AdapterDeclaration {
+            project: PROJECT,
+            lineage: Vec::new(),
+            descriptor: adapter.descriptor().clone(),
+        },
+        record_root: Some(ContentId::hash(record_root)),
+    }
+    .encode_experimental(
+        &mut OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)
+            .unwrap(),
+    )
+    .unwrap()
 }
 
 fn directory(bytes: &[u8], id: ContentId) -> Result<ProjectDirectory> {
@@ -94,11 +115,20 @@ fn apply(db: &Database, revision: ContentId, incoming: &[&[u8]]) -> Result<()> {
             4,
             &mut context,
             |id, _| directory(load(id)?.value(), id),
-            |id, _| {
+            |id, context| {
                 let value = load(id)?;
                 let bytes = value.value();
-                if ContentId::hash(bytes) != id || !bytes.starts_with(b"fixture-artifact\0") {
-                    return Err(Error::Integrity("invalid fixture artifact".into()));
+                if ContentId::hash(bytes) != id {
+                    return Err(Error::Integrity("fixture artifact ID mismatch".into()));
+                }
+                let descriptor = ProjectArtifact::decode_experimental(bytes, PROJECT, context)?;
+                let root = descriptor.record_root.ok_or_else(|| {
+                    Error::Integrity("missing fixture record root commitment".into())
+                })?;
+                let record = load(root)?;
+                let bytes = record.value();
+                if ContentId::hash(bytes) != root || !bytes.starts_with(b"fixture-record\0") {
+                    return Err(Error::Integrity("invalid fixture record root".into()));
                 }
                 Ok(())
             },
@@ -113,10 +143,16 @@ fn apply(db: &Database, revision: ContentId, incoming: &[&[u8]]) -> Result<()> {
 fn admits_only_complete_typed_fixture_closures() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let db = Database::create(file.path()).unwrap();
-    let model = b"fixture-artifact\0model";
-    let old_report = b"fixture-artifact\0original report";
-    let new_report = b"fixture-artifact\0updated report";
-    let models = encode(&[("model", DirectoryTarget::Artifact(ContentId::hash(model)))]);
+    let model = b"fixture-record\0model";
+    let old_report = b"fixture-record\0original report";
+    let new_report = b"fixture-record\0updated report";
+    let model_descriptor = artifact(b"model birth", model);
+    let old_descriptor = artifact(b"report birth", old_report);
+    let new_descriptor = artifact(b"report birth", new_report);
+    let models = encode(&[(
+        "model",
+        DirectoryTarget::Artifact(ContentId::hash(&model_descriptor)),
+    )]);
     let models_id = ContentId::hash(&models);
     let directory_for = |report: &[u8]| {
         encode(&[
@@ -164,10 +200,10 @@ fn admits_only_complete_typed_fixture_closures() {
         .encode_experimental()
         .unwrap()
     };
-    let first_directory = directory_for(old_report);
+    let first_directory = directory_for(&old_descriptor);
     let first = envelope(legacy_id, &first_directory, 2);
     let first_id = ContentId::hash(&first);
-    let next_directory = directory_for(new_report);
+    let next_directory = directory_for(&new_descriptor);
     let next = envelope(first_id, &next_directory, 3);
     let next_id = ContentId::hash(&next);
     let read_head = |db: &Database| {
@@ -179,11 +215,23 @@ fn admits_only_complete_typed_fixture_closures() {
     apply(
         &db,
         first_id,
-        &[&first, &first_directory, &models, model, old_report],
+        &[
+            &first,
+            &first_directory,
+            &models,
+            &model_descriptor,
+            &old_descriptor,
+            model,
+            old_report,
+        ],
     )
     .unwrap();
     assert_eq!(read_head(&db), first_id.as_bytes());
     assert!(apply(&db, next_id, &[&next, &next_directory]).is_err());
+    assert!(matches!(
+        apply(&db, next_id, &[&next, &next_directory, &new_descriptor]),
+        Err(Error::Integrity(message)) if message == "missing fixture object"
+    ));
     let wrong_directory = encode(&[("Models", DirectoryTarget::Directory(ContentId::hash(model)))]);
     let wrong = envelope(first_id, &wrong_directory, 4);
     assert!(apply(&db, ContentId::hash(&wrong), &[&wrong, &wrong_directory]).is_err());
@@ -198,7 +246,12 @@ fn admits_only_complete_typed_fixture_closures() {
                 .is_none()
         );
     }
-    apply(&db, next_id, &[&next, &next_directory, new_report]).unwrap();
+    apply(
+        &db,
+        next_id,
+        &[&next, &next_directory, &new_descriptor, new_report],
+    )
+    .unwrap();
     assert!(matches!(apply(&db, first_id, &[]), Err(Error::HeadChanged)));
     drop(db);
 
