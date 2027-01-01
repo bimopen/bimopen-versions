@@ -2469,6 +2469,12 @@ each publication strategy on one host. They do not isolate a regression
 against older runs or qualify model geometry or network throughput.
 
 
+A repeat of the batch-size-100 case at `990a627` passed. Publication took
+15.279 s, cold reopen and audit 6.925 s, and pagination 0.029 s. The
+complete test took 22.45 s. This revision checks each distinct observed
+revision once per batch. These two uncontrolled observations do not
+establish a throughput improvement.
+
 The ignored release qualification `publishes_the_default_advertisement_ceiling` uses the public `publish` API for 10,000 unique advertisements under the default catalog limits, rejects the 10,001st without moving the catalog head, closes and reopens the repository to force a cold history audit, then reads all 10,000 advertisements through ten bounded pages and compares the complete result with the independently retained expected map. It passed in 27.75 seconds with 221,816 KiB peak process RSS on the same host. This is one synthetic local run; it validates the declared catalog ceiling and cold reopen path for this fixture, but it does not establish a latency distribution, concurrent-writer behavior, real BIM scale, or production performance. See [the raw report](benchmarks/catalog-ceiling-2026-12-01.json) for hashes and boundaries.
 
 A separate Linux x86-64 release run on 2026-12-30 at `142eb64` used
@@ -4239,3 +4245,14 @@ The grouped layout reused 99 sibling directory trees. This reference
 isolates the effect of directory width on rewritten metadata. It does
 not measure BIMopen Versions, transfer latency or the size of a packed
 Git transfer.
+
+A separate in-memory prototype used typed directory and artifact edges,
+a legacy parent and two artifact identities sharing a 100,000-record
+synthetic model. The verified base had 100,009 distinct objects. Changing
+one README required four new objects totaling 523 bytes in the disposable
+JSON encoding. The delta walk encountered five edges and reused the
+already verified model directory. Full traversal of the reconstructed
+receiver matched the expected object set. A missing README payload and
+a directory edge pointing to a blob were both rejected. This prototype
+measured closure and object reuse. It did not use the production codec,
+database, receive transaction or network.
