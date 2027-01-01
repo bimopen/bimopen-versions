@@ -579,7 +579,11 @@ exact revision and directory path for each page when passing `--after`.
 Paths use the exact keys stored in the inventory. `bimv inventory checkout`
 streams an opaque artifact to a new file, preserving its exact bytes. It
 requires the compatible built-in opaque adapter and leaves existing files
-in place. Routine inventory editing,
+in place. `bimv inventory-pack apply REPO PACK BRANCH --base BASE --head HEAD`
+can advance a protected inventory branch from its exact current head. It
+requires the head's first parent to be that base. Objects already present
+can be reused, and an immediate retry of the same pack returns the saved
+receipt. Routine inventory editing,
 pack generation from a working directory and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;

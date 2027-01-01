@@ -351,7 +351,11 @@ pub(crate) fn read_verification_profile(tx: &ReadTransaction) -> Result<Profile>
 }
 
 pub(crate) fn write_profile(tx: &crate::native_write::NativeWrite) -> Result<Profile> {
-    profile_check!(tx).require_operational()
+    write_verification_profile(tx)?.require_operational()
+}
+
+pub(crate) fn write_verification_profile(tx: &crate::native_write::NativeWrite) -> Result<Profile> {
+    Ok(profile_check!(tx))
 }
 
 #[cfg(test)]

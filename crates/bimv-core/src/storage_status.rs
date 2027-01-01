@@ -181,6 +181,11 @@ pub(crate) fn preflight(path: &Path) -> Result<OpenCheck> {
     Ok(check)
 }
 
+pub(crate) fn inventory_preflight(path: &Path) -> Result<OpenCheck> {
+    let (_, _, check) = open_snapshot(path, SnapshotKind::Inventory)?;
+    Ok(check)
+}
+
 pub(crate) fn verified_read_snapshot(
     path: &Path,
 ) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {

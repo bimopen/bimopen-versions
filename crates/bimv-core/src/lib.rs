@@ -129,6 +129,8 @@ pub use storage_pending::{
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod storage_status;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use project_directory::InventoryRepository;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use storage_recovery::{RecoveryLimits, RecoveryReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use storage_status::{InventorySnapshot, StorageStatus};

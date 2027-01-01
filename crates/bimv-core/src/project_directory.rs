@@ -17,6 +17,10 @@ pub use delta::{DirectoryDeltaLimits, DirectoryDeltaObject, plan_experimental_di
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_history;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_inventory_repository;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use native_inventory_repository::InventoryRepository;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_opaque;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_pack;

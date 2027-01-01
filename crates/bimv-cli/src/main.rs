@@ -11,6 +11,7 @@ mod exchange;
 mod import_records;
 mod input;
 mod inventory;
+mod inventory_apply;
 mod inventory_browse;
 mod inventory_checkout;
 mod inventory_pack;

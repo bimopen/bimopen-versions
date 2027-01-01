@@ -1359,7 +1359,10 @@ impl Repository {
         }
         self.check_storage_health()?;
         let tx = self.db.begin_read()?;
-        let profile = crate::schema::read_profile(&tx)?;
+        let profile = crate::schema::read_verification_profile(&tx)?;
+        if profile != crate::schema::Profile::InventoryDraft {
+            profile.require_operational()?;
+        }
         crate::merge_store::project(&tx.open_table(META)?, self)?;
         let staged_tx = staged.begin_read()?;
         let staged_objects =

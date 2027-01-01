@@ -24,6 +24,8 @@ const LIMITS: InventoryPackLimits = InventoryPackLimits {
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryPackCommand {
+    /// Apply a revision to a protected local inventory branch.
+    Apply(crate::inventory_apply::InventoryApplyArgs),
     /// Check experimental pack framing, endpoints and object IDs without importing it.
     Inspect {
         path: PathBuf,
@@ -62,6 +64,7 @@ pub(crate) enum InventoryPackCommand {
 
 pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
     match command {
+        InventoryPackCommand::Apply(args) => crate::inventory_apply::apply(args),
         InventoryPackCommand::Inspect { path, base, head } => {
             inspect(&path, InventoryPackEndpoints { base, head })
         }
@@ -102,7 +105,7 @@ pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
     }
 }
 
-fn stage_pack(
+pub(crate) fn stage_pack(
     path: &Path,
     endpoints: InventoryPackEndpoints,
     limits: MaintenanceLimits,

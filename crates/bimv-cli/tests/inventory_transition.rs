@@ -218,6 +218,104 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     run(&checkout_args, false);
     assert_eq!(std::fs::read(&destination).unwrap(), b"existing bytes");
 
+    let renamed = ProjectDirectory::new(
+        vec![
+            DirectoryEntry::new(
+                "renamed-model".into(),
+                "renamed-model".into(),
+                DirectoryTarget::Artifact(artifact_id),
+            )
+            .unwrap(),
+        ],
+        4,
+        64,
+    )
+    .unwrap()
+    .encode_native_object(DirectoryEncodingLimits {
+        max_entries: 4,
+        max_name_bytes: 64,
+        max_encoded_bytes: 512,
+    })
+    .unwrap();
+    let renamed_root = ContentId::hash(&renamed);
+    let next_revision = StoredRevisionEnvelope::Inventory(ProjectInventoryRevision {
+        project,
+        transaction: TransactionId::from_bytes([35; 16]),
+        parents: vec![head],
+        directory_root: renamed_root,
+        request: ContentId::hash(b"rename the model"),
+        message: "Rename the model".into(),
+    })
+    .encode()
+    .unwrap();
+    let next_head = ContentId::hash(&next_revision);
+    let next_head_text = next_head.to_string();
+    let next_pack = directory.path().join("advance.pack");
+    let mut frames = [
+        (renamed_root, renamed.as_slice()),
+        (next_head, next_revision.as_slice()),
+    ];
+    frames.sort_unstable_by_key(|frame| frame.0);
+    write_experimental_inventory_pack(
+        std::fs::File::create(&next_pack).unwrap(),
+        InventoryPackEndpoints {
+            base: head,
+            head: next_head,
+        },
+        &frames,
+        InventoryPackLimits {
+            max_objects: 2,
+            max_object_bytes: 1024,
+            max_total_bytes: 2048,
+        },
+    )
+    .unwrap();
+    let apply = [
+        "inventory-pack",
+        "apply",
+        path(&repository_path),
+        path(&next_pack),
+        "main",
+        "--base",
+        &head_text,
+        "--head",
+        &next_head_text,
+    ];
+    let applied = run(&apply, true);
+    assert_eq!(applied["receipt"]["stats"]["objects_inserted"], 2);
+    assert_eq!(applied["receipt"]["replayed"], false);
+    assert_eq!(run(&apply, true)["receipt"]["replayed"], true);
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&repository_path),
+            path(&pack_path),
+            "main",
+            "--base",
+            &base_text,
+            "--head",
+            &head_text,
+        ],
+        false,
+    );
+    let inspection = run(&["inventory", "inspect", path(&repository_path)], true);
+    assert_eq!(inspection["head"], next_head_text);
+    assert_eq!(inspection["parents"], serde_json::json!([head_text]));
+    let historical = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&repository_path),
+            "--path",
+            "model",
+            "--revision",
+            &head_text,
+        ],
+        true,
+    );
+    assert_eq!(historical["artifact"], artifact_id.to_string());
+
     let archive = directory.path().join("inventory.backup");
     let backup = run(
         &[

@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use super::StagedInventoryPack;
+use crate::{MaintenanceLimits, ProjectId, Receipt, Repository, Result};
+use std::path::Path;
+
+/// Restricted writer for an existing protected native inventory repository.
+///
+/// The handle owns its native repository without exposing its generic
+/// operations. Use a separate read-only inventory snapshot for browsing.
+pub struct InventoryRepository {
+    repository: Repository,
+}
+
+impl InventoryRepository {
+    /// Open an existing protected inventory repository at its exact profile.
+    /// This operation is not a profile migration.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Ok(Self {
+            repository: Repository::open_inventory_handle(path.as_ref())?,
+        })
+    }
+
+    /// Return the logical project identity of this protected repository.
+    pub fn project(&self) -> ProjectId {
+        self.repository.project()
+    }
+
+    /// Verify and apply an exact staged advance to a local inventory branch.
+    ///
+    /// The caller retains ownership of the staged pack. Its frames are
+    /// provisional until the guarded writer verifies the closure and durably
+    /// publishes the branch and its receipt.
+    pub fn apply_pack(
+        &self,
+        branch: &str,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<Receipt> {
+        self.repository
+            .publish_native_inventory_advance(branch, staged, limits)
+    }
+}

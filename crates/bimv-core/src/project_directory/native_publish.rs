@@ -22,17 +22,37 @@ impl Repository {
         staged: &StagedInventoryPack,
         limits: MaintenanceLimits,
     ) -> Result<Receipt> {
+        self.publish_native_inventory(branch, staged, limits, Profile::RefDraft)
+    }
+
+    pub(crate) fn publish_native_inventory_advance(
+        &self,
+        branch: &str,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<Receipt> {
+        self.publish_native_inventory(branch, staged, limits, Profile::InventoryDraft)
+    }
+
+    fn publish_native_inventory(
+        &self,
+        branch: &str,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+        expected_profile: Profile,
+    ) -> Result<Receipt> {
         branch_name(branch)?;
         let start = Instant::now();
         self.check_storage_health()?;
         let endpoints = staged.endpoints();
         let read = self.db.begin_read()?;
         let profile = schema::read_verification_profile(&read)?;
-        if profile != Profile::RefDraft {
+        if profile != expected_profile {
             return Err(Error::Invalid(
-                "inventory transition requires an exact reference-event draft".into(),
+                "inventory publication profile disagrees".into(),
             ));
         }
+        let transition = profile == Profile::RefDraft;
         let metadata = read.open_table(META)?;
         crate::merge_store::project(&metadata, self)?;
         let floor = metadata
@@ -42,7 +62,9 @@ impl Repository {
             .to_vec();
         let refs = read.open_table(REFS)?;
         let current = refs.get(branch)?.ok_or(Error::HeadChanged)?;
-        if read_head(current.value())? != Some(endpoints.base) {
+        let current_head = read_head(current.value())?;
+        let replayed = !transition && current_head == Some(endpoints.head);
+        if !replayed && current_head != Some(endpoints.base) {
             return Err(Error::HeadChanged);
         }
         drop(current);
@@ -50,19 +72,35 @@ impl Repository {
         drop(metadata);
         // As with other explicit profile upgrades, verify retained branches,
         // objects, receipts and reference events before changing the marker.
-        let prior = verify_snapshot(&read, self.project(), limits, start)?;
+        let prior = if transition {
+            Some(verify_snapshot(&read, self.project(), limits, start)?)
+        } else {
+            let objects = read.open_table(OBJECTS)?;
+            let base = objects
+                .get(endpoints.base.as_bytes().as_slice())?
+                .ok_or(Error::Missing(endpoints.base))?;
+            ProjectInventoryRevision::decode_stored(base.value())?;
+            None
+        };
         drop(read);
         limits.deadline(start)?;
 
         let revision = ProjectInventoryRevision::decode_stored(
             &staged.read_object(endpoints.head, MAX_REVISION_BYTES + 128)?,
         )?;
-        if revision.project != self.project() || revision.parents.as_slice() != [endpoints.base] {
+        if revision.project != self.project()
+            || revision.parents.first() != Some(&endpoints.base)
+            || (transition && revision.parents.len() != 1)
+        {
             return Err(Error::Integrity(
-                "inventory transition parent or project disagrees".into(),
+                "inventory publication parent or project disagrees".into(),
             ));
         }
-        let legacy_root = self.bounded_revision_envelope(endpoints.base)?.root();
+        let legacy_root = if transition {
+            self.bounded_revision_envelope(endpoints.base)?.root()
+        } else {
+            None
+        };
         let prepared = self.prepare_staged_native_inventory_transition(
             endpoints.head,
             staged,
@@ -84,7 +122,7 @@ impl Repository {
         let mut write = self.db.begin_write()?;
         write.set_durability(Durability::Immediate)?;
         write.set_two_phase_commit(true);
-        if schema::write_profile(&write)? != profile {
+        if schema::write_verification_profile(&write)? != profile {
             return Err(Error::HeadChanged);
         }
         {
@@ -101,14 +139,37 @@ impl Repository {
         {
             let refs = write.open_table(REFS)?;
             let current = refs.get(branch)?.ok_or(Error::HeadChanged)?;
-            if read_head(current.value())? != Some(endpoints.base) {
+            if read_head(current.value())? != current_head {
                 return Err(Error::HeadChanged);
             }
         }
         crate::ref_namespace::ensure_model_write(&write, profile, revision.transaction)?;
         let transaction = revision.transaction.as_bytes().as_slice();
-        if write.open_table(TRANSACTIONS)?.get(transaction)?.is_some() {
-            return Err(Error::TransactionReused);
+        let mut record = [0; 64];
+        record[..32].copy_from_slice(revision.request.as_bytes());
+        record[32..].copy_from_slice(endpoints.head.as_bytes());
+        {
+            let receipts = write.open_table(TRANSACTIONS)?;
+            let saved = receipts.get(transaction)?;
+            if replayed {
+                if saved.is_none_or(|row| row.value() != record.as_slice())
+                    || !prepared.staged_object_ids().is_empty()
+                {
+                    return Err(Error::Integrity(
+                        "inventory replay receipt or closure disagrees".into(),
+                    ));
+                }
+                return Ok(Receipt {
+                    revision: endpoints.head,
+                    durability: "local-durable",
+                    attribution: "unattributed-draft",
+                    replayed: true,
+                    stats: WriteStats::default(),
+                });
+            }
+            if saved.is_some() {
+                return Err(Error::TransactionReused);
+            }
         }
         let mut stats = WriteStats::default();
         {
@@ -129,36 +190,37 @@ impl Repository {
                 objects.insert(key, bytes)?;
             }
         }
-        limits.counts(
+        if let Some(prior) = prior {
+            limits.counts(
+                prior
+                    .objects
+                    .checked_add(stats.objects_inserted)
+                    .ok_or(Error::Limit("inventory transition object count"))?,
+                prior.branches,
+                prior
+                    .transactions
+                    .checked_add(prior.ref_events)
+                    .and_then(|total| total.checked_add(1))
+                    .ok_or(Error::Limit("inventory transition transaction count"))?,
+            )?;
             prior
-                .objects
-                .checked_add(stats.objects_inserted)
-                .ok_or(Error::Limit("inventory transition object count"))?,
-            prior.branches,
-            prior
-                .transactions
-                .checked_add(prior.ref_events)
-                .and_then(|total| total.checked_add(1))
-                .ok_or(Error::Limit("inventory transition transaction count"))?,
-        )?;
-        prior
-            .object_bytes
-            .checked_add(prior.ref_event_bytes)
-            .and_then(|total| total.checked_add(stats.bytes_inserted))
-            .filter(|&total| total <= limits.max_bytes)
-            .ok_or(Error::Limit("inventory transition total bytes"))?;
-        let mut record = [0; 64];
-        record[..32].copy_from_slice(revision.request.as_bytes());
-        record[32..].copy_from_slice(endpoints.head.as_bytes());
+                .object_bytes
+                .checked_add(prior.ref_event_bytes)
+                .and_then(|total| total.checked_add(stats.bytes_inserted))
+                .filter(|&total| total <= limits.max_bytes)
+                .ok_or(Error::Limit("inventory transition total bytes"))?;
+        }
         write
             .open_table(TRANSACTIONS)?
             .insert(transaction, record.as_slice())?;
         write
             .open_table(REFS)?
             .insert(branch, endpoints.head.as_bytes().as_slice())?;
-        write
-            .open_table(META)?
-            .insert("format", Profile::InventoryDraft.marker())?;
+        if transition {
+            write
+                .open_table(META)?
+                .insert("format", Profile::InventoryDraft.marker())?;
+        }
         let receipt = Receipt {
             revision: endpoints.head,
             durability: "local-durable",

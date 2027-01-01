@@ -397,12 +397,36 @@ impl Repository {
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let preflight = crate::storage_status::preflight(path)?;
+        Self::open_preflighted(path, crate::storage_status::preflight(path)?, false)
+    }
+
+    pub(crate) fn open_inventory_handle(path: &Path) -> Result<Self> {
+        Self::open_preflighted(
+            path,
+            crate::storage_status::inventory_preflight(path)?,
+            true,
+        )
+    }
+
+    fn open_preflighted(
+        path: &Path,
+        preflight: crate::storage_status::OpenCheck,
+        inventory: bool,
+    ) -> Result<Self> {
         // Read-only preflight has released its native lock. Acquire mutable
         // ownership, then reload independent evidence rather than reuse it.
         let database = Database::open(path.join("repository.redb"))?;
         {
             let tx = database.begin_read()?;
+            if inventory {
+                if crate::schema::read_verification_profile(&tx)?
+                    != crate::schema::Profile::InventoryDraft
+                {
+                    return Err(Error::HeadChanged);
+                }
+            } else {
+                crate::schema::read_profile(&tx)?;
+            }
             let meta = tx.open_table(META)?;
             if meta
                 .get("project")?
