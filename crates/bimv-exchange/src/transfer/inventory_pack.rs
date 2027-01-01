@@ -158,6 +158,61 @@ pub fn build_inventory_pack_manifest(
     Ok(manifest)
 }
 
+fn check_binding(
+    manifest: &Manifest,
+    project: ProjectId,
+    endpoints: InventoryPackEndpoints,
+    limits: Limits,
+    deadline: Deadline,
+) -> Result<()> {
+    let commitment = endpoint_commitment(endpoints);
+    if !manifest.is_inventory_pack()
+        || manifest.project != project
+        || manifest.checksum != commitment
+        || manifest.backup_snapshot != commitment
+    {
+        return Err(Error::Integrity(
+            "inventory pack transfer binding disagrees".into(),
+        ));
+    }
+    manifest.validated_id(limits, deadline)?;
+    Ok(())
+}
+
+impl super::Receiver {
+    /// Stage an exact retained transfer without modifying repository state.
+    /// Cached blocks are checked as they are read. The caller must still
+    /// verify the referenced closure before publishing a revision.
+    pub fn stage_inventory_pack(
+        &self,
+        project: ProjectId,
+        endpoints: InventoryPackEndpoints,
+        pack: InventoryPackLimits,
+        limits: Limits,
+    ) -> Result<bimv_core::project_directory::StagedInventoryPack> {
+        let deadline = Deadline::new(limits.max_duration);
+        let manifest = self.manifest();
+        check_binding(manifest, project, endpoints, limits, deadline)?;
+        let pack = bounded_pack(pack, limits);
+        let mut blocks = PackBlocks::new(
+            self.inventory_pack_blocks()?,
+            manifest.total_bytes,
+            pack,
+            limits,
+            deadline,
+        )?;
+        let staged =
+            bimv_core::project_directory::StagedInventoryPack::stage(&mut blocks, endpoints, pack)?;
+        if blocks.finish()? != manifest.chunks {
+            return Err(Error::Integrity(
+                "inventory pack transfer block commitments differ".into(),
+            ));
+        }
+        deadline.check()?;
+        Ok(staged)
+    }
+}
+
 /// Verify an experimental carrier from a reader, for example retained blocks.
 /// Frames remain provisional until this function succeeds. This checks only
 /// carrier commitments and pack framing, not the referenced inventory closure.
@@ -171,17 +226,7 @@ pub fn read_inventory_pack_carrier(
     mut stage: impl FnMut(ContentId, &[u8]) -> Result<()>,
 ) -> Result<()> {
     let deadline = Deadline::new(limits.max_duration);
-    let commitment = endpoint_commitment(endpoints);
-    if !manifest.is_inventory_pack()
-        || manifest.project != project
-        || manifest.checksum != commitment
-        || manifest.backup_snapshot != commitment
-    {
-        return Err(Error::Integrity(
-            "inventory pack transfer binding disagrees".into(),
-        ));
-    }
-    manifest.validated_id(limits, deadline)?;
+    check_binding(manifest, project, endpoints, limits, deadline)?;
     let pack = bounded_pack(pack, limits);
     let mut blocks = PackBlocks::new(reader, manifest.total_bytes, pack, limits, deadline)?;
     read_experimental_inventory_pack(&mut blocks, endpoints, pack, |id, bytes| {

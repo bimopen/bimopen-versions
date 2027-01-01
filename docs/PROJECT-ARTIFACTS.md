@@ -675,6 +675,8 @@ If the destination has advanced independently, use
 the incoming revision under `received/closure/HEAD`. The branch can be
 inspected separately while the working branch retains its local changes.
 The base must already exist locally. Receiving a pack does not merge it.
+For large or interrupted transfers, use the [resumable inventory workflow](RESUMABLE-TRANSFER.md#multi-file-inventory-packs)
+over SSH or removable media. The receiving step retains a separate branch.
 
 ### Pull from another local copy
 

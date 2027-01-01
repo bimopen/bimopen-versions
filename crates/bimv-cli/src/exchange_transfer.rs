@@ -40,6 +40,10 @@ pub(crate) enum TransferCommand {
 // large flat enum reserve stack for all of its variants in debug builds.
 #[derive(Subcommand)]
 pub(crate) enum ArtifactCommand {
+    /// Bind an exported inventory pack to its project and revision endpoints.
+    PrepareInventory(Box<PrepareInventoryArgs>),
+    /// Verify cached inventory blocks and retain the history on a received branch.
+    ReceiveInventory(Box<ReceiveInventoryArgs>),
     /// Verify an exported bundle and publish its no-clobber transfer manifest.
     Prepare {
         bundle: PathBuf,
@@ -1402,8 +1406,104 @@ pub(super) fn run(command: TransferCommand) -> Result<Value> {
     }
     Ok(value)
 }
+#[derive(Args)]
+pub(crate) struct PrepareInventoryArgs {
+    pack: PathBuf,
+    manifest: PathBuf,
+    #[arg(long)]
+    project: ProjectId,
+    #[command(flatten)]
+    scope: InventoryScope,
+}
+
+#[derive(Args)]
+pub(crate) struct ReceiveInventoryArgs {
+    repository: PathBuf,
+    cache: PathBuf,
+    transfer_id: ContentId,
+    #[command(flatten)]
+    scope: InventoryScope,
+}
+
+#[derive(Args)]
+struct InventoryScope {
+    #[arg(long)]
+    base: ContentId,
+    #[arg(long)]
+    head: ContentId,
+    #[command(flatten)]
+    native: ExchangeBudget,
+    #[command(flatten)]
+    transfer: TransferBudget,
+}
+
+impl InventoryScope {
+    fn endpoints(&self) -> bimv_core::project_directory::InventoryPackEndpoints {
+        bimv_core::project_directory::InventoryPackEndpoints {
+            base: self.base,
+            head: self.head,
+        }
+    }
+
+    fn pack_limits(&self) -> bimv_core::project_directory::InventoryPackLimits {
+        let mut pack = crate::inventory_pack::LIMITS;
+        let native = self.native.exchange().maintenance;
+        pack.max_object_bytes = pack.max_object_bytes.min(native.max_object_bytes);
+        pack.max_total_bytes = pack.max_total_bytes.min(native.max_bytes);
+        pack
+    }
+}
+
 fn run_artifact(command: ArtifactCommand, started: Instant) -> Result<Value> {
     Ok(match command {
+        ArtifactCommand::PrepareInventory(args) => {
+            let scope = &args.scope;
+            let limits = scope.transfer.limits(scope.native.exchange());
+            let manifest = bimv_exchange::transfer::build_inventory_pack_manifest(
+                &args.pack,
+                args.project,
+                scope.endpoints(),
+                scope.pack_limits(),
+                remaining(limits, started)?,
+            )?;
+            let id = manifest.id(remaining(limits, started)?)?;
+            let bytes = manifest.encode(remaining(limits, started)?)?;
+            remaining(limits, started)?;
+            write_new(&args.manifest, &bytes)?;
+            json!({"transfer_id":id,"project":args.project,"base":scope.base,"head":scope.head,
+                "total_chunks":manifest.chunks.len(),"total_bytes":manifest.total_bytes,
+                "referenced_closure_verified":false})
+        }
+        ArtifactCommand::ReceiveInventory(args) => {
+            let scope = &args.scope;
+            let native = scope.native.exchange();
+            let limits = scope.transfer.limits(native);
+            let receiver = Receiver::open_existing(
+                &args.cache,
+                args.transfer_id,
+                remaining(limits, started)?,
+            )?;
+            let project = receiver.manifest().project;
+            let staged = receiver.stage_inventory_pack(
+                project,
+                scope.endpoints(),
+                scope.pack_limits(),
+                remaining(limits, started)?,
+            )?;
+            drop(receiver);
+            let repo = bimv_core::InventoryRepository::open(&args.repository)?;
+            if repo.project() != project {
+                return Err(bimv_core::Error::Integrity(
+                    "inventory transfer project differs".into(),
+                )
+                .into());
+            }
+            let mut maintenance = native.maintenance;
+            maintenance.max_duration = remaining(limits, started)?.max_duration;
+            let (branch, receipt) = repo.receive_range(&staged, maintenance)?;
+            json!({"transfer_id":args.transfer_id,"project":project,"base":scope.base,"head":scope.head,
+                "branch":branch,"replayed":receipt.replayed,"receipt":receipt,"shared_admission":false})
+        }
         ArtifactCommand::Prepare {
             bundle,
             manifest,

@@ -30,7 +30,13 @@ fn run(args: &[&str], success: bool) -> Value {
 
 #[test]
 fn explicit_transition_backs_up_and_restores_one_shared_history() {
-    let directory = tempfile::tempdir().unwrap();
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = builder.prefix("inventory-").tempdir().unwrap();
     let repository_path = directory.path().join("repo");
     let project = ProjectId::from_bytes([31; 16]);
     drop(Repository::create(&repository_path, project).unwrap());
@@ -1627,6 +1633,10 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
             true,
         );
     };
+    let recipient = scratch.join("inventory-transfer-recipient");
+    restore(archive, snapshot, &recipient);
+    exercise_inventory_transfer(scratch, &recipient, &pack, &project, base, tip);
+
     let direct = scratch.join("inventory-range-direct");
     restore(archive, snapshot, &direct);
     let mut apply = vec![
@@ -1985,4 +1995,124 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
         intermediate_bytes,
     );
     assert_checkout(&divergent, "range-received-tip.bin", tip, latest_bytes);
+}
+
+fn exercise_inventory_transfer(
+    scratch: &Path,
+    recipient: &Path,
+    pack: &Path,
+    project: &str,
+    base: &str,
+    tip: &str,
+) {
+    let manifest = scratch.join("inventory-transfer.manifest");
+    let cache = scratch.join("inventory-transfer-cache");
+    let transfer = |args: &[&str], success| {
+        let mut command = vec!["exchange", "transfer"];
+        command.extend_from_slice(args);
+        run(&command, success)
+    };
+    let prepared = transfer(
+        &[
+            "prepare-inventory",
+            path(pack),
+            path(&manifest),
+            "--project",
+            project,
+            "--base",
+            base,
+            "--head",
+            tip,
+        ],
+        true,
+    );
+    let id = prepared["transfer_id"].as_str().unwrap();
+    let receive = [
+        "receive",
+        path(&cache),
+        path(pack),
+        path(&manifest),
+        "--expected-manifest",
+        id,
+    ];
+    let publish = |from: &str, to: &str, success| {
+        transfer(
+            &[
+                "receive-inventory",
+                path(recipient),
+                path(&cache),
+                id,
+                "--base",
+                from,
+                "--head",
+                to,
+            ],
+            success,
+        )
+    };
+    let checkpoint = |name: &str| {
+        run(
+            &[
+                "inventory",
+                "backup",
+                path(recipient),
+                path(&scratch.join(name)),
+            ],
+            true,
+        )["inventory_backup"]["snapshot"]
+            .clone()
+    };
+    let before = checkpoint("inventory-transfer-before.backup");
+    assert!(before.is_string());
+    let mut paused = receive.to_vec();
+    paused.extend(["--max-chunks-per-run", "0"]);
+    let partial = transfer(&paused, true);
+    assert_eq!(partial["received_chunks"], 0);
+    assert_eq!(partial["transport_complete"], false);
+    publish(base, tip, false);
+    assert_eq!(checkpoint("inventory-transfer-paused.backup"), before);
+    // Exercise the binary subsystem over pipes, without a network or SSH keys.
+    use std::process::Stdio;
+    let mut server = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(["exchange", "transfer", "serve", path(pack), path(&manifest)])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let download = bimv_exchange::transfer::stream::Download::connect(
+        server.stdout.take().unwrap(),
+        server.stdin.take().unwrap(),
+        id.parse().unwrap(),
+        bimv_exchange::transfer::Limits::default(),
+    )
+    .unwrap();
+    let report = download.receive(&cache, usize::MAX).unwrap();
+    assert!(server.wait().unwrap().success());
+    assert!(report.transport_complete);
+    assert_eq!(
+        report.received_chunks as u64,
+        partial["missing_chunks"].as_u64().unwrap()
+    );
+    let complete = transfer(&receive, true);
+    assert_eq!(complete["transport_complete"], true);
+    assert_eq!(complete["received_chunks"], 0);
+    publish(tip, base, false);
+    assert_eq!(checkpoint("inventory-transfer-rejected.backup"), before);
+
+    let received = publish(base, tip, true);
+    let branch = received["branch"].as_str().unwrap();
+    assert_eq!(branch, format!("received/closure/{tip}"));
+    assert_eq!(received["replayed"], false);
+    assert_eq!(publish(base, tip, true)["replayed"], true);
+    assert_eq!(
+        run(
+            &["inventory", "inspect", path(recipient), "--branch", branch],
+            true
+        )["head"],
+        tip
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(recipient)], true)["head"],
+        base
+    );
 }

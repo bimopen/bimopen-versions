@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Resumable artifact transfer
 
-The native `bimv-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta, reference-event artifact or revision scene set in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `bimv exchange transfer`.
+The native `bimv-exchange::transfer` API retains complete chunks of a canonical exchange bundle, portable model delta, reference-event artifact, project inventory pack or revision scene set in a private local cache. Separate processes can reopen that cache and request the remaining chunks. The CLI provides the same artifact workflow under `bimv exchange transfer`.
 
 The private cache supports local artifacts and authenticated SSH sessions. The [offline exchange contract](OFFLINE-EXCHANGE.md) governs history union and catalog publication. User identity, peer enrollment and shared admission follow separate contracts.
 
@@ -25,6 +25,37 @@ Existing exchange and backup bytes are unchanged. Signed-authority roles remain 
 Chunks cover the entire bundle exactly once, without gaps or overlap: one prefix, complete object rows, reference rows, transaction rows, reference-event rows when present, and one trailer. These are archive-row boundaries, not fixed-size network packets. An object row includes its object ID and framing. Large rows must fit the configured chunk limit; there is no partial-row checkpoint or automatic subdivision.
 
 `build_manifest(bundle, staging, limits, exchange_limits)` performs complete native bundle staging and verification, then independently binds the row inventory to the verified bytes. A manifest obtained elsewhere is not a substitute for the final native verification.
+
+### Multi-file inventory packs
+
+Export from an inventory repository at an exact shared base. The following
+commands use a pack containing all revisions required through HEAD.
+
+```sh
+bimv inventory-pack export SOURCE PACK --base BASE --head HEAD --range
+bimv exchange transfer prepare-inventory PACK MANIFEST --project PROJECT --base BASE --head HEAD
+```
+
+Preparation verifies frame hashes and commits to the supplied project,
+ordered endpoints and fixed blocks. Verify the returned transfer ID and
+endpoints through a trusted channel. Configure the read-only SSH subsystem
+to run `bimv exchange transfer serve PACK MANIFEST` with fixed server paths.
+On the destination, repeat the fetch until the transport is complete.
+
+```sh
+bimv exchange transfer fetch-ssh HOST CACHE --expected-manifest ID
+bimv exchange transfer receive-inventory LOCAL CACHE ID --base BASE --head HEAD
+```
+
+For removable media, substitute
+`bimv exchange transfer receive CACHE PACK MANIFEST --expected-manifest ID`
+for the fetch. The default transfer ceiling is 64 MiB with at most 80,000
+inventory frames. The inventory CLI also caps packs at 256 MiB and 100,000
+frames. The receiving repository must already hold BASE. Intake checks
+the project, endpoints, cached blocks, ancestry, objects and transaction
+receipts before retaining HEAD under `received/closure/HEAD`. It leaves
+the working branch in place. SSH authentication does not certify authorship
+or authorize shared publication.
 
 ### Portable delta manifests
 
