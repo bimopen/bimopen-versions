@@ -7,11 +7,15 @@ use super::{
 use crate::{
     ContentId, Error, ProjectId, Result, TransactionId,
     adapter::OperationContext,
-    codec::{Reader, put_bytes},
+    codec::{self, Reader, put_bytes},
     project_directory::{DirectoryEncodingLimits, ProjectArtifact, ProjectDirectory},
 };
 
 const PREFIX: &[u8] = b"BIMV-PROJECT-REVISION-EXPERIMENT\x01";
+
+const STORED_SCHEMA: u16 = 1;
+pub(crate) const MAX_STORED_PROJECT_REVISION_BYTES: usize =
+    4 + 2 + 16 + 16 + 1 + MAX_MERGE_PARENTS * 32 + 32 + 32 + 8 + MAX_REVISION_MESSAGE_BYTES;
 
 /// Experimental project revision. The directory root is a content edge.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +70,18 @@ impl ProjectInventoryRevision {
 
     /// Encode a standalone experimental envelope for qualification fixtures.
     pub fn encode_experimental(&self) -> Result<Vec<u8>> {
+        self.encode_body(PREFIX.to_vec())
+    }
+
+    /// Encode the canonical native object. The caller must enforce the
+    /// repository profile before storing or publishing this revision.
+    pub(crate) fn encode_stored(&self) -> Result<Vec<u8>> {
+        let mut bytes = codec::header(codec::PROJECT_REVISION);
+        bytes.extend_from_slice(&STORED_SCHEMA.to_be_bytes());
+        self.encode_body(bytes)
+    }
+
+    fn encode_body(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
         if self.parents.len() > 1 {
             validate_parents(&self.parents)?;
         }
@@ -74,7 +90,6 @@ impl ProjectInventoryRevision {
                 "oversized project revision message".into(),
             ));
         }
-        let mut bytes = PREFIX.to_vec();
         bytes.extend_from_slice(self.project.as_bytes());
         bytes.extend_from_slice(self.transaction.as_bytes());
         bytes.push(self.parents.len() as u8);
@@ -90,7 +105,25 @@ impl ProjectInventoryRevision {
     /// Parse the experimental envelope. A storage reader must separately
     /// verify the exact project, parents and referenced directory closure.
     pub fn decode_experimental(bytes: &[u8]) -> Result<Self> {
-        let mut reader = Reader::with_prefix(bytes, PREFIX)?;
+        Self::decode_body(Reader::with_prefix(bytes, PREFIX)?)
+    }
+
+    /// Decode only the versioned native object. Profile and closure checks
+    /// remain the responsibility of the repository reader.
+    pub(crate) fn decode_stored(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_STORED_PROJECT_REVISION_BYTES {
+            return Err(Error::Integrity("oversized stored project revision".into()));
+        }
+        let mut reader = Reader::new(bytes, codec::PROJECT_REVISION)?;
+        if u16::from_be_bytes(reader.array()?) != STORED_SCHEMA {
+            return Err(Error::Integrity(
+                "unsupported stored project revision schema".into(),
+            ));
+        }
+        Self::decode_body(reader)
+    }
+
+    fn decode_body(mut reader: Reader<'_>) -> Result<Self> {
         let project = ProjectId::from_bytes(reader.array()?);
         let transaction = TransactionId::from_bytes(reader.array()?);
         let parent_count = usize::from(reader.array::<1>()?[0]);
@@ -144,6 +177,44 @@ fn checked_object(
 mod tests {
     use super::*;
     use crate::revision::{Revision, RevisionEnvelope};
+
+    #[test]
+    fn stored_envelope_binds_kind_schema_and_canonical_parent_order() {
+        let mut revision = ProjectInventoryRevision {
+            project: ProjectId::from_bytes([1; 16]),
+            transaction: TransactionId::from_bytes([2; 16]),
+            parents: vec![
+                ContentId::from_bytes([9; 32]),
+                ContentId::from_bytes([4; 32]),
+                ContentId::from_bytes([5; 32]),
+            ],
+            directory_root: ContentId::from_bytes([6; 32]),
+            request: ContentId::from_bytes([7; 32]),
+            message: "Stored inventory".into(),
+        };
+        let experimental = revision.encode_experimental().unwrap();
+        let stored = revision.encode_stored().unwrap();
+        let mut prefix = codec::header(codec::PROJECT_REVISION);
+        prefix.extend_from_slice(&STORED_SCHEMA.to_be_bytes());
+        assert_eq!(&stored[..prefix.len()], prefix.as_slice());
+        assert_eq!(&stored[prefix.len()..], &experimental[PREFIX.len()..]);
+        assert_eq!(
+            ProjectInventoryRevision::decode_stored(&stored).unwrap(),
+            revision
+        );
+        assert!(ProjectInventoryRevision::decode_stored(&experimental).is_err());
+        assert!(ProjectInventoryRevision::decode_experimental(&stored).is_err());
+        assert!(ProjectInventoryRevision::decode_stored(&stored[..stored.len() - 1]).is_err());
+        let mut unsupported = stored;
+        unsupported[prefix.len() - 1] = 2;
+        assert!(ProjectInventoryRevision::decode_stored(&unsupported).is_err());
+
+        revision.parents.swap(1, 2);
+        assert!(revision.encode_stored().is_err());
+        revision.parents.swap(1, 2);
+        revision.message = "x".repeat(MAX_REVISION_MESSAGE_BYTES + 1);
+        assert!(revision.encode_stored().is_err());
+    }
 
     #[test]
     fn legacy_parent_keeps_exact_bytes_and_id() {

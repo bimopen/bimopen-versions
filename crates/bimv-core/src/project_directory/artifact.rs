@@ -23,8 +23,16 @@ pub struct ProjectArtifact {
 
 impl ProjectArtifact {
     pub fn encode_experimental(&self, context: &mut OperationContext<'_>) -> Result<Vec<u8>> {
+        self.encode_with_prefix(context, PREFIX)
+    }
+
+    pub(super) fn encode_with_prefix(
+        &self,
+        context: &mut OperationContext<'_>,
+        prefix: &[u8],
+    ) -> Result<Vec<u8>> {
         let declaration = encode_declaration(&self.declaration, context)?;
-        let frame_bytes = PREFIX.len() + 32 + 1 + 8 + 32 * usize::from(self.record_root.is_some());
+        let frame_bytes = prefix.len() + 32 + 1 + 8 + 32 * usize::from(self.record_root.is_some());
         context.charge_metadata(frame_bytes)?;
         context.charge_output(frame_bytes)?;
         context.charge_work(frame_bytes)?;
@@ -32,7 +40,7 @@ impl ProjectArtifact {
         bytes
             .try_reserve_exact(frame_bytes + declaration.len())
             .map_err(|_| Error::Limit("project artifact allocation"))?;
-        bytes.extend_from_slice(PREFIX);
+        bytes.extend_from_slice(prefix);
         bytes.extend_from_slice(self.identity.as_bytes());
         put_option(&mut bytes, self.record_root);
         put_bytes(&mut bytes, &declaration);
@@ -46,7 +54,16 @@ impl ProjectArtifact {
         expected_project: ProjectId,
         context: &mut OperationContext<'_>,
     ) -> Result<Self> {
-        let mut reader = Reader::with_prefix(bytes, PREFIX)?;
+        Self::decode_with_prefix(bytes, expected_project, context, PREFIX)
+    }
+
+    pub(super) fn decode_with_prefix(
+        bytes: &[u8],
+        expected_project: ProjectId,
+        context: &mut OperationContext<'_>,
+        prefix: &[u8],
+    ) -> Result<Self> {
+        let mut reader = Reader::with_prefix(bytes, prefix)?;
         let identity = ContentId::from_bytes(reader.array()?);
         let record_root = reader.option()?;
         let declaration = reader.bytes(context.limits().max_metadata_bytes)?;

@@ -11,6 +11,8 @@ use crate::{
 use serde::Serialize;
 mod project_inventory;
 pub use project_inventory::ProjectInventoryRevision;
+mod stored;
+pub use stored::StoredRevisionEnvelope;
 mod project_history;
 pub use project_history::walk_experimental_project_history;
 

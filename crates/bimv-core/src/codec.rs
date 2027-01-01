@@ -7,6 +7,9 @@ pub(crate) const BLOB: u8 = 0;
 pub(crate) const NODE: u8 = 1;
 pub(crate) const REVISION: u8 = 2;
 pub(crate) const MERGE_REVISION: u8 = 3;
+pub(crate) const PROJECT_REVISION: u8 = 4;
+pub(crate) const PROJECT_DIRECTORY: u8 = 5;
+pub(crate) const PROJECT_ARTIFACT: u8 = 6;
 
 pub(crate) fn header(kind: u8) -> Vec<u8> {
     [MAGIC.as_slice(), &[kind]].concat()

@@ -8,6 +8,7 @@ use crate::{ContentId, Error, Result, adapter::OperationContext};
 mod artifact;
 pub use artifact::ProjectArtifact;
 mod encoding;
+mod storage_codec;
 pub use encoding::DirectoryEncodingLimits;
 mod edits;
 pub use edits::{DirectoryEdit, DirectoryEditLimits};

@@ -22,11 +22,19 @@ impl ProjectDirectory {
     /// Encode a standalone experimental directory object. The repository
     /// does not accept this encoding as a persisted revision object.
     pub fn encode_experimental(&self, limits: DirectoryEncodingLimits) -> Result<Vec<u8>> {
+        self.encode_with_prefix(limits, EXPERIMENTAL_PREFIX)
+    }
+
+    pub(super) fn encode_with_prefix(
+        &self,
+        limits: DirectoryEncodingLimits,
+        prefix: &[u8],
+    ) -> Result<Vec<u8>> {
         let count = u32::try_from(self.entries.len())
             .ok()
             .filter(|&count| count as usize <= limits.max_entries)
             .ok_or(Error::Limit("project directory entries"))?;
-        let mut size = EXPERIMENTAL_PREFIX.len() + 4;
+        let mut size = prefix.len() + 4;
         let mut name_bytes = 0usize;
         for entry in &self.entries {
             name_bytes = add_name_bytes(name_bytes, entry.name.len(), entry.key.len(), limits)?;
@@ -43,7 +51,7 @@ impl ProjectDirectory {
         bytes
             .try_reserve_exact(size)
             .map_err(|_| Error::Limit("project directory encoded allocation"))?;
-        bytes.extend_from_slice(EXPERIMENTAL_PREFIX);
+        bytes.extend_from_slice(prefix);
         bytes.extend_from_slice(&count.to_be_bytes());
         for entry in &self.entries {
             put_bytes(&mut bytes, entry.name.as_bytes());
@@ -61,15 +69,23 @@ impl ProjectDirectory {
     /// Decode an experimental object with strictly increasing keys and no
     /// trailing bytes. The caller still validates the portable name policy.
     pub fn decode_experimental(bytes: &[u8], limits: DirectoryEncodingLimits) -> Result<Self> {
+        Self::decode_with_prefix(bytes, limits, EXPERIMENTAL_PREFIX)
+    }
+
+    pub(super) fn decode_with_prefix(
+        bytes: &[u8],
+        limits: DirectoryEncodingLimits,
+        prefix: &[u8],
+    ) -> Result<Self> {
         if bytes.len() > limits.max_encoded_bytes {
             return Err(Error::Limit("project directory encoded bytes"));
         }
-        let mut reader = Reader::with_prefix(bytes, EXPERIMENTAL_PREFIX)?;
+        let mut reader = Reader::with_prefix(bytes, prefix)?;
         let count = u32::from_be_bytes(reader.array()?) as usize;
         if count > limits.max_entries {
             return Err(Error::Limit("project directory entries"));
         }
-        if count > (bytes.len() - EXPERIMENTAL_PREFIX.len() - 4) / ENTRY_OVERHEAD {
+        if count > (bytes.len() - prefix.len() - 4) / ENTRY_OVERHEAD {
             return Err(Error::Integrity("truncated project directory".into()));
         }
         let mut entries: Vec<DirectoryEntry> = Vec::new();
