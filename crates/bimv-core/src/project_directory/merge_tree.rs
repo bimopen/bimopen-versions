@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#[cfg(test)]
+mod move_tests;
+mod moves;
+
 use super::{
     DirectoryChange, DirectoryEdit, DirectoryEditLimits, DirectoryEncodingLimits, DirectoryEntry,
     DirectoryMerge, DirectoryPathUpdate, DirectoryTarget, ProjectDirectory,
@@ -24,6 +28,8 @@ pub struct DirectoryTreeMergeLimits {
 #[derive(Debug, Eq, PartialEq)]
 pub struct DirectoryTreeConflict {
     pub path: Vec<String>,
+    pub ours_path: Option<Vec<String>>,
+    pub theirs_path: Option<Vec<String>>,
     pub base: Option<DirectoryEntry>,
     pub ours: Option<DirectoryEntry>,
     pub theirs: Option<DirectoryEntry>,
@@ -54,6 +60,7 @@ pub(super) enum Encoding<'a> {
 struct Planner<'a, F> {
     choices: &'a BTreeMap<Vec<String>, DirectoryChoice>,
     used_choices: usize,
+    moves: BTreeMap<Vec<String>, Option<DirectoryEntry>>,
     encoding: Encoding<'a>,
     identities: BTreeMap<ContentId, ContentId>,
     load: F,
@@ -138,6 +145,7 @@ pub(super) fn merge_trees(
     let mut planner = Planner {
         choices,
         used_choices: 0,
+        moves: BTreeMap::new(),
         encoding,
         identities: BTreeMap::new(),
         load,
@@ -150,6 +158,9 @@ pub(super) fn merge_trees(
         conflicts: Vec::new(),
     };
     let root = planner.merge(base, ours, theirs, &mut Vec::new())?;
+    if !planner.moves.is_empty() {
+        return Err(Error::Invalid("unreachable cross-directory move".into()));
+    }
     if planner.used_choices != choices.len() {
         return Err(Error::Invalid(
             "unknown or unused project directory merge choice".into(),
@@ -213,58 +224,12 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         }
     }
 
-    // A subtree chosen wholesale can hide a move destination from the
-    // source's local three-way comparison. Walk only changed directory edges.
-    // The remaining read count identifies a directory occurrence, even when
-    // two paths point at identical content.
-    fn check_moves(
-        &mut self,
-        trees: [&ProjectDirectory; 3],
-        depth: usize,
-        sources: &mut BTreeMap<ContentId, usize>,
-        destinations: &mut BTreeMap<ContentId, usize>,
-    ) -> Result<()> {
-        let [base, ours, theirs] = trees;
-        let parent = self.remaining_reads;
-        for (key, _) in base.merge_changes(ours, theirs) {
-            let entries = trees.map(|tree| tree.get(key));
-            let [old, left, right] = entries;
-            let targets = entries.map(|entry| entry.map(DirectoryEntry::target));
-            if let Some(DirectoryTarget::Artifact(id)) = targets[0]
-                && old != left
-                && old != right
-                && (targets[1] != targets[0] || targets[2] != targets[0])
-            {
-                remember_move(sources, destinations, self.identity(id)?, parent)?;
-            }
-            if left != right {
-                for target in &targets[1..] {
-                    if let Some(DirectoryTarget::Artifact(id)) = target
-                        && *target != targets[0]
-                    {
-                        remember_move(destinations, sources, self.identity(*id)?, parent)?;
-                    }
-                }
-            }
-            let children = targets.map(|target| match target {
-                Some(DirectoryTarget::Directory(id)) => Some(id),
-                _ => None,
-            });
-            if children[0] == children[1] && children[1] == children[2] {
-                continue;
-            }
-            if depth >= self.limits.max_depth.min(64) {
-                return Err(Error::Limit("project directory merge depth"));
-            }
-            let [base, ours, theirs] = children.map(|id| match id {
-                Some(id) => self.read(id),
-                None => Ok(ProjectDirectory {
-                    entries: Vec::new(),
-                }),
-            });
-            self.check_moves([&base?, &ours?, &theirs?], depth + 1, sources, destinations)?;
-        }
-        Ok(())
+    fn has_moves(&self, path: &[String]) -> bool {
+        use std::ops::Bound::{Included, Unbounded};
+        self.moves
+            .range::<[String], _>((Included(path), Unbounded))
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(path))
     }
 
     fn merge(
@@ -278,11 +243,13 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         if path.len() > self.limits.max_depth.min(64) {
             return Err(Error::Limit("project directory merge depth"));
         }
-        if ours_id == theirs_id || theirs_id == base_id {
-            return Ok(Some(ours_id));
-        }
-        if ours_id == base_id {
-            return Ok(Some(theirs_id));
+        if !self.has_moves(path) {
+            if ours_id == theirs_id || theirs_id == base_id {
+                return Ok(Some(ours_id));
+            }
+            if ours_id == base_id {
+                return Ok(Some(theirs_id));
+            }
         }
         let base = self.read(base_id)?;
         let ours = self.read(ours_id)?;
@@ -297,18 +264,39 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
                         .any(|entry| matches!(entry.target(), DirectoryTarget::Directory(_)))
                 })
             {
-                self.check_moves(
-                    [&base, &ours, &theirs],
-                    0,
-                    &mut BTreeMap::new(),
-                    &mut BTreeMap::new(),
-                )?;
+                self.plan_moves([&base, &ours, &theirs])?;
             }
             self.resolve_renames(&base, &ours, &theirs, path, &mut changes)?;
         }
         for (key, decision) in base.merge_changes(&ours, &theirs) {
             if changes.contains_key(key) {
                 continue;
+            }
+            if !self.moves.is_empty() {
+                path.push(key.to_owned());
+                if let Some(after) = self.moves.remove(path.as_slice()) {
+                    path.pop();
+                    changes.insert(key, after);
+                    continue;
+                }
+                if self.has_moves(path) {
+                    let Some((template, b, o, t)) =
+                        directories(base.get(key), ours.get(key), theirs.get(key))
+                    else {
+                        return Err(Error::Invalid(
+                            "cross-directory move requires existing parent directories".into(),
+                        ));
+                    };
+                    let result = self.merge(b, o, t, path)?;
+                    path.pop();
+                    if let Some(id) = result {
+                        let mut entry = template.clone();
+                        entry.target = DirectoryTarget::Directory(id);
+                        changes.insert(key, Some(entry));
+                    }
+                    continue;
+                }
+                path.pop();
             }
             let after = match decision {
                 DirectoryMerge::Selected(entry) => entry.cloned(),
@@ -433,6 +421,14 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
             if ours_at_key.is_some() && theirs_at_key.is_some() {
                 continue;
             }
+            if !self.moves.is_empty() {
+                path.push(key.into());
+                let handled = self.moves.contains_key(path.as_slice());
+                path.pop();
+                if handled {
+                    continue;
+                }
+            }
             let id = self.identity(descriptor)?;
             let left_move = if ours_at_key.is_none() {
                 exact_move(left.get(&id).map(Vec::as_slice), sources[&id])?
@@ -538,34 +534,14 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
             .map_err(|_| Error::Limit("project directory merge conflicts allocation"))?;
         self.conflicts.push(DirectoryTreeConflict {
             path: path.to_vec(),
+            ours_path: None,
+            theirs_path: None,
             base: base.cloned(),
             ours: ours.cloned(),
             theirs: theirs.cloned(),
         });
         Ok(())
     }
-}
-
-fn remember_move(
-    index: &mut BTreeMap<ContentId, usize>,
-    opposite: &BTreeMap<ContentId, usize>,
-    id: ContentId,
-    parent: usize,
-) -> Result<()> {
-    // Multiple parent occurrences are ambiguous regardless of traversal order.
-    let first = index.entry(id).or_insert(parent);
-    if *first != parent {
-        *first = usize::MAX;
-    }
-    if opposite
-        .get(&id)
-        .is_some_and(|other| *first == usize::MAX || *other != parent)
-    {
-        return Err(Error::Invalid(
-            "competing cross-directory inventory move".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn added_artifacts<'a>(
@@ -725,7 +701,7 @@ mod tests {
             )
         };
         assert!(
-            matches!(plan(&shared),Err(Error::Invalid(message)) if message.contains("cross-directory"))
+            matches!(plan(&shared),Ok(DirectoryTreeMerge::Conflicts(rows)) if rows.len()==1 && rows[0].path==["a","report"])
         );
         assert!(matches!(
             plan(&distinct).unwrap(),
@@ -733,7 +709,7 @@ mod tests {
         ));
         for branch in [theirs, deleted, modified] {
             assert!(
-                matches!(ProjectDirectory::merge_native_trees(base,ours,branch,limits,load),Err(Error::Invalid(message)) if message.contains("cross-directory"))
+                matches!(ProjectDirectory::merge_native_trees(base,ours,branch,limits,load),Ok(DirectoryTreeMerge::Conflicts(rows)) if rows.len()==1 && rows[0].path==["a","report"])
             );
         }
         assert!(matches!(
@@ -914,6 +890,8 @@ mod tests {
             conflicts,
             [DirectoryTreeConflict {
                 path: vec!["doc".into()],
+                ours_path: None,
+                theirs_path: None,
                 base: Some(
                     DirectoryEntry::new("doc".into(), "doc".into(), artifact(b"old")).unwrap()
                 ),

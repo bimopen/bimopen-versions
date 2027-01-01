@@ -637,14 +637,19 @@ the stored artifact identity, even after the payload changes. A conflict
 within one directory uses the original key and offers the complete renamed
 entry. The lower-level directory-only API can match only exact descriptors.
 
-For moves between directories, competing destinations, deletion or a
-concurrent edit at the original path can otherwise leave an unintended copy.
-Snapshot merges reject these ambiguous moves pending explicit cross-directory
-resolution support. The check walks changed subtrees and caches verified
-descriptor identities under the shared read and input byte limits. It does
-not load file payloads or infer identity from names or similar contents.
-The merge is
-structural and reports `semantically_validated: false`. Automatic
+For moves between existing directories, competing destinations, deletion
+or a concurrent edit at the original path produce one conflict at the
+original key. The CLI includes full key arrays in `ours_path` and
+`theirs_path` for these conflicts. A missing side represents deletion.
+For example, `--resolve '{"path":["source","model"],"choice":"ours"}'`
+keeps the local location and descriptor while preserving unrelated edits
+in all three folders. Occupied destinations, ambiguous moves and changes
+to the parent directory structure can block the operation.
+
+The check walks changed subtrees and caches verified descriptor identities
+under the shared read and input byte limits. It does not load file payloads
+or infer identity from names or similar contents. The merge is structural
+and reports `semantically_validated: false`. Automatic
 working-directory discovery and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;

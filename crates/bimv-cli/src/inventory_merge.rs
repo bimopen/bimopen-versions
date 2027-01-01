@@ -128,7 +128,7 @@ pub(crate) fn merge(args: MergeArgs) -> Result<Value> {
     let candidate = match plan {
         DirectoryTreeMerge::Conflicts(rows) => {
             let conflicts: Vec<_> = rows.into_iter().map(|row| json!({
-                "path":row.path,"base":entry(row.base),"ours":entry(row.ours),"theirs":entry(row.theirs)
+                "path":row.path,"ours_path":row.ours_path,"theirs_path":row.theirs_path,"base":entry(row.base),"ours":entry(row.ours),"theirs":entry(row.theirs)
             })).collect();
             return Ok(json!({"base":base,"ours":args.ours,"theirs":args.theirs,
                 "conflicts":conflicts,"pack_created":false,"semantically_validated":false}));
