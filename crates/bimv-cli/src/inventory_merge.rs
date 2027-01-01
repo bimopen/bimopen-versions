@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use bimv_core::{
-    ContentId, InventorySnapshot, Result, TransactionId,
+    ContentId, Error, InventorySnapshot, Result, TransactionId,
     project_directory::{
-        DirectoryEntry, DirectoryTarget, DirectoryTreeMerge, DirectoryTreeMergeLimits,
-        InventoryPackEndpoints, write_experimental_inventory_pack,
+        DirectoryChoice, DirectoryEntry, DirectoryTarget, DirectoryTreeMerge,
+        DirectoryTreeMergeLimits, InventoryPackEndpoints, write_experimental_inventory_pack,
     },
     revision::{ProjectInventoryRevision, StoredRevisionEnvelope},
     revision_graph::GraphLimits,
 };
 use clap::Args;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
@@ -30,6 +32,67 @@ pub(crate) struct MergeArgs {
     transaction: TransactionId,
     #[arg(long, default_value = "Merge project inventories")]
     message: String,
+    /// Resolve one conflict with a JSON path and a base, ours or theirs choice.
+    #[arg(long = "resolve", value_name = "JSON")]
+    resolutions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resolution {
+    path: Vec<String>,
+    choice: Side,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Side {
+    Base,
+    Ours,
+    Theirs,
+}
+
+fn parse_resolutions(
+    resolutions: &[String],
+    limits: DirectoryTreeMergeLimits,
+) -> Result<BTreeMap<Vec<String>, DirectoryChoice>> {
+    if resolutions.len() > limits.max_conflicts {
+        return Err(Error::Limit("inventory merge resolutions"));
+    }
+    let mut remaining = limits.max_conflict_name_bytes;
+    let mut choices = BTreeMap::new();
+    for raw in resolutions {
+        remaining = remaining
+            .checked_sub(raw.len())
+            .ok_or(Error::Limit("inventory merge resolution bytes"))?;
+        let resolution: Resolution = serde_json::from_str(raw).map_err(|error| {
+            Error::Invalid(format!("invalid inventory merge resolution: {error}"))
+        })?;
+        if resolution.path.is_empty() || resolution.path.len() > limits.max_depth.saturating_add(1)
+        {
+            return Err(Error::Invalid(
+                "invalid inventory merge resolution path length".into(),
+            ));
+        }
+        for key in &resolution.path {
+            if key.is_empty() || key == "." || key == ".." || key.contains(['/', '\\', '\0']) {
+                return Err(Error::Invalid(
+                    "invalid inventory merge resolution path key".into(),
+                ));
+            }
+        }
+        let choice = match resolution.choice {
+            Side::Base => DirectoryChoice::Base,
+            Side::Ours => DirectoryChoice::Ours,
+            Side::Theirs => DirectoryChoice::Theirs,
+        };
+        if choices.insert(resolution.path, choice).is_some() {
+            return Err(Error::Invalid(
+                "duplicate inventory merge resolution path".into(),
+            ));
+        }
+    }
+    Ok(choices)
 }
 
 fn entry(value: Option<DirectoryEntry>) -> Value {
@@ -44,7 +107,6 @@ fn entry(value: Option<DirectoryEntry>) -> Value {
 }
 
 pub(crate) fn merge(args: MergeArgs) -> Result<Value> {
-    let snapshot = InventorySnapshot::open(&args.repository)?;
     let limits = DirectoryTreeMergeLimits {
         encoding: crate::inventory_browse::PATH_LIMITS.directory,
         max_depth: 64,
@@ -54,8 +116,15 @@ pub(crate) fn merge(args: MergeArgs) -> Result<Value> {
         max_conflicts: 4096,
         max_conflict_name_bytes: 4 << 20,
     };
-    let (base, plan) =
-        snapshot.plan_inventory_merge(args.ours, args.theirs, GraphLimits::default(), limits)?;
+    let choices = parse_resolutions(&args.resolutions, limits)?;
+    let snapshot = InventorySnapshot::open(&args.repository)?;
+    let (base, plan) = snapshot.resolve_inventory_merge(
+        args.ours,
+        args.theirs,
+        GraphLimits::default(),
+        limits,
+        &choices,
+    )?;
     let candidate = match plan {
         DirectoryTreeMerge::Conflicts(rows) => {
             let conflicts: Vec<_> = rows.into_iter().map(|row| json!({

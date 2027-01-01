@@ -58,7 +58,9 @@ pub use native_snapshot_artifacts::{
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
 mod merge_tree;
-pub use merge_tree::{DirectoryTreeConflict, DirectoryTreeMerge, DirectoryTreeMergeLimits};
+pub use merge_tree::{
+    DirectoryChoice, DirectoryTreeConflict, DirectoryTreeMerge, DirectoryTreeMergeLimits,
+};
 pub(crate) mod pack;
 pub use pack::{
     InventoryPackEndpoints, InventoryPackLimits, read_experimental_inventory_pack,

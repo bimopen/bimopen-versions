@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{DirectoryTreeMerge, DirectoryTreeMergeLimits, ProjectDirectory};
+use super::{DirectoryChoice, DirectoryTreeMerge, DirectoryTreeMergeLimits, ProjectDirectory};
 use crate::{
     ContentId, Error, InventorySnapshot, Result, repository::OBJECTS, revision::RevisionContent,
     revision_graph::GraphLimits,
 };
+
+use std::collections::BTreeMap;
 
 impl InventorySnapshot {
     /// Resolve a unique maximal common ancestor on the pinned snapshot.
@@ -16,6 +18,19 @@ impl InventorySnapshot {
         theirs: ContentId,
         graph: GraphLimits,
         limits: DirectoryTreeMergeLimits,
+    ) -> Result<(ContentId, DirectoryTreeMerge)> {
+        self.resolve_inventory_merge(ours, theirs, graph, limits, &BTreeMap::new())
+    }
+
+    /// Apply exact path choices to a structural merge of two pinned tips.
+    /// A choice selects the complete entry of one side, including absence.
+    pub fn resolve_inventory_merge(
+        &self,
+        ours: ContentId,
+        theirs: ContentId,
+        graph: GraphLimits,
+        limits: DirectoryTreeMergeLimits,
+        choices: &BTreeMap<Vec<String>, DirectoryChoice>,
     ) -> Result<(ContentId, DirectoryTreeMerge)> {
         let bases = self.inventory_merge_bases(ours, theirs, graph)?.value;
         let [base] = bases.as_slice() else {
@@ -34,11 +49,12 @@ impl InventorySnapshot {
             }
         };
         let objects = self.backup_transaction().open_table(OBJECTS)?;
-        let result = ProjectDirectory::merge_native_trees(
+        let result = ProjectDirectory::resolve_native_trees(
             root(*base)?,
             root(ours)?,
             root(theirs)?,
             limits,
+            choices,
             |id, cap| {
                 let row = objects
                     .get(id.as_bytes().as_slice())?

@@ -587,7 +587,7 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         tip
     );
     let backup = directory.path().join("peer.backup");
-    run(&["inventory", "backup", path(&peer), path(&backup)], true);
+    let peer_backup = run(&["inventory", "backup", path(&peer), path(&backup)], true);
 
     let conflict_pack = directory.path().join("conflict.pack");
     let conflict = run(
@@ -685,4 +685,79 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     let list = run(&["inventory", "list", path(&peer)], true);
     assert_eq!(list["entries"][0]["key"], "local-report");
     assert_eq!(list["entries"][1]["key"], "model");
+
+    let resolved = directory.path().join("resolved");
+    run(
+        &[
+            "inventory",
+            "restore",
+            path(&backup),
+            path(&resolved),
+            "--project",
+            &project.to_string(),
+            "--snapshot",
+            peer_backup["inventory_backup"]["snapshot"]
+                .as_str()
+                .unwrap(),
+        ],
+        true,
+    );
+    let tx = TransactionId::from_bytes([46; 16]).to_string();
+    let mut args = vec![
+        "inventory-pack",
+        "merge",
+        path(&resolved),
+        path(&conflict_pack),
+        "--ours",
+        local_tip,
+        "--theirs",
+        tip,
+        "--transaction",
+        &tx,
+    ];
+    let choice = r#"{"path":["report.bin"],"choice":"theirs"}"#;
+    for invalid in [r#"{"path":["unknown"],"choice":"ours"}"#, choice] {
+        let mut bad = args.clone();
+        bad.extend(["--resolve", choice, "--resolve", invalid]);
+        run(&bad, false);
+        assert!(!conflict_pack.exists());
+    }
+    args.extend(["--resolve", choice]);
+    let result = run(&args, true);
+    assert_eq!(result["semantically_validated"], false);
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&resolved),
+            path(&conflict_pack),
+            "main",
+            "--base",
+            local_tip,
+            "--head",
+            result["head"].as_str().unwrap(),
+        ],
+        true,
+    );
+    let entries = run(&["inventory", "list", path(&resolved)], true);
+    let keys: Vec<_> = entries["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["notes.md", "renamed-model", "report.bin"]);
+    let output = directory.path().join("resolved.bin");
+    run(
+        &[
+            "inventory",
+            "checkout",
+            path(&resolved),
+            path(&output),
+            "--path",
+            "report.bin",
+        ],
+        true,
+    );
+    assert_eq!(std::fs::read(output).unwrap(), report);
 }

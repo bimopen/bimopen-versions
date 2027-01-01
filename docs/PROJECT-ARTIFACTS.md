@@ -628,7 +628,10 @@ Use `bimv inventory-pack merge REPO OUTPUT --ours LOCAL --theirs INCOMING
 --transaction TX` with two retained divergent tips. The command requires
 one maximal common inventory ancestor. Independent directory changes yield
 a pack with both parents in the supplied order. Apply it against LOCAL.
-Unresolved paths return base, local and incoming entries with
+Repeat `--resolve '{"path":["report.bin"],"choice":"theirs"}'` once per
+conflict, using the reported key components. Choose `base`, `ours` or
+`theirs` for the whole entry, including its name or absence. Duplicate
+and unused choices are rejected. Unresolved paths return base, local and incoming entries with
 `pack_created: false`. Rename detection covers unchanged artifact descriptors
 moved to different keys in the same directory. Cross-directory identity
 matching and interactive conflict resolution remain open. The merge is

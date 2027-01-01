@@ -29,6 +29,14 @@ pub struct DirectoryTreeConflict {
     pub theirs: Option<DirectoryEntry>,
 }
 
+/// Explicit resolution at the exact canonical path reported by a conflict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryChoice {
+    Base,
+    Ours,
+    Theirs,
+}
+
 #[derive(Debug)]
 pub enum DirectoryTreeMerge {
     Candidate(DirectoryPathUpdate),
@@ -41,7 +49,9 @@ enum Encoding {
     Native,
 }
 
-struct Planner<F> {
+struct Planner<'a, F> {
+    choices: &'a BTreeMap<Vec<String>, DirectoryChoice>,
+    used_choices: usize,
     encoding: Encoding,
     load: F,
     limits: DirectoryTreeMergeLimits,
@@ -64,7 +74,15 @@ impl ProjectDirectory {
         limits: DirectoryTreeMergeLimits,
         load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
     ) -> Result<DirectoryTreeMerge> {
-        merge_trees(base, ours, theirs, limits, Encoding::Experimental, load)
+        merge_trees(
+            base,
+            ours,
+            theirs,
+            limits,
+            Encoding::Experimental,
+            &BTreeMap::new(),
+            load,
+        )
     }
 
     /// Compare three exact native inventory directory roots. Competing
@@ -77,7 +95,20 @@ impl ProjectDirectory {
         limits: DirectoryTreeMergeLimits,
         load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
     ) -> Result<DirectoryTreeMerge> {
-        merge_trees(base, ours, theirs, limits, Encoding::Native, load)
+        Self::resolve_native_trees(base, ours, theirs, limits, &BTreeMap::new(), load)
+    }
+
+    /// Apply exact choices to native inventory conflicts. Unknown or unused
+    /// choices are rejected. Unresolved conflicts produce no candidate.
+    pub fn resolve_native_trees(
+        base: ContentId,
+        ours: ContentId,
+        theirs: ContentId,
+        limits: DirectoryTreeMergeLimits,
+        choices: &BTreeMap<Vec<String>, DirectoryChoice>,
+        load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
+    ) -> Result<DirectoryTreeMerge> {
+        merge_trees(base, ours, theirs, limits, Encoding::Native, choices, load)
     }
 }
 
@@ -87,9 +118,15 @@ fn merge_trees(
     theirs: ContentId,
     limits: DirectoryTreeMergeLimits,
     encoding: Encoding,
+    choices: &BTreeMap<Vec<String>, DirectoryChoice>,
     load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
 ) -> Result<DirectoryTreeMerge> {
+    if choices.len() > limits.max_conflicts {
+        return Err(Error::Limit("project directory merge choices"));
+    }
     let mut planner = Planner {
+        choices,
+        used_choices: 0,
         encoding,
         load,
         limits,
@@ -101,6 +138,11 @@ fn merge_trees(
         conflicts: Vec::new(),
     };
     let root = planner.merge(base, ours, theirs, &mut Vec::new())?;
+    if planner.used_choices != choices.len() {
+        return Err(Error::Invalid(
+            "unknown or unused project directory merge choice".into(),
+        ));
+    }
     if planner.conflicts.is_empty() {
         Ok(DirectoryTreeMerge::Candidate(DirectoryPathUpdate {
             root: root.expect("a conflict-free merge has a root"),
@@ -111,7 +153,7 @@ fn merge_trees(
     }
 }
 
-impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
+impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
     fn read(&mut self, id: ContentId) -> Result<ProjectDirectory> {
         self.remaining_reads = self
             .remaining_reads
@@ -161,25 +203,14 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
         let ours = self.read(ours_id)?;
         let theirs = self.read(theirs_id)?;
         let conflict_count = self.conflicts.len();
+        let mut changes = BTreeMap::new();
         if matches!(self.encoding, Encoding::Native) {
-            let competing = divergent_renames(&base, &ours, &theirs);
-            for entry in base.entries() {
-                let DirectoryTarget::Artifact(id) = entry.target() else {
-                    continue;
-                };
-                if ours.get(entry.key()).is_some() || theirs.get(entry.key()).is_some() {
-                    continue;
-                }
-                if let Some(&(left, right)) = competing.get(&id) {
-                    path.push(entry.key().to_owned());
-                    let result = self.conflict(path, Some(entry), Some(left), Some(right));
-                    path.pop();
-                    result?;
-                }
-            }
+            self.resolve_renames(&base, &ours, &theirs, path, &mut changes)?;
         }
-        let mut changes = Vec::new();
         for (key, decision) in base.merge_changes(&ours, &theirs) {
+            if changes.contains_key(key) {
+                continue;
+            }
             let after = match decision {
                 DirectoryMerge::Selected(entry) => entry.cloned(),
                 DirectoryMerge::Diverged { base, ours, theirs } => {
@@ -194,19 +225,14 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
                             })
                         })
                     } else {
-                        self.conflict(path, base, ours, theirs).map(|()| None)
+                        self.choose(path, base, ours, theirs)
                     };
                     path.pop();
-                    let Some(entry) = result? else { continue };
-                    Some(entry)
+                    result?
                 }
             };
-            let before = base.get(key);
-            if before != after.as_ref() {
-                changes
-                    .try_reserve(1)
-                    .map_err(|_| Error::Limit("project directory merge edits allocation"))?;
-                changes.push((key, before, after));
+            if base.get(key) != after.as_ref() {
+                changes.insert(key, after);
             }
         }
         if self.conflicts.len() != conflict_count {
@@ -214,10 +240,13 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
         }
         let edits: Vec<_> = changes
             .iter()
-            .map(|(key, before, after)| DirectoryEdit {
-                key,
-                before: *before,
-                after: after.as_ref(),
+            .filter_map(|(&key, after)| {
+                let before = base.get(key);
+                (before != after.as_ref()).then_some(DirectoryEdit {
+                    key,
+                    before,
+                    after: after.as_ref(),
+                })
             })
             .collect();
         let merged = base.apply_edits(
@@ -254,6 +283,108 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
         self.remaining_staged -= bytes.len();
         self.objects.push((id, bytes));
         Ok(Some(id))
+    }
+
+    fn resolve_renames<'a>(
+        &mut self,
+        base: &'a ProjectDirectory,
+        ours: &'a ProjectDirectory,
+        theirs: &'a ProjectDirectory,
+        path: &mut Vec<String>,
+        changes: &mut BTreeMap<&'a str, Option<DirectoryEntry>>,
+    ) -> Result<()> {
+        let left = added_artifacts(base, ours);
+        let right = added_artifacts(base, theirs);
+        let mut sources = BTreeMap::new();
+        for entry in base.entries() {
+            if let DirectoryTarget::Artifact(id) = entry.target() {
+                *sources.entry(id).or_insert(0usize) += 1;
+            }
+        }
+        for entry in base.entries() {
+            let DirectoryTarget::Artifact(id) = entry.target() else {
+                continue;
+            };
+            let key = entry.key();
+            let ours_at_key = ours.get(key);
+            let theirs_at_key = theirs.get(key);
+            let left_move = if ours_at_key.is_none() {
+                exact_move(left.get(&id).map(Vec::as_slice), sources[&id])?
+            } else {
+                None
+            };
+            let right_move = if theirs_at_key.is_none() {
+                exact_move(right.get(&id).map(Vec::as_slice), sources[&id])?
+            } else {
+                None
+            };
+            if left_move.is_none() && right_move.is_none() {
+                continue;
+            }
+
+            // Do not suppress an independent addition to a move destination.
+            if left_move.is_some_and(|target| {
+                theirs.get(target.key()).is_some()
+                    && right_move.map(DirectoryEntry::key) != Some(target.key())
+            }) || right_move.is_some_and(|target| {
+                ours.get(target.key()).is_some()
+                    && left_move.map(DirectoryEntry::key) != Some(target.key())
+            }) {
+                return Err(Error::Invalid(
+                    "project directory rename destination collision".into(),
+                ));
+            }
+
+            let left_entry = left_move.or(ours_at_key);
+            let right_entry = right_move.or(theirs_at_key);
+            if left_entry == right_entry || left_entry == Some(entry) || right_entry == Some(entry)
+            {
+                continue;
+            }
+            path.push(key.to_owned());
+            let chosen = self.choose(path, Some(entry), left_entry, right_entry);
+            path.pop();
+            let chosen = chosen?;
+            let left_key = left_move.map(DirectoryEntry::key);
+            let right_key = right_move
+                .map(DirectoryEntry::key)
+                .filter(|right| Some(*right) != left_key);
+            for key in [Some(key), left_key, right_key].into_iter().flatten() {
+                if changes.contains_key(key) {
+                    return Err(Error::Invalid(
+                        "overlapping project directory rename sources".into(),
+                    ));
+                }
+                changes.insert(
+                    key,
+                    chosen
+                        .as_ref()
+                        .filter(|selected| selected.key() == key)
+                        .cloned(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn choose(
+        &mut self,
+        path: &[String],
+        base: Option<&DirectoryEntry>,
+        ours: Option<&DirectoryEntry>,
+        theirs: Option<&DirectoryEntry>,
+    ) -> Result<Option<DirectoryEntry>> {
+        let Some(choice) = self.choices.get(path) else {
+            self.conflict(path, base, ours, theirs)?;
+            return Ok(None);
+        };
+        self.used_choices += 1;
+        Ok(match choice {
+            DirectoryChoice::Base => base,
+            DirectoryChoice::Ours => ours,
+            DirectoryChoice::Theirs => theirs,
+        }
+        .cloned())
     }
 
     fn conflict(
@@ -304,36 +435,17 @@ fn added_artifacts<'a>(
     additions
 }
 
-/// Each branch's ordered additions are indexed once by exact descriptor.
-/// Only distinct new keys are relevant here; ordinary same-key changes
-/// are already classified by the directory merge.
-fn divergent_renames<'a>(
-    base: &'a ProjectDirectory,
-    ours: &'a ProjectDirectory,
-    theirs: &'a ProjectDirectory,
-) -> BTreeMap<ContentId, (&'a DirectoryEntry, &'a DirectoryEntry)> {
-    let left = added_artifacts(base, ours);
-    let right = added_artifacts(base, theirs);
-    left.into_iter()
-        .filter_map(|(id, ours)| {
-            let theirs = right.get(&id)?;
-            let different = ours
-                .iter()
-                .copied()
-                .zip(theirs.iter().copied())
-                .find(|(left, right)| left.key() != right.key())
-                .or_else(|| {
-                    if ours.len() > theirs.len() {
-                        Some((ours[theirs.len()], theirs[0]))
-                    } else if theirs.len() > ours.len() {
-                        Some((ours[0], theirs[ours.len()]))
-                    } else {
-                        None
-                    }
-                })?;
-            Some((id, different))
-        })
-        .collect()
+fn exact_move<'a>(
+    destinations: Option<&[&'a DirectoryEntry]>,
+    source_count: usize,
+) -> Result<Option<&'a DirectoryEntry>> {
+    match destinations {
+        None => Ok(None),
+        Some([entry]) if source_count == 1 => Ok(Some(*entry)),
+        _ => Err(Error::Invalid(
+            "ambiguous project directory rename source or destination".into(),
+        )),
+    }
 }
 
 fn directories<'a>(
@@ -431,6 +543,20 @@ mod tests {
         assert_eq!(conflict[0].path, ["original"]);
         assert_eq!(conflict[0].ours.as_ref().unwrap().key(), "first");
         assert_eq!(conflict[0].theirs.as_ref().unwrap().key(), "second");
+        let choose_ours = BTreeMap::from([(vec!["original".into()], DirectoryChoice::Ours)]);
+        let resolved =
+            ProjectDirectory::resolve_native_trees(base, ours, theirs, LIMITS, &choose_ours, load)
+                .unwrap();
+        let DirectoryTreeMerge::Candidate(resolved) = resolved else {
+            panic!("resolved rename")
+        };
+        assert_eq!(resolved.root, ours);
+        assert!(resolved.objects.is_empty());
+        let unused = BTreeMap::from([(vec!["second".into()], DirectoryChoice::Ours)]);
+        assert!(
+            ProjectDirectory::resolve_native_trees(base, ours, theirs, LIMITS, &unused, load,)
+                .is_err()
+        );
 
         for incoming in [theirs, unrelated] {
             let merged =
@@ -443,6 +569,68 @@ mod tests {
                     .unwrap();
             assert_eq!(decoded.entries().len(), 2);
         }
+    }
+
+    #[test]
+    fn resolves_rename_modify_without_an_alias_and_keeps_unrelated_edits() {
+        let mut objects = BTreeMap::new();
+        let original = artifact(b"original descriptor");
+        let edited = artifact(b"edited descriptor");
+        let unrelated = artifact(b"unrelated descriptor");
+        let mut native = |entries: &[(&str, DirectoryTarget)]| {
+            let entries = entries
+                .iter()
+                .map(|&(key, target)| DirectoryEntry::new(key.into(), key.into(), target).unwrap())
+                .collect();
+            let bytes = ProjectDirectory::new(entries, 4, 64)
+                .unwrap()
+                .encode_native_object(LIMITS.encoding)
+                .unwrap();
+            let id = ContentId::hash(&bytes);
+            objects.insert(id, bytes);
+            id
+        };
+        let base = native(&[("original", original)]);
+        let ours = native(&[("renamed", original)]);
+        let theirs = native(&[("original", edited), ("unrelated", unrelated)]);
+        let collision = native(&[("original", edited), ("renamed", unrelated)]);
+        let load = |id, _| objects.get(&id).cloned().ok_or(Error::Missing(id));
+
+        let unresolved =
+            ProjectDirectory::merge_native_trees(base, ours, theirs, LIMITS, load).unwrap();
+        let DirectoryTreeMerge::Conflicts(conflicts) = unresolved else {
+            panic!("rename versus modification requires a choice");
+        };
+        assert_eq!(conflicts[0].path, ["original"]);
+        assert_eq!(conflicts[0].ours.as_ref().unwrap().key(), "renamed");
+        assert_eq!(conflicts[0].theirs.as_ref().unwrap().target(), edited);
+
+        let choices = BTreeMap::from([(vec!["original".into()], DirectoryChoice::Ours)]);
+        let resolved =
+            ProjectDirectory::resolve_native_trees(base, ours, theirs, LIMITS, &choices, load)
+                .unwrap();
+        let DirectoryTreeMerge::Candidate(resolved) = resolved else {
+            panic!("resolved rename")
+        };
+        let directory =
+            ProjectDirectory::decode_native_object(&resolved.objects[0].1, LIMITS.encoding)
+                .unwrap();
+        assert!(directory.get("original").is_none());
+        assert_eq!(directory.get("renamed").unwrap().target(), original);
+        assert_eq!(directory.get("unrelated").unwrap().target(), unrelated);
+
+        let choices = BTreeMap::from([(vec!["original".into()], DirectoryChoice::Theirs)]);
+        let resolved =
+            ProjectDirectory::resolve_native_trees(base, ours, theirs, LIMITS, &choices, load)
+                .unwrap();
+        let DirectoryTreeMerge::Candidate(resolved) = resolved else {
+            panic!("resolved edit")
+        };
+        assert_eq!(resolved.root, theirs);
+        assert!(
+            ProjectDirectory::resolve_native_trees(base, ours, collision, LIMITS, &choices, load,)
+                .is_err()
+        );
     }
 
     #[test]
