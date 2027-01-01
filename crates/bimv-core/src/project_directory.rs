@@ -5,6 +5,8 @@
 //! The caller supplies name keys from its selected portable path policy.
 
 use crate::{ContentId, Error, Result, adapter::OperationContext};
+mod encoding;
+pub use encoding::DirectoryEncodingLimits;
 
 /// The expected kind of the object reached by a directory entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

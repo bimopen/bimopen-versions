@@ -132,8 +132,11 @@ remain open.
 The core's in-memory directory type orders entries by caller-supplied
 keys, distinguishes directory from artifact targets and rejects
 duplicate keys and invalid single segments. It enforces caller-selected
-entry and name byte limits. The type does not generate portable keys,
-encode disk objects or publish revisions.
+entry and name byte limits. Standalone experimental encoding uses a
+distinct versioned prefix and explicit target kinds. Its reader bounds
+input before allocation and rejects invalid text, unordered or duplicate
+keys, malformed target kinds and trailing bytes. Portable keys remain
+caller-supplied. Repository readers and writers do not use this encoding.
 
 ### Initial merge and compatibility rules
 
