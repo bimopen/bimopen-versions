@@ -893,7 +893,62 @@ impl Repository {
         roots: &[ContentId],
         limits: MaintenanceLimits,
     ) -> Result<VerificationReport> {
+        self.verify_record_roots_at(roots, limits, Instant::now())
+    }
+
+    /// Check experimental inventory metadata and its referenced native record
+    /// trees. The metadata loader must bound allocation before returning.
+    /// This does not admit a revision or certify its projection semantics.
+    pub fn verify_experimental_inventory_payloads(
+        &self,
+        revision: &crate::revision::ProjectInventoryRevision,
+        directory_limits: crate::project_directory::DirectoryEncodingLimits,
+        max_depth: usize,
+        context: &mut crate::adapter::OperationContext<'_>,
+        limits: MaintenanceLimits,
+        load_object: impl Fn(ContentId, usize) -> Result<Vec<u8>>,
+    ) -> Result<VerificationReport> {
         let start = Instant::now();
+        if revision.project != self.project {
+            return Err(Error::Integrity(
+                "foreign project inventory revision".into(),
+            ));
+        }
+        let mut roots = Vec::new();
+        revision.verify_experimental_content(
+            directory_limits,
+            max_depth,
+            context,
+            |id, cap| {
+                limits.deadline(start)?;
+                load_object(id, cap)
+            },
+            |artifact, _| {
+                if let Some(root) = artifact.record_root {
+                    if roots.len() >= limits.max_pending_work {
+                        return Err(Error::Limit("project inventory payload roots"));
+                    }
+                    roots
+                        .try_reserve(1)
+                        .map_err(|_| Error::Limit("project inventory payload roots allocation"))?;
+                    roots.push(root);
+                }
+                Ok(())
+            },
+        )?;
+        limits.deadline(start)?;
+        if roots.is_empty() {
+            return Ok(empty_report(self.project, 0, 0));
+        }
+        self.verify_record_roots_at(&roots, limits, start)
+    }
+
+    fn verify_record_roots_at(
+        &self,
+        roots: &[ContentId],
+        limits: MaintenanceLimits,
+        start: Instant,
+    ) -> Result<VerificationReport> {
         let tx = self.db.begin_read()?;
         crate::schema::read_profile(&tx)?;
         if tx

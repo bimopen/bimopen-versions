@@ -285,6 +285,59 @@ fn verifies_real_repository_record_roots_for_artifacts() {
     assert_eq!(report.nodes, 1);
     assert_eq!(report.blobs, 1);
     assert_eq!(report.revisions, 0);
+    let verify_inventory = |record_root: ContentId| {
+        let adapter = OpaqueAdapter::new(DEFAULT_CHUNK_BYTES).unwrap();
+        let mut context =
+            OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)
+                .unwrap();
+        let descriptor = ProjectArtifact {
+            identity: ContentId::hash(b"payload identity"),
+            declaration: AdapterDeclaration {
+                project: PROJECT,
+                lineage: Vec::new(),
+                descriptor: adapter.descriptor().clone(),
+            },
+            record_root: Some(record_root),
+        }
+        .encode_experimental(&mut context)
+        .unwrap();
+        let descriptor_id = ContentId::hash(&descriptor);
+        let directory = encode(&[("model", DirectoryTarget::Artifact(descriptor_id))]);
+        let directory_id = ContentId::hash(&directory);
+        let revision = ProjectInventoryRevision {
+            project: PROJECT,
+            transaction: TransactionId::from_bytes([7; 16]),
+            parents: vec![receipt.revision],
+            directory_root: directory_id,
+            request: ContentId::hash(b"inventory fixture request"),
+            message: "Verify inventory payloads".into(),
+        };
+        repo.verify_experimental_inventory_payloads(
+            &revision,
+            LIMITS,
+            4,
+            &mut context,
+            limits,
+            |id, cap| {
+                let bytes = if id == directory_id {
+                    &directory
+                } else if id == descriptor_id {
+                    &descriptor
+                } else {
+                    return Err(Error::Integrity("missing inventory object".into()));
+                };
+                if bytes.len() > cap {
+                    return Err(Error::Limit("fixture object bytes"));
+                }
+                Ok(bytes.clone())
+            },
+        )
+    };
+    assert_eq!(verify_inventory(root).unwrap().blobs, 1);
+    assert!(matches!(
+        verify_inventory(receipt.revision),
+        Err(Error::Integrity(_))
+    ));
     assert!(matches!(
         repo.verify_record_roots(&[receipt.revision], limits),
         Err(Error::Integrity(_))
