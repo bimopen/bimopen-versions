@@ -14,9 +14,16 @@ pub use edits::{DirectoryEdit, DirectoryEditLimits};
 mod delta;
 pub use delta::{DirectoryDeltaLimits, DirectoryDeltaObject, plan_experimental_directory_delta};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_opaque;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_payload;
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
+mod pack;
+pub use pack::{
+    InventoryPackEndpoints, InventoryPackLimits, read_experimental_inventory_pack,
+    write_experimental_inventory_pack,
+};
 
 /// The expected kind of the object reached by a directory entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

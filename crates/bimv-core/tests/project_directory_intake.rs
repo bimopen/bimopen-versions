@@ -10,8 +10,9 @@ use bimv_core::{
     },
     project_directory::{
         DirectoryDeltaLimits, DirectoryDeltaObject, DirectoryEncodingLimits, DirectoryEntry,
-        DirectoryPathEditLimits, DirectoryTarget, ProjectArtifact, ProjectDirectory,
-        plan_experimental_directory_delta,
+        DirectoryPathEditLimits, DirectoryTarget, InventoryPackEndpoints, InventoryPackLimits,
+        ProjectArtifact, ProjectDirectory, plan_experimental_directory_delta,
+        read_experimental_inventory_pack, write_experimental_inventory_pack,
     },
     revision::{ProjectInventoryRevision, Revision, RevisionEnvelope},
 };
@@ -65,12 +66,23 @@ fn artifact(identity: &[u8], record_root: &[u8]) -> Vec<u8> {
 }
 
 fn apply(db: &Database, revision: ContentId, incoming: &[&[u8]]) -> Result<()> {
-    let write = db.begin_write()?;
-    {
-        let mut objects = write.open_table(OBJECTS)?;
+    apply_staged(db, revision, |objects| {
         for &bytes in incoming {
             objects.insert(ContentId::hash(bytes).as_bytes().as_slice(), bytes)?;
         }
+        Ok(())
+    })
+}
+
+fn apply_staged(
+    db: &Database,
+    revision: ContentId,
+    stage: impl FnOnce(&mut redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<()>,
+) -> Result<()> {
+    let write = db.begin_write()?;
+    {
+        let mut objects = write.open_table(OBJECTS)?;
+        stage(&mut objects)?;
         let load = |id: ContentId| {
             objects
                 .get(id.as_bytes().as_slice())?
@@ -303,12 +315,42 @@ fn admits_only_complete_typed_fixture_closures() {
                 .is_none()
         );
     }
-    apply(
-        &db,
-        next_id,
-        &[&next, next_directory, &new_descriptor, new_report],
-    )
-    .unwrap();
+    let mut frames = [
+        (next_id, next.as_slice()),
+        (update.root, next_directory.as_slice()),
+        (descriptor_id, new_descriptor.as_slice()),
+        (ContentId::hash(new_report), new_report.as_slice()),
+    ];
+    frames.sort_unstable_by_key(|frame| frame.0);
+    let endpoints = InventoryPackEndpoints {
+        base: first_id,
+        head: next_id,
+    };
+    let pack_limits = InventoryPackLimits {
+        max_objects: 4,
+        max_object_bytes: 4096,
+        max_total_bytes: 8192,
+    };
+    let mut pack = Vec::new();
+    write_experimental_inventory_pack(&mut pack, endpoints, &frames, pack_limits).unwrap();
+    let receive = |bytes: &[u8]| {
+        apply_staged(&db, endpoints.head, |objects| {
+            read_experimental_inventory_pack(bytes, endpoints, pack_limits, |id, frame| {
+                objects.insert(id.as_bytes().as_slice(), frame)?;
+                Ok(())
+            })
+        })
+    };
+    assert!(receive(&pack[..pack.len() - 1]).is_err());
+    assert_eq!(read_head(&db), first_id.as_bytes());
+    {
+        let read = db.begin_read().unwrap();
+        let objects = read.open_table(OBJECTS).unwrap();
+        for (id, _) in frames {
+            assert!(objects.get(id.as_bytes().as_slice()).unwrap().is_none());
+        }
+    }
+    receive(&pack).unwrap();
     assert!(matches!(apply(&db, first_id, &[]), Err(Error::HeadChanged)));
     drop(db);
 

@@ -4,14 +4,13 @@
 use super::ProjectArtifact;
 use crate::{
     ContentId, Error, Repository, Result,
-    adapter::{OperationContext, RecordSink, codec as adapter_codec},
+    adapter::{OperationContext, RecordSink},
     codec::{self, Reader},
-    repository::{META, OBJECTS},
     tree,
 };
 use redb::ReadableTable;
 
-fn read_node(
+pub(super) fn read_node(
     objects: &impl ReadableTable<&'static [u8], &'static [u8]>,
     id: ContentId,
     context: &mut OperationContext<'_>,
@@ -35,7 +34,7 @@ fn read_node(
     tree::Node::decode(bytes)
 }
 
-fn check_blob(
+pub(super) fn check_blob(
     bytes: &[u8],
     id: ContentId,
     cap: usize,
@@ -66,89 +65,9 @@ impl Repository {
         sink: &mut dyn RecordSink,
         context: &mut OperationContext<'_>,
     ) -> Result<()> {
-        context.check()?;
-        self.check_storage_health()?;
-        if artifact.declaration.project != self.project() {
-            return Err(Error::Integrity(
-                "foreign project artifact declaration".into(),
-            ));
-        }
-        let root = artifact
-            .record_root
-            .ok_or_else(|| Error::Integrity("project artifact has no record tree".into()))?;
-        let tx = self.db.begin_read()?;
-        crate::schema::read_profile(&tx)?;
-        if tx
-            .open_table(META)?
-            .get("project")?
-            .is_none_or(|row| row.value() != self.project().as_bytes())
-        {
-            return Err(Error::Integrity(
-                "repository project identity changed".into(),
-            ));
-        }
-        let objects = tx.open_table(OBJECTS)?;
-        let manifest_key = adapter_codec::manifest_id();
-        let manifest = tree::get_with(Some(root), manifest_key, |id| {
-            read_node(&objects, id, context)
-        })?
-        .ok_or_else(|| Error::Integrity("missing project artifact declaration".into()))?;
-        {
-            let row = objects
-                .get(manifest.as_bytes().as_slice())?
-                .ok_or(Error::Missing(manifest))?;
-            let bytes = row.value();
-            check_blob(bytes, manifest, context.remaining_metadata_bytes(), context)?;
-            let retained = adapter_codec::decode_declaration(&bytes[4..], context)?;
-            if retained != artifact.declaration {
-                return Err(Error::Integrity(
-                    "project artifact declaration disagrees with record tree".into(),
-                ));
-            }
-        }
-
-        let scope = context.scope();
-        let max_records = context.remaining_records().saturating_add(1);
-        let mut state = (&objects, context);
-        tree::visit_in_order_report_with(
-            &mut state,
-            Some(root),
-            max_records,
-            |(objects, context), id| read_node(*objects, id, context),
-            |(objects, context), key, id| {
-                context.check()?;
-                if key == manifest_key {
-                    if id != manifest {
-                        return Err(Error::Integrity(
-                            "project artifact declaration changed".into(),
-                        ));
-                    }
-                    return Ok(());
-                }
-                let row = objects
-                    .get(id.as_bytes().as_slice())?
-                    .ok_or(Error::Missing(id))?;
-                let bytes = row.value();
-                let limits = context.limits();
-                let record_cap = limits
-                    .max_namespace_bytes
-                    .saturating_add(limits.max_key_bytes)
-                    .saturating_add(limits.max_value_bytes)
-                    .min(context.remaining_record_bytes())
-                    .saturating_add(6 + 3 * 8);
-                check_blob(bytes, id, record_cap, context)?;
-                let record = adapter_codec::decode_record(key, &bytes[4..], context)?;
-                sink.record(record, context)?;
-                if !context.same_scope(&scope) {
-                    return Err(Error::Invalid(
-                        "project artifact record accounting scope changed".into(),
-                    ));
-                }
-                Ok(())
-            },
-        )?;
-        state.1.check()?;
-        self.check_storage_health()
+        self.with_experimental_artifact_records(artifact, context, |source, context| {
+            source.visit(sink, context)
+        })
     }
 }
 
@@ -158,7 +77,8 @@ mod tests {
     use crate::{
         Change, CommitRequest, ProjectId, TransactionId,
         adapter::{
-            AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationLimits, RecordRef,
+            AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationLimits,
+            RecordAddressRef, RecordRef, codec as adapter_codec,
             opaque::{DEFAULT_CHUNK_BYTES, OpaqueAdapter},
         },
     };
@@ -178,8 +98,19 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RecordingSink(Vec<Vec<u8>>);
+    impl RecordSink for RecordingSink {
+        fn record(&mut self, record: RecordRef<'_>, _: &mut OperationContext<'_>) -> Result<()> {
+            assert_eq!(record.address.namespace, b"example");
+            assert_eq!(record.address.key, b"record");
+            self.0.push(record.value.to_vec());
+            Ok(())
+        }
+    }
+
     #[test]
-    fn streams_exact_empty_projection_and_rejects_mismatched_declaration() {
+    fn streams_exact_projection_and_rejects_mismatched_declaration() {
         let temp = tempfile::tempdir().unwrap();
         let project = ProjectId::from_bytes([1; 16]);
         let repository = Repository::create(temp.path().join("repo"), project).unwrap();
@@ -193,17 +124,33 @@ mod tests {
             OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)
                 .unwrap();
         let bytes = adapter_codec::encode_declaration(&declaration, &mut context).unwrap();
+        let record = RecordRef {
+            address: RecordAddressRef {
+                namespace: b"example",
+                key: b"record",
+            },
+            value: b"stored payload",
+        };
+        let record_id = adapter_codec::record_id(record.address, &mut context).unwrap();
+        let record_bytes = adapter_codec::encode_record(record, &mut context).unwrap();
         let receipt = repository
             .commit(&CommitRequest {
                 branch: "main".into(),
                 expected_head: None,
                 transaction: TransactionId::from_bytes([2; 16]),
                 message: "Artifact declaration fixture".into(),
-                changes: vec![Change {
-                    element: adapter_codec::manifest_id(),
-                    expected: None,
-                    value: Some(bytes),
-                }],
+                changes: vec![
+                    Change {
+                        element: adapter_codec::manifest_id(),
+                        expected: None,
+                        value: Some(bytes),
+                    },
+                    Change {
+                        element: record_id,
+                        expected: None,
+                        value: Some(record_bytes),
+                    },
+                ],
             })
             .unwrap();
         let mut artifact = ProjectArtifact {
@@ -211,9 +158,11 @@ mod tests {
             record_root: repository.revision(receipt.revision).unwrap().root,
             declaration,
         };
+        let mut sink = RecordingSink::default();
         repository
-            .stream_experimental_artifact_records(&artifact, &mut EmptySink, &mut context)
+            .stream_experimental_artifact_records(&artifact, &mut sink, &mut context)
             .unwrap();
+        assert_eq!(sink.0, [b"stored payload".to_vec()]);
         artifact
             .declaration
             .descriptor
