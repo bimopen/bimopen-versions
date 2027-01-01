@@ -1173,6 +1173,31 @@ pub(crate) fn verify_snapshot(
 
     Ok(report)
 }
+/// Result of inspecting a native inventory pack against one retained snapshot.
+/// This is not a storage capability. A future writer must recheck the captured
+/// endpoint, project, and object presence in its write transaction.
+#[derive(Debug)]
+pub struct PreparedNativeInventoryClosure {
+    endpoints: crate::project_directory::InventoryPackEndpoints,
+    report: VerificationReport,
+    staged_object_ids: Vec<ContentId>,
+}
+
+impl PreparedNativeInventoryClosure {
+    pub fn endpoints(&self) -> crate::project_directory::InventoryPackEndpoints {
+        self.endpoints
+    }
+
+    pub fn report(&self) -> &VerificationReport {
+        &self.report
+    }
+
+    /// Strictly ordered identifiers absent from the retained snapshot.
+    pub fn staged_object_ids(&self) -> &[ContentId] {
+        &self.staged_object_ids
+    }
+}
+
 impl Repository {
     /// Verify the immutable model and ancestry of one exact LocalDraft revision.
     /// This does not inspect unrelated references, certify adapter semantics or
@@ -1288,6 +1313,20 @@ impl Repository {
         staged: &crate::project_directory::StagedInventoryPack,
         limits: MaintenanceLimits,
     ) -> Result<VerificationReport> {
+        Ok(self
+            .prepare_staged_native_inventory_closure(head, staged, limits)?
+            .report)
+    }
+
+    /// Verify the closure and collect only the staged object IDs a receiver
+    /// lacks. A staged frame outside the exact verified closure is rejected.
+    /// No payload bytes are copied into the result.
+    pub fn prepare_staged_native_inventory_closure(
+        &self,
+        head: ContentId,
+        staged: &crate::project_directory::StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<PreparedNativeInventoryClosure> {
         let start = Instant::now();
         if staged.endpoints().head != head {
             return Err(Error::Integrity("inventory pack head disagrees".into()));
@@ -1299,7 +1338,12 @@ impl Repository {
         let staged_tx = staged.begin_read()?;
         let staged_objects =
             crate::project_directory::StagedInventoryPack::open_frames(&staged_tx)?;
-        let report = verify_selected_objects_then(
+        if staged_objects.len()? > limits.max_objects {
+            return Err(Error::Limit("staged inventory frame count"));
+        }
+        let retained = tx.open_table(OBJECTS)?;
+        let frame_index = crate::project_directory::StagedInventoryPack::open_frames(&staged_tx)?;
+        let prepared = verify_selected_objects_then(
             IntegrityTables {
                 source_ref_events: None,
                 objects: tx.open_table(OBJECTS)?,
@@ -1320,11 +1364,41 @@ impl Repository {
             ),
             limits,
             start,
-            |_, report| Ok(report),
+            |summaries, report| {
+                let mut staged_object_ids = Vec::new();
+                for frame in frame_index.iter()? {
+                    limits.deadline(start)?;
+                    let (key, _) = frame?;
+                    let key = key.value();
+                    if summaries.get(key)?.is_none() {
+                        return Err(Error::Integrity(
+                            "staged object is outside the verified inventory closure".into(),
+                        ));
+                    }
+                    if retained.get(key)?.is_some() {
+                        continue;
+                    }
+                    let id = ContentId::from_bytes(key.try_into().map_err(|_| {
+                        Error::Integrity("invalid staged inventory object identifier".into())
+                    })?);
+                    if (staged_object_ids.len() as u64) >= limits.max_scratch_bytes / 32 {
+                        return Err(Error::Limit("staged inventory object identifier bytes"));
+                    }
+                    staged_object_ids.try_reserve_exact(1).map_err(|_| {
+                        Error::Limit("staged inventory object identifiers allocation")
+                    })?;
+                    staged_object_ids.push(id);
+                }
+                Ok(PreparedNativeInventoryClosure {
+                    endpoints: staged.endpoints(),
+                    report,
+                    staged_object_ids,
+                })
+            },
         )?;
         self.check_storage_health()?;
         limits.deadline(start)?;
-        Ok(report)
+        Ok(prepared)
     }
 
     /// Verify exact native record roots across retained objects and staged pack
@@ -1613,10 +1687,10 @@ mod tests {
         .encode_stored()
         .unwrap();
         let head = ContentId::hash(&revision);
-        let stage = |omit_blob: bool| {
+        let stage = |omit_blob: bool, extra: Option<&[u8]>| {
             let endpoints = InventoryPackEndpoints { base, head };
             let pack_limits = InventoryPackLimits {
-                max_objects: 5,
+                max_objects: 6,
                 max_object_bytes: 1024,
                 max_total_bytes: 65536,
             };
@@ -1624,6 +1698,7 @@ mod tests {
             if !omit_blob {
                 frames.push(&blob);
             }
+            frames.extend(extra);
             let mut frames: Vec<_> = frames
                 .into_iter()
                 .map(|bytes| (ContentId::hash(bytes), bytes))
@@ -1635,12 +1710,32 @@ mod tests {
         };
         let limits = MaintenanceLimits::default();
         let verified = repository
-            .verify_staged_native_inventory_closure(head, &stage(false), limits)
+            .verify_staged_native_inventory_closure(head, &stage(false, None), limits)
             .unwrap();
         assert_eq!(verified.revisions, 2);
         assert!(matches!(
-            repository.verify_staged_native_inventory_closure(head, &stage(true), limits),
+            repository.verify_staged_native_inventory_closure(head, &stage(true, None), limits),
             Err(Error::Missing(id)) if id == ContentId::hash(&blob)
+        ));
+        let redundant = repository.revision(base).unwrap().encode();
+        let prepared = repository
+            .prepare_staged_native_inventory_closure(head, &stage(false, Some(&redundant)), limits)
+            .unwrap();
+        let mut expected = [
+            head,
+            ContentId::hash(&directory),
+            ContentId::hash(&artifact),
+            ContentId::hash(&node),
+            ContentId::hash(&blob),
+        ];
+        expected.sort_unstable();
+        assert_eq!(prepared.staged_object_ids(), expected.as_slice());
+        assert_eq!(prepared.endpoints(), InventoryPackEndpoints { base, head });
+        assert!(matches!(
+            repository.prepare_staged_native_inventory_closure(
+                head, &stage(false, Some(b"unreferenced object")), limits,
+            ),
+            Err(Error::Integrity(message)) if message.contains("outside the verified inventory closure")
         ));
         assert_eq!(repository.head("main").unwrap(), Some(base));
     }

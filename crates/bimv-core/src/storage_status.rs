@@ -73,7 +73,16 @@ fn sidecar_present(path: &Path) -> Result<bool> {
         Err(error) => Err(error.into()),
     }
 }
-fn open_snapshot(path: &Path) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {
+#[derive(Clone, Copy)]
+enum SnapshotKind {
+    Operational,
+    Inventory,
+}
+
+fn open_snapshot(
+    path: &Path,
+    kind: SnapshotKind,
+) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {
     real_directory(path)?;
     match fs::symlink_metadata(path.join(".gitb-storage")) {
         Ok(_) => {
@@ -126,7 +135,18 @@ fn open_snapshot(path: &Path) -> Result<(ReadOnlyDatabase, ReadTransaction, Open
             ));
         }
     };
-    let native_profile = crate::schema::read_profile(&transaction)?;
+    let native_profile = match kind {
+        SnapshotKind::Operational => crate::schema::read_profile(&transaction)?,
+        SnapshotKind::Inventory => {
+            let profile = crate::schema::read_verification_profile(&transaction)?;
+            if profile != crate::schema::Profile::InventoryDraft || floor.is_none() {
+                return Err(quarantined(
+                    "inventory snapshot requires a protected inventory profile",
+                ));
+            }
+            profile
+        }
+    };
     let profile = match native_profile.base() {
         crate::schema::Profile::Draft => RepositoryProfile::LocalDraft,
         crate::schema::Profile::Journal => RepositoryProfile::AuthorityJournal,
@@ -165,10 +185,90 @@ pub(crate) fn verified_read_snapshot(
     path: &Path,
 ) -> Result<(ReadOnlyDatabase, ReadTransaction, OpenCheck)> {
     fs::symlink_metadata(path)?;
-    open_snapshot(path).map_err(|error| match error {
+    open_snapshot(path, SnapshotKind::Operational).map_err(|error| match error {
         Error::StorageQuarantined(_) | Error::StorageBusy(_) => error,
         _ => quarantined(error),
     })
+}
+
+/// Explicit read-only access to one pinned native inventory projection.
+/// Opening it cannot repair the backend or publish any repository changes.
+pub struct InventorySnapshot {
+    _database: ReadOnlyDatabase,
+    transaction: ReadTransaction,
+    project: ProjectId,
+}
+
+impl InventorySnapshot {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let (_database, transaction, check) =
+            open_snapshot(path.as_ref(), SnapshotKind::Inventory)?;
+        Ok(Self {
+            _database,
+            transaction,
+            project: check.project,
+        })
+    }
+
+    pub(crate) fn backup_transaction(&self) -> &ReadTransaction {
+        &self.transaction
+    }
+
+    pub fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    pub fn head(&self, branch: &str) -> Result<Option<ContentId>> {
+        crate::repository::branch_name(branch)?;
+        let refs = self.transaction.open_table(crate::repository::REFS)?;
+        match refs.get(branch)? {
+            Some(row) => crate::repository::read_head(row.value()),
+            None => Ok(None),
+        }
+    }
+
+    /// Check the exact native revision envelope and its transaction receipt.
+    /// Full descendant verification is separate.
+    pub fn revision(&self, id: ContentId) -> Result<crate::revision::StoredRevisionEnvelope> {
+        let objects = self.transaction.open_table(crate::repository::OBJECTS)?;
+        let row = objects
+            .get(id.as_bytes().as_slice())?
+            .ok_or(Error::Missing(id))?;
+        let bytes = row.value();
+        if bytes.len() > crate::revision::MAX_REVISION_BYTES + 128 || ContentId::hash(bytes) != id {
+            return Err(Error::Integrity(
+                "invalid stored snapshot revision bytes".into(),
+            ));
+        }
+        let revision = crate::revision::StoredRevisionEnvelope::decode(bytes)?;
+        if revision.project() != self.project {
+            return Err(Error::Integrity("foreign stored snapshot revision".into()));
+        }
+        let receipts = self
+            .transaction
+            .open_table(crate::repository::TRANSACTIONS)?;
+        let transaction = revision.transaction();
+        let receipt = receipts
+            .get(transaction.as_bytes().as_slice())?
+            .ok_or_else(|| Error::Integrity("missing stored snapshot receipt".into()))?;
+        let bytes = receipt.value();
+        if bytes.len() != 64
+            || bytes[..32] != revision.request().as_bytes()[..]
+            || bytes[32..] != id.as_bytes()[..]
+        {
+            return Err(Error::Integrity("stored snapshot receipt disagrees".into()));
+        }
+        Ok(revision)
+    }
+
+    pub fn verify(&self, limits: crate::MaintenanceLimits) -> Result<crate::VerificationReport> {
+        crate::verification::verify_snapshot(
+            &self.transaction,
+            self.project,
+            limits,
+            std::time::Instant::now(),
+        )
+    }
 }
 
 impl Repository {
@@ -215,6 +315,54 @@ mod tests {
 
     fn project() -> ProjectId {
         ProjectId::from_bytes([81; 16])
+    }
+
+    #[test]
+    fn protected_inventory_snapshot_opens_only_through_read_only_gate() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("repo");
+        let repo = Repository::create(&path, project()).unwrap();
+        let receipt = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                expected_head: None,
+                transaction: TransactionId::from_bytes([82; 16]),
+                message: "Retained legacy revision".into(),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([83; 16]),
+                    expected: None,
+                    value: Some(b"retained contents".to_vec()),
+                }],
+            })
+            .unwrap();
+        let write = repo.db.begin_write().unwrap();
+        write.open_table(crate::schema::REF_EVENTS).unwrap();
+        write
+            .open_table(META)
+            .unwrap()
+            .insert("format", crate::schema::Profile::InventoryDraft.marker())
+            .unwrap();
+        write.commit().unwrap();
+        drop(repo);
+        let witness = path.join(".bimv-storage/witness.json");
+        let before = fs::read(&witness).unwrap();
+
+        assert!(Repository::open(&path).is_err());
+        let inventory = InventorySnapshot::open(&path).unwrap();
+        assert_eq!(inventory.project(), project());
+        assert_eq!(inventory.head("main").unwrap(), Some(receipt.revision));
+        assert!(matches!(
+            inventory.revision(receipt.revision).unwrap(),
+            crate::revision::StoredRevisionEnvelope::Model(_)
+        ));
+        assert_eq!(
+            inventory
+                .verify(crate::MaintenanceLimits::default())
+                .unwrap()
+                .revisions,
+            1
+        );
+        assert_eq!(fs::read(witness).unwrap(), before);
     }
 
     #[test]

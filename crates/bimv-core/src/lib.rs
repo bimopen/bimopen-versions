@@ -131,7 +131,7 @@ mod storage_status;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use storage_recovery::{RecoveryLimits, RecoveryReport};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use storage_status::StorageStatus;
+pub use storage_status::{InventorySnapshot, StorageStatus};
 pub mod tree;
 mod tree_changes;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
@@ -177,7 +177,7 @@ pub use backup::{
     inspect_draft_backup_header, inspect_ref_event_artifact,
 };
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use verification::{MaintenanceLimits, VerificationReport};
+pub use verification::{MaintenanceLimits, PreparedNativeInventoryClosure, VerificationReport};
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use replica_delta::{

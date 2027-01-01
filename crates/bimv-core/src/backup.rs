@@ -344,6 +344,29 @@ fn parent_of(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+#[derive(Clone, Copy)]
+enum ArchiveProfile {
+    Ordinary,
+    Inventory,
+}
+
+impl ArchiveProfile {
+    fn check(self, profile: crate::schema::Profile) -> Result<crate::schema::Profile> {
+        match self {
+            Self::Ordinary => profile.require_operational(),
+            Self::Inventory if profile == crate::schema::Profile::InventoryDraft => Ok(profile),
+            Self::Inventory => Err(Error::Integrity(
+                "expected a project inventory archive profile".into(),
+            )),
+        }
+    }
+}
+
+enum RestoreTarget<'a> {
+    Destination(&'a Path),
+    InventoryStaging(&'a Path),
+}
+
 impl Repository {
     /// Write a verified, pinned repository snapshot. The caller owns output
     /// flushing/durability. The checksum is integrity evidence, not a signature.
@@ -354,7 +377,26 @@ impl Repository {
     ) -> Result<BackupReport> {
         let start = Instant::now();
         let tx = self.db.begin_read()?;
-        let verification = verify_snapshot(&tx, self.project, limits, start)?;
+        Self::write_backup_snapshot(
+            &tx,
+            self.project,
+            output,
+            limits,
+            ArchiveProfile::Ordinary,
+            start,
+        )
+    }
+
+    fn write_backup_snapshot(
+        tx: &redb::ReadTransaction,
+        project: ProjectId,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+        expected: ArchiveProfile,
+        start: Instant,
+    ) -> Result<BackupReport> {
+        let profile = expected.check(crate::schema::read_verification_profile(tx)?)?;
+        let verification = verify_snapshot(tx, project, limits, start)?;
         let objects = tx.open_table(OBJECTS)?;
         let refs = tx.open_table(REFS)?;
         let transactions = tx.open_table(TRANSACTIONS)?;
@@ -365,7 +407,6 @@ impl Repository {
             limits,
             start,
         };
-        let profile = crate::schema::read_profile(&tx)?;
         let journal = profile.has_journal();
         let realization = profile.has_realizations();
         let lifecycle = profile.has_credential_lifecycle();
@@ -409,7 +450,7 @@ impl Repository {
         if counts.ref_events > limits.max_transactions {
             return Err(Error::Limit("backup reference event count"));
         }
-        write_header(&mut encoder, profile, self.project, counts)?;
+        write_header(&mut encoder, profile, project, counts)?;
         for row in objects.iter()? {
             let (id, value) = row?;
             encoder.write(id.value())?;
@@ -506,7 +547,7 @@ impl Repository {
         }
         let (snapshot, bytes) = encoder.finish()?;
         Ok(BackupReport {
-            project: self.project,
+            project,
             snapshot,
             bytes,
             verification,
@@ -588,6 +629,56 @@ impl Repository {
         )
     }
 
+    /// Dry-run a complete v7 backup restore in a private temporary directory.
+    /// The caller selects the expected project and snapshot. No repository is
+    /// published and the verified staged container is discarded on return.
+    pub fn verify_inventory_backup(
+        input: impl Read,
+        temporary_parent: &Path,
+        expected_project: ProjectId,
+        expected_snapshot: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<BackupReport> {
+        let (repo, staging, report) = Self::stage_backup_restore(
+            || Ok(input),
+            RestoreTarget::InventoryStaging(temporary_parent),
+            Some(expected_snapshot),
+            Some(expected_project),
+            limits,
+        )?;
+        drop(repo);
+        staging.close()?;
+        Ok(report)
+    }
+
+    /// Restore an explicit v7 archive into a new protected destination.
+    /// The restored repository is available through the read-only inventory
+    /// API while ordinary repository opening remains gated.
+    pub fn restore_inventory_backup(
+        input: impl Read,
+        destination: &Path,
+        expected_project: ProjectId,
+        expected_snapshot: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<(crate::InventorySnapshot, BackupReport)> {
+        if destination.try_exists()? {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "restore destination already exists",
+            )));
+        }
+        let (repo, staging, report) = Self::stage_backup_restore(
+            || Ok(input),
+            RestoreTarget::InventoryStaging(parent_of(destination)),
+            Some(expected_snapshot),
+            Some(expected_project),
+            limits,
+        )?;
+        drop(repo);
+        publish_closed_repository(&staging.path().join("repository"), destination)?;
+        Ok((crate::InventorySnapshot::open(destination)?, report))
+    }
+
     /// Restore a backup and one derived-data directory under the same staging
     /// boundary. The caller verifies and fills the supplied staging path.
     /// The attachment never becomes part of the model snapshot commitment.
@@ -612,7 +703,7 @@ impl Repository {
         }
         let (repo, staging, report) = Self::stage_backup_restore(
             || open_backup_input(source, limits),
-            destination,
+            RestoreTarget::Destination(destination),
             expected_snapshot,
             None,
             limits,
@@ -644,7 +735,7 @@ impl Repository {
     ) -> Result<(Self, BackupReport)> {
         let (repo, staging, report) = Self::stage_backup_restore(
             open_input,
-            destination,
+            RestoreTarget::Destination(destination),
             expected_snapshot,
             expected_project,
             limits,
@@ -656,19 +747,24 @@ impl Repository {
 
     fn stage_backup_restore<R: Read>(
         open_input: impl FnOnce() -> Result<R>,
-        destination: &Path,
+        target: RestoreTarget<'_>,
         expected_snapshot: Option<ContentId>,
         expected_project: Option<ProjectId>,
         limits: MaintenanceLimits,
     ) -> Result<(Self, tempfile::TempDir, BackupReport)> {
-        let parent = parent_of(destination);
         let start = Instant::now();
-        if destination.try_exists()? {
-            return Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "restore destination already exists",
-            )));
-        }
+        let (parent, expected_profile) = match target {
+            RestoreTarget::Destination(destination) => {
+                if destination.try_exists()? {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "restore destination already exists",
+                    )));
+                }
+                (parent_of(destination), ArchiveProfile::Ordinary)
+            }
+            RestoreTarget::InventoryStaging(parent) => (parent, ArchiveProfile::Inventory),
+        };
         let input = open_input()?;
         let mut decoder = Decoder {
             inner: input,
@@ -678,7 +774,7 @@ impl Repository {
             start,
         };
         let (profile, project, counts) = read_header(&mut decoder)?;
-        let profile = profile.require_operational()?;
+        let profile = expected_profile.check(profile)?;
         if let Some(expected) = expected_project {
             require_draft_project(profile, project, expected)?;
         }
@@ -972,6 +1068,25 @@ impl Repository {
                 verification,
             },
         ))
+    }
+}
+
+impl crate::InventorySnapshot {
+    /// Write a complete verified v7 archive from the pinned protected
+    /// inventory snapshot. The caller owns output publication and durability.
+    pub fn write_inventory_backup(
+        &self,
+        output: &mut impl Write,
+        limits: MaintenanceLimits,
+    ) -> Result<BackupReport> {
+        Repository::write_backup_snapshot(
+            self.backup_transaction(),
+            self.project(),
+            output,
+            limits,
+            ArchiveProfile::Inventory,
+            Instant::now(),
+        )
     }
 }
 
@@ -1275,6 +1390,159 @@ mod wire_tests {
                 assert_eq!(entries(), before);
             }
         }
+    }
+
+    #[test]
+    fn inventory_archive_dry_run_verifies_complete_history_without_publication() {
+        use crate::{
+            Change, CommitRequest, ElementId,
+            project_directory::{DirectoryEncodingLimits, ProjectDirectory},
+            revision::ProjectInventoryRevision,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let project = ProjectId::from_bytes([7; 16]);
+        let repo = Repository::create(temp.path().join("source"), project).unwrap();
+        let legacy = repo
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                expected_head: None,
+                transaction: TransactionId::from_bytes([8; 16]),
+                message: "Initial model".into(),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([9; 16]),
+                    expected: None,
+                    value: Some(b"retained contents".to_vec()),
+                }],
+            })
+            .unwrap()
+            .revision;
+        let old_revision = repo.revision(legacy).unwrap();
+        let directory = ProjectDirectory::new(Vec::new(), 0, 0)
+            .unwrap()
+            .encode_native_object(DirectoryEncodingLimits {
+                max_entries: 0,
+                max_name_bytes: 0,
+                max_encoded_bytes: 64,
+            })
+            .unwrap();
+        let root = ContentId::hash(&directory);
+        let revision = ProjectInventoryRevision {
+            project,
+            transaction: TransactionId::from_bytes([10; 16]),
+            parents: vec![legacy],
+            directory_root: root,
+            request: ContentId::hash(b"inventory archive test"),
+            message: "Inventory transition".into(),
+        };
+        let bytes = revision.encode_stored().unwrap();
+        let head = ContentId::hash(&bytes);
+        let receipt = [
+            revision.request.as_bytes().as_slice(),
+            head.as_bytes().as_slice(),
+        ]
+        .concat();
+        let write = repo.db.begin_write().unwrap();
+        {
+            let mut objects = write.open_table(OBJECTS).unwrap();
+            objects
+                .insert(root.as_bytes().as_slice(), directory.as_slice())
+                .unwrap();
+            objects
+                .insert(head.as_bytes().as_slice(), bytes.as_slice())
+                .unwrap();
+            drop(objects);
+            write
+                .open_table(REFS)
+                .unwrap()
+                .insert("inventory", head.as_bytes().as_slice())
+                .unwrap();
+            write
+                .open_table(TRANSACTIONS)
+                .unwrap()
+                .insert(
+                    revision.transaction.as_bytes().as_slice(),
+                    receipt.as_slice(),
+                )
+                .unwrap();
+            write.open_table(REF_EVENTS).unwrap();
+            write
+                .open_table(META)
+                .unwrap()
+                .insert("format", Profile::InventoryDraft.marker())
+                .unwrap();
+        }
+        write.commit().unwrap();
+
+        let limits = MaintenanceLimits::default();
+        let mut archive = Vec::new();
+        assert!(repo.write_backup(&mut archive, limits).is_err());
+        assert!(archive.is_empty());
+        drop(repo);
+        let inventory = crate::InventorySnapshot::open(temp.path().join("source")).unwrap();
+        let exported = inventory
+            .write_inventory_backup(&mut archive, limits)
+            .unwrap();
+        assert_eq!(&archive[..8], MAGIC_V7);
+        let scratch = tempfile::tempdir_in(temp.path()).unwrap();
+        let restored = Repository::verify_inventory_backup(
+            archive.as_slice(),
+            scratch.path(),
+            project,
+            exported.snapshot,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(restored.snapshot, exported.snapshot);
+        assert_eq!(restored.bytes, exported.bytes);
+        assert_eq!(restored.verification.revisions, 2);
+        assert_eq!(restored.verification.branches, 2);
+        assert!(fs::read_dir(scratch.path()).unwrap().next().is_none());
+
+        let destination = temp.path().join("restored-v7");
+        let (restored_inventory, restored_report) = Repository::restore_inventory_backup(
+            archive.as_slice(),
+            &destination,
+            project,
+            exported.snapshot,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(restored_report.snapshot, exported.snapshot);
+        assert_eq!(restored_inventory.head("main").unwrap(), Some(legacy));
+        assert_eq!(restored_inventory.head("inventory").unwrap(), Some(head));
+        assert!(matches!(
+            restored_inventory.revision(head).unwrap(),
+            crate::revision::StoredRevisionEnvelope::Inventory(_)
+        ));
+        assert!(
+            Repository::restore_inventory_backup(
+                archive.as_slice(),
+                &destination,
+                project,
+                exported.snapshot,
+                limits,
+            )
+            .is_err()
+        );
+
+        assert_eq!(inventory.head("main").unwrap(), Some(legacy));
+        assert_eq!(inventory.head("inventory").unwrap(), Some(head));
+        assert_eq!(
+            inventory.revision(legacy).unwrap(),
+            crate::revision::StoredRevisionEnvelope::Model(
+                crate::revision::RevisionEnvelope::Linear(old_revision)
+            )
+        );
+
+        let source = temp.path().join("inventory.backup");
+        fs::write(&source, &archive).unwrap();
+        let destination = temp.path().join("ordinary-restore");
+        assert!(matches!(
+            Repository::restore_backup(&source, &destination, Some(exported.snapshot), limits),
+            Err(Error::Integrity(message)) if message.contains("not operational")
+        ));
+        assert!(!destination.exists());
     }
 
     #[test]
