@@ -240,7 +240,7 @@ impl InventorySnapshot {
     }
 }
 
-fn read_retained_directory(
+pub(super) fn read_retained_directory(
     objects: &impl redb::ReadableTable<&'static [u8], &'static [u8]>,
     id: ContentId,
     mut limits: super::DirectoryEncodingLimits,
@@ -268,7 +268,7 @@ fn directory_memory(directory: &ProjectDirectory) -> Result<usize> {
         })
 }
 
-fn pack_size(payload_bytes: u64, frames: usize) -> Result<u64> {
+pub(super) fn pack_size(payload_bytes: u64, frames: usize) -> Result<u64> {
     // Pack header: magic, two content IDs, object count. Frame prefix:
     // content ID and payload byte length.
     (frames as u64)
@@ -278,7 +278,7 @@ fn pack_size(payload_bytes: u64, frames: usize) -> Result<u64> {
         .ok_or(Error::Limit("inventory rename pack bytes"))
 }
 
-fn add_frame(
+pub(super) fn add_frame(
     bytes: Vec<u8>,
     limits: InventoryPackLimits,
     frames: &mut BTreeMap<ContentId, Vec<u8>>,

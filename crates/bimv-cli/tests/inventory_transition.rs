@@ -237,6 +237,86 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     );
     assert_eq!(historical["artifact"], artifact_id.to_string());
 
+    let report_identity = ContentId::hash(b"report birth").to_string();
+    let report_path = directory.path().join("report.bin");
+    let mut report = vec![0x31; 600_000];
+    let mut base = next_head_text;
+    let mut versions = Vec::new();
+    let mut descriptor = None::<String>;
+    for version in 0..2u8 {
+        report[10] = version;
+        std::fs::write(&report_path, &report).unwrap();
+        let pack = directory.path().join(format!("document-{version}.pack"));
+        let transaction = TransactionId::from_bytes([36 + version; 16]).to_string();
+        let mut args = vec![
+            "inventory-pack",
+            "file",
+            path(&repository_path),
+            path(&report_path),
+            path(&pack),
+            "--base",
+            &base,
+            "--path",
+            "report.bin",
+            "--name",
+            "Report.bin",
+            "--identity",
+            &report_identity,
+            "--transaction",
+            &transaction,
+        ];
+        if let Some(expected) = &descriptor {
+            run(&args, false);
+            assert!(!pack.exists());
+            args.extend(["--expected", expected]);
+        }
+        let prepared = run(&args, true);
+        let target = prepared["head"].as_str().unwrap().to_owned();
+        if version == 1 {
+            assert!(std::fs::metadata(&pack).unwrap().len() < 300_000);
+        }
+        run(
+            &[
+                "inventory-pack",
+                "apply",
+                path(&repository_path),
+                path(&pack),
+                "main",
+                "--base",
+                &base,
+                "--head",
+                &target,
+            ],
+            true,
+        );
+        let document = run(
+            &[
+                "inventory",
+                "artifact",
+                path(&repository_path),
+                "--path",
+                "report.bin",
+            ],
+            true,
+        );
+        assert_eq!(document["identity"], report_identity);
+        descriptor = Some(document["artifact"].as_str().unwrap().to_owned());
+        let model = run(
+            &[
+                "inventory",
+                "artifact",
+                path(&repository_path),
+                "--path",
+                "renamed-model",
+            ],
+            true,
+        );
+        assert_eq!(model["artifact"], artifact_id.to_string());
+        versions.push(target.clone());
+        base = target;
+    }
+    let inspection = run(&["inventory", "inspect", path(&repository_path)], true);
+    assert_eq!(inspection["head"], base);
     let archive = directory.path().join("inventory.backup");
     let backup = run(
         &[
@@ -266,4 +346,22 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         run(&["inventory", "inspect", path(&restored_path)], true),
         inspection
     );
+    for (index, revision) in versions.iter().enumerate() {
+        let output = directory.path().join(format!("restored-{index}.bin"));
+        run(
+            &[
+                "inventory",
+                "checkout",
+                path(&restored_path),
+                path(&output),
+                "--path",
+                "report.bin",
+                "--revision",
+                revision,
+            ],
+            true,
+        );
+        report[10] = index as u8;
+        assert_eq!(std::fs::read(output).unwrap(), report);
+    }
 }

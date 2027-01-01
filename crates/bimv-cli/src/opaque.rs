@@ -75,10 +75,19 @@ impl Clock for ProcessClock {
     }
 }
 
-struct Input {
+pub(crate) struct Input {
     reader: BufReader<fs::File>,
     remaining: usize,
     initial_length: usize,
+}
+impl Input {
+    pub(crate) fn from_regular(file: fs::File, length: usize) -> Self {
+        Self {
+            reader: BufReader::new(file),
+            remaining: length,
+            initial_length: length,
+        }
+    }
 }
 impl ByteSource for Input {
     fn read(&mut self, buffer: &mut [u8], cx: &mut OperationContext<'_>) -> CoreResult<usize> {
@@ -153,11 +162,7 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
             cx,
         )?;
         let report = adapter.decompose(
-            &mut Input {
-                reader: BufReader::new(file),
-                remaining: file_bytes,
-                initial_length: file_bytes,
-            },
+            &mut Input::from_regular(file, file_bytes),
             &mut incoming,
             cx,
         )?;
@@ -183,11 +188,7 @@ fn save(args: SaveArgs, adapter: &OpaqueAdapter, cx: &mut OperationContext<'_>) 
         import_file_model(
             &repo,
             adapter,
-            &mut Input {
-                reader: BufReader::new(file),
-                remaining: file_bytes,
-                initial_length: file_bytes,
-            },
+            &mut Input::from_regular(file, file_bytes),
             FileImportOptions {
                 scratch_directory: &args.path,
                 max_spool_bytes: limits.max_commit_bytes,

@@ -596,8 +596,17 @@ its records retain their IDs. The branch moves only on application.
 can advance a protected inventory branch from its exact current head. It
 requires the head's first parent to be that base. Objects already present
 can be reused, and an immediate retry of the same pack returns the saved
-receipt. Routine inventory editing,
-pack generation from a working directory and remote publication remain open.
+receipt.
+
+Use `bimv inventory-pack file REPO INPUT OUTPUT --base BASE --path KEYS
+--name NAME --identity ID --transaction TX` to add an opaque file in an
+existing directory. Supply `--expected DESCRIPTOR` from `inventory artifact`
+to replace the exact prior version while preserving its name and identity.
+Apply the resulting pack explicitly. The CLI currently accepts regular
+input files up to 64 MiB. Preparation reads the input file and assembles
+the changed objects in memory under staging limits. Unchanged payload
+objects from the previous artifact can be omitted from the pack.
+Working-directory batch saves and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter
