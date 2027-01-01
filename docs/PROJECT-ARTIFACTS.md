@@ -138,9 +138,15 @@ input before allocation and rejects invalid text, unordered or duplicate
 keys, malformed target kinds and trailing bytes. Portable keys remain
 caller-supplied. Repository readers and writers do not use this encoding.
 
-### Persistent profile proposal
+### Persistent profile direction
 
-The first production profile would use a project revision envelope with
+Following the commit and tree model used by Git, the first revision
+with an inventory has the preceding revision as its parent and pins a
+complete new root. A reader must recognize the repository capability
+before it interprets a new envelope. Existing revision IDs continue to
+identify their original bytes.
+
+The first production profile uses a project revision envelope with
 a required directory-root commitment and the existing project,
 transaction, ordered parent and request fields. A directory can be
 empty. Revision parents can include legacy model revisions.

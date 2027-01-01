@@ -3,11 +3,12 @@
 #![cfg(all(feature = "native-store", not(target_family = "wasm")))]
 
 use bimv_core::{
-    ContentId, Error, Result,
+    ContentId, Error, ProjectId, Result, TransactionId,
     adapter::{Clock, NeverCancelled, OperationContext, OperationLimits},
     project_directory::{
         DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, ProjectDirectory,
     },
+    revision::{ProjectInventoryRevision, Revision, RevisionEnvelope},
 };
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::time::Duration;
@@ -15,6 +16,7 @@ use std::time::Duration;
 // Exercise the experimental objects in a separate fixture schema.
 const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("fixture_objects");
 const REFS: TableDefinition<&str, &[u8]> = TableDefinition::new("fixture_refs");
+const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
 const LIMITS: DirectoryEncodingLimits = DirectoryEncodingLimits {
     max_entries: 8,
     max_name_bytes: 256,
@@ -46,7 +48,7 @@ fn directory(bytes: &[u8], id: ContentId) -> Result<ProjectDirectory> {
     ProjectDirectory::decode_experimental(bytes, LIMITS)
 }
 
-fn apply(db: &Database, root: ContentId, incoming: &[&[u8]]) -> Result<()> {
+fn apply(db: &Database, revision: ContentId, incoming: &[&[u8]]) -> Result<()> {
     let write = db.begin_write()?;
     {
         let mut objects = write.open_table(OBJECTS)?;
@@ -58,8 +60,36 @@ fn apply(db: &Database, root: ContentId, incoming: &[&[u8]]) -> Result<()> {
                 .get(id.as_bytes().as_slice())?
                 .ok_or_else(|| Error::Integrity("missing fixture object".into()))
         };
+        let revision_bytes = load(revision)?;
+        if ContentId::hash(revision_bytes.value()) != revision {
+            return Err(Error::Integrity("fixture revision ID mismatch".into()));
+        }
+        let envelope = ProjectInventoryRevision::decode_experimental(revision_bytes.value())?;
+        let mut refs = write.open_table(REFS)?;
+        let current = refs.get("main")?.ok_or(Error::HeadChanged)?;
+        let [parent] = envelope.parents.as_slice() else {
+            return Err(Error::Integrity(
+                "fixture transition requires one parent".into(),
+            ));
+        };
+        if current.value() != parent.as_bytes() || envelope.project != PROJECT {
+            return Err(Error::HeadChanged);
+        }
+        drop(current);
+        let parent_bytes = load(*parent)?;
+        if ContentId::hash(parent_bytes.value()) != *parent {
+            return Err(Error::Integrity("fixture parent ID mismatch".into()));
+        }
+        let parent_project = match RevisionEnvelope::decode(parent_bytes.value()) {
+            Ok(legacy) => legacy.project(),
+            Err(_) => ProjectInventoryRevision::decode_experimental(parent_bytes.value())?.project,
+        };
+        if parent_project != PROJECT {
+            return Err(Error::Integrity("foreign fixture parent".into()));
+        }
         let mut context =
             OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)?;
+        let root = envelope.directory_root;
         directory(load(root)?.value(), root)?.visit_artifacts(
             4,
             &mut context,
@@ -73,9 +103,7 @@ fn apply(db: &Database, root: ContentId, incoming: &[&[u8]]) -> Result<()> {
                 Ok(())
             },
         )?;
-        write
-            .open_table(REFS)?
-            .insert("main", root.as_bytes().as_slice())?;
+        refs.insert("main", revision.as_bytes().as_slice())?;
     }
     write.commit()?;
     Ok(())
@@ -90,7 +118,7 @@ fn admits_only_complete_typed_fixture_closures() {
     let new_report = b"fixture-artifact\0updated report";
     let models = encode(&[("model", DirectoryTarget::Artifact(ContentId::hash(model)))]);
     let models_id = ContentId::hash(&models);
-    let revision = |report: &[u8]| {
+    let directory_for = |report: &[u8]| {
         encode(&[
             ("Models", DirectoryTarget::Directory(models_id)),
             (
@@ -99,22 +127,67 @@ fn admits_only_complete_typed_fixture_closures() {
             ),
         ])
     };
-    let first = revision(old_report);
-    let next = revision(new_report);
+    let legacy = RevisionEnvelope::Linear(Revision {
+        project: PROJECT,
+        transaction: TransactionId::from_bytes([1; 16]),
+        parent: None,
+        root: None,
+        request: ContentId::hash(b"legacy fixture request"),
+        message: "Legacy fixture".into(),
+    });
+    let legacy_bytes = legacy.encode().unwrap();
+    let legacy_id = ContentId::hash(&legacy_bytes);
+    let write = db.begin_write().unwrap();
+    {
+        write
+            .open_table(OBJECTS)
+            .unwrap()
+            .insert(legacy_id.as_bytes().as_slice(), legacy_bytes.as_slice())
+            .unwrap();
+        write
+            .open_table(REFS)
+            .unwrap()
+            .insert("main", legacy_id.as_bytes().as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+
+    let envelope = |parent, directory: &[u8], ordinal| {
+        ProjectInventoryRevision {
+            project: PROJECT,
+            transaction: TransactionId::from_bytes([ordinal; 16]),
+            parents: vec![parent],
+            directory_root: ContentId::hash(directory),
+            request: ContentId::hash(&[ordinal]),
+            message: "Project inventory fixture".into(),
+        }
+        .encode_experimental()
+        .unwrap()
+    };
+    let first_directory = directory_for(old_report);
+    let first = envelope(legacy_id, &first_directory, 2);
     let first_id = ContentId::hash(&first);
+    let next_directory = directory_for(new_report);
+    let next = envelope(first_id, &next_directory, 3);
     let next_id = ContentId::hash(&next);
-    let read_head = || {
+    let read_head = |db: &Database| {
         let read = db.begin_read().unwrap();
         let refs = read.open_table(REFS).unwrap();
         refs.get("main").unwrap().unwrap().value().to_vec()
     };
 
-    apply(&db, first_id, &[&first, &models, model, old_report]).unwrap();
-    assert_eq!(read_head(), first_id.as_bytes());
-    assert!(apply(&db, next_id, &[&next]).is_err());
-    let wrong = encode(&[("Models", DirectoryTarget::Directory(ContentId::hash(model)))]);
-    assert!(apply(&db, ContentId::hash(&wrong), &[&wrong]).is_err());
-    assert_eq!(read_head(), first_id.as_bytes());
+    apply(
+        &db,
+        first_id,
+        &[&first, &first_directory, &models, model, old_report],
+    )
+    .unwrap();
+    assert_eq!(read_head(&db), first_id.as_bytes());
+    assert!(apply(&db, next_id, &[&next, &next_directory]).is_err());
+    let wrong_directory = encode(&[("Models", DirectoryTarget::Directory(ContentId::hash(model)))]);
+    let wrong = envelope(first_id, &wrong_directory, 4);
+    assert!(apply(&db, ContentId::hash(&wrong), &[&wrong, &wrong_directory]).is_err());
+    assert_eq!(read_head(&db), first_id.as_bytes());
     {
         let read = db.begin_read().unwrap();
         let objects = read.open_table(OBJECTS).unwrap();
@@ -125,6 +198,18 @@ fn admits_only_complete_typed_fixture_closures() {
                 .is_none()
         );
     }
-    apply(&db, next_id, &[&next, new_report]).unwrap();
-    assert_eq!(read_head(), next_id.as_bytes());
+    apply(&db, next_id, &[&next, &next_directory, new_report]).unwrap();
+    assert!(matches!(apply(&db, first_id, &[]), Err(Error::HeadChanged)));
+    drop(db);
+
+    let reopened = Database::open(file.path()).unwrap();
+    assert_eq!(read_head(&reopened), next_id.as_bytes());
+    let read = reopened.begin_read().unwrap();
+    let objects = read.open_table(OBJECTS).unwrap();
+    let retained = objects
+        .get(legacy_id.as_bytes().as_slice())
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.value(), legacy_bytes);
+    assert_eq!(RevisionEnvelope::decode(retained.value()).unwrap(), legacy);
 }
