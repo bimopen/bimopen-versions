@@ -24,6 +24,17 @@ pub(crate) const LIMITS: InventoryPackLimits = InventoryPackLimits {
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryPackCommand {
+    /// Retain a peer revision on a separate received branch.
+    Receive {
+        repository: PathBuf,
+        pack: PathBuf,
+        #[arg(long)]
+        base: ContentId,
+        #[arg(long)]
+        head: ContentId,
+        #[command(flatten)]
+        maintenance: crate::MaintenanceArgs,
+    },
     /// Export one saved inventory advance against its exact parent.
     Export(crate::inventory_export::InventoryExportArgs),
     /// Prepare one inventory revision from multiple file changes.
@@ -74,6 +85,22 @@ pub(crate) enum InventoryPackCommand {
 
 pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
     match command {
+        InventoryPackCommand::Receive {
+            repository,
+            pack,
+            base,
+            head,
+            maintenance,
+        } => {
+            let limits = maintenance.limits();
+            let repo = bimv_core::InventoryRepository::open(repository)?;
+            let (staged, size) = stage_pack(&pack, InventoryPackEndpoints { base, head }, limits)?;
+            let (branch, receipt) = repo.receive_pack(&staged, limits)?;
+            Ok(
+                json!({"project":repo.project(),"branch":branch,"base":base,"head":head,
+                "pack_bytes":size,"receipt":receipt,"shared_admission":false}),
+            )
+        }
         InventoryPackCommand::Export(args) => crate::inventory_export::export(args),
         InventoryPackCommand::Batch(args) => crate::inventory_batch::batch(args),
         InventoryPackCommand::File(args) => crate::inventory_file::file(args),

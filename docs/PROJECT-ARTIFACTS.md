@@ -617,7 +617,12 @@ Apply the completed pack once to advance the branch. To transfer an already save
 the pack on the destination at BASE. Both revisions must be inventory
 revisions and BASE must be HEAD's sole parent. Export verifies both full
 closures from a pinned read and streams only the objects absent from BASE.
-Verification cost therefore still depends on retained history. Automatic
+Verification cost therefore still depends on retained history.
+If the destination has advanced independently, use
+`bimv inventory-pack receive REPO PACK --base BASE --head HEAD` to retain
+the incoming revision under `received/closure/HEAD`. The branch can be
+inspected separately while the working branch retains its local changes.
+The base must already exist locally. Receiving a pack does not merge it. Automatic
 working-directory discovery and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;

@@ -9,8 +9,15 @@ use crate::{
     schema::{self, Profile},
     verification::verify_snapshot,
 };
-use redb::{Durability, ReadableTable};
+use redb::{Durability, ReadableTable, ReadableTableMetadata};
 use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Transition,
+    Advance,
+    Receive,
+}
 
 impl Repository {
     /// Explicitly transition an exact protected reference-event draft to the
@@ -22,7 +29,7 @@ impl Repository {
         staged: &StagedInventoryPack,
         limits: MaintenanceLimits,
     ) -> Result<Receipt> {
-        self.publish_native_inventory(branch, staged, limits, Profile::RefDraft)
+        self.publish_native_inventory(branch, staged, limits, Publication::Transition)
     }
 
     pub(crate) fn publish_native_inventory_advance(
@@ -31,7 +38,18 @@ impl Repository {
         staged: &StagedInventoryPack,
         limits: MaintenanceLimits,
     ) -> Result<Receipt> {
-        self.publish_native_inventory(branch, staged, limits, Profile::InventoryDraft)
+        self.publish_native_inventory(branch, staged, limits, Publication::Advance)
+    }
+
+    pub(super) fn receive_native_inventory(
+        &self,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<(String, Receipt)> {
+        let branch = format!("received/closure/{}", staged.endpoints().head);
+        let receipt =
+            self.publish_native_inventory(&branch, staged, limits, Publication::Receive)?;
+        Ok((branch, receipt))
     }
 
     fn publish_native_inventory(
@@ -39,7 +57,7 @@ impl Repository {
         branch: &str,
         staged: &StagedInventoryPack,
         limits: MaintenanceLimits,
-        expected_profile: Profile,
+        publication: Publication,
     ) -> Result<Receipt> {
         branch_name(branch)?;
         let start = Instant::now();
@@ -47,12 +65,19 @@ impl Repository {
         let endpoints = staged.endpoints();
         let read = self.db.begin_read()?;
         let profile = schema::read_verification_profile(&read)?;
+        let transition = publication == Publication::Transition;
+        let receive = publication == Publication::Receive;
+        let expected_profile = if transition {
+            Profile::RefDraft
+        } else {
+            Profile::InventoryDraft
+        };
         if profile != expected_profile {
             return Err(Error::Invalid(
                 "inventory publication profile disagrees".into(),
             ));
         }
-        let transition = profile == Profile::RefDraft;
+
         let metadata = read.open_table(META)?;
         crate::merge_store::project(&metadata, self)?;
         let floor = metadata
@@ -61,13 +86,21 @@ impl Repository {
             .value()
             .to_vec();
         let refs = read.open_table(REFS)?;
-        let current = refs.get(branch)?.ok_or(Error::HeadChanged)?;
-        let current_head = read_head(current.value())?;
-        let replayed = !transition && current_head == Some(endpoints.head);
-        if !replayed && current_head != Some(endpoints.base) {
+        let current_head = refs
+            .get(branch)?
+            .map(|row| read_head(row.value()))
+            .transpose()?;
+        let replayed = !transition && current_head == Some(Some(endpoints.head));
+        if receive {
+            if current_head.is_some() && !replayed {
+                return Err(Error::HeadChanged);
+            }
+            if !replayed && refs.len()? >= limits.max_branches {
+                return Err(Error::Limit("inventory received references"));
+            }
+        } else if !replayed && current_head != Some(Some(endpoints.base)) {
             return Err(Error::HeadChanged);
         }
-        drop(current);
         drop(refs);
         drop(metadata);
         // As with other explicit profile upgrades, verify retained branches,
@@ -138,8 +171,11 @@ impl Repository {
         }
         {
             let refs = write.open_table(REFS)?;
-            let current = refs.get(branch)?.ok_or(Error::HeadChanged)?;
-            if read_head(current.value())? != current_head {
+            let current = refs
+                .get(branch)?
+                .map(|row| read_head(row.value()))
+                .transpose()?;
+            if current != current_head {
                 return Err(Error::HeadChanged);
             }
         }
@@ -151,13 +187,21 @@ impl Repository {
         {
             let receipts = write.open_table(TRANSACTIONS)?;
             let saved = receipts.get(transaction)?;
-            if replayed {
+            if replayed || (receive && saved.is_some()) {
                 if saved.is_none_or(|row| row.value() != record.as_slice())
                     || !prepared.staged_object_ids().is_empty()
                 {
                     return Err(Error::Integrity(
                         "inventory replay receipt or closure disagrees".into(),
                     ));
+                }
+                if !replayed {
+                    drop(receipts);
+                    write
+                        .open_table(REFS)?
+                        .insert(branch, endpoints.head.as_bytes().as_slice())?;
+                    limits.deadline(start)?;
+                    write.commit()?;
                 }
                 return Ok(Receipt {
                     revision: endpoints.head,

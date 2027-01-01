@@ -41,4 +41,14 @@ impl InventoryRepository {
         self.repository
             .publish_native_inventory_advance(branch, staged, limits)
     }
+
+    /// Retain the incoming revision under its content-addressed received
+    /// reference, even if a local working branch has advanced independently.
+    pub fn receive_pack(
+        &self,
+        staged: &StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<(String, Receipt)> {
+        self.repository.receive_native_inventory(staged, limits)
+    }
 }

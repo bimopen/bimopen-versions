@@ -505,4 +505,87 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         );
         assert_eq!(std::fs::read(output).unwrap(), bytes);
     }
+
+    let peer = directory.path().join("peer");
+    run(
+        &[
+            "inventory",
+            "restore",
+            path(&archive),
+            path(&peer),
+            "--project",
+            &project.to_string(),
+            "--snapshot",
+            snapshot,
+        ],
+        true,
+    );
+    let local_pack = directory.path().join("local.pack");
+    let local = run(
+        &[
+            "inventory-pack",
+            "rename",
+            path(&peer),
+            path(&local_pack),
+            "--base",
+            &base,
+            "--path",
+            "report.bin",
+            "--name",
+            "Local report",
+            "--key",
+            "local-report",
+            "--transaction",
+            &TransactionId::from_bytes([42; 16]).to_string(),
+        ],
+        true,
+    );
+    let local_tip = local["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&peer),
+            path(&local_pack),
+            "main",
+            "--base",
+            &base,
+            "--head",
+            local_tip,
+        ],
+        true,
+    );
+    let receive = [
+        "inventory-pack",
+        "receive",
+        path(&peer),
+        path(&exported),
+        "--base",
+        &base,
+        "--head",
+        tip,
+    ];
+    let incoming = run(&receive, true);
+    let received_branch = incoming["branch"].as_str().unwrap();
+    assert_eq!(received_branch, format!("received/closure/{tip}"));
+    assert_eq!(run(&receive, true)["receipt"]["replayed"], true);
+    assert_eq!(
+        run(&["inventory", "inspect", path(&peer)], true)["head"],
+        local_tip
+    );
+    assert_eq!(
+        run(
+            &[
+                "inventory",
+                "inspect",
+                path(&peer),
+                "--branch",
+                received_branch
+            ],
+            true
+        )["head"],
+        tip
+    );
+    let backup = directory.path().join("peer.backup");
+    run(&["inventory", "backup", path(&peer), path(&backup)], true);
 }
