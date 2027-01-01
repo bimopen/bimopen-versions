@@ -16,6 +16,11 @@ BIMopen Versions began as a collaboration and version-control system for BIMopen
 - Back up and restore local history, exchange portable bundles offline and resume supported transfers over SSH.
 - Open a local browser view and compare revisions in 3D when the adapter supplies compatible scenes for both revisions.
 
+For [multi-file projects](docs/PROJECT-ARTIFACTS.md), you can exchange a
+model and its documents in one offline pack, including both sides of a merge.
+The receiver checks history and file integrity. Design validation remains
+the responsibility of the host application.
+
 ## What is still missing
 
 The BIMopen plugin workflow, live shared editing, shared replica completeness and protected publication remain unfinished. Record-level integration requires separate validation of geometry, dependencies and design rules. Full model reference coverage, large real-world project qualification and runtime verification across supported platforms remain open. The [implementation status](docs/IMPLEMENTATION.md) records current limits and evidence.

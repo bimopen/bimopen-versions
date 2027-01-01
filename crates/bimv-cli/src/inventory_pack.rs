@@ -34,13 +34,13 @@ pub(crate) enum InventoryPackCommand {
         base: ContentId,
         #[arg(long)]
         head: ContentId,
-        /// Retain a contiguous linear range of inventory advances.
+        /// Retain an inventory ancestry range including merges.
         #[arg(long)]
         range: bool,
         #[command(flatten)]
         maintenance: crate::MaintenanceArgs,
     },
-    /// Export an exact inventory advance or an explicitly selected linear range.
+    /// Export an exact inventory advance or an explicitly selected ancestry range.
     Export(crate::inventory_export::InventoryExportArgs),
     /// Prepare one inventory revision from multiple file changes.
     Batch(crate::inventory_batch::InventoryBatchArgs),

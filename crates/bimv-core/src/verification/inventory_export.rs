@@ -15,6 +15,7 @@ use crate::{
     repository::{OBJECTS, TRANSACTIONS},
     revision::StoredRevisionEnvelope,
 };
+use redb::ReadableTable;
 use std::{io::Write, time::Instant};
 
 const SUMMARY_ROW_BYTES: u64 = 32 + NODE_SUMMARY_BYTES as u64;
@@ -34,7 +35,7 @@ impl InventorySnapshot {
     ) -> Result<u32> {
         self.export_span(endpoints, pack_limits, limits, output, false)
     }
-    /// Export a contiguous interval of single-parent inventory revisions.
+    /// Export an inventory ancestry range including merged branches.
     pub fn export_inventory_range(
         &self,
         endpoints: InventoryPackEndpoints,
@@ -66,36 +67,7 @@ impl InventorySnapshot {
                 "inventory export requires an inventory head".into(),
             ));
         };
-        if range {
-            let mut cursor = endpoints.head;
-            let mut steps = 0u64;
-            loop {
-                limits.deadline(start)?;
-                steps += 1;
-                if steps
-                    > limits
-                        .max_revision_edges
-                        .min(limits.max_transactions)
-                        .min(pack_limits.max_objects as u64)
-                {
-                    return Err(Error::Limit("inventory range revisions"));
-                }
-                let StoredRevisionEnvelope::Inventory(revision) = self.revision(cursor)? else {
-                    return Err(Error::Invalid(
-                        "inventory range crosses a profile boundary".into(),
-                    ));
-                };
-                let [parent] = revision.parents.as_slice() else {
-                    return Err(Error::Invalid(
-                        "inventory range requires linear history".into(),
-                    ));
-                };
-                if *parent == endpoints.base {
-                    break;
-                }
-                cursor = *parent;
-            }
-        } else if head.parents.as_slice() != [endpoints.base] {
+        if !range && head.parents.as_slice() != [endpoints.base] {
             return Err(Error::Invalid(
                 "inventory export requires a direct single-parent advance".into(),
             ));
@@ -142,6 +114,17 @@ impl InventorySnapshot {
                     head_limits,
                     start,
                     |head_objects, _| {
+                        // Only ancestry edges can reach an inventory revision.
+                        if range
+                            && (endpoints.base == endpoints.head
+                                || head_objects
+                                    .get(endpoints.base.as_bytes().as_slice())?
+                                    .is_none())
+                        {
+                            return Err(Error::Invalid(
+                                "inventory base must be a strict ancestor".into(),
+                            ));
+                        }
                         let objects = tx.open_table(OBJECTS)?;
                         let mut total_bytes = HEADER_BYTES;
                         let mut count = 0u32;

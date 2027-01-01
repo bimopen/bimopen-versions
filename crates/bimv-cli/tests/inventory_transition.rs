@@ -1207,6 +1207,8 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     let mut before_local_edit = report.clone();
     before_local_edit[10] = 1;
     exercise_inventory_range(RangeFixture {
+        merge_source: &peer,
+        merge_tip: merged["head"].as_str().unwrap(),
         scratch: directory.path(),
         source: &edited_peer,
         archive: &archive,
@@ -1547,6 +1549,8 @@ fn inventory_diff_stream(
 }
 
 struct RangeFixture<'a> {
+    merge_source: &'a Path,
+    merge_tip: &'a str,
     scratch: &'a Path,
     source: &'a Path,
     archive: &'a Path,
@@ -1562,6 +1566,8 @@ struct RangeFixture<'a> {
 
 fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     let RangeFixture {
+        merge_source,
+        merge_tip,
         scratch,
         source,
         archive,
@@ -1761,6 +1767,75 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     );
     assert_eq!(capture("after-conflict.backup"), before);
 
+    // A receiver may start at the shared ancestor or the second parent.
+    // In both cases the pack must carry the missing first-parent history.
+    for (label, from) in [("ancestor", base), ("second", alternate_tip)] {
+        let target = scratch.join(format!("merge-range-{label}"));
+        restore(archive, snapshot, &target);
+        if from == alternate_tip {
+            run(
+                &[
+                    "inventory-pack",
+                    "apply",
+                    path(&target),
+                    path(alternate_pack),
+                    "main",
+                    "--base",
+                    base,
+                    "--head",
+                    alternate_tip,
+                ],
+                true,
+            );
+        }
+        let delta = scratch.join(format!("merge-range-{label}.pack"));
+        run(
+            &[
+                "inventory-pack",
+                "export",
+                path(merge_source),
+                path(&delta),
+                "--base",
+                from,
+                "--head",
+                merge_tip,
+                "--range",
+            ],
+            true,
+        );
+        let advance = [
+            "inventory-pack",
+            "apply",
+            path(&target),
+            path(&delta),
+            "main",
+            "--base",
+            from,
+            "--head",
+            merge_tip,
+            "--range",
+        ];
+        assert_eq!(run(&advance, true)["receipt"]["replayed"], false);
+        assert_eq!(run(&advance, true)["receipt"]["replayed"], true);
+        let state = run(&["inventory", "inspect", path(&target)], true);
+        assert_eq!(state["head"], merge_tip);
+        assert_eq!(
+            state["parents"],
+            serde_json::json!([intermediate, alternate_tip])
+        );
+        let files = run(&["inventory", "list", path(&target)], true);
+        assert_eq!(files["entries"][0]["key"], "local-report");
+        assert_eq!(files["entries"][1]["key"], "model");
+        for (name, revision) in [("parent", intermediate), ("merged", merge_tip)] {
+            assert_checkout(
+                &target,
+                &format!("merge-{label}-{name}.bin"),
+                revision,
+                intermediate_bytes,
+            );
+        }
+    }
+
     let divergent = scratch.join("inventory-range-divergent");
     restore(archive, snapshot, &divergent);
     run(
@@ -1788,6 +1863,32 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
         tip,
         "--range",
     ];
+    // A genuine pack with an unrelated local base substituted in the header
+    // must not advance main, even when the head closure is otherwise valid.
+    let unrelated = scratch.join("unrelated-base.pack");
+    let mut bytes = std::fs::read(&pack).unwrap();
+    let other = alternate_tip.parse::<ContentId>().unwrap();
+    bytes[8..40].copy_from_slice(other.as_bytes());
+    std::fs::write(&unrelated, bytes).unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&divergent),
+            path(&unrelated),
+            "main",
+            "--base",
+            alternate_tip,
+            "--head",
+            tip,
+            "--range",
+        ],
+        false,
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(&divergent)], true)["head"],
+        alternate_tip
+    );
     let received = run(&receive, true);
     let received_branch = received["branch"].as_str().unwrap();
     assert_eq!(received_branch, format!("received/closure/{tip}"));

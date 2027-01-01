@@ -660,9 +660,10 @@ Apply the completed pack once to advance the branch. To transfer an already save
 the pack on the destination at BASE. Both revisions must be inventory
 revisions. By default BASE must be HEAD's sole parent. To send several
 consecutive revisions in one pack, add `--range` to both `export` and
-the destination command (`apply` or `receive`). Every revision after BASE
-through HEAD must have exactly one parent. This excludes merges and
-profile transitions within the interval. The receiver verifies the chain
+the destination command (`apply` or `receive`). BASE must be a strict ancestor of HEAD
+through any parent. Merges include both histories with their original
+parent ordering. Objects already reachable from BASE are omitted.
+The receiver verifies the graph
 and commits intermediate transaction receipts, objects and the destination
 reference atomically. A conflicting transaction rejects the entire pack.
 Historical files remain available by revision after restore.

@@ -52,7 +52,7 @@ impl InventoryRepository {
         self.repository.receive_native_inventory(staged, limits)
     }
 
-    /// Apply a complete linear interval and all its receipts atomically.
+    /// Apply an ancestry range and all its receipts atomically.
     pub fn apply_range(
         &self,
         branch: &str,
@@ -63,7 +63,7 @@ impl InventoryRepository {
             .publish_inventory_range(branch, staged, limits, false)
     }
 
-    /// Keep a linear interval on its own received reference.
+    /// Keep an ancestry range on its own received reference.
     pub fn receive_range(
         &self,
         staged: &StagedInventoryPack,

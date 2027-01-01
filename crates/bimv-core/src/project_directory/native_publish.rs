@@ -157,43 +157,6 @@ impl Repository {
                 "inventory publication parent or project disagrees".into(),
             ));
         }
-        // A missing receipt is provisional only on this exact staged chain.
-        // Require every intermediate frame even on replay, and never extend
-        // this exception to a retained ancestor or a side branch.
-        let mut intermediate = std::collections::BTreeSet::new();
-        let mut limits = limits;
-        if range {
-            let &[mut cursor] = revision.parents.as_slice() else {
-                return Err(Error::Invalid(
-                    "inventory range requires linear history".into(),
-                ));
-            };
-            while cursor != endpoints.base {
-                limits.deadline(start)?;
-                if intermediate.len() >= limits.max_pending_work
-                    || intermediate.len() as u64
-                        >= limits.max_transactions.min(limits.max_revision_edges)
-                {
-                    return Err(Error::Limit("inventory range revisions"));
-                }
-                limits.max_scratch_bytes = limits
-                    .max_scratch_bytes
-                    .checked_sub(96)
-                    .ok_or(Error::Limit("inventory range index bytes"))?;
-                if !intermediate.insert(cursor) {
-                    return Err(Error::Integrity("inventory range cycle".into()));
-                }
-                let parent = ProjectInventoryRevision::decode_stored(
-                    &staged.read_object(cursor, MAX_REVISION_BYTES + 128)?,
-                )?;
-                if parent.project != self.project() || parent.parents.len() != 1 {
-                    return Err(Error::Invalid(
-                        "inventory range requires linear project history".into(),
-                    ));
-                }
-                cursor = parent.parents[0];
-            }
-        }
         let legacy_root = if transition {
             self.bounded_revision_envelope(endpoints.base)?.root()
         } else {
@@ -206,7 +169,7 @@ impl Repository {
                 max_duration: limits.max_duration.saturating_sub(start.elapsed()),
                 ..limits
             },
-            range.then_some(&intermediate),
+            range,
             legacy_root,
         )?;
         if prepared.endpoints() != endpoints || prepared.report().project != self.project() {
@@ -281,31 +244,6 @@ impl Repository {
                 return Err(Error::TransactionReused);
             }
         }
-        // The verifier checked all retained receipts. Bind new intermediate
-        // transactions under the same writer lock as the objects and tip.
-        for id in intermediate {
-            limits.deadline(start)?;
-            if prepared.staged_object_ids().binary_search(&id).is_err() {
-                continue;
-            }
-            let key = id.as_bytes().as_slice();
-            let row = frames.get(key)?.ok_or(Error::Missing(id))?;
-            let parent = ProjectInventoryRevision::decode_stored(row.value())?;
-            if parent.transaction == revision.transaction {
-                return Err(Error::TransactionReused);
-            }
-            crate::ref_namespace::ensure_model_write(&write, profile, parent.transaction)?;
-            let mut receipt = [0; 64];
-            receipt[..32].copy_from_slice(parent.request.as_bytes());
-            receipt[32..].copy_from_slice(id.as_bytes());
-            if write
-                .open_table(TRANSACTIONS)?
-                .insert(parent.transaction.as_bytes().as_slice(), receipt.as_slice())?
-                .is_some()
-            {
-                return Err(Error::TransactionReused);
-            }
-        }
         let mut stats = WriteStats::default();
         {
             let mut objects = write.open_table(OBJECTS)?;
@@ -317,6 +255,28 @@ impl Repository {
                 }
                 let row = frames.get(key)?.ok_or(Error::Missing(*id))?;
                 let bytes = row.value();
+                // Each verified new inventory ancestor needs its own
+                // receipt. The head receipt is bound separately below.
+                if range
+                    && *id != endpoints.head
+                    && bytes.get(3) == Some(&crate::codec::PROJECT_REVISION)
+                {
+                    let parent = ProjectInventoryRevision::decode_stored(bytes)?;
+                    if parent.transaction == revision.transaction {
+                        return Err(Error::TransactionReused);
+                    }
+                    crate::ref_namespace::ensure_model_write(&write, profile, parent.transaction)?;
+                    let mut receipt = [0; 64];
+                    receipt[..32].copy_from_slice(parent.request.as_bytes());
+                    receipt[32..].copy_from_slice(id.as_bytes());
+                    if write
+                        .open_table(TRANSACTIONS)?
+                        .insert(parent.transaction.as_bytes().as_slice(), receipt.as_slice())?
+                        .is_some()
+                    {
+                        return Err(Error::TransactionReused);
+                    }
+                }
                 stats.objects_inserted += 1;
                 stats.bytes_inserted = stats
                     .bytes_inserted

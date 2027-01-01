@@ -23,7 +23,7 @@ pub(crate) struct InventoryExportArgs {
     /// Exact retained head inventory revision.
     #[arg(long)]
     head: ContentId,
-    /// Use a contiguous linear range of inventory advances.
+    /// Use an inventory ancestry range including merges.
     #[arg(long)]
     range: bool,
     #[command(flatten)]

@@ -19,7 +19,7 @@ pub(crate) struct InventoryApplyArgs {
     /// Exact new inventory revision carried by the pack.
     #[arg(long)]
     head: ContentId,
-    /// Use a contiguous linear range of inventory advances.
+    /// Use an inventory ancestry range including merges.
     #[arg(long)]
     range: bool,
     #[command(flatten)]
