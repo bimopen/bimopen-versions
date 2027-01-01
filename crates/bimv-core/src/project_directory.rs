@@ -9,6 +9,10 @@ mod artifact;
 pub use artifact::ProjectArtifact;
 mod encoding;
 pub use encoding::DirectoryEncodingLimits;
+mod edits;
+pub use edits::{DirectoryEdit, DirectoryEditLimits};
+mod path_edit;
+pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
 
 /// The expected kind of the object reached by a directory entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
