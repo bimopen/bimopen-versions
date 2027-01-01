@@ -182,6 +182,60 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         }
     }
 
+    // A subtree chosen wholesale can hide a move destination from the
+    // source's local three-way comparison. Walk only changed directory edges.
+    // The remaining read count identifies a directory occurrence, even when
+    // two paths point at identical content.
+    fn check_moves(
+        &mut self,
+        trees: [&ProjectDirectory; 3],
+        depth: usize,
+        sources: &mut BTreeMap<ContentId, usize>,
+        destinations: &mut BTreeMap<ContentId, usize>,
+    ) -> Result<()> {
+        let [base, ours, theirs] = trees;
+        let parent = self.remaining_reads;
+        for (key, _) in base.merge_changes(ours, theirs) {
+            let entries = trees.map(|tree| tree.get(key));
+            let [old, left, right] = entries;
+            let targets = entries.map(|entry| entry.map(DirectoryEntry::target));
+            if let Some(DirectoryTarget::Artifact(id)) = targets[0]
+                && old != left
+                && old != right
+                && (targets[1] != targets[0] || targets[2] != targets[0])
+            {
+                remember_move(sources, destinations, id, parent)?;
+            }
+            if left != right {
+                for target in &targets[1..] {
+                    if let Some(DirectoryTarget::Artifact(id)) = target
+                        && *target != targets[0]
+                    {
+                        remember_move(destinations, sources, *id, parent)?;
+                    }
+                }
+            }
+            let children = targets.map(|target| match target {
+                Some(DirectoryTarget::Directory(id)) => Some(id),
+                _ => None,
+            });
+            if children[0] == children[1] && children[1] == children[2] {
+                continue;
+            }
+            if depth >= self.limits.max_depth.min(64) {
+                return Err(Error::Limit("project directory merge depth"));
+            }
+            let [base, ours, theirs] = children.map(|id| match id {
+                Some(id) => self.read(id),
+                None => Ok(ProjectDirectory {
+                    entries: Vec::new(),
+                }),
+            });
+            self.check_moves([&base?, &ours?, &theirs?], depth + 1, sources, destinations)?;
+        }
+        Ok(())
+    }
+
     fn merge(
         &mut self,
         base_id: ContentId,
@@ -205,6 +259,20 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         let conflict_count = self.conflicts.len();
         let mut changes = BTreeMap::new();
         if matches!(self.encoding, Encoding::Native) {
+            if path.is_empty()
+                && [&base, &ours, &theirs].iter().any(|tree| {
+                    tree.entries()
+                        .iter()
+                        .any(|entry| matches!(entry.target(), DirectoryTarget::Directory(_)))
+                })
+            {
+                self.check_moves(
+                    [&base, &ours, &theirs],
+                    0,
+                    &mut BTreeMap::new(),
+                    &mut BTreeMap::new(),
+                )?;
+            }
             self.resolve_renames(&base, &ours, &theirs, path, &mut changes)?;
         }
         for (key, decision) in base.merge_changes(&ours, &theirs) {
@@ -420,6 +488,28 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
     }
 }
 
+fn remember_move(
+    index: &mut BTreeMap<ContentId, usize>,
+    opposite: &BTreeMap<ContentId, usize>,
+    id: ContentId,
+    parent: usize,
+) -> Result<()> {
+    // Multiple parent occurrences are ambiguous regardless of traversal order.
+    let first = index.entry(id).or_insert(parent);
+    if *first != parent {
+        *first = usize::MAX;
+    }
+    if opposite
+        .get(&id)
+        .is_some_and(|other| *first == usize::MAX || *other != parent)
+    {
+        return Err(Error::Invalid(
+            "competing cross-directory inventory move".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn added_artifacts<'a>(
     base: &'a ProjectDirectory,
     branch: &'a ProjectDirectory,
@@ -505,6 +595,68 @@ mod tests {
         let id = ContentId::hash(&bytes);
         objects.insert(id, bytes);
         id
+    }
+
+    #[test]
+    fn cross_directory_moves_never_create_silent_aliases() {
+        let mut objects = BTreeMap::new();
+        let same = artifact(b"same descriptor");
+        let mut native = |entries: &[(&str, DirectoryTarget)]| {
+            let entries = entries
+                .iter()
+                .map(|&(key, target)| DirectoryEntry::new(key.into(), key.into(), target).unwrap())
+                .collect();
+            let bytes = ProjectDirectory::new(entries, 4, 64)
+                .unwrap()
+                .encode_native_object(LIMITS.encoding)
+                .unwrap();
+            let id = ContentId::hash(&bytes);
+            objects.insert(id, bytes);
+            id
+        };
+        let empty = native(&[]);
+        let dir = DirectoryTarget::Directory;
+        let full = native(&[("report", same)]);
+        let base = native(&[("a", dir(full)), ("b", dir(empty)), ("c", dir(empty))]);
+        let ours = native(&[("a", dir(empty)), ("b", dir(full)), ("c", dir(empty))]);
+        let theirs = native(&[("a", dir(empty)), ("b", dir(empty)), ("c", dir(full))]);
+        let edited = native(&[("report", artifact(b"edited"))]);
+        let modified = native(&[("a", dir(edited)), ("b", dir(empty)), ("c", dir(empty))]);
+        let deleted = native(&[("a", dir(empty)), ("b", dir(empty)), ("c", dir(empty))]);
+        let other = native(&[
+            ("a", dir(full)),
+            ("b", dir(empty)),
+            ("c", dir(empty)),
+            ("notes", artifact(b"notes")),
+        ]);
+        let load = |id, _| Ok(objects[&id].clone());
+        let limits = DirectoryTreeMergeLimits {
+            max_reads: 40,
+            max_input_bytes: 16384,
+            ..LIMITS
+        };
+        assert!(matches!(
+            ProjectDirectory::merge_native_trees(
+                base,
+                ours,
+                other,
+                DirectoryTreeMergeLimits {
+                    max_reads: 3,
+                    ..limits
+                },
+                load
+            ),
+            Err(Error::Limit(_))
+        ));
+        for branch in [theirs, deleted, modified] {
+            assert!(
+                matches!(ProjectDirectory::merge_native_trees(base,ours,branch,limits,load),Err(Error::Invalid(message)) if message.contains("cross-directory"))
+            );
+        }
+        assert!(matches!(
+            ProjectDirectory::merge_native_trees(base, ours, other, limits, load).unwrap(),
+            DirectoryTreeMerge::Candidate(_)
+        ));
     }
 
     #[test]

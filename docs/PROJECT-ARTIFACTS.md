@@ -633,8 +633,13 @@ conflict, using the reported key components. Choose `base`, `ours` or
 `theirs` for the whole entry, including its name or absence. Duplicate
 and unused choices are rejected. Unresolved paths return base, local and incoming entries with
 `pack_created: false`. Rename detection covers unchanged artifact descriptors
-moved to different keys in the same directory. Cross-directory identity
-matching and interactive conflict resolution remain open. The merge is
+moved to different keys in the same directory. For a move between directories, a concurrent
+change or deletion at the source, or a competing destination, can otherwise
+leave an unintended copy. Native merges reject these cases when the moved
+descriptor is unchanged and the two destinations differ or one is absent.
+The check walks changed subtrees under the shared read and byte limits.
+Matching edited destinations by stable identity and resolving these moves
+interactively remain open. The merge is
 structural and reports `semantically_validated: false`. Automatic
 working-directory discovery and remote publication remain open.
 
