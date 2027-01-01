@@ -61,6 +61,15 @@ pub enum DirectoryChange<'a> {
     },
 }
 
+impl<'a> DirectoryChange<'a> {
+    fn key(self) -> &'a str {
+        match self {
+            Self::Added(entry) | Self::Removed(entry) => entry.key(),
+            Self::Modified { after, .. } => after.key(),
+        }
+    }
+}
+
 /// Three-way decision for one directory key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DirectoryMerge<'a> {
@@ -160,6 +169,27 @@ impl ProjectDirectory {
         } else {
             DirectoryMerge::Diverged { base, ours, theirs }
         }
+    }
+
+    /// Stream one decision for each key changed on either side of the base.
+    /// This does not load directory targets or materialize a merged directory.
+    pub fn merge_changes<'a>(
+        &'a self,
+        ours: &'a Self,
+        theirs: &'a Self,
+    ) -> impl Iterator<Item = (&'a str, DirectoryMerge<'a>)> + 'a {
+        let mut left = self.changes(ours).map(DirectoryChange::key).peekable();
+        let mut right = self.changes(theirs).map(DirectoryChange::key).peekable();
+        std::iter::from_fn(move || {
+            let key = match (left.peek().copied(), right.peek().copied()) {
+                (Some(left_key), Some(right_key)) => left_key.min(right_key),
+                (Some(key), None) | (None, Some(key)) => key,
+                (None, None) => return None,
+            };
+            left.next_if_eq(&key);
+            right.next_if_eq(&key);
+            Some((key, self.merge_entry(ours, theirs, key)))
+        })
     }
 
     /// Resolve an artifact against this directory and its exact child targets.
@@ -355,6 +385,15 @@ mod tests {
                 theirs: theirs.get("conflict"),
             }
         );
+        let changes: Vec<_> = base.merge_changes(&ours, &theirs).collect();
+        assert_eq!(
+            changes.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            ["added", "conflict", "delete", "edit"]
+        );
+        for (key, decision) in changes {
+            assert_eq!(decision, base.merge_entry(&ours, &theirs, key));
+        }
+        assert_eq!(base.merge_changes(&base, &base).next(), None);
     }
 
     #[test]
