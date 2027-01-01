@@ -47,6 +47,8 @@ pub(crate) enum InventoryPackCommand {
     Prepare(crate::inventory_prepare::PrepareArgs),
     /// Prepare a compact artifact rename pack without moving a branch.
     Rename(crate::inventory_rename::InventoryRenameArgs),
+    /// Prepare a pack removing one exact artifact without advancing the branch.
+    Remove(crate::inventory_rename::InventoryRemoveArgs),
     /// Apply a revision to a protected local inventory branch.
     Apply(crate::inventory_apply::InventoryApplyArgs),
     /// Check experimental pack framing, endpoints and object IDs without importing it.
@@ -109,6 +111,7 @@ pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
         InventoryPackCommand::File(args) => crate::inventory_file::file(args),
         InventoryPackCommand::Prepare(args) => crate::inventory_prepare::prepare(args),
         InventoryPackCommand::Rename(args) => crate::inventory_rename::rename(args),
+        InventoryPackCommand::Remove(args) => crate::inventory_rename::remove(args),
         InventoryPackCommand::Apply(args) => crate::inventory_apply::apply(args),
         InventoryPackCommand::Inspect { path, base, head } => {
             inspect(&path, InventoryPackEndpoints { base, head })

@@ -1203,4 +1203,132 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         true,
     );
     assert_eq!(std::fs::read(returned_output).unwrap(), report);
+    exercise_artifact_removal(
+        directory.path(),
+        &edited_peer,
+        back["head"].as_str().unwrap(),
+        nested_bytes,
+        &report,
+    );
+}
+
+fn exercise_artifact_removal(
+    fixture: &Path,
+    repository: &Path,
+    base: &str,
+    removed_bytes: &[u8],
+    report: &[u8],
+) {
+    let nested_path = "plans/details/detail.bin";
+    let nested = run(
+        &[
+            "inventory",
+            "artifact",
+            path(repository),
+            "--path",
+            nested_path,
+        ],
+        true,
+    );
+    let descriptor = nested["artifact"].as_str().unwrap();
+    let pack = fixture.join("remove-detail.pack");
+    let transaction = TransactionId::from_bytes([52; 16]).to_string();
+    let wrong = ContentId::hash(b"incorrect removal descriptor").to_string();
+    let remove = |key: &str, expected: &str, success| {
+        run(
+            &[
+                "inventory-pack",
+                "remove",
+                path(repository),
+                path(&pack),
+                "--base",
+                base,
+                "--path",
+                key,
+                "--expected",
+                expected,
+                "--transaction",
+                &transaction,
+                "--message",
+                "Remove retired detail",
+            ],
+            success,
+        )
+    };
+    for (key, expected) in [
+        (nested_path, wrong.as_str()),
+        ("plans/details/missing.bin", descriptor),
+        ("plans/details", descriptor),
+    ] {
+        remove(key, expected, false);
+        assert!(!pack.exists());
+    }
+    assert_eq!(
+        run(&["inventory", "inspect", path(repository)], true)["head"],
+        base
+    );
+    let result = remove(nested_path, descriptor, true);
+    let head = result["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(repository),
+            path(&pack),
+            "main",
+            "--base",
+            base,
+            "--head",
+            head,
+        ],
+        true,
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(repository)], true)["parents"],
+        serde_json::json!([base])
+    );
+    run(
+        &[
+            "inventory",
+            "artifact",
+            path(repository),
+            "--path",
+            nested_path,
+        ],
+        false,
+    );
+    let historical = fixture.join("removed-detail-historical.bin");
+    run(
+        &[
+            "inventory",
+            "checkout",
+            path(repository),
+            path(&historical),
+            "--path",
+            nested_path,
+            "--revision",
+            base,
+        ],
+        true,
+    );
+    assert_eq!(std::fs::read(historical).unwrap(), removed_bytes);
+    for (key, expected) in [
+        ("report.bin", report),
+        ("notes.md", b"Field notes".as_slice()),
+        ("local-notes.md", b"Unrelated local notes".as_slice()),
+    ] {
+        let output = fixture.join(format!("after-removal-{key}"));
+        run(
+            &[
+                "inventory",
+                "checkout",
+                path(repository),
+                path(&output),
+                "--path",
+                key,
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read(output).unwrap(), expected);
+    }
 }

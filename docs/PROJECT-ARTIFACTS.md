@@ -597,6 +597,14 @@ inventory. The original path stays available at the previous revision.
 The pack contains the changed directories and revision. The artifact and
 its records retain their IDs. The branch moves only on application.
 
+Use `bimv inventory-pack remove REPO OUTPUT --base BASE --path KEYS
+--expected DESCRIPTOR --transaction ID` to prepare a revision without one
+artifact. Obtain its descriptor from `inventory artifact` at BASE. A stale
+descriptor, a missing path or a directory is rejected. Applying the pack
+retains empty parent directories and all previous revisions. It never
+deletes a file from the working directory. Use `inventory checkout` at the
+earlier revision to recover an opaque file.
+
 `bimv inventory-pack apply REPO PACK BRANCH --base BASE --head HEAD`
 can advance a protected inventory branch from its exact current head. It
 requires the head's first parent to be that base. Objects already present

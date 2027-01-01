@@ -24,6 +24,37 @@ pub struct InventoryRenameRequest<'a> {
     pub message: &'a str,
 }
 
+/// Remove only the artifact described by this exact retained descriptor.
+pub struct InventoryRemoveRequest<'a> {
+    pub base: ContentId,
+    pub directory_keys: &'a [&'a str],
+    pub old_key: &'a str,
+    pub expected: ContentId,
+    pub transaction: TransactionId,
+    pub message: &'a str,
+}
+
+#[derive(Clone, Copy)]
+enum PathAction<'a> {
+    Move {
+        destination: &'a [&'a str],
+        key: &'a str,
+        name: &'a str,
+    },
+    Remove {
+        expected: ContentId,
+    },
+}
+
+struct PathEdit<'a> {
+    base: ContentId,
+    directory_keys: &'a [&'a str],
+    old_key: &'a str,
+    transaction: TransactionId,
+    message: &'a str,
+    action: PathAction<'a>,
+}
+
 // Two paths can touch a directory through at most two edges, including
 // when the source directory is an ancestor of the destination or vice versa.
 struct MoveDirectory<'a> {
@@ -85,24 +116,72 @@ impl InventorySnapshot {
         context: &mut OperationContext<'_>,
         output: impl Write,
     ) -> Result<InventoryPackEndpoints> {
-        let baseline = context.work().staging_bytes;
-        let result = self.prepare_inventory_rename(
-            request,
-            destination,
+        self.write_path_edit(
+            PathEdit {
+                base: request.base,
+                directory_keys: request.directory_keys,
+                old_key: request.old_key,
+                transaction: request.transaction,
+                message: request.message,
+                action: PathAction::Move {
+                    destination,
+                    key: request.new_key,
+                    name: request.new_name,
+                },
+            },
             limits,
             pack_limits,
             context,
             output,
-        );
+        )
+    }
+
+    /// Prepare a nonrecursive removal. Retained revisions and local files
+    /// are untouched. The caller publishes the output only on success.
+    pub fn write_inventory_remove_pack(
+        &self,
+        request: &InventoryRemoveRequest<'_>,
+        limits: InventoryPathLimits,
+        pack_limits: InventoryPackLimits,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
+        self.write_path_edit(
+            PathEdit {
+                base: request.base,
+                directory_keys: request.directory_keys,
+                old_key: request.old_key,
+                transaction: request.transaction,
+                message: request.message,
+                action: PathAction::Remove {
+                    expected: request.expected,
+                },
+            },
+            limits,
+            pack_limits,
+            context,
+            output,
+        )
+    }
+
+    fn write_path_edit(
+        &self,
+        request: PathEdit<'_>,
+        limits: InventoryPathLimits,
+        pack_limits: InventoryPackLimits,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
+        let baseline = context.work().staging_bytes;
+        let result = self.prepare_path_edit(request, limits, pack_limits, context, output);
         let staged = context.work().staging_bytes.saturating_sub(baseline);
         context.release_staging(staged)?;
         result
     }
 
-    fn prepare_inventory_rename(
+    fn prepare_path_edit(
         &self,
-        request: &InventoryRenameRequest<'_>,
-        destination: &[&str],
+        request: PathEdit<'_>,
         limits: InventoryPathLimits,
         pack_limits: InventoryPackLimits,
         context: &mut OperationContext<'_>,
@@ -110,6 +189,18 @@ impl InventorySnapshot {
     ) -> Result<InventoryPackEndpoints> {
         check_path(request.directory_keys, limits, context)?;
         let source = request.directory_keys;
+        let destination = match request.action {
+            PathAction::Move {
+                destination,
+                key,
+                name,
+            } => {
+                check_key(key, context)?;
+                check_key(name, context)?;
+                destination
+            }
+            PathAction::Remove { .. } => source,
+        };
         if destination != source {
             check_path(destination, limits, context)?;
         }
@@ -117,10 +208,8 @@ impl InventorySnapshot {
             return Err(Error::Limit("inventory move path depth"));
         }
         check_key(request.old_key, context)?;
-        check_key(request.new_key, context)?;
-        check_key(request.new_name, context)?;
         if request.message.len() > crate::revision::MAX_REVISION_MESSAGE_BYTES {
-            return Err(Error::Limit("inventory rename message bytes"));
+            return Err(Error::Limit("inventory path edit message bytes"));
         }
         let root = inventory_root(self, request.base, context)?;
         let objects = self.backup_transaction().open_table(OBJECTS)?;
@@ -144,7 +233,7 @@ impl InventorySnapshot {
                     parent.get(key).map(DirectoryEntry::target)
                 else {
                     return Err(Error::Invalid(
-                        "inventory rename directory does not exist".into(),
+                        "inventory path edit directory does not exist".into(),
                     ));
                 };
                 let child = read_retained_directory(&objects, id, limits.directory, context)?;
@@ -154,42 +243,50 @@ impl InventorySnapshot {
         let old = directories[source]
             .tree
             .get(request.old_key)
-            .ok_or_else(|| Error::Invalid("inventory rename artifact does not exist".into()))?;
+            .ok_or_else(|| Error::Invalid("inventory path edit artifact does not exist".into()))?;
         let DirectoryTarget::Artifact(descriptor) = old.target() else {
             return Err(Error::Invalid(
-                "inventory rename requires an artifact".into(),
+                "inventory path edit requires an artifact".into(),
             ));
         };
-        let replacement = DirectoryEntry::new(
-            request.new_name.into(),
-            request.new_key.into(),
-            old.target(),
-        )?;
-        if source == destination && old == &replacement {
-            return Err(Error::Invalid("inventory rename has no effect".into()));
-        }
-        let same_key = source == destination && request.old_key == request.new_key;
-        if !same_key && directories[destination].tree.get(request.new_key).is_some() {
-            return Err(Error::Invalid(
-                "inventory rename destination is occupied".into(),
-            ));
-        }
+        let replacement = match request.action {
+            PathAction::Remove { expected } => {
+                if descriptor != expected {
+                    return Err(Error::HeadChanged);
+                }
+                None
+            }
+            PathAction::Move { key, name, .. } => {
+                let entry = DirectoryEntry::new(name.into(), key.into(), old.target())?;
+                if source == destination && old == &entry {
+                    return Err(Error::Invalid("inventory rename has no effect".into()));
+                }
+                if (source != destination || request.old_key != key)
+                    && directories[destination].tree.get(key).is_some()
+                {
+                    return Err(Error::Invalid(
+                        "inventory rename destination is occupied".into(),
+                    ));
+                }
+                Some((key, entry))
+            }
+        };
 
         // Resolve the exact retained descriptor and its declaration without
         // scanning any other payload records.
         let mut path = Vec::new();
         path.try_reserve_exact(request.directory_keys.len().saturating_add(1))
-            .map_err(|_| Error::Limit("inventory rename path allocation"))?;
+            .map_err(|_| Error::Limit("inventory path edit path allocation"))?;
         path.extend_from_slice(request.directory_keys);
         path.push(request.old_key);
         let resolved = self
             .inventory_artifact_at(request.base, &path, limits, context)?
             .ok_or_else(|| {
-                Error::Integrity("inventory rename artifact resolution disagrees".into())
+                Error::Integrity("inventory path edit artifact resolution disagrees".into())
             })?;
         if resolved.id != descriptor {
             return Err(Error::Integrity(
-                "inventory rename descriptor changed".into(),
+                "inventory path edit descriptor changed".into(),
             ));
         }
 
@@ -200,19 +297,25 @@ impl InventorySnapshot {
         };
         let mut frames = BTreeMap::new();
         let mut payload_bytes = 0u64;
-        if !same_key {
+        if source != destination
+            || replacement
+                .as_ref()
+                .is_none_or(|(key, _)| *key != request.old_key)
+        {
             directories
                 .get_mut(source)
                 .expect("loaded source")
                 .changes
                 .push((request.old_key, None));
         }
-        context.reserve_staging(replacement.name().len() + replacement.key().len())?;
-        directories
-            .get_mut(destination)
-            .expect("loaded destination")
-            .changes
-            .push((request.new_key, Some(replacement)));
+        if let Some((key, entry)) = replacement {
+            context.reserve_staging(entry.name().len() + entry.key().len())?;
+            directories
+                .get_mut(destination)
+                .expect("loaded destination")
+                .changes
+                .push((key, Some(entry)));
+        }
 
         // Descendants sort after their prefixes. Fold both paths into the
         // common ancestor before encoding it, with no transient root in the pack.
@@ -284,7 +387,10 @@ impl InventorySnapshot {
         let unsigned = revision.encode_stored()?;
         context.charge_work(unsigned.len())?;
         let mut digest = Sha256::new();
-        digest.update(b"bimv/inventory-rename-request/v1\0");
+        match request.action {
+            PathAction::Move { .. } => digest.update(b"bimv/inventory-rename-request/v1\0"),
+            PathAction::Remove { .. } => digest.update(b"bimv/inventory-remove-request/v1\0"),
+        }
         digest.update(&unsigned);
         revision.request = ContentId::from_bytes(digest.finalize().into());
         let head = add_frame(

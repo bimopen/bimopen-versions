@@ -41,7 +41,7 @@ mod native_publish;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_rename_pack;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
-pub use native_rename_pack::InventoryRenameRequest;
+pub use native_rename_pack::{InventoryRemoveRequest, InventoryRenameRequest};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_snapshot_artifacts;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
