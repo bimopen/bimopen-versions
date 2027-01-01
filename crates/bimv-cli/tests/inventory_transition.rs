@@ -1852,6 +1852,74 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
         ],
         true,
     );
+    let pulled = scratch.join("inventory-pull");
+    restore(archive, snapshot, &pulled);
+    let inspect = |repo: &Path| run(&["inventory", "inspect", path(repo)], true)["head"].clone();
+    assert_eq!(inspect(&direct), tip);
+    assert_eq!(inspect(&divergent), alternate_tip);
+    let pull = ["inventory", "pull", path(&pulled), path(&direct)];
+    let mut preview = pull.to_vec();
+    preview.push("--dry-run");
+    let checkpoint = |filename: &str| {
+        let file = scratch.join(filename);
+        let saved = run(&["inventory", "backup", path(&pulled), path(&file)], true);
+        saved["inventory_backup"]["snapshot"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let cached = scratch.join("inventory-cached");
+    restore(archive, snapshot, &cached);
+    run(
+        &[
+            "inventory-pack",
+            "receive",
+            path(&cached),
+            path(&pack),
+            "--base",
+            base,
+            "--head",
+            tip,
+            "--range",
+        ],
+        true,
+    );
+    assert_eq!(inspect(&cached), base);
+    let promoted = run(&["inventory", "pull", path(&cached), path(&direct)], true);
+    assert_eq!(promoted["action"], "fast_forward");
+    assert_eq!(promoted["replayed"], true);
+    assert_eq!(inspect(&cached), tip);
+    let initial = checkpoint("before-preview.backup");
+    let mut limited = pull.to_vec();
+    limited.extend(["--max-revision-edges", "0"]);
+    run(&limited, false);
+    assert_eq!(checkpoint("after-limited.backup"), initial);
+    assert_eq!(run(&preview, true)["action"], "fast_forward");
+    assert_eq!(checkpoint("after-preview.backup"), initial);
+    assert_eq!(inspect(&pulled), base);
+    let reverse = ["inventory", "pull", path(&direct), path(&pulled)];
+    assert_eq!(run(&reverse, true)["action"], "local_ahead");
+    assert_eq!(inspect(&direct), tip);
+    assert_eq!(run(&pull, true)["action"], "fast_forward");
+    assert_eq!(inspect(&pulled), tip);
+    assert_eq!(run(&pull, true)["action"], "up_to_date");
+    assert_checkout(&pulled, "pulled-report.bin", tip, latest_bytes);
+
+    let fork = ["inventory", "pull", path(&pulled), path(&divergent)];
+    let incoming = run(&fork, true);
+    assert_eq!(incoming["action"], "received");
+    assert_eq!(incoming["replayed"], false);
+    let branch = incoming["branch"].as_str().unwrap();
+    assert_eq!(branch, format!("received/closure/{alternate_tip}"));
+    let branch_args = ["inventory", "inspect", path(&pulled), "--branch", branch];
+    assert_eq!(run(&branch_args, true)["head"], alternate_tip);
+    assert_eq!(inspect(&pulled), tip);
+    let repeated = run(&fork, true);
+    assert_eq!(repeated["action"], "received");
+    assert_eq!(repeated["replayed"], true);
+    assert_eq!(inspect(&pulled), tip);
+    assert_eq!(inspect(&divergent), alternate_tip);
+
     let receive = [
         "inventory-pack",
         "receive",

@@ -18,7 +18,10 @@ BIMopen Versions began as a collaboration and version-control system for BIMopen
 
 For [multi-file projects](docs/PROJECT-ARTIFACTS.md), you can exchange a
 model and its documents in one offline pack, including both sides of a merge.
-The receiver checks history and file integrity. Design validation remains
+Use `bimv inventory pull LOCAL PEER --dry-run` to preview a pull between
+two trusted local copies. Omit `--dry-run` to advance the local branch
+or save divergent work on a separate branch for review.
+On transfer, the receiver checks history and file integrity. Design validation remains
 the responsibility of the host application.
 
 ## What is still missing

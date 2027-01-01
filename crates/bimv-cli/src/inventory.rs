@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryCommand {
+    /// Pull from another accessible inventory copy without merging divergent work.
+    Pull(crate::inventory_pull::PullArgs),
     /// Restore the exact bytes of an opaque artifact to a new file.
     Checkout(crate::inventory_checkout::InventoryCheckoutArgs),
     /// List the entries of a directory in a saved project revision.
@@ -44,6 +46,7 @@ pub(crate) enum InventoryCommand {
 
 pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
     match command {
+        InventoryCommand::Pull(args) => crate::inventory_pull::pull(args),
         InventoryCommand::Checkout(args) => crate::inventory_checkout::checkout(args),
         InventoryCommand::List(args) => crate::inventory_browse::list(args),
         InventoryCommand::Artifact(args) => crate::inventory_browse::artifact(args),

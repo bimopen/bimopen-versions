@@ -26,13 +26,28 @@ impl InventorySnapshot {
         limits: GraphLimits,
     ) -> Result<GraphResult<Vec<ContentId>>> {
         let started = Instant::now();
-        let tx = self.backup_transaction();
-        let mut store = SnapshotRevisionStore {
-            objects: tx.open_table(OBJECTS)?,
-            transactions: tx.open_table(TRANSACTIONS)?,
-            events: tx.open_table(crate::schema::REF_EVENTS)?,
-            tips: [ours, theirs],
-            started,
+        let mut store = SnapshotRevisionStore::open(self, [ours, theirs], started)?;
+        merge_stored_inventory_bases(&mut store, self.project(), ours, theirs, limits)
+    }
+
+    /// Find maximal common ancestors across two pinned copies of one project.
+    /// The graph budget counts distinct envelopes. Shared revisions must have
+    /// identical bytes and valid receipts in both copies. No payloads are read.
+    pub fn inventory_peer_bases(
+        &self,
+        peer: &InventorySnapshot,
+        ours: ContentId,
+        theirs: ContentId,
+        limits: GraphLimits,
+    ) -> Result<GraphResult<Vec<ContentId>>> {
+        let started = Instant::now();
+        if self.project() != peer.project() {
+            return Err(Error::Invalid("inventory peer project differs".into()));
+        }
+        let tips = [ours, theirs];
+        let mut store = PeerRevisionStore {
+            local: SnapshotRevisionStore::open(self, tips, started)?,
+            remote: SnapshotRevisionStore::open(peer, tips, started)?,
         };
         merge_stored_inventory_bases(&mut store, self.project(), ours, theirs, limits)
     }
@@ -48,13 +63,24 @@ struct SnapshotRevisionStore {
     started: Instant,
 }
 
-impl RevisionStore for SnapshotRevisionStore {
-    fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>> {
-        let row = self
-            .objects
-            .get(id.as_bytes().as_slice())?
-            .ok_or(Error::Missing(id))?;
-        let bytes = row.value();
+impl SnapshotRevisionStore {
+    fn open(snapshot: &InventorySnapshot, tips: [ContentId; 2], started: Instant) -> Result<Self> {
+        let tx = snapshot.backup_transaction();
+        Ok(Self {
+            objects: tx.open_table(OBJECTS)?,
+            transactions: tx.open_table(TRANSACTIONS)?,
+            events: tx.open_table(crate::schema::REF_EVENTS)?,
+            tips,
+            started,
+        })
+    }
+
+    fn decode(
+        &self,
+        id: ContentId,
+        bytes: &[u8],
+        max_bytes: usize,
+    ) -> Result<StoredRevisionEnvelope> {
         if bytes.len() > max_bytes {
             return Err(Error::Limit("revision graph encoded bytes"));
         }
@@ -65,6 +91,10 @@ impl RevisionStore for SnapshotRevisionStore {
             ));
         }
 
+        Ok(revision)
+    }
+
+    fn check_receipt(&self, id: ContentId, revision: &StoredRevisionEnvelope) -> Result<()> {
         let transaction = revision.transaction();
         let transaction = transaction.as_bytes().as_slice();
         if self.events.get(transaction)?.is_some() {
@@ -85,11 +115,75 @@ impl RevisionStore for SnapshotRevisionStore {
                 "inventory history receipt disagrees".into(),
             ));
         }
+        Ok(())
+    }
+
+    fn check_copy(&self, id: ContentId, revision: &StoredRevisionEnvelope) -> Result<()> {
+        self.check_receipt(id, revision)?;
+        // A parent available only in the other copy cannot repair a broken
+        // history. Check every edge locally even for shared graph vertices.
+        for parent in revision.parents() {
+            if self.objects.get(parent.as_bytes().as_slice())?.is_none() {
+                return Err(Error::Missing(*parent));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RevisionStore for SnapshotRevisionStore {
+    fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>> {
+        let row = self
+            .objects
+            .get(id.as_bytes().as_slice())?
+            .ok_or(Error::Missing(id))?;
+        let bytes = row.value();
+        let revision = self.decode(id, bytes, max_bytes)?;
+        self.check_receipt(id, &revision)?;
         Ok(bytes.to_vec())
     }
 
     fn elapsed(&self) -> Duration {
         self.started.elapsed()
+    }
+}
+
+struct PeerRevisionStore {
+    local: SnapshotRevisionStore,
+    remote: SnapshotRevisionStore,
+}
+
+impl RevisionStore for PeerRevisionStore {
+    fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>> {
+        let key = id.as_bytes().as_slice();
+        let local = self.local.objects.get(key)?;
+        let remote = self.remote.objects.get(key)?;
+        let [ours, theirs] = self.local.tips;
+        if (id == ours && local.is_none()) || (id == theirs && remote.is_none()) {
+            return Err(Error::Missing(id));
+        }
+        let bytes = local
+            .as_ref()
+            .or(remote.as_ref())
+            .ok_or(Error::Missing(id))?
+            .value();
+        let revision = self.local.decode(id, bytes, max_bytes)?;
+        if local.is_some() {
+            self.local.check_copy(id, &revision)?;
+        }
+        if let Some(row) = &remote {
+            if row.value() != bytes {
+                return Err(Error::Integrity(
+                    "inventory peer revision bytes disagree".into(),
+                ));
+            }
+            self.remote.check_copy(id, &revision)?;
+        }
+        Ok(bytes.to_vec())
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.local.started.elapsed()
     }
 }
 

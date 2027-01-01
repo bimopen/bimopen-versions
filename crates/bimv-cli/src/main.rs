@@ -20,6 +20,7 @@ mod inventory_file;
 mod inventory_merge;
 mod inventory_pack;
 mod inventory_prepare;
+mod inventory_pull;
 mod inventory_rename;
 mod merge_base_cache;
 mod opaque;

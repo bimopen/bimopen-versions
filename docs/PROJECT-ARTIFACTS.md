@@ -676,6 +676,31 @@ the incoming revision under `received/closure/HEAD`. The branch can be
 inspected separately while the working branch retains its local changes.
 The base must already exist locally. Receiving a pack does not merge it.
 
+### Pull from another local copy
+
+Run `bimv inventory pull LOCAL PEER --dry-run` to compare two accessible
+repository directories. Both branches default to `main`. Use `--branch`
+for the destination and `--peer-branch` for the source. The preview checks
+revision metadata and receipts only. It does not certify payload integrity.
+
+Remove `--dry-run` to import from a trusted copy. A unique maximal shared
+inventory ancestor is required. The source remains read-only.
+
+| Action | Local effect |
+| --- | --- |
+| `up_to_date` | Both tips match. |
+| `local_ahead` | The peer tip is an ancestor. Keep the local branch. |
+| `fast_forward` | Advance the selected local branch to the pinned peer tip. |
+| `received` | Keep divergent work at `received/closure/HEAD` for explicit integration. |
+
+Transfers use an anonymous temporary pack and a separate staging database.
+The CLI limits a pack to 100,000 objects and 256 MiB. Temporary storage
+also includes database overhead. A repeat can rebuild the same pack.
+This is a one-way local draft operation without network discovery,
+peer authentication or shared admission.
+
+### Merge divergent copies
+
 Use `bimv inventory-pack merge REPO OUTPUT --ours LOCAL --theirs INCOMING
 --transaction TX` with two retained divergent tips. The command requires
 one maximal common inventory ancestor. Independent directory changes yield

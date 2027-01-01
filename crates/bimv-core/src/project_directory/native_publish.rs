@@ -216,7 +216,9 @@ impl Repository {
         {
             let receipts = write.open_table(TRANSACTIONS)?;
             let saved = receipts.get(transaction)?;
-            if replayed || (receive && saved.is_some()) {
+            // A range may already be retained under a received reference.
+            // Advancing from its verified ancestor only changes the reference.
+            if replayed || ((receive || range) && saved.is_some()) {
                 if saved.is_none_or(|row| row.value() != record.as_slice())
                     || !prepared.staged_object_ids().is_empty()
                 {
