@@ -5,6 +5,8 @@
 //! The caller supplies name keys from its selected portable path policy.
 
 use crate::{ContentId, Error, Result, adapter::OperationContext};
+mod artifact;
+pub use artifact::ProjectArtifact;
 mod encoding;
 pub use encoding::DirectoryEncodingLimits;
 
