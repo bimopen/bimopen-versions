@@ -932,6 +932,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     let owns_stdout = matches!(&cli.command, Command::ServeStdio(_))
+        || matches!(&cli.command, Command::Inventory {command: inventory::InventoryCommand::Diff(args)} if args.stream)
         || matches!(&cli.command, Command::Exchange { command } if exchange::owns_stdout(command));
     match run(cli) {
         Ok(result) => {

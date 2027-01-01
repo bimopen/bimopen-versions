@@ -608,7 +608,15 @@ the same path with a different identity is a removal and an addition.
 Rows sort by new path, or old path for removals. Repeat the two revision
 IDs with `--offset` set to `next_offset` until it is null. The default
 page has 50 rows, with a maximum of 256 and a 4 MiB JSON response limit.
-Each page recomputes the bounded change set. Identical subtrees are skipped.
+Separate invocations recompute the bounded change set. For all remaining
+pages in one pass, add `--stream`. Each line contains a complete JSON
+response with the same fields as a single page. The comparison runs once
+and releases the repository snapshot before writing. The sorted change
+set remains in memory under the operation limits. A page may contain fewer
+rows to respect the byte ceiling. An oversized single row fails. An empty
+comparison emits one empty page. Consumers must require both a final null
+`next_offset` and a successful exit before treating a stream as complete.
+Identical subtrees are skipped.
 This is a structural file comparison. It excludes empty directory changes,
 directory display-only edits, payload inspection and semantic validation.
 

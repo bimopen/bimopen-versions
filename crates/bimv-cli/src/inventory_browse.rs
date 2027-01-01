@@ -5,7 +5,8 @@ use bimv_core::{
     ContentId, Error, InventorySnapshot, Result,
     adapter::{Clock, NeverCancelled, OperationContext, OperationLimits},
     project_directory::{
-        DirectoryEncodingLimits, DirectoryTarget, InventoryPathLimits, MAX_INVENTORY_DIRECTORY_PAGE,
+        DirectoryEncodingLimits, DirectoryTarget, InventoryChange, InventoryFileVersion,
+        InventoryPathLimits, MAX_INVENTORY_DIRECTORY_PAGE,
     },
 };
 use clap::Args;
@@ -87,6 +88,9 @@ pub(crate) struct InventoryDiffArgs {
     /// Zero-based index of the first change in the page.
     #[arg(long, default_value_t = 0)]
     offset: usize,
+    /// Emit all remaining pages as newline-delimited JSON from a single comparison.
+    #[arg(long)]
+    pub(crate) stream: bool,
     /// Maximum changes returned in one page.
     #[arg(long, default_value_t = 50)]
     limit: usize,
@@ -196,90 +200,180 @@ pub(crate) fn diff(args: InventoryDiffArgs) -> Result<Value> {
     let mut context = OperationContext::new(operation_limits(), &clock, &NeverCancelled)?;
     let snapshot = InventorySnapshot::open(&args.repository)?;
     let changes = snapshot.inventory_diff(args.base, args.head, PATH_LIMITS, &mut context)?;
+    // A slow reader must not hold the pinned repository transaction open.
+    drop(snapshot);
+    emit_diff(&args, &changes, &mut std::io::stdout().lock(), 4 << 20)
+}
+
+#[derive(serde::Serialize)]
+struct FileSide<'a> {
+    path: &'a [String],
+    name: &'a str,
+    descriptor: ContentId,
+    identity: ContentId,
+}
+
+impl<'a> From<&'a InventoryFileVersion> for FileSide<'a> {
+    fn from(file: &'a InventoryFileVersion) -> Self {
+        Self {
+            path: &file.path,
+            name: &file.name,
+            descriptor: file.descriptor,
+            identity: file.identity,
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ChangeRow<'a> {
+    kind: &'static str,
+    before: Option<FileSide<'a>>,
+    after: Option<FileSide<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct DiffPage<'a> {
+    base: ContentId,
+    head: ContentId,
+    total: usize,
+    changes: Vec<ChangeRow<'a>>,
+    next_offset: Option<usize>,
+    semantically_validated: bool,
+}
+
+#[derive(serde::Serialize)]
+struct DiffResponse<'a> {
+    api_version: u8,
+    ok: bool,
+    result: DiffPage<'a>,
+}
+
+fn emit_diff(
+    args: &InventoryDiffArgs,
+    changes: &[InventoryChange],
+    output: &mut impl std::io::Write,
+    max_bytes: usize,
+) -> Result<Value> {
     let total = changes.len();
-    if args.offset > total {
+    let mut offset = args.offset;
+    if offset > total {
         return Err(Error::Invalid(
             "inventory diff offset exceeds change count".into(),
         ));
     }
-    let end = args.offset.saturating_add(args.limit).min(total);
-    let next_offset = (end < total).then_some(end);
-    let page: Vec<_> = changes[args.offset..end]
-        .iter()
-        .map(|change| {
-            let before = change.before.as_ref().map(|side| {
-                json!({
-                    "path": side.path,
-                    "name": side.name,
-                    "descriptor": side.descriptor,
-                    "identity": side.identity,
-                })
-            });
-            let after = change.after.as_ref().map(|side| {
-                json!({
-                    "path": side.path,
-                    "name": side.name,
-                    "descriptor": side.descriptor,
-                    "identity": side.identity,
-                })
-            });
-            json!({"kind": change.kind(), "before": before, "after": after})
-        })
-        .collect();
-    let result = json!({
-        "base": args.base,
-        "head": args.head,
-        "total": total,
-        "changes": page,
-        "next_offset": next_offset,
-        "semantically_validated": false,
-    });
-    check_diff_output_size(&result)?;
-    Ok(result)
-}
-
-fn check_diff_output_size(result: &Value) -> Result<()> {
-    use serde::Serialize;
-    use std::io::{self, Write};
-
-    struct OutputBudget(usize);
-    impl Write for OutputBudget {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or_else(|| io::Error::other("inventory diff output byte limit"))?;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[derive(Serialize)]
-    struct Response<'a> {
-        api_version: u8,
-        ok: bool,
-        result: &'a Value,
-    }
-
-    // Match the CLI response framing and reserve one byte for the newline.
-    serde_json::to_writer(
-        OutputBudget((4 << 20) - 1),
-        &Response {
+    let mut bytes = Vec::new();
+    let mut limit = args.limit;
+    loop {
+        let end = offset.saturating_add(limit).min(total);
+        let response = DiffResponse {
             api_version: 1,
             ok: true,
-            result,
-        },
-    )
-    .map_err(|_| Error::Limit("inventory diff output bytes"))
+            result: DiffPage {
+                base: args.base,
+                head: args.head,
+                total,
+                changes: changes[offset..end]
+                    .iter()
+                    .map(|change| ChangeRow {
+                        kind: change.kind(),
+                        before: change.before.as_ref().map(FileSide::from),
+                        after: change.after.as_ref().map(FileSide::from),
+                    })
+                    .collect(),
+                next_offset: (end < total).then_some(end),
+                semantically_validated: false,
+            },
+        };
+        // Buffer a single bounded page before touching stdout. Oversized
+        // pages can be split without rereading the repository.
+        bytes.clear();
+
+        let mut writer = PageBuffer {
+            bytes: &mut bytes,
+            limit: max_bytes.saturating_sub(1),
+        };
+        if serde_json::to_writer(&mut writer, &response).is_err() {
+            if args.stream && end - offset > 1 {
+                limit = (end - offset) / 2;
+                continue;
+            }
+            return Err(Error::Limit("inventory diff output bytes"));
+        }
+        if !args.stream {
+            return serde_json::to_value(response.result)
+                .map_err(|error| Error::Invalid(error.to_string()));
+        }
+        bytes.push(b'\n');
+        output.write_all(&bytes)?;
+        if end == total {
+            output.flush()?;
+            return Ok(Value::Null);
+        }
+        offset = end;
+    }
+}
+
+struct PageBuffer<'a> {
+    bytes: &'a mut Vec<u8>,
+    limit: usize,
+}
+impl std::io::Write for PageBuffer<'_> {
+    fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
+        if chunk.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(std::io::Error::other("inventory diff output byte limit"));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn stream_splits_large_pages_and_reports_truncated_writes() {
+        let id = ContentId::hash(b"version");
+        let args = InventoryDiffArgs {
+            repository: PathBuf::new(),
+            base: id,
+            head: id,
+            offset: 0,
+            limit: 2,
+            stream: true,
+        };
+        let changes = ["first", "second"].map(|key| InventoryChange {
+            before: None,
+            after: Some(InventoryFileVersion {
+                path: vec![key.to_owned()],
+                name: "x".repeat(512),
+                identity: id,
+                descriptor: id,
+            }),
+        });
+        let mut output = Vec::new();
+        emit_diff(&args, &changes, &mut output, 1200).unwrap();
+        let pages = std::str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                assert!(line.len() < 1200);
+                serde_json::from_str::<Value>(line).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0]["result"]["next_offset"], 1);
+        assert!(pages[1]["result"]["next_offset"].is_null());
+        output.clear();
+        assert!(emit_diff(&args, &changes, &mut output, 100).is_err());
+        assert!(output.is_empty());
+        let mut short = [0u8; 32];
+        assert!(emit_diff(&args, &changes, &mut short.as_mut_slice(), 1200).is_err());
+    }
 
     #[derive(Parser)]
     struct List {

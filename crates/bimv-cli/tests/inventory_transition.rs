@@ -1464,4 +1464,69 @@ fn exercise_inventory_diff(
     assert_eq!(same["total"], 0);
     assert_eq!(same["changes"], serde_json::json!([]));
     assert!(same["next_offset"].is_null());
+
+    let pages = inventory_diff_stream(repository, common_base, edited_tip, None, true);
+    assert_eq!(pages, [first, last.clone()]);
+    assert_eq!(
+        inventory_diff_stream(repository, common_base, edited_tip, Some("1"), true),
+        [last]
+    );
+    assert!(
+        inventory_diff_stream(repository, common_base, edited_tip, Some("3"), false).is_empty()
+    );
+    assert_eq!(
+        inventory_diff_stream(repository, moved_tip, moved_tip, None, true),
+        [same]
+    );
+}
+
+fn inventory_diff_stream(
+    repository: &Path,
+    base: &str,
+    head: &str,
+    offset: Option<&str>,
+    success: bool,
+) -> Vec<Value> {
+    let mut args = vec![
+        "inventory",
+        "diff",
+        path(repository),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--stream",
+        "--limit",
+        "1",
+    ];
+    if let Some(offset) = offset {
+        args.extend(["--offset", offset]);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(&args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.success(),
+        success,
+        "{args:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    if !success {
+        assert!(output.stdout.is_empty(), "failed stream emitted stdout");
+        return Vec::new();
+    }
+    assert!(output.stdout.ends_with(b"\n"));
+    std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let envelope: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(envelope["api_version"], 1);
+            assert_eq!(envelope["ok"], true);
+            assert!(envelope["result"].is_object());
+            envelope["result"].clone()
+        })
+        .collect()
 }
