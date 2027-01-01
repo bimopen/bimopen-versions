@@ -622,7 +622,17 @@ If the destination has advanced independently, use
 `bimv inventory-pack receive REPO PACK --base BASE --head HEAD` to retain
 the incoming revision under `received/closure/HEAD`. The branch can be
 inspected separately while the working branch retains its local changes.
-The base must already exist locally. Receiving a pack does not merge it. Automatic
+The base must already exist locally. Receiving a pack does not merge it.
+
+Use `bimv inventory-pack merge REPO OUTPUT --ours LOCAL --theirs INCOMING
+--transaction TX` with two retained divergent tips. The command requires
+one maximal common inventory ancestor. Independent directory changes yield
+a pack with both parents in the supplied order. Apply it against LOCAL.
+Unresolved paths return base, local and incoming entries with
+`pack_created: false`. Rename detection covers unchanged artifact descriptors
+moved to different keys in the same directory. Cross-directory identity
+matching and interactive conflict resolution remain open. The merge is
+structural and reports `semantically_validated: false`. Automatic
 working-directory discovery and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;

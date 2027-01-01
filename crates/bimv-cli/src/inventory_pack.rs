@@ -24,6 +24,8 @@ pub(crate) const LIMITS: InventoryPackLimits = InventoryPackLimits {
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryPackCommand {
+    /// Prepare a structural three-way merge or report unresolved paths.
+    Merge(crate::inventory_merge::MergeArgs),
     /// Retain a peer revision on a separate received branch.
     Receive {
         repository: PathBuf,
@@ -85,6 +87,7 @@ pub(crate) enum InventoryPackCommand {
 
 pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
     match command {
+        InventoryPackCommand::Merge(args) => crate::inventory_merge::merge(args),
         InventoryPackCommand::Receive {
             repository,
             pack,

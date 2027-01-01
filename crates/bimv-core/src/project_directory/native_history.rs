@@ -2,16 +2,96 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use crate::{
-    ContentId, Error, Repository, Result, codec,
+    ContentId, Error, InventorySnapshot, Repository, Result, codec,
     merge_store::{project, revision_bytes},
-    repository::{META, OBJECTS},
+    repository::{META, OBJECTS, TRANSACTIONS},
     revision::{
-        ProjectInventoryRevision, walk_experimental_project_history, walk_stored_project_history,
+        ProjectInventoryRevision, StoredRevisionEnvelope, walk_experimental_project_history,
+        walk_stored_project_history,
     },
-    revision_graph::{GraphLimits, GraphResult, RevisionStore},
+    revision_graph::{GraphLimits, GraphResult, RevisionStore, merge_stored_inventory_bases},
 };
 use redb::ReadableTable;
 use std::time::{Duration, Instant};
+
+impl InventorySnapshot {
+    /// Find all maximal common ancestors of two exact inventory revisions in
+    /// this pinned snapshot. Ancestors may be legacy model revisions. The
+    /// traversal follows revision parents only and never chooses a virtual
+    /// merge base when several maximal ancestors exist.
+    pub fn inventory_merge_bases(
+        &self,
+        ours: ContentId,
+        theirs: ContentId,
+        limits: GraphLimits,
+    ) -> Result<GraphResult<Vec<ContentId>>> {
+        let started = Instant::now();
+        let tx = self.backup_transaction();
+        let mut store = SnapshotRevisionStore {
+            objects: tx.open_table(OBJECTS)?,
+            transactions: tx.open_table(TRANSACTIONS)?,
+            events: tx.open_table(crate::schema::REF_EVENTS)?,
+            tips: [ours, theirs],
+            started,
+        };
+        merge_stored_inventory_bases(&mut store, self.project(), ours, theirs, limits)
+    }
+}
+
+type SnapshotTable = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
+
+struct SnapshotRevisionStore {
+    objects: SnapshotTable,
+    transactions: SnapshotTable,
+    events: SnapshotTable,
+    tips: [ContentId; 2],
+    started: Instant,
+}
+
+impl RevisionStore for SnapshotRevisionStore {
+    fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>> {
+        let row = self
+            .objects
+            .get(id.as_bytes().as_slice())?
+            .ok_or(Error::Missing(id))?;
+        let bytes = row.value();
+        if bytes.len() > max_bytes {
+            return Err(Error::Limit("revision graph encoded bytes"));
+        }
+        let revision = StoredRevisionEnvelope::decode(bytes)?;
+        if self.tips.contains(&id) && !matches!(&revision, StoredRevisionEnvelope::Inventory(_)) {
+            return Err(Error::Invalid(
+                "inventory merge requires inventory revision tips".into(),
+            ));
+        }
+
+        let transaction = revision.transaction();
+        let transaction = transaction.as_bytes().as_slice();
+        if self.events.get(transaction)?.is_some() {
+            return Err(Error::Integrity(
+                "revision transaction belongs to a reference event".into(),
+            ));
+        }
+        let receipt = self
+            .transactions
+            .get(transaction)?
+            .ok_or_else(|| Error::Integrity("missing inventory history receipt".into()))?;
+        let receipt = receipt.value();
+        if receipt.len() != 64
+            || receipt[..32] != revision.request().as_bytes()[..]
+            || receipt[32..] != id.as_bytes()[..]
+        {
+            return Err(Error::Integrity(
+                "inventory history receipt disagrees".into(),
+            ));
+        }
+        Ok(bytes.to_vec())
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
 
 impl Repository {
     /// Verify ancestry metadata starting at an experimental inventory head.

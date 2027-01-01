@@ -588,4 +588,101 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     );
     let backup = directory.path().join("peer.backup");
     run(&["inventory", "backup", path(&peer), path(&backup)], true);
+
+    let conflict_pack = directory.path().join("conflict.pack");
+    let conflict = run(
+        &[
+            "inventory-pack",
+            "merge",
+            path(&peer),
+            path(&conflict_pack),
+            "--ours",
+            local_tip,
+            "--theirs",
+            tip,
+            "--transaction",
+            &TransactionId::from_bytes([43; 16]).to_string(),
+        ],
+        true,
+    );
+    assert_eq!(conflict["pack_created"], false);
+    assert_eq!(
+        conflict["conflicts"][0]["path"],
+        serde_json::json!(["report.bin"])
+    );
+    assert!(!conflict_pack.exists());
+    let independent = directory.path().join("independent.pack");
+    let other = run(
+        &[
+            "inventory-pack",
+            "rename",
+            path(&peer),
+            path(&independent),
+            "--base",
+            &base,
+            "--path",
+            "renamed-model",
+            "--name",
+            "Model",
+            "--key",
+            "model",
+            "--transaction",
+            &TransactionId::from_bytes([44; 16]).to_string(),
+        ],
+        true,
+    );
+    let other_tip = other["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "receive",
+            path(&peer),
+            path(&independent),
+            "--base",
+            &base,
+            "--head",
+            other_tip,
+        ],
+        true,
+    );
+    let merge_pack = directory.path().join("merged.pack");
+    let merged = run(
+        &[
+            "inventory-pack",
+            "merge",
+            path(&peer),
+            path(&merge_pack),
+            "--ours",
+            local_tip,
+            "--theirs",
+            other_tip,
+            "--transaction",
+            &TransactionId::from_bytes([45; 16]).to_string(),
+        ],
+        true,
+    );
+    assert_eq!(merged["merge_base"], base);
+    assert_eq!(merged["semantically_validated"], false);
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&peer),
+            path(&merge_pack),
+            "main",
+            "--base",
+            local_tip,
+            "--head",
+            merged["head"].as_str().unwrap(),
+        ],
+        true,
+    );
+    let inspection = run(&["inventory", "inspect", path(&peer)], true);
+    assert_eq!(
+        inspection["parents"],
+        serde_json::json!([local_tip, other_tip])
+    );
+    let list = run(&["inventory", "list", path(&peer)], true);
+    assert_eq!(list["entries"][0]["key"], "local-report");
+    assert_eq!(list["entries"][1]["key"], "model");
 }

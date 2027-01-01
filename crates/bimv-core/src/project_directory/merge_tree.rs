@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::{
-    DirectoryEdit, DirectoryEditLimits, DirectoryEncodingLimits, DirectoryEntry, DirectoryMerge,
-    DirectoryPathUpdate, DirectoryTarget, ProjectDirectory,
+    DirectoryChange, DirectoryEdit, DirectoryEditLimits, DirectoryEncodingLimits, DirectoryEntry,
+    DirectoryMerge, DirectoryPathUpdate, DirectoryTarget, ProjectDirectory,
 };
 use crate::{ContentId, Error, Result};
+use std::collections::BTreeMap;
 
 /// Limits shared across a complete recursive inventory merge.
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +35,14 @@ pub enum DirectoryTreeMerge {
     Conflicts(Vec<DirectoryTreeConflict>),
 }
 
+#[derive(Clone, Copy)]
+enum Encoding {
+    Experimental,
+    Native,
+}
+
 struct Planner<F> {
+    encoding: Encoding,
     load: F,
     limits: DirectoryTreeMergeLimits,
     remaining_reads: usize,
@@ -56,25 +64,50 @@ impl ProjectDirectory {
         limits: DirectoryTreeMergeLimits,
         load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
     ) -> Result<DirectoryTreeMerge> {
-        let mut planner = Planner {
-            load,
-            limits,
-            remaining_reads: limits.max_reads,
-            remaining_input: limits.max_input_bytes,
-            remaining_staged: limits.max_staged_bytes,
-            remaining_conflict_name_bytes: limits.max_conflict_name_bytes,
-            objects: Vec::new(),
-            conflicts: Vec::new(),
-        };
-        let root = planner.merge(base, ours, theirs, &mut Vec::new())?;
-        if planner.conflicts.is_empty() {
-            Ok(DirectoryTreeMerge::Candidate(DirectoryPathUpdate {
-                root: root.expect("a conflict-free merge has a root"),
-                objects: planner.objects,
-            }))
-        } else {
-            Ok(DirectoryTreeMerge::Conflicts(planner.conflicts))
-        }
+        merge_trees(base, ours, theirs, limits, Encoding::Experimental, load)
+    }
+
+    /// Compare three exact native inventory directory roots. Competing
+    /// same-directory moves of the same descriptor require an explicit choice.
+    /// The caller verifies the complete candidate closure before publication.
+    pub fn merge_native_trees(
+        base: ContentId,
+        ours: ContentId,
+        theirs: ContentId,
+        limits: DirectoryTreeMergeLimits,
+        load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
+    ) -> Result<DirectoryTreeMerge> {
+        merge_trees(base, ours, theirs, limits, Encoding::Native, load)
+    }
+}
+
+fn merge_trees(
+    base: ContentId,
+    ours: ContentId,
+    theirs: ContentId,
+    limits: DirectoryTreeMergeLimits,
+    encoding: Encoding,
+    load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
+) -> Result<DirectoryTreeMerge> {
+    let mut planner = Planner {
+        encoding,
+        load,
+        limits,
+        remaining_reads: limits.max_reads,
+        remaining_input: limits.max_input_bytes,
+        remaining_staged: limits.max_staged_bytes,
+        remaining_conflict_name_bytes: limits.max_conflict_name_bytes,
+        objects: Vec::new(),
+        conflicts: Vec::new(),
+    };
+    let root = planner.merge(base, ours, theirs, &mut Vec::new())?;
+    if planner.conflicts.is_empty() {
+        Ok(DirectoryTreeMerge::Candidate(DirectoryPathUpdate {
+            root: root.expect("a conflict-free merge has a root"),
+            objects: planner.objects,
+        }))
+    } else {
+        Ok(DirectoryTreeMerge::Conflicts(planner.conflicts))
     }
 }
 
@@ -97,7 +130,14 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
                 "project directory merge object ID mismatch".into(),
             ));
         }
-        ProjectDirectory::decode_experimental(&bytes, self.limits.encoding)
+        match self.encoding {
+            Encoding::Experimental => {
+                ProjectDirectory::decode_experimental(&bytes, self.limits.encoding)
+            }
+            Encoding::Native => {
+                ProjectDirectory::decode_native_object(&bytes, self.limits.encoding)
+            }
+        }
     }
 
     fn merge(
@@ -121,6 +161,23 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
         let ours = self.read(ours_id)?;
         let theirs = self.read(theirs_id)?;
         let conflict_count = self.conflicts.len();
+        if matches!(self.encoding, Encoding::Native) {
+            let competing = divergent_renames(&base, &ours, &theirs);
+            for entry in base.entries() {
+                let DirectoryTarget::Artifact(id) = entry.target() else {
+                    continue;
+                };
+                if ours.get(entry.key()).is_some() || theirs.get(entry.key()).is_some() {
+                    continue;
+                }
+                if let Some(&(left, right)) = competing.get(&id) {
+                    path.push(entry.key().to_owned());
+                    let result = self.conflict(path, Some(entry), Some(left), Some(right));
+                    path.pop();
+                    result?;
+                }
+            }
+        }
         let mut changes = Vec::new();
         for (key, decision) in base.merge_changes(&ours, &theirs) {
             let after = match decision {
@@ -186,7 +243,10 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
                 .min(self.limits.encoding.max_encoded_bytes),
             ..self.limits.encoding
         };
-        let bytes = merged.encode_experimental(encoding)?;
+        let bytes = match self.encoding {
+            Encoding::Experimental => merged.encode_experimental(encoding)?,
+            Encoding::Native => merged.encode_native_object(encoding)?,
+        };
         let id = ContentId::hash(&bytes);
         self.objects
             .try_reserve(1)
@@ -227,6 +287,53 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<F> {
         });
         Ok(())
     }
+}
+
+fn added_artifacts<'a>(
+    base: &'a ProjectDirectory,
+    branch: &'a ProjectDirectory,
+) -> BTreeMap<ContentId, Vec<&'a DirectoryEntry>> {
+    let mut additions: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for change in base.changes(branch) {
+        if let DirectoryChange::Added(entry) = change
+            && let DirectoryTarget::Artifact(id) = entry.target()
+        {
+            additions.entry(id).or_default().push(entry);
+        }
+    }
+    additions
+}
+
+/// Each branch's ordered additions are indexed once by exact descriptor.
+/// Only distinct new keys are relevant here; ordinary same-key changes
+/// are already classified by the directory merge.
+fn divergent_renames<'a>(
+    base: &'a ProjectDirectory,
+    ours: &'a ProjectDirectory,
+    theirs: &'a ProjectDirectory,
+) -> BTreeMap<ContentId, (&'a DirectoryEntry, &'a DirectoryEntry)> {
+    let left = added_artifacts(base, ours);
+    let right = added_artifacts(base, theirs);
+    left.into_iter()
+        .filter_map(|(id, ours)| {
+            let theirs = right.get(&id)?;
+            let different = ours
+                .iter()
+                .copied()
+                .zip(theirs.iter().copied())
+                .find(|(left, right)| left.key() != right.key())
+                .or_else(|| {
+                    if ours.len() > theirs.len() {
+                        Some((ours[theirs.len()], theirs[0]))
+                    } else if theirs.len() > ours.len() {
+                        Some((ours[0], theirs[ours.len()]))
+                    } else {
+                        None
+                    }
+                })?;
+            Some((id, different))
+        })
+        .collect()
 }
 
 fn directories<'a>(
@@ -286,6 +393,56 @@ mod tests {
         let id = ContentId::hash(&bytes);
         objects.insert(id, bytes);
         id
+    }
+
+    #[test]
+    fn native_merge_uses_native_encoding_and_conflicts_on_divergent_renames() {
+        let mut objects = BTreeMap::new();
+        let same = artifact(b"same descriptor");
+        let mut native = |entries: &[(&str, DirectoryTarget)]| {
+            let entries = entries
+                .iter()
+                .map(|&(key, target)| DirectoryEntry::new(key.into(), key.into(), target).unwrap())
+                .collect();
+            let bytes = ProjectDirectory::new(entries, 4, 64)
+                .unwrap()
+                .encode_native_object(LIMITS.encoding)
+                .unwrap();
+            let id = ContentId::hash(&bytes);
+            objects.insert(id, bytes);
+            id
+        };
+        let empty = native(&[]);
+        let base = native(&[("original", same)]);
+        let ours = native(&[("first", same)]);
+        let theirs = native(&[("second", same)]);
+        let unrelated = native(&[("second", artifact(b"another descriptor"))]);
+        let load = |id, cap| {
+            let bytes = objects.get(&id).ok_or(Error::Missing(id))?;
+            assert!(bytes.len() <= cap);
+            Ok(bytes.clone())
+        };
+        let conflict =
+            ProjectDirectory::merge_native_trees(base, ours, theirs, LIMITS, load).unwrap();
+        let DirectoryTreeMerge::Conflicts(conflict) = conflict else {
+            panic!("divergent renames must not produce two aliases");
+        };
+        assert_eq!(conflict.len(), 1);
+        assert_eq!(conflict[0].path, ["original"]);
+        assert_eq!(conflict[0].ours.as_ref().unwrap().key(), "first");
+        assert_eq!(conflict[0].theirs.as_ref().unwrap().key(), "second");
+
+        for incoming in [theirs, unrelated] {
+            let merged =
+                ProjectDirectory::merge_native_trees(empty, ours, incoming, LIMITS, load).unwrap();
+            let DirectoryTreeMerge::Candidate(merged) = merged else {
+                panic!("independent additions")
+            };
+            let decoded =
+                ProjectDirectory::decode_native_object(&merged.objects[0].1, LIMITS.encoding)
+                    .unwrap();
+            assert_eq!(decoded.entries().len(), 2);
+        }
     }
 
     #[test]

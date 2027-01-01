@@ -7,7 +7,7 @@
 //! accounting is conservative logical storage, not an allocator or RSS ceiling.
 use crate::{
     ContentId, Error, ProjectId, Result,
-    revision::{MAX_REVISION_BYTES, RevisionEnvelope},
+    revision::{MAX_REVISION_BYTES, RevisionEnvelope, StoredRevisionEnvelope},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -120,11 +120,29 @@ pub trait RevisionStore {
         Ok(())
     }
 }
+#[derive(Clone, Copy)]
+enum RevisionEncoding {
+    Model,
+    #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+    Inventory,
+}
+
+impl RevisionEncoding {
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Model => MAX_REVISION_BYTES,
+            #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+            Self::Inventory => MAX_REVISION_BYTES + 128,
+        }
+    }
+}
+
 struct Budget {
     limits: GraphLimits,
     report: GraphReport,
     scratch: usize,
     last_elapsed: Duration,
+    encoding: RevisionEncoding,
 }
 impl Budget {
     fn new(limits: GraphLimits) -> Self {
@@ -133,6 +151,7 @@ impl Budget {
             report: GraphReport::default(),
             scratch: 0,
             last_elapsed: Duration::ZERO,
+            encoding: RevisionEncoding::Model,
         }
     }
     fn check(&mut self, store: &impl RevisionStore) -> Result<()> {
@@ -196,7 +215,6 @@ enum Task {
 const NODE_METADATA: usize = 192;
 const MAP_FLAG: usize = 96;
 const READY_ENTRY: usize = 96;
-const TEMPORARY_BYTES: usize = 2 * MAX_REVISION_BYTES;
 fn push(stack: &mut Vec<Task>, task: Task, budget: &mut Budget) -> Result<()> {
     budget.pending(
         stack
@@ -223,10 +241,12 @@ fn read_parents(
         .max_revision_bytes
         .checked_sub(budget.report.revision_bytes)
         .ok_or(Error::Limit("revision graph revision bytes"))?;
-    budget.add_scratch(TEMPORARY_BYTES)?;
-    let bytes = store.read_revision(id, MAX_REVISION_BYTES.min(remaining))?;
+    let max_bytes = budget.encoding.max_bytes();
+    let temporary_bytes = 2 * max_bytes;
+    budget.add_scratch(temporary_bytes)?;
+    let bytes = store.read_revision(id, max_bytes.min(remaining))?;
     budget.check(store)?;
-    if bytes.len() > MAX_REVISION_BYTES {
+    if bytes.len() > max_bytes {
         return Err(Error::Integrity("oversized graph revision".into()));
     }
     if bytes.len() > remaining {
@@ -237,7 +257,11 @@ fn read_parents(
             "revision graph content hash mismatch".into(),
         ));
     }
-    let envelope = RevisionEnvelope::decode(&bytes)?;
+    let envelope = match budget.encoding {
+        RevisionEncoding::Model => StoredRevisionEnvelope::Model(RevisionEnvelope::decode(&bytes)?),
+        #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+        RevisionEncoding::Inventory => StoredRevisionEnvelope::decode(&bytes)?,
+    };
     if envelope.project() != project {
         return Err(Error::Integrity("foreign project revision graph".into()));
     }
@@ -245,8 +269,11 @@ fn read_parents(
         return Err(Error::Integrity("self-parent revision".into()));
     }
     let mut parents = match envelope {
-        RevisionEnvelope::Linear(r) => r.parent.into_iter().collect::<Vec<_>>(),
-        RevisionEnvelope::Merge(r) => r.parents,
+        StoredRevisionEnvelope::Model(RevisionEnvelope::Linear(r)) => {
+            r.parent.into_iter().collect::<Vec<_>>()
+        }
+        StoredRevisionEnvelope::Model(RevisionEnvelope::Merge(r)) => r.parents,
+        StoredRevisionEnvelope::Inventory(r) => r.parents,
     };
     if first_only {
         parents.truncate(1);
@@ -266,7 +293,7 @@ fn read_parents(
         return Err(Error::Limit("revision graph edges"));
     }
     drop(bytes);
-    budget.release(TEMPORARY_BYTES);
+    budget.release(temporary_bytes);
     Ok(parents)
 }
 
@@ -650,7 +677,30 @@ pub fn merge_bases(
     b: ContentId,
     limits: GraphLimits,
 ) -> Result<GraphResult<Vec<ContentId>>> {
+    merge_bases_with_encoding(store, project, a, b, limits, RevisionEncoding::Model)
+}
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) fn merge_stored_inventory_bases(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    a: ContentId,
+    b: ContentId,
+    limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    merge_bases_with_encoding(store, project, a, b, limits, RevisionEncoding::Inventory)
+}
+
+fn merge_bases_with_encoding(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    a: ContentId,
+    b: ContentId,
+    limits: GraphLimits,
+    encoding: RevisionEncoding,
+) -> Result<GraphResult<Vec<ContentId>>> {
     let mut budget = Budget::new(limits);
+    budget.encoding = encoding;
     let mut postorder = Vec::new();
     let graph = load_with_postorder(
         store,

@@ -17,6 +17,7 @@ mod inventory_browse;
 mod inventory_checkout;
 mod inventory_export;
 mod inventory_file;
+mod inventory_merge;
 mod inventory_pack;
 mod inventory_prepare;
 mod inventory_rename;
