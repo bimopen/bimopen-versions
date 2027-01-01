@@ -61,6 +61,20 @@ pub enum DirectoryChange<'a> {
     },
 }
 
+/// Three-way decision for one directory key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryMerge<'a> {
+    /// Keep a selected entry or remove the entry when the selection is absent.
+    Selected(Option<&'a DirectoryEntry>),
+    /// Both sides changed the key differently. A caller may descend into
+    /// compatible child directories or ask for an explicit choice.
+    Diverged {
+        base: Option<&'a DirectoryEntry>,
+        ours: Option<&'a DirectoryEntry>,
+        theirs: Option<&'a DirectoryEntry>,
+    },
+}
+
 /// A directory in canonical key order with unique immediate child names.
 #[derive(Debug, Eq, PartialEq)]
 pub struct ProjectDirectory {
@@ -126,6 +140,26 @@ impl ProjectDirectory {
                 }
             }
         })
+    }
+
+    /// Classify one key relative to this base directory.
+    /// This step does not pair renames or recurse into changed child targets.
+    pub fn merge_entry<'a>(
+        &'a self,
+        ours: &'a Self,
+        theirs: &'a Self,
+        key: &str,
+    ) -> DirectoryMerge<'a> {
+        let base = self.get(key);
+        let ours = ours.get(key);
+        let theirs = theirs.get(key);
+        if ours == theirs || theirs == base {
+            DirectoryMerge::Selected(ours)
+        } else if ours == base {
+            DirectoryMerge::Selected(theirs)
+        } else {
+            DirectoryMerge::Diverged { base, ours, theirs }
+        }
     }
 
     /// Resolve an artifact against this directory and its exact child targets.
@@ -279,6 +313,47 @@ mod tests {
                 Err(Error::Integrity("missing directory object".into()))
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn classifies_additions_deletions_and_divergent_edits() {
+        let directory = |names: &[(&str, u8)]| {
+            let entries = names
+                .iter()
+                .map(|&(name, id)| {
+                    DirectoryEntry::new(
+                        name.into(),
+                        name.into(),
+                        DirectoryTarget::Artifact(ContentId::from_bytes([id; 32])),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            ProjectDirectory::new(entries, 4, 64).unwrap()
+        };
+        let base = directory(&[("delete", 1), ("edit", 1), ("conflict", 1)]);
+        let ours = directory(&[("edit", 2), ("added", 3)]);
+        let theirs = directory(&[("delete", 1), ("edit", 2), ("conflict", 4)]);
+        assert_eq!(
+            base.merge_entry(&ours, &theirs, "added"),
+            DirectoryMerge::Selected(ours.get("added"))
+        );
+        assert_eq!(
+            base.merge_entry(&ours, &theirs, "delete"),
+            DirectoryMerge::Selected(None)
+        );
+        assert_eq!(
+            base.merge_entry(&ours, &theirs, "edit"),
+            DirectoryMerge::Selected(theirs.get("edit"))
+        );
+        assert_eq!(
+            base.merge_entry(&ours, &theirs, "conflict"),
+            DirectoryMerge::Diverged {
+                base: base.get("conflict"),
+                ours: None,
+                theirs: theirs.get("conflict"),
+            }
         );
     }
 
