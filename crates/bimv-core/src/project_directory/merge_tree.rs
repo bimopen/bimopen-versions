@@ -43,16 +43,19 @@ pub enum DirectoryTreeMerge {
     Conflicts(Vec<DirectoryTreeConflict>),
 }
 
+type IdentityDecoder<'a> = &'a dyn Fn(&[u8]) -> Result<ContentId>;
+
 #[derive(Clone, Copy)]
-enum Encoding {
+pub(super) enum Encoding<'a> {
     Experimental,
-    Native,
+    Native(Option<IdentityDecoder<'a>>),
 }
 
 struct Planner<'a, F> {
     choices: &'a BTreeMap<Vec<String>, DirectoryChoice>,
     used_choices: usize,
-    encoding: Encoding,
+    encoding: Encoding<'a>,
+    identities: BTreeMap<ContentId, ContentId>,
     load: F,
     limits: DirectoryTreeMergeLimits,
     remaining_reads: usize,
@@ -108,16 +111,24 @@ impl ProjectDirectory {
         choices: &BTreeMap<Vec<String>, DirectoryChoice>,
         load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
     ) -> Result<DirectoryTreeMerge> {
-        merge_trees(base, ours, theirs, limits, Encoding::Native, choices, load)
+        merge_trees(
+            base,
+            ours,
+            theirs,
+            limits,
+            Encoding::Native(None),
+            choices,
+            load,
+        )
     }
 }
 
-fn merge_trees(
+pub(super) fn merge_trees(
     base: ContentId,
     ours: ContentId,
     theirs: ContentId,
     limits: DirectoryTreeMergeLimits,
-    encoding: Encoding,
+    encoding: Encoding<'_>,
     choices: &BTreeMap<Vec<String>, DirectoryChoice>,
     load: impl FnMut(ContentId, usize) -> Result<Vec<u8>>,
 ) -> Result<DirectoryTreeMerge> {
@@ -128,6 +139,7 @@ fn merge_trees(
         choices,
         used_choices: 0,
         encoding,
+        identities: BTreeMap::new(),
         load,
         limits,
         remaining_reads: limits.max_reads,
@@ -154,14 +166,12 @@ fn merge_trees(
 }
 
 impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
-    fn read(&mut self, id: ContentId) -> Result<ProjectDirectory> {
+    fn read_bytes(&mut self, id: ContentId, maximum: usize) -> Result<Vec<u8>> {
         self.remaining_reads = self
             .remaining_reads
             .checked_sub(1)
             .ok_or(Error::Limit("project directory merge reads"))?;
-        let cap = self
-            .remaining_input
-            .min(self.limits.encoding.max_encoded_bytes);
+        let cap = self.remaining_input.min(maximum);
         let bytes = (self.load)(id, cap)?;
         if bytes.len() > cap {
             return Err(Error::Limit("project directory merge input bytes"));
@@ -172,11 +182,32 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
                 "project directory merge object ID mismatch".into(),
             ));
         }
+        Ok(bytes)
+    }
+
+    fn identity(&mut self, id: ContentId) -> Result<ContentId> {
+        let Encoding::Native(Some(decode)) = self.encoding else {
+            return Ok(id);
+        };
+        if let Some(identity) = self.identities.get(&id) {
+            return Ok(*identity);
+        }
+        let bytes = self.read_bytes(
+            id,
+            crate::adapter::OperationLimits::default().max_metadata_bytes,
+        )?;
+        let identity = decode(&bytes)?;
+        self.identities.insert(id, identity);
+        Ok(identity)
+    }
+
+    fn read(&mut self, id: ContentId) -> Result<ProjectDirectory> {
+        let bytes = self.read_bytes(id, self.limits.encoding.max_encoded_bytes)?;
         match self.encoding {
             Encoding::Experimental => {
                 ProjectDirectory::decode_experimental(&bytes, self.limits.encoding)
             }
-            Encoding::Native => {
+            Encoding::Native(_) => {
                 ProjectDirectory::decode_native_object(&bytes, self.limits.encoding)
             }
         }
@@ -204,14 +235,14 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
                 && old != right
                 && (targets[1] != targets[0] || targets[2] != targets[0])
             {
-                remember_move(sources, destinations, id, parent)?;
+                remember_move(sources, destinations, self.identity(id)?, parent)?;
             }
             if left != right {
                 for target in &targets[1..] {
                     if let Some(DirectoryTarget::Artifact(id)) = target
                         && *target != targets[0]
                     {
-                        remember_move(destinations, sources, *id, parent)?;
+                        remember_move(destinations, sources, self.identity(*id)?, parent)?;
                     }
                 }
             }
@@ -258,7 +289,7 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         let theirs = self.read(theirs_id)?;
         let conflict_count = self.conflicts.len();
         let mut changes = BTreeMap::new();
-        if matches!(self.encoding, Encoding::Native) {
+        if matches!(self.encoding, Encoding::Native(_)) {
             if path.is_empty()
                 && [&base, &ours, &theirs].iter().any(|tree| {
                     tree.entries()
@@ -342,7 +373,7 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         };
         let bytes = match self.encoding {
             Encoding::Experimental => merged.encode_experimental(encoding)?,
-            Encoding::Native => merged.encode_native_object(encoding)?,
+            Encoding::Native(_) => merged.encode_native_object(encoding)?,
         };
         let id = ContentId::hash(&bytes);
         self.objects
@@ -361,21 +392,48 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         path: &mut Vec<String>,
         changes: &mut BTreeMap<&'a str, Option<DirectoryEntry>>,
     ) -> Result<()> {
-        let left = added_artifacts(base, ours);
-        let right = added_artifacts(base, theirs);
+        // Only removed keys can be move sources. Avoid descriptor reads for
+        // ordinary updates and for the unchanged part of a large directory.
         let mut sources = BTreeMap::new();
         for entry in base.entries() {
-            if let DirectoryTarget::Artifact(id) = entry.target() {
-                *sources.entry(id).or_insert(0usize) += 1;
+            if let DirectoryTarget::Artifact(id) = entry.target()
+                && (ours.get(entry.key()).is_none() || theirs.get(entry.key()).is_none())
+            {
+                *sources.entry(self.identity(id)?).or_insert(0usize) += 1;
             }
         }
+        if sources.is_empty() {
+            return Ok(());
+        }
+        // Preserve the ambiguity check for a descriptor linked more than
+        // once, including a link that did not move on either side.
         for entry in base.entries() {
-            let DirectoryTarget::Artifact(id) = entry.target() else {
+            if let DirectoryTarget::Artifact(id) = entry.target()
+                && ours.get(entry.key()).is_some()
+                && theirs.get(entry.key()).is_some()
+            {
+                let identity = match self.encoding {
+                    Encoding::Native(Some(_)) => self.identities.get(&id),
+                    _ => Some(&id),
+                };
+                if let Some(count) = identity.and_then(|id| sources.get_mut(id)) {
+                    *count += 1;
+                }
+            }
+        }
+        let left = added_artifacts(base, ours, |id| self.identity(id))?;
+        let right = added_artifacts(base, theirs, |id| self.identity(id))?;
+        for entry in base.entries() {
+            let DirectoryTarget::Artifact(descriptor) = entry.target() else {
                 continue;
             };
             let key = entry.key();
             let ours_at_key = ours.get(key);
             let theirs_at_key = theirs.get(key);
+            if ours_at_key.is_some() && theirs_at_key.is_some() {
+                continue;
+            }
+            let id = self.identity(descriptor)?;
             let left_move = if ours_at_key.is_none() {
                 exact_move(left.get(&id).map(Vec::as_slice), sources[&id])?
             } else {
@@ -513,16 +571,17 @@ fn remember_move(
 fn added_artifacts<'a>(
     base: &'a ProjectDirectory,
     branch: &'a ProjectDirectory,
-) -> BTreeMap<ContentId, Vec<&'a DirectoryEntry>> {
+    mut identity: impl FnMut(ContentId) -> Result<ContentId>,
+) -> Result<BTreeMap<ContentId, Vec<&'a DirectoryEntry>>> {
     let mut additions: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for change in base.changes(branch) {
         if let DirectoryChange::Added(entry) = change
             && let DirectoryTarget::Artifact(id) = entry.target()
         {
-            additions.entry(id).or_default().push(entry);
+            additions.entry(identity(id)?).or_default().push(entry);
         }
     }
-    additions
+    Ok(additions)
 }
 
 fn exact_move<'a>(
@@ -621,6 +680,7 @@ mod tests {
         let ours = native(&[("a", dir(empty)), ("b", dir(full)), ("c", dir(empty))]);
         let theirs = native(&[("a", dir(empty)), ("b", dir(empty)), ("c", dir(full))]);
         let edited = native(&[("report", artifact(b"edited"))]);
+        let edited_move = native(&[("a", dir(empty)), ("b", dir(edited)), ("c", dir(empty))]);
         let modified = native(&[("a", dir(edited)), ("b", dir(empty)), ("c", dir(empty))]);
         let deleted = native(&[("a", dir(empty)), ("b", dir(empty)), ("c", dir(empty))]);
         let other = native(&[
@@ -629,6 +689,9 @@ mod tests {
             ("c", dir(empty)),
             ("notes", artifact(b"notes")),
         ]);
+        for bytes in [b"same descriptor".as_slice(), b"edited"] {
+            objects.insert(ContentId::hash(bytes), bytes.to_vec());
+        }
         let load = |id, _| Ok(objects[&id].clone());
         let limits = DirectoryTreeMergeLimits {
             max_reads: 40,
@@ -647,6 +710,26 @@ mod tests {
                 load
             ),
             Err(Error::Limit(_))
+        ));
+        let shared = |_: &[u8]| Ok(ContentId::hash(b"same birth"));
+        let distinct = |bytes: &[u8]| Ok(ContentId::hash(bytes));
+        let plan = |decode: IdentityDecoder<'_>| {
+            merge_trees(
+                base,
+                edited_move,
+                deleted,
+                limits,
+                Encoding::Native(Some(decode)),
+                &BTreeMap::new(),
+                load,
+            )
+        };
+        assert!(
+            matches!(plan(&shared),Err(Error::Invalid(message)) if message.contains("cross-directory"))
+        );
+        assert!(matches!(
+            plan(&distinct).unwrap(),
+            DirectoryTreeMerge::Candidate(_)
         ));
         for branch in [theirs, deleted, modified] {
             assert!(

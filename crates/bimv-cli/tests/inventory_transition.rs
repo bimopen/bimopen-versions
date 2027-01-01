@@ -760,4 +760,160 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         true,
     );
     assert_eq!(std::fs::read(output).unwrap(), report);
+
+    let edited_peer = directory.path().join("edited-peer");
+    run(
+        &[
+            "inventory",
+            "restore",
+            path(&backup),
+            path(&edited_peer),
+            "--project",
+            &project.to_string(),
+            "--snapshot",
+            peer_backup["inventory_backup"]["snapshot"]
+                .as_str()
+                .unwrap(),
+        ],
+        true,
+    );
+    let renamed = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "local-report",
+        ],
+        true,
+    );
+    let local_file = directory.path().join("edited-local-report.bin");
+    std::fs::write(&local_file, b"Local report edited after rename").unwrap();
+    let local_notes = directory.path().join("local-notes.md");
+    std::fs::write(&local_notes, b"Unrelated local notes").unwrap();
+    let edit_report = serde_json::json!({
+        "input": local_file, "path": "local-report", "name": "Local report",
+        "identity": report_identity, "expected": renamed["artifact"],
+    })
+    .to_string();
+    let add_local_notes = serde_json::json!({
+        "input": local_notes, "path": "local-notes.md", "name": "Local notes",
+        "identity": ContentId::hash(b"local notes birth"),
+    })
+    .to_string();
+    let edited_pack = directory.path().join("edit-after-rename.pack");
+    let edited = run(
+        &[
+            "inventory-pack",
+            "batch",
+            path(&edited_peer),
+            path(&edited_pack),
+            "--base",
+            local_tip,
+            "--transaction",
+            &TransactionId::from_bytes([47; 16]).to_string(),
+            "--message",
+            "Edit renamed report and add local notes",
+            "--file",
+            &edit_report,
+            "--file",
+            &add_local_notes,
+        ],
+        true,
+    );
+    let edited_tip = edited["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&edited_peer),
+            path(&edited_pack),
+            "main",
+            "--base",
+            local_tip,
+            "--head",
+            edited_tip,
+        ],
+        true,
+    );
+    let edited_report = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "local-report",
+        ],
+        true,
+    );
+    assert_ne!(edited_report["artifact"], renamed["artifact"]);
+    let edited_merge = directory.path().join("edited-rename-merge.pack");
+    let edited_merge_tx = TransactionId::from_bytes([48; 16]).to_string();
+    let mut args = vec![
+        "inventory-pack",
+        "merge",
+        path(&edited_peer),
+        path(&edited_merge),
+        "--ours",
+        edited_tip,
+        "--theirs",
+        tip,
+        "--transaction",
+        &edited_merge_tx,
+    ];
+    let conflict = run(&args, true);
+    assert_eq!(conflict["pack_created"], false);
+    assert_eq!(conflict["conflicts"].as_array().unwrap().len(), 1);
+    let row = &conflict["conflicts"][0];
+    assert_eq!(row["path"], serde_json::json!(["report.bin"]));
+    assert_eq!(row["ours"]["key"], "local-report");
+    assert_eq!(row["ours"]["id"], edited_report["artifact"]);
+    assert!(!edited_merge.exists());
+
+    args.extend(["--resolve", choice]);
+    let resolved_edit = run(&args, true);
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&edited_peer),
+            path(&edited_merge),
+            "main",
+            "--base",
+            edited_tip,
+            "--head",
+            resolved_edit["head"].as_str().unwrap(),
+        ],
+        true,
+    );
+    let listing = run(&["inventory", "list", path(&edited_peer)], true);
+    let keys: Vec<_> = listing["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        ["local-notes.md", "notes.md", "renamed-model", "report.bin"]
+    );
+    for (key, expected) in [
+        ("report.bin", report.as_slice()),
+        ("notes.md", b"Field notes".as_slice()),
+        ("local-notes.md", b"Unrelated local notes".as_slice()),
+    ] {
+        let checked_out = directory.path().join(format!("edited-merge-{key}"));
+        run(
+            &[
+                "inventory",
+                "checkout",
+                path(&edited_peer),
+                path(&checked_out),
+                "--path",
+                key,
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read(checked_out).unwrap(), expected);
+    }
 }

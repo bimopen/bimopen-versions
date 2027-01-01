@@ -1,13 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{DirectoryChoice, DirectoryTreeMerge, DirectoryTreeMergeLimits, ProjectDirectory};
+use super::{
+    DirectoryChoice, DirectoryTreeMerge, DirectoryTreeMergeLimits, ProjectArtifact,
+    merge_tree::{Encoding, merge_trees},
+};
 use crate::{
     ContentId, Error, InventorySnapshot, Result, repository::OBJECTS, revision::RevisionContent,
     revision_graph::GraphLimits,
 };
 
-use std::collections::BTreeMap;
+use crate::adapter::{Clock, NeverCancelled, OperationContext, OperationLimits};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+struct MergeClock(Instant);
+impl Clock for MergeClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
 
 impl InventorySnapshot {
     /// Resolve a unique maximal common ancestor on the pinned snapshot.
@@ -49,18 +63,28 @@ impl InventorySnapshot {
             }
         };
         let objects = self.backup_transaction().open_table(OBJECTS)?;
-        let result = ProjectDirectory::resolve_native_trees(
+        let clock = MergeClock(Instant::now());
+        let identity = |bytes: &[u8]| {
+            let mut context =
+                OperationContext::new(OperationLimits::default(), &clock, &NeverCancelled)?;
+            Ok(
+                ProjectArtifact::decode_native_object(bytes, self.project(), &mut context)?
+                    .identity,
+            )
+        };
+        let result = merge_trees(
             root(*base)?,
             root(ours)?,
             root(theirs)?,
             limits,
+            Encoding::Native(Some(&identity)),
             choices,
             |id, cap| {
                 let row = objects
                     .get(id.as_bytes().as_slice())?
                     .ok_or(Error::Missing(id))?;
                 if row.value().len() > cap {
-                    return Err(Error::Limit("inventory merge directory bytes"));
+                    return Err(Error::Limit("inventory merge object bytes"));
                 }
                 Ok(row.value().to_vec())
             },

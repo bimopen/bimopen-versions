@@ -632,14 +632,18 @@ Repeat `--resolve '{"path":["report.bin"],"choice":"theirs"}'` once per
 conflict, using the reported key components. Choose `base`, `ours` or
 `theirs` for the whole entry, including its name or absence. Duplicate
 and unused choices are rejected. Unresolved paths return base, local and incoming entries with
-`pack_created: false`. Rename detection covers unchanged artifact descriptors
-moved to different keys in the same directory. For a move between directories, a concurrent
-change or deletion at the source, or a competing destination, can otherwise
-leave an unintended copy. Native merges reject these cases when the moved
-descriptor is unchanged and the two destinations differ or one is absent.
-The check walks changed subtrees under the shared read and byte limits.
-Matching edited destinations by stable identity and resolving these moves
-interactively remain open. The merge is
+`pack_created: false`. Snapshot merges match removed keys to additions by
+the stored artifact identity, even after the payload changes. A conflict
+within one directory uses the original key and offers the complete renamed
+entry. The lower-level directory-only API can match only exact descriptors.
+
+For moves between directories, competing destinations, deletion or a
+concurrent edit at the original path can otherwise leave an unintended copy.
+Snapshot merges reject these ambiguous moves pending explicit cross-directory
+resolution support. The check walks changed subtrees and caches verified
+descriptor identities under the shared read and input byte limits. It does
+not load file payloads or infer identity from names or similar contents.
+The merge is
 structural and reports `semantically_validated: false`. Automatic
 working-directory discovery and remote publication remain open.
 
