@@ -893,7 +893,9 @@ impl Repository {
         roots: &[ContentId],
         limits: MaintenanceLimits,
     ) -> Result<VerificationReport> {
-        self.verify_record_roots_at(roots, limits, Instant::now())
+        let start = Instant::now();
+        let tx = self.db.begin_read()?;
+        self.verify_record_roots_at(&tx, roots, limits, start)
     }
 
     /// Check experimental inventory metadata and its referenced native record
@@ -915,6 +917,7 @@ impl Repository {
             ));
         }
         let mut roots = Vec::new();
+        let mut declarations = Vec::new();
         revision.verify_experimental_content(
             directory_limits,
             max_depth,
@@ -923,16 +926,23 @@ impl Repository {
                 limits.deadline(start)?;
                 load_object(id, cap)
             },
-            |artifact, _| {
-                if let Some(root) = artifact.record_root {
-                    if roots.len() >= limits.max_pending_work {
-                        return Err(Error::Limit("project inventory payload roots"));
-                    }
-                    roots
-                        .try_reserve(1)
-                        .map_err(|_| Error::Limit("project inventory payload roots allocation"))?;
-                    roots.push(root);
+            |artifact, context| {
+                let root = artifact.record_root.ok_or_else(|| {
+                    Error::Integrity("missing project artifact declaration tree".into())
+                })?;
+                if roots.len() >= limits.max_pending_work {
+                    return Err(Error::Limit("project inventory payload roots"));
                 }
+                roots
+                    .try_reserve(1)
+                    .map_err(|_| Error::Limit("project inventory payload roots allocation"))?;
+                declarations
+                    .try_reserve(1)
+                    .map_err(|_| Error::Limit("project inventory declaration allocation"))?;
+                let expected =
+                    crate::adapter::codec::encode_declaration(&artifact.declaration, context)?;
+                roots.push(root);
+                declarations.push(Self::blob_id(&expected));
                 Ok(())
             },
         )?;
@@ -940,17 +950,35 @@ impl Repository {
         if roots.is_empty() {
             return Ok(empty_report(self.project, 0, 0));
         }
-        self.verify_record_roots_at(&roots, limits, start)
+        let tx = self.db.begin_read()?;
+        let report = self.verify_record_roots_at(&tx, &roots, limits, start)?;
+        let objects = tx.open_table(OBJECTS)?;
+        for (root, expected) in roots.into_iter().zip(declarations) {
+            let actual = tree::get_with(Some(root), crate::adapter::codec::manifest_id(), |id| {
+                limits.deadline(start)?;
+                context.charge_work(1)?;
+                let row = objects
+                    .get(id.as_bytes().as_slice())?
+                    .ok_or(Error::Missing(id))?;
+                Node::decode(row.value())
+            })?;
+            if actual != Some(expected) {
+                return Err(Error::Integrity(
+                    "project artifact declaration disagrees with record tree".into(),
+                ));
+            }
+        }
+        Ok(report)
     }
 
     fn verify_record_roots_at(
         &self,
+        tx: &ReadTransaction,
         roots: &[ContentId],
         limits: MaintenanceLimits,
         start: Instant,
     ) -> Result<VerificationReport> {
-        let tx = self.db.begin_read()?;
-        crate::schema::read_profile(&tx)?;
+        crate::schema::read_profile(tx)?;
         if tx
             .open_table(META)?
             .get("project")?

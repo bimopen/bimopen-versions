@@ -266,37 +266,48 @@ fn verifies_real_repository_record_roots_for_artifacts() {
     use bimv_core::{Change, CommitRequest, ElementId, MaintenanceLimits, Repository};
     let temp = tempfile::tempdir().unwrap();
     let repo = Repository::create(temp.path().join("repo"), PROJECT).unwrap();
+    let mut context =
+        OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled).unwrap();
+    let adapter = OpaqueAdapter::new(DEFAULT_CHUNK_BYTES).unwrap();
+    let exact = AdapterDeclaration {
+        project: PROJECT,
+        lineage: Vec::new(),
+        descriptor: adapter.descriptor().clone(),
+    };
+    let manifest = bimv_core::adapter::codec::encode_declaration(&exact, &mut context).unwrap();
     let receipt = repo
         .commit(&CommitRequest {
             branch: "main".into(),
             expected_head: None,
             transaction: TransactionId::from_bytes([6; 16]),
             message: "Artifact payload".into(),
-            changes: vec![Change {
-                element: ElementId::from_bytes([1; 16]),
-                expected: None,
-                value: Some(b"retained contents".to_vec()),
-            }],
+            changes: vec![
+                Change {
+                    element: ElementId::from_bytes([1; 16]),
+                    expected: None,
+                    value: Some(b"retained contents".to_vec()),
+                },
+                Change {
+                    element: bimv_core::adapter::codec::manifest_id(),
+                    expected: None,
+                    value: Some(manifest),
+                },
+            ],
         })
         .unwrap();
     let root = repo.revision(receipt.revision).unwrap().root.unwrap();
     let limits = MaintenanceLimits::default();
     let report = repo.verify_record_roots(&[root, root], limits).unwrap();
-    assert_eq!(report.nodes, 1);
-    assert_eq!(report.blobs, 1);
+    assert_eq!(report.nodes, 2);
+    assert_eq!(report.blobs, 2);
     assert_eq!(report.revisions, 0);
-    let verify_inventory = |record_root: ContentId| {
-        let adapter = OpaqueAdapter::new(DEFAULT_CHUNK_BYTES).unwrap();
+    let verify_inventory = |record_root: ContentId, declaration| {
         let mut context =
             OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)
                 .unwrap();
         let descriptor = ProjectArtifact {
             identity: ContentId::hash(b"payload identity"),
-            declaration: AdapterDeclaration {
-                project: PROJECT,
-                lineage: Vec::new(),
-                descriptor: adapter.descriptor().clone(),
-            },
+            declaration,
             record_root: Some(record_root),
         }
         .encode_experimental(&mut context)
@@ -333,10 +344,19 @@ fn verifies_real_repository_record_roots_for_artifacts() {
             },
         )
     };
-    assert_eq!(verify_inventory(root).unwrap().blobs, 1);
+    assert_eq!(verify_inventory(root, exact.clone()).unwrap().blobs, 2);
     assert!(matches!(
-        verify_inventory(receipt.revision),
+        verify_inventory(receipt.revision, exact.clone()),
         Err(Error::Integrity(_))
+    ));
+    let mut different = exact;
+    different
+        .descriptor
+        .implementation_version
+        .push_str(".different");
+    assert!(matches!(
+        verify_inventory(root, different),
+        Err(Error::Integrity(message)) if message.contains("declaration disagrees")
     ));
     assert!(matches!(
         repo.verify_record_roots(&[receipt.revision], limits),
