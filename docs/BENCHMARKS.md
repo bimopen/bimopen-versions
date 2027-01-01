@@ -11,6 +11,45 @@ The reports retain the original source commits and executable hashes for
 the binaries that were measured. Some source commits predate the repository
 history rewrite. The restored AGPL source tree has its own test checkpoint.
 
+## Inventory diff delivery on 100,000 synthetic files (2027-01-01)
+
+Linux x86-64, Intel Core i9-9880H, Rust 1.99.0, release CLI at
+`41c30d6`. A local repository retained one unchanged model and 100 groups
+of 1,000 files. Each file had a distinct identity and the same small
+payload. The fixture used the library with larger setup limits to add
+99 groups in one revision and the final group in the next. The measured
+CLI used its ordinary limits. Setup and compilation are excluded.
+
+The incremental comparison returned 1,000 additions in 20 pages of 50.
+Separate invocations reopened the repository and recomputed the changes
+for every page. Streaming computed the changes once. Wall time includes
+process startup, JSON delivery, parsing, order checks and hashing. Both
+modes ran once before timing. The first mode alternated between trials.
+
+| Trial | Separate invocations (ms) | One stream (ms) |
+| --- | ---: | ---: |
+| 1 | 293.743 | 14.946 |
+| 2 | 274.400 | 17.605 |
+| 3 | 262.987 | 21.345 |
+| 4 | 290.165 | 25.528 |
+| 5 | 288.123 | 21.405 |
+| Median | 288.123 | 21.345 |
+
+The ratio of medians was 13.50. Every normalized page sequence produced
+the same digest across both modes. A separate single stream from the
+model-only revision returned 100,000 additions in 2,000 pages in 998.496 ms.
+Only the incremental comparison was timed in both modes.
+
+The benchmark covers metadata delivery with shared content and clustered
+additions. It does not measure geometry, model objects, large distinct
+payloads, network transfer or peak memory. Cache state and ambient load
+were uncontrolled. The speedup includes avoiding repeated CLI startup.
+
+Reproduce with
+`cargo test --locked --release -p bimv-cli --test inventory_diff_benchmark -- --ignored --nocapture`.
+See the [runner](../crates/bimv-cli/tests/inventory_diff_benchmark.rs)
+and [fixture](../crates/bimv-cli/tests/inventory_diff_benchmark/fixture.rs).
+
 ## Visual comparison of native Casa revisions (2026-12-24)
 
 Headless Chrome on Linux used SwiftShader WebGL2 and an unoptimized local
