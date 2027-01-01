@@ -24,6 +24,30 @@ pub struct InventoryRenameRequest<'a> {
     pub message: &'a str,
 }
 
+// Two paths can touch a directory through at most two edges, including
+// when the source directory is an ancestor of the destination or vice versa.
+struct MoveDirectory<'a> {
+    tree: ProjectDirectory,
+    memory: usize,
+    changes: Vec<(&'a str, Option<DirectoryEntry>)>,
+}
+
+impl MoveDirectory<'_> {
+    fn new(
+        (tree, memory): (ProjectDirectory, usize),
+        context: &mut OperationContext<'_>,
+    ) -> Result<Self> {
+        context.reserve_staging(
+            96 + size_of::<Self>() + 2 * size_of::<(&str, Option<DirectoryEntry>)>(),
+        )?;
+        Ok(Self {
+            tree,
+            memory,
+            changes: Vec::with_capacity(2),
+        })
+    }
+}
+
 impl InventorySnapshot {
     /// Write a native staged advance that renames one artifact within its
     /// directory. The descriptor and record tree are reused by ID. The
@@ -39,8 +63,37 @@ impl InventorySnapshot {
         context: &mut OperationContext<'_>,
         output: impl Write,
     ) -> Result<InventoryPackEndpoints> {
+        self.write_inventory_move_pack(
+            request,
+            request.directory_keys,
+            limits,
+            pack_limits,
+            context,
+            output,
+        )
+    }
+
+    /// Move one artifact into an existing directory of the pinned revision.
+    /// An empty destination selects the root. The pack contains only changed
+    /// directory objects and the revision, never the artifact payload.
+    pub fn write_inventory_move_pack(
+        &self,
+        request: &InventoryRenameRequest<'_>,
+        destination: &[&str],
+        limits: InventoryPathLimits,
+        pack_limits: InventoryPackLimits,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
         let baseline = context.work().staging_bytes;
-        let result = self.prepare_inventory_rename(request, limits, pack_limits, context, output);
+        let result = self.prepare_inventory_rename(
+            request,
+            destination,
+            limits,
+            pack_limits,
+            context,
+            output,
+        );
         let staged = context.work().staging_bytes.saturating_sub(baseline);
         context.release_staging(staged)?;
         result
@@ -49,12 +102,20 @@ impl InventorySnapshot {
     fn prepare_inventory_rename(
         &self,
         request: &InventoryRenameRequest<'_>,
+        destination: &[&str],
         limits: InventoryPathLimits,
         pack_limits: InventoryPackLimits,
         context: &mut OperationContext<'_>,
         output: impl Write,
     ) -> Result<InventoryPackEndpoints> {
         check_path(request.directory_keys, limits, context)?;
+        let source = request.directory_keys;
+        if destination != source {
+            check_path(destination, limits, context)?;
+        }
+        if destination.len().max(source.len()) >= limits.max_path_segments {
+            return Err(Error::Limit("inventory move path depth"));
+        }
         check_key(request.old_key, context)?;
         check_key(request.new_key, context)?;
         check_key(request.new_name, context)?;
@@ -63,27 +124,35 @@ impl InventorySnapshot {
         }
         let root = inventory_root(self, request.base, context)?;
         let objects = self.backup_transaction().open_table(OBJECTS)?;
-        let (mut current, mut current_memory) =
-            read_retained_directory(&objects, root, limits.directory, context)?;
-        let mut parents = Vec::new();
-        for key in request.directory_keys {
-            context.charge_edges(1)?;
-            let child = match current.get(key).map(DirectoryEntry::target) {
-                Some(DirectoryTarget::Directory(id)) => id,
-                _ => {
+        let mut directories = BTreeMap::new();
+        directories.insert(
+            &source[..0],
+            MoveDirectory::new(
+                read_retained_directory(&objects, root, limits.directory, context)?,
+                context,
+            )?,
+        );
+        for path in [source, destination] {
+            for (depth, key) in path.iter().enumerate() {
+                let prefix = &path[..=depth];
+                if directories.contains_key(prefix) {
+                    continue;
+                }
+                context.charge_edges(1)?;
+                let parent = &directories[&path[..depth]].tree;
+                let Some(DirectoryTarget::Directory(id)) =
+                    parent.get(key).map(DirectoryEntry::target)
+                else {
                     return Err(Error::Invalid(
                         "inventory rename directory does not exist".into(),
                     ));
-                }
-            };
-            parents
-                .try_reserve(1)
-                .map_err(|_| Error::Limit("inventory rename parent allocation"))?;
-            parents.push((current, current_memory));
-            (current, current_memory) =
-                read_retained_directory(&objects, child, limits.directory, context)?;
+                };
+                let child = read_retained_directory(&objects, id, limits.directory, context)?;
+                directories.insert(prefix, MoveDirectory::new(child, context)?);
+            }
         }
-        let old = current
+        let old = directories[source]
+            .tree
             .get(request.old_key)
             .ok_or_else(|| Error::Invalid("inventory rename artifact does not exist".into()))?;
         let DirectoryTarget::Artifact(descriptor) = old.target() else {
@@ -96,10 +165,11 @@ impl InventorySnapshot {
             request.new_key.into(),
             old.target(),
         )?;
-        if old == &replacement {
+        if source == destination && old == &replacement {
             return Err(Error::Invalid("inventory rename has no effect".into()));
         }
-        if request.old_key != request.new_key && current.get(request.new_key).is_some() {
+        let same_key = source == destination && request.old_key == request.new_key;
+        if !same_key && directories[destination].tree.get(request.new_key).is_some() {
             return Err(Error::Invalid(
                 "inventory rename destination is occupied".into(),
             ));
@@ -130,75 +200,79 @@ impl InventorySnapshot {
         };
         let mut frames = BTreeMap::new();
         let mut payload_bytes = 0u64;
-        let mut edits = [
-            DirectoryEdit {
-                key: old.key(),
-                before: Some(old),
-                after: None,
-            },
-            DirectoryEdit {
-                key: replacement.key(),
-                before: None,
-                after: Some(&replacement),
-            },
-        ];
-        context.charge_work(current.entries().len())?;
-        let renamed_memory = current_memory
-            .checked_add(replacement.name().len())
-            .and_then(|total| total.checked_add(replacement.key().len()))
-            .ok_or(Error::Limit("inventory rename directory staging"))?;
-        context.reserve_staging(renamed_memory)?;
-        let renamed = if old.key() == replacement.key() {
-            edits[0].after = Some(&replacement);
-            current.apply_edits(&edits[..1], edit_limits)?
-        } else {
-            edits.sort_unstable_by_key(|edit| edit.key);
-            current.apply_edits(&edits, edit_limits)?
-        };
-        drop(current);
-        context.release_staging(current_memory)?;
-        let encoded = renamed.encode_native_object(limits.directory)?;
-        drop(renamed);
-        context.release_staging(renamed_memory)?;
-        let mut new_root = add_frame(
-            encoded,
-            pack_limits,
-            &mut frames,
-            &mut payload_bytes,
-            context,
-        )?;
-        for ((parent, memory), key) in parents.into_iter().zip(request.directory_keys).rev() {
-            let previous = parent
-                .get(key)
-                .ok_or_else(|| Error::Integrity("missing inventory rename parent edge".into()))?;
-            let replacement = DirectoryEntry::new(
-                previous.name().into(),
-                previous.key().into(),
-                DirectoryTarget::Directory(new_root),
-            )?;
-            context.charge_work(parent.entries().len())?;
-            context.reserve_staging(memory)?;
-            let next = parent.apply_edits(
-                &[DirectoryEdit {
+        if !same_key {
+            directories
+                .get_mut(source)
+                .expect("loaded source")
+                .changes
+                .push((request.old_key, None));
+        }
+        context.reserve_staging(replacement.name().len() + replacement.key().len())?;
+        directories
+            .get_mut(destination)
+            .expect("loaded destination")
+            .changes
+            .push((request.new_key, Some(replacement)));
+
+        // Descendants sort after their prefixes. Fold both paths into the
+        // common ancestor before encoding it, with no transient root in the pack.
+        let new_root = loop {
+            let (path, mut directory) = directories
+                .pop_last()
+                .ok_or_else(|| Error::Integrity("missing inventory move root".into()))?;
+            directory.changes.sort_unstable_by_key(|(key, _)| *key);
+            let mut next_bytes = directory.memory;
+            let mut edits = Vec::with_capacity(2);
+            for (key, after) in &directory.changes {
+                let before = directory.tree.get(key);
+                if let Some(entry) = after {
+                    next_bytes = next_bytes
+                        .checked_add(size_of::<DirectoryEntry>())
+                        .and_then(|bytes| bytes.checked_add(entry.name().len()))
+                        .and_then(|bytes| bytes.checked_add(entry.key().len()))
+                        .ok_or(Error::Limit("inventory move staging bytes"))?;
+                }
+                edits.push(DirectoryEdit {
                     key,
-                    before: Some(previous),
-                    after: Some(&replacement),
-                }],
-                edit_limits,
-            )?;
-            drop(parent);
-            context.release_staging(memory)?;
+                    before,
+                    after: after.as_ref(),
+                });
+            }
+            context.charge_work(directory.tree.entries().len())?;
+            context.reserve_staging(next_bytes)?;
+            let next = directory.tree.apply_edits(&edits, edit_limits)?;
+            drop(edits);
+            let old_memory = directory.memory;
+            drop(directory);
+            context.release_staging(old_memory)?;
             let encoded = next.encode_native_object(limits.directory)?;
             drop(next);
-            context.release_staging(memory)?;
-            new_root = add_frame(
+            context.release_staging(next_bytes)?;
+            let id = add_frame(
                 encoded,
                 pack_limits,
                 &mut frames,
                 &mut payload_bytes,
                 context,
             )?;
-        }
+            let Some((&key, parent_path)) = path.split_last() else {
+                break id;
+            };
+            let parent = directories
+                .get_mut(parent_path)
+                .ok_or_else(|| Error::Integrity("missing inventory move parent".into()))?;
+            let entry = parent
+                .tree
+                .get(key)
+                .ok_or_else(|| Error::Integrity("missing inventory move edge".into()))?;
+            context.reserve_staging(entry.name().len() + entry.key().len())?;
+            let child = DirectoryEntry::new(
+                entry.name().into(),
+                key.into(),
+                DirectoryTarget::Directory(id),
+            )?;
+            parent.changes.push((key, Some(child)));
+        };
         let mut revision = ProjectInventoryRevision {
             project: self.project(),
             transaction: request.transaction,

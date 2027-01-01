@@ -27,6 +27,10 @@ pub(crate) struct InventoryRenameArgs {
     /// Slash-separated exact keys, including the artifact being renamed.
     #[arg(long)]
     path: String,
+    /// Exact destination directory keys separated by slashes. Use an empty
+    /// string for the root. Omit to keep the current parent.
+    #[arg(long)]
+    destination: Option<String>,
     /// New display name.
     #[arg(long)]
     name: String,
@@ -45,6 +49,12 @@ pub(crate) fn rename(args: InventoryRenameArgs) -> Result<Value> {
     let (old_key, directory_keys) = path
         .split_last()
         .ok_or_else(|| Error::Invalid("inventory rename requires an artifact path".into()))?;
+    let destination = args
+        .destination
+        .as_deref()
+        .map(|path| path_keys(path, true))
+        .transpose()?;
+    let destination_keys = destination.as_deref().unwrap_or(directory_keys);
     let parent = args
         .output
         .parent()
@@ -71,8 +81,9 @@ pub(crate) fn rename(args: InventoryRenameArgs) -> Result<Value> {
             message: &args.message,
         };
         let mut output = BufWriter::new(temporary.as_file_mut());
-        let endpoints = snapshot.write_inventory_rename_pack(
+        let endpoints = snapshot.write_inventory_move_pack(
             &request,
+            destination_keys,
             PATH_LIMITS,
             crate::inventory_pack::LIMITS,
             &mut context,

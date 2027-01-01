@@ -588,7 +588,12 @@ streams an opaque artifact to a new file, preserving its exact bytes. It
 requires the compatible built-in opaque adapter and leaves existing files
 in place. `bimv inventory-pack rename REPO OUTPUT --base BASE --path KEYS
 --name NAME --key KEY --transaction ID` prepares a rename in the same
-directory. Supply the display name and exact lookup key separately.
+directory by default. Supply the display name and exact lookup key separately.
+Add `--destination plans/details` to move the file into that existing
+directory, or `--destination ''` to return it to the root. The destination
+is a slash-separated list of exact parent keys. A missing parent or an
+occupied target rejects the pack. Empty source directories remain in the
+inventory. The original path stays available at the previous revision.
 The pack contains the changed directories and revision. The artifact and
 its records retain their IDs. The branch moves only on application.
 

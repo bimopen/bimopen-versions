@@ -1019,4 +1019,188 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         true,
     );
     assert_eq!(std::fs::read(nested_output).unwrap(), nested_bytes);
+
+    let move_base = nested_result["head"].as_str().unwrap();
+    let before_move = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "report.bin",
+        ],
+        true,
+    );
+    let move_pack = directory.path().join("move-report.pack");
+    let move_tx = TransactionId::from_bytes([50; 16]).to_string();
+    let move_report = |destination: &str, key: &str, success| {
+        run(
+            &[
+                "inventory-pack",
+                "rename",
+                path(&edited_peer),
+                path(&move_pack),
+                "--base",
+                move_base,
+                "--path",
+                "report.bin",
+                "--destination",
+                destination,
+                "--name",
+                "Moved report",
+                "--key",
+                key,
+                "--transaction",
+                &move_tx,
+            ],
+            success,
+        )
+    };
+    move_report("plans/missing", "report.bin", false);
+    assert!(!move_pack.exists());
+    move_report("plans/details", "detail.bin", false);
+    assert!(!move_pack.exists());
+    assert_eq!(
+        run(&["inventory", "inspect", path(&edited_peer)], true)["head"],
+        move_base
+    );
+    let moved = move_report("plans/details", "report.bin", true);
+    assert!(std::fs::metadata(&move_pack).unwrap().len() < 16 * 1024);
+    let moved_tip = moved["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&edited_peer),
+            path(&move_pack),
+            "main",
+            "--base",
+            move_base,
+            "--head",
+            moved_tip,
+        ],
+        true,
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(&edited_peer)], true)["parents"],
+        serde_json::json!([move_base])
+    );
+    let moved_descriptor = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "plans/details/report.bin",
+        ],
+        true,
+    );
+    assert_eq!(moved_descriptor["artifact"], before_move["artifact"]);
+    let historical = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "report.bin",
+            "--revision",
+            move_base,
+        ],
+        true,
+    );
+    assert_eq!(historical["artifact"], before_move["artifact"]);
+    run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "report.bin",
+        ],
+        false,
+    );
+    let moved_output = directory.path().join("moved-report.bin");
+    run(
+        &[
+            "inventory",
+            "checkout",
+            path(&edited_peer),
+            path(&moved_output),
+            "--path",
+            "plans/details/report.bin",
+        ],
+        true,
+    );
+    assert_eq!(std::fs::read(moved_output).unwrap(), report);
+
+    let back_pack = directory.path().join("move-report-back.pack");
+    let back = run(
+        &[
+            "inventory-pack",
+            "rename",
+            path(&edited_peer),
+            path(&back_pack),
+            "--base",
+            moved_tip,
+            "--path",
+            "plans/details/report.bin",
+            "--destination",
+            "",
+            "--name",
+            "Report.bin",
+            "--key",
+            "report.bin",
+            "--transaction",
+            &TransactionId::from_bytes([51; 16]).to_string(),
+        ],
+        true,
+    );
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&edited_peer),
+            path(&back_pack),
+            "main",
+            "--base",
+            moved_tip,
+            "--head",
+            back["head"].as_str().unwrap(),
+        ],
+        true,
+    );
+    let returned = run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "report.bin",
+        ],
+        true,
+    );
+    assert_eq!(returned["artifact"], before_move["artifact"]);
+    run(
+        &[
+            "inventory",
+            "artifact",
+            path(&edited_peer),
+            "--path",
+            "plans/details/report.bin",
+        ],
+        false,
+    );
+    let returned_output = directory.path().join("returned-report.bin");
+    run(
+        &[
+            "inventory",
+            "checkout",
+            path(&edited_peer),
+            path(&returned_output),
+            "--path",
+            "report.bin",
+        ],
+        true,
+    );
+    assert_eq!(std::fs::read(returned_output).unwrap(), report);
 }
