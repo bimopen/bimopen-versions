@@ -50,6 +50,17 @@ impl DirectoryEntry {
     }
 }
 
+/// A changed immediate child in the order of its portable name key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryChange<'a> {
+    Added(&'a DirectoryEntry),
+    Removed(&'a DirectoryEntry),
+    Modified {
+        before: &'a DirectoryEntry,
+        after: &'a DirectoryEntry,
+    },
+}
+
 /// A directory in canonical key order with unique immediate child names.
 #[derive(Debug, Eq, PartialEq)]
 pub struct ProjectDirectory {
@@ -85,6 +96,38 @@ impl ProjectDirectory {
         &self.entries
     }
 
+    /// Stream changed immediate children in key order without loading targets.
+    /// A rename to a different key appears as a removal and an addition.
+    pub fn changes<'a>(&'a self, next: &'a Self) -> impl Iterator<Item = DirectoryChange<'a>> + 'a {
+        use std::cmp::Ordering;
+
+        let mut before = self.entries.iter().peekable();
+        let mut after = next.entries.iter().peekable();
+        std::iter::from_fn(move || {
+            loop {
+                match (before.peek(), after.peek()) {
+                    (Some(old), Some(new)) => match old.key.cmp(&new.key) {
+                        Ordering::Less => return before.next().map(DirectoryChange::Removed),
+                        Ordering::Greater => return after.next().map(DirectoryChange::Added),
+                        Ordering::Equal => {
+                            let old = before.next().expect("entry was present");
+                            let new = after.next().expect("entry was present");
+                            if old != new {
+                                return Some(DirectoryChange::Modified {
+                                    before: old,
+                                    after: new,
+                                });
+                            }
+                        }
+                    },
+                    (Some(_), None) => return before.next().map(DirectoryChange::Removed),
+                    (None, Some(_)) => return after.next().map(DirectoryChange::Added),
+                    (None, None) => return None,
+                }
+            }
+        })
+    }
+
     /// Find a child by its portable name key.
     pub fn get(&self, key: &str) -> Option<&DirectoryEntry> {
         self.entries
@@ -117,6 +160,43 @@ mod tests {
         assert_eq!(directory.get("models"), Some(&models));
         assert_eq!(directory.get("missing"), None);
         assert_eq!(directory.entries(), [docs, models]);
+    }
+
+    #[test]
+    fn streams_only_changed_entries_in_key_order() {
+        let target = DirectoryTarget::Artifact(ContentId::from_bytes([1; 32]));
+        let entry =
+            |name: &str, key: &str| DirectoryEntry::new(name.into(), key.into(), target).unwrap();
+        let removed = entry("a.md", "a.md");
+        let before = entry("b.md", "b.md");
+        let after = entry("B.md", "b.md");
+        let unchanged = DirectoryEntry::new(
+            "models".into(),
+            "models".into(),
+            DirectoryTarget::Directory(ContentId::from_bytes([2; 32])),
+        )
+        .unwrap();
+        let added = entry("z.md", "z.md");
+        let old = ProjectDirectory::new(
+            vec![unchanged.clone(), removed.clone(), before.clone()],
+            3,
+            64,
+        )
+        .unwrap();
+        let new =
+            ProjectDirectory::new(vec![added.clone(), after.clone(), unchanged], 3, 64).unwrap();
+        assert_eq!(
+            old.changes(&new).collect::<Vec<_>>(),
+            [
+                DirectoryChange::Removed(&removed),
+                DirectoryChange::Modified {
+                    before: &before,
+                    after: &after,
+                },
+                DirectoryChange::Added(&added),
+            ]
+        );
+        assert_eq!(old.changes(&old).next(), None);
     }
 
     #[test]
