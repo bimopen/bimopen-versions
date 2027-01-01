@@ -239,11 +239,18 @@ impl InventoryVerification {
     }
 }
 
+#[derive(Clone, Copy)]
+struct StagedInventoryVerification {
+    endpoints: crate::project_directory::InventoryPackEndpoints,
+    legacy_root: Option<ContentId>,
+}
+
 struct Inspector<'a, T> {
     objects: T,
     alternate_objects: Option<PinnedObjectTable>,
     inventory: InventoryVerification,
     inventory_edges: u64,
+    missing_inventory_root: Option<ContentId>,
     transactions: T,
     // Optional only in declared event formats; selected closures must enforce
     // the same namespace exclusion as complete-snapshot transaction scans.
@@ -740,6 +747,9 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                             "project artifact declaration disagrees with record tree".into(),
                         ));
                     }
+                    if self.missing_inventory_root == Some(record_root) {
+                        self.missing_inventory_root = None;
+                    }
                     self.finish_structural(id, Summary::simple(codec::PROJECT_ARTIFACT))?;
                 }
                 Work::Finish(id, Finish::Node(node)) => {
@@ -922,7 +932,7 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
         &[ContentId],
         ExpectedKind,
         Option<PinnedObjectTable>,
-        Option<crate::project_directory::InventoryPackEndpoints>,
+        Option<StagedInventoryVerification>,
     ),
     limits: MaintenanceLimits,
     start: Instant,
@@ -945,11 +955,11 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     let mut inspector = Inspector {
         objects: tables.objects,
         alternate_objects,
-        inventory: provisional_inventory.map_or(
-            InventoryVerification::Disabled,
-            InventoryVerification::Staged,
-        ),
+        inventory: provisional_inventory.map_or(InventoryVerification::Disabled, |scope| {
+            InventoryVerification::Staged(scope.endpoints)
+        }),
         inventory_edges: 0,
+        missing_inventory_root: provisional_inventory.and_then(|scope| scope.legacy_root),
         transactions: tables.transactions,
         ref_events: tables.ref_events,
         source_ref_events: tables.source_ref_events,
@@ -963,6 +973,11 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     };
     for root in roots {
         inspector.inspect(*root, Some(kind))?;
+    }
+    if inspector.missing_inventory_root.is_some() {
+        return Err(Error::Integrity(
+            "first project inventory does not include the previous model records".into(),
+        ));
     }
     done(&inspector.summaries, inspector.report)
 }
@@ -1016,6 +1031,7 @@ pub(crate) fn verify_snapshot(
         alternate_objects: None,
         inventory,
         inventory_edges: 0,
+        missing_inventory_root: None,
         transactions,
         ref_events: if profile.has_ref_events() {
             Some(tx.open_table(crate::schema::REF_EVENTS)?)
@@ -1327,6 +1343,16 @@ impl Repository {
         staged: &crate::project_directory::StagedInventoryPack,
         limits: MaintenanceLimits,
     ) -> Result<PreparedNativeInventoryClosure> {
+        self.prepare_staged_native_inventory_transition(head, staged, limits, None)
+    }
+
+    pub(crate) fn prepare_staged_native_inventory_transition(
+        &self,
+        head: ContentId,
+        staged: &crate::project_directory::StagedInventoryPack,
+        limits: MaintenanceLimits,
+        legacy_root: Option<ContentId>,
+    ) -> Result<PreparedNativeInventoryClosure> {
         let start = Instant::now();
         if staged.endpoints().head != head {
             return Err(Error::Integrity("inventory pack head disagrees".into()));
@@ -1360,7 +1386,10 @@ impl Repository {
                 &[head],
                 ExpectedKind::Exact(codec::PROJECT_REVISION),
                 Some(staged_objects),
-                Some(staged.endpoints()),
+                Some(StagedInventoryVerification {
+                    endpoints: staged.endpoints(),
+                    legacy_root,
+                }),
             ),
             limits,
             start,

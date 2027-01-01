@@ -559,21 +559,7 @@ impl Repository {
         path: impl AsRef<Path>,
         limits: MaintenanceLimits,
     ) -> Result<BackupReport> {
-        let path = path.as_ref();
-        let parent = parent_of(path);
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        let report = {
-            let mut output = BufWriter::new(temporary.as_file_mut());
-            let report = self.write_backup(&mut output, limits)?;
-            output.flush()?;
-            report
-        };
-        temporary.as_file().sync_all()?;
-        temporary
-            .persist_noclobber(path)
-            .map_err(|e| Error::Io(e.error))?;
-        sync_directory(parent)?;
-        Ok(report)
+        export_backup_file(path.as_ref(), |output| self.write_backup(output, limits))
     }
     /// Restore into a new directory only. The archive never supplies filesystem
     /// paths. Verify in isolated staging before publishing the database.
@@ -1088,6 +1074,39 @@ impl crate::InventorySnapshot {
             Instant::now(),
         )
     }
+}
+
+impl crate::InventorySnapshot {
+    /// Export a complete inventory backup to a new file.
+    pub fn export_inventory_backup(
+        &self,
+        path: impl AsRef<Path>,
+        limits: MaintenanceLimits,
+    ) -> Result<BackupReport> {
+        export_backup_file(path.as_ref(), |output| {
+            self.write_inventory_backup(output, limits)
+        })
+    }
+}
+
+fn export_backup_file(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<BackupReport>,
+) -> Result<BackupReport> {
+    let parent = parent_of(path);
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let report = {
+        let mut output = BufWriter::new(temporary.as_file_mut());
+        let report = write(&mut output)?;
+        output.flush()?;
+        report
+    };
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| Error::Io(error.error))?;
+    sync_directory(parent)?;
+    Ok(report)
 }
 
 fn open_backup_input(source: &Path, limits: MaintenanceLimits) -> Result<BufReader<File>> {

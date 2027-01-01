@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use bimv_core::{
+    Change, CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository,
+    TransactionId,
+    adapter::{
+        AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
+        codec::{encode_declaration, manifest_id},
+        opaque::OpaqueAdapter,
+    },
+    project_directory::{
+        DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, InventoryPackEndpoints,
+        InventoryPackLimits, ProjectArtifact, ProjectDirectory, write_experimental_inventory_pack,
+    },
+    revision::{ProjectInventoryRevision, StoredRevisionEnvelope},
+};
+use serde_json::Value;
+use std::{path::Path, process::Command, time::Duration};
+
+fn path(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn run(args: &[&str], success: bool) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.success(),
+        success,
+        "{args:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if success {
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+    } else {
+        Value::Null
+    }
+}
+
+struct FixedClock;
+impl Clock for FixedClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+#[test]
+fn explicit_transition_backs_up_and_restores_one_shared_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let repository_path = directory.path().join("repo");
+    let project = ProjectId::from_bytes([31; 16]);
+    let repo = Repository::create(&repository_path, project).unwrap();
+    let declaration = AdapterDeclaration {
+        project,
+        lineage: Vec::new(),
+        descriptor: OpaqueAdapter::default().descriptor().clone(),
+    };
+    let mut context =
+        OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled).unwrap();
+    let manifest = encode_declaration(&declaration, &mut context).unwrap();
+    let base = repo
+        .commit(&CommitRequest {
+            branch: "main".into(),
+            expected_head: None,
+            transaction: TransactionId::from_bytes([32; 16]),
+            message: "Initial model".into(),
+            changes: vec![
+                Change {
+                    element: ElementId::from_bytes([33; 16]),
+                    expected: None,
+                    value: Some(b"retained contents".to_vec()),
+                },
+                Change {
+                    element: manifest_id(),
+                    expected: None,
+                    value: Some(manifest),
+                },
+            ],
+        })
+        .unwrap()
+        .revision;
+    repo.upgrade_merge_dag(MaintenanceLimits::default())
+        .unwrap();
+    repo.upgrade_ref_events(MaintenanceLimits::default())
+        .unwrap();
+    let artifact = ProjectArtifact {
+        identity: ContentId::hash(b"model artifact"),
+        declaration,
+        record_root: repo.revision(base).unwrap().root,
+    }
+    .encode_native_object(&mut context)
+    .unwrap();
+    let artifact_id = ContentId::hash(&artifact);
+    let entries = vec![
+        DirectoryEntry::new(
+            "model".into(),
+            "model".into(),
+            DirectoryTarget::Artifact(artifact_id),
+        )
+        .unwrap(),
+    ];
+    drop(repo);
+
+    let inventory = ProjectDirectory::new(entries, 4, 64)
+        .unwrap()
+        .encode_native_object(DirectoryEncodingLimits {
+            max_entries: 4,
+            max_name_bytes: 64,
+            max_encoded_bytes: 512,
+        })
+        .unwrap();
+    let root = ContentId::hash(&inventory);
+    let revision = StoredRevisionEnvelope::Inventory(ProjectInventoryRevision {
+        project,
+        transaction: TransactionId::from_bytes([34; 16]),
+        parents: vec![base],
+        directory_root: root,
+        request: ContentId::hash(b"inventory CLI transition"),
+        message: "First project inventory".into(),
+    })
+    .encode()
+    .unwrap();
+    let head = ContentId::hash(&revision);
+    let endpoints = InventoryPackEndpoints { base, head };
+    let mut frames = [
+        (root, inventory.as_slice()),
+        (head, revision.as_slice()),
+        (artifact_id, artifact.as_slice()),
+    ];
+    frames.sort_unstable_by_key(|frame| frame.0);
+    let pack_path = directory.path().join("transition.pack");
+    let file = std::fs::File::create(&pack_path).unwrap();
+    write_experimental_inventory_pack(
+        file,
+        endpoints,
+        &frames,
+        InventoryPackLimits {
+            max_objects: 3,
+            max_object_bytes: 1024,
+            max_total_bytes: 2048,
+        },
+    )
+    .unwrap();
+
+    let base_text = base.to_string();
+    let head_text = head.to_string();
+    let mut args = vec![
+        "inventory-pack",
+        "transition",
+        path(&repository_path),
+        path(&pack_path),
+        "main",
+        "--base",
+        &base_text,
+        "--head",
+        &head_text,
+    ];
+    run(&args, false);
+    assert_eq!(
+        Repository::open(&repository_path)
+            .unwrap()
+            .head("main")
+            .unwrap(),
+        Some(base)
+    );
+    args.push("--confirm-transition");
+    run(&args, true);
+    assert!(Repository::open(&repository_path).is_err());
+
+    let inspection = run(&["inventory", "inspect", path(&repository_path)], true);
+    assert_eq!(inspection["head"], head_text);
+    assert_eq!(inspection["parents"], serde_json::json!([base_text]));
+    assert_eq!(inspection["content"]["root"], root.to_string());
+
+    let archive = directory.path().join("inventory.backup");
+    let backup = run(
+        &[
+            "inventory",
+            "backup",
+            path(&repository_path),
+            path(&archive),
+        ],
+        true,
+    );
+    let snapshot = backup["inventory_backup"]["snapshot"].as_str().unwrap();
+    let restored_path = directory.path().join("restored");
+    run(
+        &[
+            "inventory",
+            "restore",
+            path(&archive),
+            path(&restored_path),
+            "--project",
+            &project.to_string(),
+            "--snapshot",
+            snapshot,
+        ],
+        true,
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(&restored_path)], true),
+        inspection
+    );
+}

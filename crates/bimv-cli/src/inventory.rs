@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use bimv_core::{ContentId, InventorySnapshot, ProjectId, Repository, Result};
+use clap::Subcommand;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Subcommand)]
+pub(crate) enum InventoryCommand {
+    /// Inspect a protected inventory repository through an exact branch head.
+    Inspect {
+        repository: PathBuf,
+        #[arg(long, default_value = "main")]
+        branch: String,
+    },
+    /// Export a verified inventory archive to a new file.
+    Backup {
+        repository: PathBuf,
+        output: PathBuf,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+    /// Restore an exact inventory archive into a new protected directory.
+    Restore {
+        archive: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        project: ProjectId,
+        #[arg(long)]
+        snapshot: ContentId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+}
+
+pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
+    match command {
+        InventoryCommand::Inspect { repository, branch } => {
+            use bimv_core::revision::RevisionContent;
+            let snapshot = InventorySnapshot::open(repository)?;
+            let head = snapshot.head(&branch)?;
+            let revision = head.map(|id| snapshot.revision(id)).transpose()?;
+            let content = match revision.as_ref().map(|revision| revision.content()) {
+                Some(RevisionContent::Records(root)) => json!({"kind": "records", "root": root}),
+                Some(RevisionContent::Inventory(root)) => {
+                    json!({"kind": "inventory", "root": root})
+                }
+                None => Value::Null,
+            };
+            Ok(json!({
+                "project": snapshot.project(),
+                "branch": branch,
+                "head": head,
+                "parents": revision.as_ref().map(|revision| revision.parents()),
+                "content": content,
+            }))
+        }
+        InventoryCommand::Backup {
+            repository,
+            output,
+            limits,
+        } => {
+            let snapshot = InventorySnapshot::open(repository)?;
+            let report = snapshot.export_inventory_backup(output, limits.limits())?;
+            Ok(json!({"inventory_backup": report}))
+        }
+        InventoryCommand::Restore {
+            archive,
+            destination,
+            project,
+            snapshot,
+            limits,
+        } => {
+            let limits = limits.limits();
+            let cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
+            let (input, _) =
+                crate::input::open_regular(&archive, cap, "inventory backup", "backup bytes")?;
+            let (_, report) = Repository::restore_inventory_backup(
+                std::io::BufReader::new(input),
+                &destination,
+                project,
+                snapshot,
+                limits,
+            )?;
+            Ok(json!({"inventory_restore": report}))
+        }
+    }
+}

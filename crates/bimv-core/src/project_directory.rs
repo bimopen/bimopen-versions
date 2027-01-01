@@ -27,6 +27,8 @@ pub use native_pack::StagedInventoryPack;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_preflight;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_publish;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native_preflight::{
     InventoryMetadataPreflight, InventoryPayloadCommitment, InventoryPreflightLimits,
 };

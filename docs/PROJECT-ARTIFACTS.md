@@ -542,7 +542,7 @@ The core opaque adapter versions, compares and restores exact bytes for
 one file. The local WebUI opens a standalone opaque README, license, text,
 PNG or CSV at an exact saved revision. It supports formatted Markdown with tables and a source view,
 side-by-side PNG comparison, bounded CSV tables and exact downloads for
-opaque files. The operational repository still has a single model or file projection.
+opaque files. Ordinary repository writes still use a single model or file projection.
 The experimental inventory code can encode directories, descriptors and
 mixed-parent revision envelopes, copy a changed path, plan sparse
 metadata and reconstruct opaque bytes from pinned native record trees.
@@ -564,6 +564,17 @@ reopen the cache, receive missing blocks and stream frames into a
 disposable database with bounded reads. Successful framing and staging
 do not authorize native publication. The generic archive publication
 route refuses this experimental carrier.
+For local testing, `bimv inventory-pack verify REPO PACK --base BASE --head HEAD`
+checks the native object closure. An explicit `inventory-pack transition` with
+the branch name and `--confirm-transition` can publish the first inventory in a
+protected reference-event draft. The inventory keeps the previous branch head
+as its sole parent and must include the same model record tree when that tree
+is nonempty. The artifact declaration must match the tree's retained manifest.
+The transition commits the objects, receipt, branch head and profile marker
+together. Use `bimv inventory inspect`, `inventory backup` and
+`inventory restore` for the resulting profile. Routine inventory editing,
+pack generation from a working directory and remote publication remain open.
+
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter
 contract](ADAPTER-CONTRACT.md), [opaque file workflow](OPAQUE-FILES.md) and

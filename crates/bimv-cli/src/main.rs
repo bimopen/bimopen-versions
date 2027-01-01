@@ -10,6 +10,7 @@ mod editor_service;
 mod exchange;
 mod import_records;
 mod input;
+mod inventory;
 mod inventory_pack;
 mod merge_base_cache;
 mod opaque;
@@ -78,6 +79,11 @@ enum Command {
     Exchange {
         #[command(subcommand)]
         command: exchange::ExchangeCommand,
+    },
+    /// Inspect, back up and restore native project inventories.
+    Inventory {
+        #[command(subcommand)]
+        command: inventory::InventoryCommand,
     },
     /// Inspect experimental project inventory packs.
     InventoryPack {
@@ -500,6 +506,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         Command::Bimopen { command } => bimopen::run(command)?,
         Command::Opaque { command } => opaque::run(command)?,
         Command::Exchange { command } => exchange::run(command)?,
+        Command::Inventory { command } => inventory::run(command)?,
         Command::InventoryPack { command } => inventory_pack::run(command)?,
         Command::Revert { command } => revert::run(command)?,
         Command::Review { command } => review::run(command)?,
