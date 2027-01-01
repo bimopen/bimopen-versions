@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use bimv_core::{
-    Change, CommitRequest, ContentId, ElementId, MaintenanceLimits, ProjectId, Repository,
-    TransactionId,
+    ContentId, MaintenanceLimits, ProjectId, Repository, TransactionId,
     adapter::{
         AdapterDeclaration, Clock, ModelAdapter, NeverCancelled, OperationContext, OperationLimits,
-        codec::{encode_declaration, manifest_id},
         opaque::OpaqueAdapter,
     },
     project_directory::{
@@ -53,7 +51,27 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     let directory = tempfile::tempdir().unwrap();
     let repository_path = directory.path().join("repo");
     let project = ProjectId::from_bytes([31; 16]);
-    let repo = Repository::create(&repository_path, project).unwrap();
+    drop(Repository::create(&repository_path, project).unwrap());
+    let original = directory.path().join("original.bin");
+    let payload = b"\x00inventory artifact\n\xff";
+    std::fs::write(&original, payload).unwrap();
+    let saved = run(
+        &[
+            "opaque",
+            "save",
+            path(&repository_path),
+            path(&original),
+            "--transaction",
+            &TransactionId::from_bytes([32; 16]).to_string(),
+        ],
+        true,
+    );
+    let base: ContentId = saved["receipt"]["revision"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let repo = Repository::open(&repository_path).unwrap();
     let declaration = AdapterDeclaration {
         project,
         lineage: Vec::new(),
@@ -61,28 +79,6 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     };
     let mut context =
         OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled).unwrap();
-    let manifest = encode_declaration(&declaration, &mut context).unwrap();
-    let base = repo
-        .commit(&CommitRequest {
-            branch: "main".into(),
-            expected_head: None,
-            transaction: TransactionId::from_bytes([32; 16]),
-            message: "Initial model".into(),
-            changes: vec![
-                Change {
-                    element: ElementId::from_bytes([33; 16]),
-                    expected: None,
-                    value: Some(b"retained contents".to_vec()),
-                },
-                Change {
-                    element: manifest_id(),
-                    expected: None,
-                    value: Some(manifest),
-                },
-            ],
-        })
-        .unwrap()
-        .revision;
     repo.upgrade_merge_dag(MaintenanceLimits::default())
         .unwrap();
     repo.upgrade_ref_events(MaintenanceLimits::default())
@@ -202,6 +198,25 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         saved_artifact["declaration"]["project"],
         project.to_string()
     );
+
+    let destination = directory.path().join("checked-out.bin");
+    let checkout_args = [
+        "inventory",
+        "checkout",
+        path(&repository_path),
+        path(&destination),
+        "--path",
+        "model",
+        "--revision",
+        &head_text,
+    ];
+    let checkout = run(&checkout_args, true);
+    assert_eq!(checkout["artifact"], artifact_id.to_string());
+    assert_eq!(checkout["file_bytes"], payload.len());
+    assert_eq!(std::fs::read(&destination).unwrap(), payload);
+    std::fs::write(&destination, b"existing bytes").unwrap();
+    run(&checkout_args, false);
+    assert_eq!(std::fs::read(&destination).unwrap(), b"existing bytes");
 
     let archive = directory.path().join("inventory.backup");
     let backup = run(

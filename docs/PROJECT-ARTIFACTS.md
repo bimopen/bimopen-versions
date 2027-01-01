@@ -576,7 +576,10 @@ together. Use `bimv inventory inspect`, `inventory backup` and
 one directory at a branch head or exact revision, and `inventory artifact`
 returns a selected artifact's declaration and record root. Use the same
 exact revision and directory path for each page when passing `--after`.
-Paths use the exact keys stored in the inventory. Routine inventory editing,
+Paths use the exact keys stored in the inventory. `bimv inventory checkout`
+streams an opaque artifact to a new file, preserving its exact bytes. It
+requires the compatible built-in opaque adapter and leaves existing files
+in place. Routine inventory editing,
 pack generation from a working directory and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;

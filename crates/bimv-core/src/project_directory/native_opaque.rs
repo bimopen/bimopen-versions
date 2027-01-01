@@ -16,13 +16,21 @@ use crate::{
 };
 use redb::ReadableTable;
 
-struct ArtifactRecords<T> {
+pub(super) struct ArtifactRecords<T> {
     objects: T,
     root: ContentId,
     declaration_blob: ContentId,
 }
 
 impl<T: ReadableTable<&'static [u8], &'static [u8]>> ArtifactRecords<T> {
+    pub(super) fn new(objects: T, root: ContentId, declaration_blob: ContentId) -> Self {
+        Self {
+            objects,
+            root,
+            declaration_blob,
+        }
+    }
+
     fn deliver(
         &self,
         key: crate::ElementId,
@@ -177,11 +185,7 @@ impl Repository {
                 ));
             }
         }
-        let source = ArtifactRecords {
-            objects,
-            root,
-            declaration_blob,
-        };
+        let source = ArtifactRecords::new(objects, root, declaration_blob);
         let report = read(&source, context)?;
         context.check()?;
         self.check_storage_health()?;

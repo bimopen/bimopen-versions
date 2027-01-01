@@ -108,9 +108,9 @@ impl ByteSource for Input {
     }
 }
 
-struct Output<W> {
-    writer: W,
-    bytes: usize,
+pub(crate) struct Output<W> {
+    pub(crate) writer: W,
+    pub(crate) bytes: usize,
 }
 impl<W: Write> ByteSink for Output<W> {
     fn write(&mut self, bytes: &[u8], cx: &mut OperationContext<'_>) -> CoreResult<()> {

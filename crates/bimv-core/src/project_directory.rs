@@ -31,6 +31,8 @@ mod native_publish;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_snapshot_artifacts;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_snapshot_checkout;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native_preflight::{
     InventoryMetadataPreflight, InventoryPayloadCommitment, InventoryPreflightLimits,
 };

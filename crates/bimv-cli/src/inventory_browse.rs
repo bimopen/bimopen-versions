@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PATH_LIMITS: InventoryPathLimits = InventoryPathLimits {
+pub(crate) const PATH_LIMITS: InventoryPathLimits = InventoryPathLimits {
     max_path_segments: 64,
     directory: DirectoryEncodingLimits {
         max_entries: 100_000,
@@ -25,8 +25,8 @@ const PATH_LIMITS: InventoryPathLimits = InventoryPathLimits {
 };
 
 #[derive(Args)]
-struct InventorySelection {
-    repository: PathBuf,
+pub(crate) struct InventorySelection {
+    pub(crate) repository: PathBuf,
     /// Resolve this exact inventory revision.
     #[arg(long, conflicts_with = "branch")]
     revision: Option<ContentId>,
@@ -36,7 +36,10 @@ struct InventorySelection {
 }
 
 impl InventorySelection {
-    fn resolve(&self, snapshot: &InventorySnapshot) -> Result<(ContentId, Option<&str>)> {
+    pub(crate) fn resolve(
+        &self,
+        snapshot: &InventorySnapshot,
+    ) -> Result<(ContentId, Option<&str>)> {
         if let Some(revision) = self.revision {
             return Ok((revision, None));
         }
@@ -72,14 +75,14 @@ pub(crate) struct InventoryArtifactArgs {
     path: String,
 }
 
-struct BrowseClock(Instant);
+pub(crate) struct BrowseClock(pub(crate) Instant);
 impl Clock for BrowseClock {
     fn now(&self) -> Duration {
         self.0.elapsed()
     }
 }
 
-fn operation_limits() -> OperationLimits {
+pub(crate) fn operation_limits() -> OperationLimits {
     OperationLimits {
         max_metadata_bytes: 64 << 20,
         max_input_bytes: 64 << 20,
@@ -89,7 +92,7 @@ fn operation_limits() -> OperationLimits {
     }
 }
 
-fn path_keys(path: &str, allow_root: bool) -> Result<Vec<&str>> {
+pub(crate) fn path_keys(path: &str, allow_root: bool) -> Result<Vec<&str>> {
     if path.is_empty() && allow_root {
         return Ok(Vec::new());
     }

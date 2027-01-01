@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryCommand {
+    /// Restore the exact bytes of an opaque artifact to a new file.
+    Checkout(crate::inventory_checkout::InventoryCheckoutArgs),
     /// List the entries of a directory in a saved project revision.
     List(crate::inventory_browse::InventoryDirectoryArgs),
     /// Read the declaration and record root of a saved artifact.
@@ -40,6 +42,7 @@ pub(crate) enum InventoryCommand {
 
 pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
     match command {
+        InventoryCommand::Checkout(args) => crate::inventory_checkout::checkout(args),
         InventoryCommand::List(args) => crate::inventory_browse::list(args),
         InventoryCommand::Artifact(args) => crate::inventory_browse::artifact(args),
         InventoryCommand::Inspect { repository, branch } => {
