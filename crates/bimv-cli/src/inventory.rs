@@ -10,6 +10,8 @@ use std::path::PathBuf;
 pub(crate) enum InventoryCommand {
     /// Pull from another accessible inventory copy without merging divergent work.
     Pull(crate::inventory_pull::PullArgs),
+    /// Poll a trusted local copy and emit one JSON event per pass.
+    Watch(crate::inventory_pull::WatchArgs),
     /// Restore the exact bytes of an opaque artifact to a new file.
     Checkout(crate::inventory_checkout::InventoryCheckoutArgs),
     /// List the entries of a directory in a saved project revision.
@@ -46,6 +48,7 @@ pub(crate) enum InventoryCommand {
 
 pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
     match command {
+        InventoryCommand::Watch(args) => crate::inventory_pull::watch(args),
         InventoryCommand::Pull(args) => crate::inventory_pull::pull(args),
         InventoryCommand::Checkout(args) => crate::inventory_checkout::checkout(args),
         InventoryCommand::List(args) => crate::inventory_browse::list(args),

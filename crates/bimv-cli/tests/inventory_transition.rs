@@ -1867,6 +1867,63 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     let inspect = |repo: &Path| run(&["inventory", "inspect", path(repo)], true)["head"].clone();
     assert_eq!(inspect(&direct), tip);
     assert_eq!(inspect(&divergent), alternate_tip);
+    for fetch_only in [false, true] {
+        let local = scratch.join(format!("inventory-watch-{fetch_only}"));
+        restore(archive, snapshot, &local);
+        let mut args = vec![
+            "inventory",
+            "watch",
+            path(&local),
+            path(&direct),
+            "--project",
+            &project,
+            "--attempts",
+            "2",
+            "--interval-seconds",
+            "1",
+        ];
+        if fetch_only {
+            args.push("--fetch-only");
+        } else {
+            let wrong = ProjectId::from_bytes([99; 16]).to_string();
+            assert_ne!(wrong, project);
+            let mut mismatch = args.clone();
+            mismatch[5] = &wrong;
+            run(&mismatch, false);
+            assert_eq!(inspect(&local), base);
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_bimv"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?} {output:?}");
+        let events: Vec<Value> = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2, "{events:?}");
+        let first = &events[0]["result"];
+        let second = &events[1]["result"];
+        assert_eq!(second["pack_bytes"], 0);
+        if fetch_only {
+            assert_eq!(first["action"], "received");
+            assert_eq!(second["action"], "already_received");
+            assert_eq!(inspect(&local), base);
+            let branch = format!("received/closure/{tip}");
+            assert_eq!(
+                run(
+                    &["inventory", "inspect", path(&local), "--branch", &branch],
+                    true
+                )["head"],
+                tip
+            );
+        } else {
+            assert_eq!(first["action"], "fast_forward");
+            assert_eq!(second["action"], "up_to_date");
+            assert_eq!(inspect(&local), tip);
+        }
+    }
     let pull = ["inventory", "pull", path(&pulled), path(&direct)];
     let mut preview = pull.to_vec();
     preview.push("--dry-run");

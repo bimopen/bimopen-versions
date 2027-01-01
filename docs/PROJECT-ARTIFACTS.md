@@ -701,6 +701,27 @@ also includes database overhead. A repeat can rebuild the same pack.
 This is a one-way local draft operation without network discovery,
 peer authentication or shared admission.
 
+### Follow a trusted copy
+
+Run `bimv inventory watch LOCAL PEER --project PROJECT --fetch-only` to
+receive changes on separate branches for review. Omit `--fetch-only`
+to permit fast forwards. Both modes keep divergent work separate.
+The same `--fetch-only` option works for a single `inventory pull`.
+
+The foreground process opens fresh snapshots every five seconds by default,
+checks both project IDs and emits a JSON line per pass. Use
+`--interval-seconds N` to change the delay or `--attempts N` to limit
+the number of passes. Unchanged tips reuse the previous ancestry decision
+after checking the tip receipts. An existing received reference at the
+expected revision reports `already_received` without rebuilding the pack.
+These checks do not replace a full integrity scan.
+
+A busy repository or a concurrent branch update triggers a bounded retry
+with increasing delay. The default failure threshold is eight consecutive
+interruptions. Other errors stop the process. This command requires two
+trusted, accessible local copies. It does not discover network peers,
+modify the source or merge automatically.
+
 ### Merge divergent copies
 
 Use `bimv inventory-pack merge REPO OUTPUT --ours LOCAL --theirs INCOMING
