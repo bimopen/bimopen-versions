@@ -184,15 +184,16 @@ enum Work {
     Enter(ContentId, Option<ExpectedKind>),
     Finish(ContentId, Finish),
 }
-type RefEventIndex = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
+type PinnedObjectTable = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
 
 struct Inspector<'a, T> {
     objects: T,
+    alternate_objects: Option<PinnedObjectTable>,
     transactions: T,
     // Optional only in declared event formats; selected closures must enforce
     // the same namespace exclusion as complete-snapshot transaction scans.
     ref_events: Option<T>,
-    source_ref_events: Option<&'a RefEventIndex>,
+    source_ref_events: Option<&'a PinnedObjectTable>,
     summaries: redb::Table<'a, &'static [u8], &'static [u8]>,
     // Each active structural object owns a pending Finish item. The existing
     // pending-work limit bounds this set, including for long histories.
@@ -286,10 +287,16 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                     if self.active.contains(&id) {
                         return Err(Error::Integrity("cyclic object dependency".into()));
                     }
-                    let row = self
-                        .objects
-                        .get(id.as_bytes().as_slice())?
-                        .ok_or(Error::Missing(id))?;
+                    let key = id.as_bytes().as_slice();
+                    let row = match self.objects.get(key)? {
+                        Some(row) => row,
+                        None => self
+                            .alternate_objects
+                            .as_ref()
+                            .ok_or(Error::Missing(id))?
+                            .get(key)?
+                            .ok_or(Error::Missing(id))?,
+                    };
                     let bytes = row.value();
                     if bytes.len() as u64 > self.limits.max_object_bytes {
                         return Err(Error::Limit("inspection object bytes"));
@@ -570,7 +577,7 @@ pub(crate) fn verify_selected_revisions(
 
 pub(crate) struct IntegrityTables<'a, T> {
     /// Optional independent source namespace for shared pull frontiers.
-    pub(crate) source_ref_events: Option<&'a RefEventIndex>,
+    pub(crate) source_ref_events: Option<&'a PinnedObjectTable>,
     pub(crate) objects: T,
     pub(crate) transactions: T,
     pub(crate) ref_events: Option<T>,
@@ -625,7 +632,7 @@ pub(crate) fn verify_selected_tables_then<T: ReadableTable<&'static [u8], &'stat
         tables,
         project,
         allow_merge,
-        (revisions, ExpectedKind::RevisionFamily),
+        (revisions, ExpectedKind::RevisionFamily, None),
         limits,
         start,
         done,
@@ -636,12 +643,12 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     tables: IntegrityTables<'_, T>,
     project: ProjectId,
     allow_merge: bool,
-    selected: (&[ContentId], ExpectedKind),
+    selected: (&[ContentId], ExpectedKind, Option<PinnedObjectTable>),
     limits: MaintenanceLimits,
     start: Instant,
     done: impl FnOnce(&redb::Table<'_, &'static [u8], &'static [u8]>, VerificationReport) -> Result<U>,
 ) -> Result<U> {
-    let (roots, kind) = selected;
+    let (roots, kind, alternate_objects) = selected;
     limits.deadline(start)?;
     if roots.is_empty() {
         return Err(Error::Invalid("empty selected object closure".into()));
@@ -657,6 +664,7 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     scratch_tx.set_durability(Durability::None)?;
     let mut inspector = Inspector {
         objects: tables.objects,
+        alternate_objects,
         transactions: tables.transactions,
         ref_events: tables.ref_events,
         source_ref_events: tables.source_ref_events,
@@ -715,6 +723,7 @@ pub(crate) fn verify_snapshot(
     let mut inspector = Inspector {
         source_ref_events: None,
         objects,
+        alternate_objects: None,
         transactions,
         ref_events: if profile.has_ref_events() {
             Some(tx.open_table(crate::schema::REF_EVENTS)?)
@@ -895,7 +904,7 @@ impl Repository {
     ) -> Result<VerificationReport> {
         let start = Instant::now();
         let tx = self.db.begin_read()?;
-        self.verify_record_roots_at(&tx, roots, limits, start)
+        self.verify_record_roots_at(&tx, roots, limits, start, None)
     }
 
     /// Check experimental inventory metadata and its referenced native record
@@ -951,7 +960,7 @@ impl Repository {
             return Ok(empty_report(self.project, 0, 0));
         }
         let tx = self.db.begin_read()?;
-        let report = self.verify_record_roots_at(&tx, &roots, limits, start)?;
+        let report = self.verify_record_roots_at(&tx, &roots, limits, start, None)?;
         let objects = tx.open_table(OBJECTS)?;
         for (root, expected) in roots.into_iter().zip(declarations) {
             let actual = tree::get_with(Some(root), crate::adapter::codec::manifest_id(), |id| {
@@ -971,12 +980,106 @@ impl Repository {
         Ok(report)
     }
 
+    /// Verify exact native record roots across retained objects and staged pack
+    /// frames, using one pinned read per store. Staging fills only absences.
+    /// No repository objects or references are changed.
+    pub fn verify_experimental_staged_record_roots(
+        &self,
+        roots: &[ContentId],
+        staged: &crate::project_directory::StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        let start = Instant::now();
+        self.check_storage_health()?;
+        let tx = self.db.begin_read()?;
+        let staged_tx = staged.begin_read()?;
+        let staged_objects =
+            crate::project_directory::StagedInventoryPack::open_frames(&staged_tx)?;
+        let report =
+            self.verify_record_roots_at(&tx, roots, limits, start, Some(staged_objects))?;
+        self.check_storage_health()?;
+        limits.deadline(start)?;
+        Ok(report)
+    }
+
+    /// Verify the record closure and exact stored declarations selected by
+    /// a metadata preflight. This is read-only and never authorizes intake.
+    pub fn verify_experimental_inventory_preflight(
+        &self,
+        preflight: &crate::project_directory::InventoryMetadataPreflight,
+        staged: &crate::project_directory::StagedInventoryPack,
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        let start = Instant::now();
+        if preflight.endpoints() != staged.endpoints()
+            || preflight.revision().project != self.project
+        {
+            return Err(Error::Integrity(
+                "inventory preflight binding disagrees".into(),
+            ));
+        }
+        self.check_storage_health()?;
+        let tx = self.db.begin_read()?;
+        let profile = crate::schema::read_profile(&tx)?;
+        preflight.capabilities().check(self.project, profile)?;
+        let refs = tx.open_table(REFS)?;
+        let head = refs.get(preflight.branch())?.ok_or(Error::HeadChanged)?;
+        if read_head(head.value())? != Some(preflight.endpoints().base) {
+            return Err(Error::HeadChanged);
+        }
+        let payloads = preflight.payloads();
+        if payloads.len() > limits.max_pending_work {
+            return Err(Error::Limit("project inventory payload roots"));
+        }
+        let mut roots = Vec::new();
+        roots
+            .try_reserve_exact(payloads.len())
+            .map_err(|_| Error::Limit("project inventory payload roots allocation"))?;
+        roots.extend(payloads.iter().map(|payload| payload.record_root));
+        let staged_tx = staged.begin_read()?;
+        let alternate = crate::project_directory::StagedInventoryPack::open_frames(&staged_tx)?;
+        let report = if roots.is_empty() {
+            empty_report(self.project, 0, 0)
+        } else {
+            self.verify_record_roots_at(&tx, &roots, limits, start, Some(alternate))?
+        };
+        let objects = tx.open_table(OBJECTS)?;
+        let alternate = crate::project_directory::StagedInventoryPack::open_frames(&staged_tx)?;
+        for payload in payloads {
+            let actual = tree::get_with(
+                Some(payload.record_root),
+                crate::adapter::codec::manifest_id(),
+                |id| {
+                    limits.deadline(start)?;
+                    let key = id.as_bytes().as_slice();
+                    let row = match objects.get(key)? {
+                        Some(row) => row,
+                        None => alternate.get(key)?.ok_or(Error::Missing(id))?,
+                    };
+                    Node::decode(row.value())
+                },
+            )?;
+            if actual != Some(payload.declaration_blob) {
+                return Err(Error::Integrity(
+                    "project artifact declaration disagrees with record tree".into(),
+                ));
+            }
+        }
+        self.check_storage_health()?;
+        if self.head(preflight.branch())? != Some(preflight.endpoints().base) {
+            return Err(Error::HeadChanged);
+        }
+        limits.deadline(start)?;
+        Ok(report)
+    }
+
     fn verify_record_roots_at(
         &self,
         tx: &ReadTransaction,
         roots: &[ContentId],
         limits: MaintenanceLimits,
         start: Instant,
+        alternate_objects: Option<PinnedObjectTable>,
     ) -> Result<VerificationReport> {
         crate::schema::read_profile(tx)?;
         if tx
@@ -997,7 +1100,7 @@ impl Repository {
             },
             self.project,
             false,
-            (roots, ExpectedKind::Exact(codec::NODE)),
+            (roots, ExpectedKind::Exact(codec::NODE), alternate_objects),
             limits,
             start,
             |_, report| Ok(report),
@@ -1016,6 +1119,64 @@ impl Repository {
 mod tests {
     use super::*;
     use crate::{Change, CommitRequest};
+    #[test]
+    fn verifies_staged_record_node_with_retained_blob() {
+        use crate::project_directory::{
+            InventoryPackEndpoints, InventoryPackLimits, StagedInventoryPack,
+            write_experimental_inventory_pack,
+        };
+        let (_temp, repository) = repo();
+        let blob = b"retained contents";
+        let retained = repository
+            .commit(&CommitRequest {
+                branch: "main".into(),
+                expected_head: None,
+                transaction: TransactionId::from_bytes([1; 16]),
+                message: "Retain a blob".into(),
+                changes: vec![Change {
+                    element: ElementId::from_bytes([1; 16]),
+                    expected: None,
+                    value: Some(blob.to_vec()),
+                }],
+            })
+            .unwrap()
+            .revision;
+        let node = Node {
+            key: ElementId::from_bytes([2; 16]),
+            value: Repository::blob_id(blob),
+            left: None,
+            right: None,
+        }
+        .encode();
+        let root = ContentId::hash(&node);
+        let endpoints = InventoryPackEndpoints {
+            base: retained,
+            head: ContentId::hash(b"head"),
+        };
+        let pack_limits = InventoryPackLimits {
+            max_objects: 1,
+            max_object_bytes: 256,
+            max_total_bytes: 1024,
+        };
+        let mut bytes = Vec::new();
+        write_experimental_inventory_pack(&mut bytes, endpoints, &[(root, &node)], pack_limits)
+            .unwrap();
+        let staged = StagedInventoryPack::stage(bytes.as_slice(), endpoints, pack_limits).unwrap();
+        let limits = MaintenanceLimits::default();
+        assert!(
+            matches!(repository.verify_record_roots(&[root], limits), Err(Error::Missing(id)) if id == root)
+        );
+        let report = repository
+            .verify_experimental_staged_record_roots(&[root], &staged, limits)
+            .unwrap();
+        assert_eq!(report.nodes, 1);
+        assert_eq!(report.blobs, 1);
+        assert_eq!(repository.head("main").unwrap(), Some(retained));
+        assert!(
+            matches!(repository.verify_record_roots(&[root], limits), Err(Error::Missing(id)) if id == root)
+        );
+    }
+
     fn repo() -> (tempfile::TempDir, Repository) {
         let t = tempfile::TempDir::new().unwrap();
         let r = Repository::create(t.path().join("repo"), ProjectId::from_bytes([1; 16])).unwrap();

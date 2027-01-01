@@ -23,6 +23,12 @@ mod native_pack;
 mod native_payload;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native_pack::StagedInventoryPack;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_preflight;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use native_preflight::{
+    InventoryMetadataPreflight, InventoryPayloadCommitment, InventoryPreflightLimits,
+};
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
 mod merge_tree;

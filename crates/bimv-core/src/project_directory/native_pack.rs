@@ -44,6 +44,16 @@ impl StagedInventoryPack {
         Ok(Self { db, endpoints })
     }
 
+    pub(crate) fn begin_read(&self) -> Result<redb::ReadTransaction> {
+        Ok(self.db.begin_read()?)
+    }
+
+    pub(crate) fn open_frames(
+        read: &redb::ReadTransaction,
+    ) -> Result<redb::ReadOnlyTable<&'static [u8], &'static [u8]>> {
+        Ok(read.open_table(FRAMES)?)
+    }
+
     pub fn endpoints(&self) -> InventoryPackEndpoints {
         self.endpoints
     }
