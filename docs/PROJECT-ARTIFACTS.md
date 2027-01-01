@@ -579,7 +579,13 @@ exact revision and directory path for each page when passing `--after`.
 Paths use the exact keys stored in the inventory. `bimv inventory checkout`
 streams an opaque artifact to a new file, preserving its exact bytes. It
 requires the compatible built-in opaque adapter and leaves existing files
-in place. `bimv inventory-pack apply REPO PACK BRANCH --base BASE --head HEAD`
+in place. `bimv inventory-pack rename REPO OUTPUT --base BASE --path KEYS
+--name NAME --key KEY --transaction ID` prepares a rename in the same
+directory. Supply the display name and exact lookup key separately.
+The pack contains the changed directories and revision. The artifact and
+its records retain their IDs. The branch moves only on application.
+
+`bimv inventory-pack apply REPO PACK BRANCH --base BASE --head HEAD`
 can advance a protected inventory branch from its exact current head. It
 requires the head's first parent to be that base. Objects already present
 can be reused, and an immediate retry of the same pack returns the saved

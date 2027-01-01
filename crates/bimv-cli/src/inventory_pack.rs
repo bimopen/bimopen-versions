@@ -16,7 +16,7 @@ use std::{
 };
 
 const MAX_PACK_BYTES: usize = 256 << 20;
-const LIMITS: InventoryPackLimits = InventoryPackLimits {
+pub(crate) const LIMITS: InventoryPackLimits = InventoryPackLimits {
     max_objects: 100_000,
     max_object_bytes: 16 << 20,
     max_total_bytes: MAX_PACK_BYTES as u64,
@@ -24,6 +24,8 @@ const LIMITS: InventoryPackLimits = InventoryPackLimits {
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryPackCommand {
+    /// Prepare a compact artifact rename pack without moving a branch.
+    Rename(crate::inventory_rename::InventoryRenameArgs),
     /// Apply a revision to a protected local inventory branch.
     Apply(crate::inventory_apply::InventoryApplyArgs),
     /// Check experimental pack framing, endpoints and object IDs without importing it.
@@ -64,6 +66,7 @@ pub(crate) enum InventoryPackCommand {
 
 pub(crate) fn run(command: InventoryPackCommand) -> Result<Value> {
     match command {
+        InventoryPackCommand::Rename(args) => crate::inventory_rename::rename(args),
         InventoryPackCommand::Apply(args) => crate::inventory_apply::apply(args),
         InventoryPackCommand::Inspect { path, base, head } => {
             inspect(&path, InventoryPackEndpoints { base, head })

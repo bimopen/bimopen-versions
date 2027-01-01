@@ -15,6 +15,7 @@ mod inventory_apply;
 mod inventory_browse;
 mod inventory_checkout;
 mod inventory_pack;
+mod inventory_rename;
 mod merge_base_cache;
 mod opaque;
 mod rebase;

@@ -113,7 +113,7 @@ impl InventorySnapshot {
     }
 }
 
-fn inventory_root(
+pub(super) fn inventory_root(
     snapshot: &InventorySnapshot,
     revision: ContentId,
     context: &mut OperationContext<'_>,
@@ -127,7 +127,7 @@ fn inventory_root(
     }
 }
 
-fn check_path(
+pub(super) fn check_path(
     keys: &[&str],
     limits: InventoryPathLimits,
     context: &mut OperationContext<'_>,
@@ -142,7 +142,7 @@ fn check_path(
     Ok(())
 }
 
-fn check_key(key: &str, context: &mut OperationContext<'_>) -> Result<()> {
+pub(super) fn check_key(key: &str, context: &mut OperationContext<'_>) -> Result<()> {
     if key.len() > context.limits().max_key_bytes {
         return Err(Error::Limit("inventory directory key bytes"));
     }
@@ -153,7 +153,7 @@ fn check_key(key: &str, context: &mut OperationContext<'_>) -> Result<()> {
     Ok(())
 }
 
-fn read_directory(
+pub(super) fn read_directory(
     objects: &impl ReadableTable<&'static [u8], &'static [u8]>,
     id: ContentId,
     limits: DirectoryEncodingLimits,

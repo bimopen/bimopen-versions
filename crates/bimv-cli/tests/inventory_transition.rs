@@ -218,58 +218,31 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     run(&checkout_args, false);
     assert_eq!(std::fs::read(&destination).unwrap(), b"existing bytes");
 
-    let renamed = ProjectDirectory::new(
-        vec![
-            DirectoryEntry::new(
-                "renamed-model".into(),
-                "renamed-model".into(),
-                DirectoryTarget::Artifact(artifact_id),
-            )
-            .unwrap(),
-        ],
-        4,
-        64,
-    )
-    .unwrap()
-    .encode_native_object(DirectoryEncodingLimits {
-        max_entries: 4,
-        max_name_bytes: 64,
-        max_encoded_bytes: 512,
-    })
-    .unwrap();
-    let renamed_root = ContentId::hash(&renamed);
-    let next_revision = StoredRevisionEnvelope::Inventory(ProjectInventoryRevision {
-        project,
-        transaction: TransactionId::from_bytes([35; 16]),
-        parents: vec![head],
-        directory_root: renamed_root,
-        request: ContentId::hash(b"rename the model"),
-        message: "Rename the model".into(),
-    })
-    .encode()
-    .unwrap();
-    let next_head = ContentId::hash(&next_revision);
-    let next_head_text = next_head.to_string();
     let next_pack = directory.path().join("advance.pack");
-    let mut frames = [
-        (renamed_root, renamed.as_slice()),
-        (next_head, next_revision.as_slice()),
-    ];
-    frames.sort_unstable_by_key(|frame| frame.0);
-    write_experimental_inventory_pack(
-        std::fs::File::create(&next_pack).unwrap(),
-        InventoryPackEndpoints {
-            base: head,
-            head: next_head,
-        },
-        &frames,
-        InventoryPackLimits {
-            max_objects: 2,
-            max_object_bytes: 1024,
-            max_total_bytes: 2048,
-        },
-    )
-    .unwrap();
+    let rename = run(
+        &[
+            "inventory-pack",
+            "rename",
+            path(&repository_path),
+            path(&next_pack),
+            "--base",
+            &head_text,
+            "--path",
+            "model",
+            "--name",
+            "Modèle 東京",
+            "--key",
+            "renamed-model",
+            "--transaction",
+            &TransactionId::from_bytes([35; 16]).to_string(),
+        ],
+        true,
+    );
+    let next_head_text = rename["head"].as_str().unwrap().to_owned();
+    assert_eq!(
+        run(&["inventory", "inspect", path(&repository_path)], true)["head"],
+        head_text
+    );
     let apply = [
         "inventory-pack",
         "apply",
@@ -301,6 +274,10 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     );
     let inspection = run(&["inventory", "inspect", path(&repository_path)], true);
     assert_eq!(inspection["head"], next_head_text);
+    let listed = run(&["inventory", "list", path(&repository_path)], true);
+    assert_eq!(listed["entries"][0]["name"], "Modèle 東京");
+    assert_eq!(listed["entries"][0]["key"], "renamed-model");
+    assert_eq!(listed["entries"][0]["id"], artifact_id.to_string());
     assert_eq!(inspection["parents"], serde_json::json!([head_text]));
     let historical = run(
         &[
