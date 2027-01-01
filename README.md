@@ -21,6 +21,8 @@ model and its documents in one offline pack, including both sides of a merge.
 Use `bimv inventory pull LOCAL PEER --dry-run` to preview a pull between
 two trusted local copies. Omit `--dry-run` to advance the local branch
 or save divergent work on a separate branch for review.
+Find incoming branches with `bimv inventory branches LOCAL --received-only`
+and read their history with `bimv inventory log LOCAL --branch NAME`.
 An experimental [SSH watcher](docs/RESUMABLE-TRANSFER.md#follow-a-published-inventory-branch-over-ssh)
 can follow a published branch and retain incoming revisions for review.
 On transfer, the receiver checks history and file integrity. Design validation remains

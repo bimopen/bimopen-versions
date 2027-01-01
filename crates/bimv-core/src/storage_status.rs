@@ -223,6 +223,20 @@ impl InventorySnapshot {
         self.project
     }
 
+    /// List branch names and heads from this pinned snapshot, optionally
+    /// restricted to received references. The cursor is an exclusive name
+    /// boundary. This checks reference framing, not revision closure.
+    pub fn branch_page(
+        &self,
+        after: Option<&str>,
+        limit: u16,
+        received_only: bool,
+    ) -> Result<crate::BranchPage> {
+        crate::repository::read_branch_page(after, limit, received_only, || {
+            Ok(self.transaction.open_table(crate::repository::REFS)?)
+        })
+    }
+
     pub fn head(&self, branch: &str) -> Result<Option<ContentId>> {
         crate::repository::branch_name(branch)?;
         let refs = self.transaction.open_table(crate::repository::REFS)?;

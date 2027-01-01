@@ -15,6 +15,26 @@ use redb::ReadableTable;
 use std::time::{Duration, Instant};
 
 impl InventorySnapshot {
+    /// List a pinned revision and its ancestors, including legacy model
+    /// revisions. The default order visits children before parents. Selecting
+    /// first-parent history skips secondary merge edges. Both walks check
+    /// revision metadata and receipts without reading model payloads.
+    pub fn inventory_log(
+        &self,
+        tip: ContentId,
+        first_parent: bool,
+        limits: GraphLimits,
+    ) -> Result<GraphResult<Vec<ContentId>>> {
+        let mut store = SnapshotRevisionStore::open(self, [], Instant::now())?;
+        crate::revision_graph::stored_inventory_log(
+            &mut store,
+            self.project(),
+            tip,
+            first_parent,
+            limits,
+        )
+    }
+
     /// Find all maximal common ancestors of two exact inventory revisions in
     /// this pinned snapshot. Ancestors may be legacy model revisions. The
     /// traversal follows revision parents only and never chooses a virtual
@@ -55,16 +75,16 @@ impl InventorySnapshot {
 
 type SnapshotTable = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
 
-struct SnapshotRevisionStore {
+struct SnapshotRevisionStore<const N: usize = 2> {
     objects: SnapshotTable,
     transactions: SnapshotTable,
     events: SnapshotTable,
-    tips: [ContentId; 2],
+    tips: [ContentId; N],
     started: Instant,
 }
 
-impl SnapshotRevisionStore {
-    fn open(snapshot: &InventorySnapshot, tips: [ContentId; 2], started: Instant) -> Result<Self> {
+impl<const N: usize> SnapshotRevisionStore<N> {
+    fn open(snapshot: &InventorySnapshot, tips: [ContentId; N], started: Instant) -> Result<Self> {
         let tx = snapshot.backup_transaction();
         Ok(Self {
             objects: tx.open_table(OBJECTS)?,
@@ -131,7 +151,7 @@ impl SnapshotRevisionStore {
     }
 }
 
-impl RevisionStore for SnapshotRevisionStore {
+impl<const N: usize> RevisionStore for SnapshotRevisionStore<N> {
     fn read_revision(&mut self, id: ContentId, max_bytes: usize) -> Result<Vec<u8>> {
         let row = self
             .objects

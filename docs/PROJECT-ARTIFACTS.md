@@ -678,6 +678,27 @@ The base must already exist locally. Receiving a pack does not merge it.
 For large or interrupted transfers, use the [resumable inventory workflow](RESUMABLE-TRANSFER.md#multi-file-inventory-packs)
 over SSH or removable media. The receiving step retains a separate branch.
 
+### Find received work and inspect history
+
+Use `bimv inventory branches REPO --received-only` to list received
+references. Without the filter the list includes working branches.
+Use `--after NAME` with the returned `next_after` to continue in name order.
+Each branch page observes the current names and heads.
+
+Run `bimv inventory log REPO --branch NAME` to read messages and ordered
+parent IDs, including earlier record-based versions. The default branch
+is `main`. Children precede their parents and shared ancestors appear
+once. Use `--first-parent` to follow only the first parent at each merge.
+Both commands return 50 rows by default and accept `--limit` from 1 to 128.
+
+Continue a log with `--revision HEAD --after ID` using the previous
+`head` and `next_after` and the same traversal mode. The ID must be in
+that traversal. Each invocation checks the selected revision graph and
+receipts, without inspecting file payloads. For long histories use
+`--stream` for one JSON line per page from a single pinned traversal.
+Graph limits still apply to the entire selected history. Transaction IDs
+do not establish human authorship.
+
 ### Pull from another local copy
 
 Run `bimv inventory pull LOCAL PEER --dry-run` to compare two accessible

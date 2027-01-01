@@ -1777,6 +1777,8 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     );
     assert_eq!(capture("after-conflict.backup"), before);
 
+    exercise_merge_log(merge_source, merge_tip, intermediate, alternate_tip, base);
+
     // A receiver may start at the shared ancestor or the second parent.
     // In both cases the pack must carry the missing first-parent history.
     for (label, from) in [("ancestor", base), ("second", alternate_tip)] {
@@ -2033,6 +2035,42 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     );
     let received = run(&receive, true);
     let received_branch = received["branch"].as_str().unwrap();
+    let repo = path(&divergent);
+    let first = run(&["inventory", "branches", repo, "--limit", "1"], true);
+    assert_eq!(
+        first["branches"],
+        serde_json::json!([{"name":"main","head":alternate_tip}])
+    );
+    assert_eq!(first["next_after"], "main");
+    let rest = run(&["inventory", "branches", repo, "--after", "main"], true);
+    assert_eq!(
+        rest["branches"],
+        serde_json::json!([{"name":received_branch,"head":tip}])
+    );
+    assert!(rest["next_after"].is_null());
+    let filtered = run(&["inventory", "branches", repo, "--received-only"], true);
+    assert_eq!(filtered["branches"], rest["branches"]);
+    run(
+        &[
+            "inventory",
+            "branches",
+            repo,
+            "--received-only",
+            "--after",
+            "main",
+        ],
+        false,
+    );
+    let history = run(
+        &["inventory", "log", repo, "--branch", received_branch],
+        true,
+    );
+    assert_eq!(history["head"], tip);
+    assert_eq!(
+        history["revisions"][0]["message"],
+        "Edit renamed report and add local notes"
+    );
+
     assert_eq!(received_branch, format!("received/closure/{tip}"));
     assert_eq!(run(&receive, true)["receipt"]["replayed"], true);
     assert_eq!(
@@ -2316,5 +2354,67 @@ exec "$TEST_BIMV" exchange transfer serve-inventory "$TEST_SOURCE" --project "$T
     assert_eq!(
         run(&["inventory", "inspect", path(local)], true)["head"],
         base
+    );
+}
+
+fn exercise_merge_log(repo: &Path, head: &str, left: &str, right: &str, base: &str) {
+    let repo = path(repo);
+    let log = |args: &[&str], ok| {
+        let mut command = vec!["inventory", "log", repo];
+        command.extend_from_slice(args);
+        run(&command, ok)
+    };
+    let page = log(&["--revision", head, "--limit", "1"], true);
+    assert_eq!(page["head"], head);
+    assert_eq!(page["next_after"], head);
+    let revisions = page["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0]["id"], head);
+    assert_eq!(revisions[0]["parents"], serde_json::json!([left, right]));
+    assert_eq!(revisions[0]["kind"], "inventory");
+    let rest = log(&["--revision", head, "--after", head], true);
+    let rows = rest["revisions"].as_array().unwrap();
+    assert_eq!(rows[0]["id"], left.min(right));
+    assert_eq!(rows[1]["id"], left.max(right));
+    assert_eq!(rows[2]["id"], base);
+    assert_eq!(rows.last().unwrap()["kind"], "records");
+    let oldest = rows.last().unwrap()["id"].as_str().unwrap();
+    let original = log(&["--revision", oldest], true);
+    assert_eq!(original["revisions"][0], *rows.last().unwrap());
+    let stream = Command::new(env!("CARGO_BIN_EXE_bimv"))
+        .args([
+            "inventory",
+            "log",
+            repo,
+            "--revision",
+            head,
+            "--stream",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(stream.status.success(), "{stream:?}");
+    let streamed: Vec<Value> = std::str::from_utf8(&stream.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let result = serde_json::from_str::<Value>(line).unwrap();
+            assert_eq!(result["result"]["revisions"].as_array().unwrap().len(), 1);
+            result["result"]["revisions"][0].clone()
+        })
+        .collect();
+    assert_eq!(streamed[0], revisions[0]);
+    assert_eq!(streamed[1..], rows[..]);
+    assert!(rest["next_after"].is_null());
+    let linear = log(&["--revision", head, "--first-parent"], true);
+    let chain = linear["revisions"].as_array().unwrap();
+    assert_eq!(chain[0], revisions[0]);
+    assert_eq!(chain[1]["id"], left);
+    assert_eq!(chain[2..], rows[2..]);
+    log(&["--after", head], false);
+    log(
+        &["--revision", head, "--first-parent", "--after", right],
+        false,
     );
 }

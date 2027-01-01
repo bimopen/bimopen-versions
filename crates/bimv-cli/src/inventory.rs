@@ -8,6 +8,19 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryCommand {
+    /// List branch names and heads, optionally limited to received work.
+    Branches {
+        repository: PathBuf,
+        #[arg(long)]
+        received_only: bool,
+        /// Exclusive branch name boundary.
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u16,
+    },
+    /// Read saved revision messages, including history before inventory conversion.
+    Log(crate::inventory_browse::LogArgs),
     /// Pull from another accessible inventory copy without merging divergent work.
     Pull(crate::inventory_pull::PullArgs),
     /// Poll a trusted local copy and emit one JSON event per pass.
@@ -48,6 +61,20 @@ pub(crate) enum InventoryCommand {
 
 pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
     match command {
+        InventoryCommand::Branches {
+            repository,
+            received_only,
+            after,
+            limit,
+        } => {
+            let snapshot = InventorySnapshot::open(repository)?;
+            let page = snapshot.branch_page(after.as_deref(), limit, received_only)?;
+            Ok(
+                json!({"project":snapshot.project(),"branches":page.branches,
+                "next_after":page.next_after,"received_only":received_only}),
+            )
+        }
+        InventoryCommand::Log(args) => crate::inventory_browse::log(args),
         InventoryCommand::Watch(args) => crate::inventory_pull::watch(args),
         InventoryCommand::Pull(args) => crate::inventory_pull::pull(args),
         InventoryCommand::Checkout(args) => crate::inventory_checkout::checkout(args),

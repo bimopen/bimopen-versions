@@ -635,7 +635,15 @@ pub fn first_parent_log(
     tip: ContentId,
     limits: GraphLimits,
 ) -> Result<GraphResult<Vec<ContentId>>> {
-    let mut budget = Budget::new(limits);
+    first_parent_log_budgeted(store, project, tip, Budget::new(limits))
+}
+
+fn first_parent_log_budgeted(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tip: ContentId,
+    mut budget: Budget,
+) -> Result<GraphResult<Vec<ContentId>>> {
     let graph = load(store, project, &[tip], true, &mut budget)?;
     let mut value = Vec::new();
     let mut next = Some(tip);
@@ -659,7 +667,15 @@ pub fn topological_log(
     tips: &[ContentId],
     limits: GraphLimits,
 ) -> Result<GraphResult<Vec<ContentId>>> {
-    let mut budget = Budget::new(limits);
+    topological_log_budgeted(store, project, tips, Budget::new(limits))
+}
+
+fn topological_log_budgeted(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tips: &[ContentId],
+    mut budget: Budget,
+) -> Result<GraphResult<Vec<ContentId>>> {
     let graph = load(store, project, tips, false, &mut budget)?;
     let value = topo(store, &graph, &mut budget)?;
     budget.check(store)?;
@@ -668,6 +684,24 @@ pub fn topological_log(
         report: budget.report,
     })
 }
+
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub(crate) fn stored_inventory_log(
+    store: &mut impl RevisionStore,
+    project: ProjectId,
+    tip: ContentId,
+    first_parent: bool,
+    limits: GraphLimits,
+) -> Result<GraphResult<Vec<ContentId>>> {
+    let mut budget = Budget::new(limits);
+    budget.encoding = RevisionEncoding::Inventory;
+    if first_parent {
+        first_parent_log_budgeted(store, project, tip, budget)
+    } else {
+        topological_log_budgeted(store, project, &[tip], budget)
+    }
+}
+
 /// All maximal common ancestors, sorted by identity. Criss-cross histories can
 /// return multiple bases; this function never chooses a semantic virtual base.
 pub fn merge_bases(

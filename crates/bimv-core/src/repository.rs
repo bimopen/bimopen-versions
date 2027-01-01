@@ -59,6 +59,55 @@ pub struct BranchPage {
     pub next_after: Option<String>,
 }
 
+pub(crate) fn read_branch_page(
+    after: Option<&str>,
+    limit: u16,
+    received_only: bool,
+    open_refs: impl FnOnce() -> Result<redb::ReadOnlyTable<&'static str, &'static [u8]>>,
+) -> Result<BranchPage> {
+    const RECEIVED_PREFIX: &str = "received/";
+    if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&limit) {
+        return Err(Error::Limit("branch page size"));
+    }
+    if let Some(name) = after {
+        branch_name(name)?;
+        if received_only && !name.starts_with(RECEIVED_PREFIX) {
+            return Err(Error::Invalid("cursor must name a received branch".into()));
+        }
+    }
+    let refs = open_refs()?;
+    let mut rows = if received_only {
+        // In lexicographic order, '0' follows '/', so this interval
+        // contains exactly the names beginning with the received prefix.
+        let start = after.map_or(Included(RECEIVED_PREFIX), Excluded);
+        refs.range::<&str>((start, Excluded("received0")))?
+    } else {
+        match after {
+            Some(name) => refs.range::<&str>((Excluded(name), Unbounded))?,
+            None => refs.iter()?,
+        }
+    };
+    let mut branches = Vec::with_capacity(usize::from(limit));
+    for row in rows.by_ref().take(usize::from(limit)) {
+        let (key, value) = row?;
+        let name = key.value();
+        branch_name(name).map_err(|_| Error::Integrity("invalid stored branch name".into()))?;
+        branches.push(BranchHead {
+            name: name.to_owned(),
+            head: read_head(value.value())?,
+        });
+    }
+    let next_after = if rows.next().transpose()?.is_some() {
+        branches.last().map(|row| row.name.clone())
+    } else {
+        None
+    };
+    Ok(BranchPage {
+        branches,
+        next_after,
+    })
+}
+
 /// Declared native format family. This is storage metadata, not trust or shared
 /// admission. Reading a supported profile never authenticates its roots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -591,52 +640,14 @@ impl Repository {
         received_only: bool,
         wait_for_floor: bool,
     ) -> Result<BranchPage> {
-        const RECEIVED_PREFIX: &str = "received/";
-        if !(1..=MAX_BRANCH_PAGE_ROWS).contains(&limit) {
-            return Err(Error::Limit("branch page size"));
-        }
-        if let Some(name) = after {
-            branch_name(name)?;
-            if received_only && !name.starts_with(RECEIVED_PREFIX) {
-                return Err(Error::Invalid("cursor must name a received branch".into()));
-            }
-        }
-        let tx = if wait_for_floor {
-            self.db.begin_read()?
-        } else {
-            self.db.try_begin_read()?
-        };
-        crate::merge_store::project(&tx.open_table(META)?, self)?;
-        let refs = tx.open_table(REFS)?;
-        let mut rows = if received_only {
-            // In lexicographic order, '0' follows '/', so this interval
-            // contains exactly the names beginning with the received prefix.
-            let start = after.map_or(Included(RECEIVED_PREFIX), Excluded);
-            refs.range::<&str>((start, Excluded("received0")))?
-        } else {
-            match after {
-                Some(name) => refs.range::<&str>((Excluded(name), Unbounded))?,
-                None => refs.iter()?,
-            }
-        };
-        let mut branches = Vec::with_capacity(usize::from(limit));
-        for row in rows.by_ref().take(usize::from(limit)) {
-            let (key, value) = row?;
-            let name = key.value();
-            branch_name(name).map_err(|_| Error::Integrity("invalid stored branch name".into()))?;
-            branches.push(BranchHead {
-                name: name.to_owned(),
-                head: read_head(value.value())?,
-            });
-        }
-        let next_after = if rows.next().transpose()?.is_some() {
-            branches.last().map(|row| row.name.clone())
-        } else {
-            None
-        };
-        Ok(BranchPage {
-            branches,
-            next_after,
+        read_branch_page(after, limit, received_only, || {
+            let tx = if wait_for_floor {
+                self.db.begin_read()?
+            } else {
+                self.db.try_begin_read()?
+            };
+            crate::merge_store::project(&tx.open_table(META)?, self)?;
+            Ok(tx.open_table(REFS)?)
         })
     }
     pub fn create_branch(&self, branch: &str, from: Option<ContentId>) -> Result<()> {

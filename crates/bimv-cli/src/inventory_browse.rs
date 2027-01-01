@@ -53,6 +53,73 @@ impl InventorySelection {
 }
 
 #[derive(Args)]
+pub(crate) struct LogArgs {
+    #[command(flatten)]
+    selection: InventorySelection,
+    /// Follow parent zero only. The output still shows every parent ID.
+    #[arg(long)]
+    first_parent: bool,
+    /// Exclusive ID from the same head and traversal order.
+    #[arg(long, requires = "revision")]
+    after: Option<ContentId>,
+    /// Emit every remaining page from one pinned graph traversal.
+    #[arg(long)]
+    pub(crate) stream: bool,
+    #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=128))]
+    limit: u16,
+}
+
+pub(crate) fn log(args: LogArgs) -> Result<Value> {
+    use bimv_core::{revision::StoredRevisionEnvelope, revision_graph::GraphLimits};
+    use std::io::Write;
+    let snapshot = InventorySnapshot::open(&args.selection.repository)?;
+    let (head, branch) = args.selection.resolve(&snapshot)?;
+    let history = snapshot.inventory_log(head, args.first_parent, GraphLimits::default())?;
+    let ids = &history.value;
+    let mut start = match args.after {
+        None => 0,
+        Some(cursor) => {
+            ids.iter().position(|id| *id == cursor).ok_or_else(|| {
+                Error::Invalid("inventory log cursor is outside this traversal".into())
+            })? + 1
+        }
+    };
+    let mut output = std::io::stdout().lock();
+    loop {
+        let end = ids.len().min(start + usize::from(args.limit));
+        let mut revisions = Vec::with_capacity(end - start);
+        for &id in &ids[start..end] {
+            let revision = snapshot.revision(id)?;
+            let (kind, message) = match &revision {
+                StoredRevisionEnvelope::Model(model) => ("records", model.message()),
+                StoredRevisionEnvelope::Inventory(inventory) => {
+                    ("inventory", inventory.message.as_str())
+                }
+            };
+            revisions.push(json!({"id":id,"kind":kind,"message":message,
+                "parents":revision.parents(),"transaction":revision.transaction()}));
+        }
+        let next_after = (end < ids.len()).then(|| ids[end - 1]);
+        let result = json!({"project":snapshot.project(),"branch":branch,"head":head,
+            "first_parent":args.first_parent,"revisions":revisions,"next_after":next_after,
+            "total":ids.len(),"attribution":"unattributed-draft"});
+        if !args.stream {
+            return Ok(result);
+        }
+        writeln!(
+            output,
+            "{}",
+            json!({"api_version":1,"ok":true,"result":result})
+        )?;
+        output.flush()?;
+        if end == ids.len() {
+            return Ok(Value::Null);
+        }
+        start = end;
+    }
+}
+
+#[derive(Args)]
 pub(crate) struct InventoryDirectoryArgs {
     #[command(flatten)]
     selection: InventorySelection,
