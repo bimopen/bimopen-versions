@@ -104,6 +104,31 @@ If the inventory provides typed edges, the verifier, delta planner,
 intake, backup, restore and reachability accounting must share the same
 typed edge reader before this profile can write project revisions.
 
+### Accepted inventory layout direction
+
+Use a content-addressed directory tree. Each project revision pins the
+root directory. A directory contains its immediate children, ordered by
+the portable name key. An entry binds the display name to either a child
+directory or an artifact descriptor. The descriptor binds the artifact
+identity, adapter declaration and immutable payload root. Paths are
+resolved from the directory edges. An explicit rename preserves artifact
+identity and can reuse the same descriptor and payload.
+
+Updating a file replaces its descriptor and the directory objects from
+its parent to the root. Unchanged directory and payload objects remain
+shared across revisions. Incremental exchange can skip an unchanged
+subtree when the receiving replica has already verified that root and
+its closure. Verification still follows all required typed edges when
+establishing a new complete replica.
+
+Measure updates, inserts, deletes and renames in deep, mixed and wide
+directories, including 100,000 sibling entries. A direct directory
+object can become expensive when a single folder contains many entries.
+Measure object size, rewrite bytes, verification work, sparse transfer
+and peak memory before choosing entry limits or an internal paging
+representation. The persistent encoding and portable name policy
+remain open.
+
 ### Initial merge and compatibility rules
 
 - Derive a common ancestor from the project DAG. Compare only changed
@@ -367,7 +392,7 @@ incremental updates.
 | 10,000 | 111 / 404,191 B | 3 / 4,690 B | 3 / 468 B | 3 / 4,650 B | 5 / 4,766 B |
 | 100,000 | 1,111 / 4,042,090 B | 4 / 5,023 B | 3 / 467 B | 4 / 4,983 B | 6 / 5,099 B |
 
-Prefer this layout for the next disposable Rust prototype. Its page
+The earlier experiment selected this layout for its disposable Rust prototype. Its page
 boundaries follow path prefixes rather than ordinal rank. A leaf
 overflow splits at most that leaf's prior entries and the insertion.
 A branch collapse on deletion can be bounded by authenticated subtree
@@ -420,10 +445,9 @@ but it must not invent a license when the project has not supplied one.
 
 ## Decisions required before implementation
 
-1. Which inventory layout and persistent profile should encode the accepted
-   shared project revision? Both update cost and verifiable sparse exchange
-   must be measured before fixing the writer. Independent artifact branch
-   refs are outside the accepted revision model.
+1. Which persistent encoding, bounds and internal directory representation
+   should the accepted content-addressed directory tree use? Measure update
+   cost and verifiable sparse exchange before fixing the writer.
 2. Which path normalization, case-collision, Unicode and rename rules are
    portable across supported operating systems?
 3. Which viewers belong in BIMopen Versions, which in format crates, and which remain in

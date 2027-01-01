@@ -4221,3 +4221,21 @@ cache capacity setting. This is a small Linux experiment under ordinary
 host load, not a ten-million-record or low-memory-platform result. The
 production default was unchanged. The two builds and their corpora
 were removed.
+
+### Directory tree sizing reference
+
+A disposable Git 2.53.0 repository used 100,000 synthetic report paths.
+The fixture replaced the same one file in a flat tree and in a tree with
+100 directories of 1,000 files each. Every other file retained the same
+content. Sizes are uncompressed tree bodies reported by `git cat-file -s`.
+They exclude blobs, compression, pack deltas and transport overhead.
+
+| Layout | New tree objects | New tree bytes |
+|---|---:|---:|
+| One directory with 100,000 files | 1 | 4,500,000 |
+| Root with 100 directories of 1,000 files | 2 | 48,600 |
+
+The grouped layout reused 99 sibling directory trees. This reference
+isolates the effect of directory width on rewritten metadata. It does
+not measure BIMopen Versions, transfer latency or the size of a packed
+Git transfer.
