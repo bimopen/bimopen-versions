@@ -11,6 +11,10 @@ mod encoding;
 pub use encoding::DirectoryEncodingLimits;
 mod edits;
 pub use edits::{DirectoryEdit, DirectoryEditLimits};
+mod delta;
+pub use delta::{DirectoryDeltaLimits, DirectoryDeltaObject, plan_experimental_directory_delta};
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_payload;
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
 

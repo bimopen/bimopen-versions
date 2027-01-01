@@ -9,7 +9,9 @@ use bimv_core::{
         opaque::{DEFAULT_CHUNK_BYTES, OpaqueAdapter},
     },
     project_directory::{
-        DirectoryEncodingLimits, DirectoryEntry, DirectoryTarget, ProjectArtifact, ProjectDirectory,
+        DirectoryDeltaLimits, DirectoryDeltaObject, DirectoryEncodingLimits, DirectoryEntry,
+        DirectoryPathEditLimits, DirectoryTarget, ProjectArtifact, ProjectDirectory,
+        plan_experimental_directory_delta,
     },
     revision::{ProjectInventoryRevision, Revision, RevisionEnvelope},
 };
@@ -197,8 +199,69 @@ fn admits_only_complete_typed_fixture_closures() {
     let first_directory = directory_for(&old_descriptor);
     let first = envelope(legacy_id, &first_directory, 2);
     let first_id = ContentId::hash(&first);
-    let next_directory = directory_for(&new_descriptor);
-    let next = envelope(first_id, &next_directory, 3);
+    let first_root = ContentId::hash(&first_directory);
+    let update = ProjectDirectory::replace_experimental_artifact(
+        first_root,
+        &["README.md"],
+        ContentId::hash(&old_descriptor),
+        ContentId::hash(&new_descriptor),
+        DirectoryPathEditLimits {
+            encoding: LIMITS,
+            max_path_segments: 1,
+            max_input_bytes: LIMITS.max_encoded_bytes,
+            max_staged_bytes: LIMITS.max_encoded_bytes,
+        },
+        |id, cap| {
+            assert_eq!(id, first_root);
+            assert!(first_directory.len() <= cap);
+            Ok(first_directory.clone())
+        },
+    )
+    .unwrap();
+    let [(next_root, next_directory)] = update.objects.as_slice() else {
+        panic!("one changed directory should be staged");
+    };
+    assert_eq!(*next_root, update.root);
+    assert_eq!(*next_directory, directory_for(&new_descriptor));
+    let mut context =
+        OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled).unwrap();
+    let descriptor_id = ContentId::hash(&new_descriptor);
+    let delta = plan_experimental_directory_delta(
+        PROJECT,
+        Some(first_root),
+        update.root,
+        DirectoryDeltaLimits {
+            directory: LIMITS,
+            max_depth: 2,
+            max_output_objects: 2,
+        },
+        &mut context,
+        |id, cap| {
+            let bytes = if id == first_root {
+                &first_directory
+            } else if id == update.root {
+                next_directory
+            } else {
+                assert_eq!(
+                    id, descriptor_id,
+                    "unchanged model subtree must not be loaded"
+                );
+                &new_descriptor
+            };
+            assert!(bytes.len() <= cap);
+            Ok(bytes.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(delta.len(), 2);
+    assert_eq!(delta[&update.root], DirectoryDeltaObject::Directory);
+    assert_eq!(
+        delta[&descriptor_id],
+        DirectoryDeltaObject::Artifact {
+            record_root: Some(ContentId::hash(new_report)),
+        }
+    );
+    let next = envelope(first_id, next_directory, 3);
     let next_id = ContentId::hash(&next);
     let read_head = |db: &Database| {
         let read = db.begin_read().unwrap();
@@ -221,9 +284,9 @@ fn admits_only_complete_typed_fixture_closures() {
     )
     .unwrap();
     assert_eq!(read_head(&db), first_id.as_bytes());
-    assert!(apply(&db, next_id, &[&next, &next_directory]).is_err());
+    assert!(apply(&db, next_id, &[&next, next_directory]).is_err());
     assert!(matches!(
-        apply(&db, next_id, &[&next, &next_directory, &new_descriptor]),
+        apply(&db, next_id, &[&next, next_directory, &new_descriptor]),
         Err(Error::Integrity(message)) if message == "missing fixture object"
     ));
     let wrong_directory = encode(&[("Models", DirectoryTarget::Directory(ContentId::hash(model)))]);
@@ -243,7 +306,7 @@ fn admits_only_complete_typed_fixture_closures() {
     apply(
         &db,
         next_id,
-        &[&next, &next_directory, &new_descriptor, new_report],
+        &[&next, next_directory, &new_descriptor, new_report],
     )
     .unwrap();
     assert!(matches!(apply(&db, first_id, &[]), Err(Error::HeadChanged)));
