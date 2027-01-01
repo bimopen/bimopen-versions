@@ -10,6 +10,7 @@ mod editor_service;
 mod exchange;
 mod import_records;
 mod input;
+mod inventory_pack;
 mod merge_base_cache;
 mod opaque;
 mod rebase;
@@ -77,6 +78,11 @@ enum Command {
     Exchange {
         #[command(subcommand)]
         command: exchange::ExchangeCommand,
+    },
+    /// Inspect experimental project inventory packs.
+    InventoryPack {
+        #[command(subcommand)]
+        command: inventory_pack::InventoryPackCommand,
     },
     /// Guarded generic local rebase scripting; no native BIM semantic replay.
     Rebase {
@@ -494,6 +500,7 @@ fn run(cli: Cli) -> Result<Value, Box<dyn std::error::Error>> {
         Command::Bimopen { command } => bimopen::run(command)?,
         Command::Opaque { command } => opaque::run(command)?,
         Command::Exchange { command } => exchange::run(command)?,
+        Command::InventoryPack { command } => inventory_pack::run(command)?,
         Command::Revert { command } => revert::run(command)?,
         Command::Review { command } => review::run(command)?,
         Command::Rebase { command } => rebase::run(command)?,

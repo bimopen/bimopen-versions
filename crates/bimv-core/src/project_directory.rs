@@ -14,6 +14,8 @@ pub use edits::{DirectoryEdit, DirectoryEditLimits};
 mod delta;
 pub use delta::{DirectoryDeltaLimits, DirectoryDeltaObject, plan_experimental_directory_delta};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_history;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_opaque;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_payload;

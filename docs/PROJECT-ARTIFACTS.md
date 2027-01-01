@@ -551,6 +551,12 @@ checks the entire referenced inventory before moving its head. A
 truncated pack leaves staged objects and the head uncommitted. The
 fixture has a separate schema and does not qualify production backup,
 remote transfer or inventory publication.
+
+Use `bimv inventory-pack inspect PACK --base BASE --head HEAD` to check
+the framing, endpoints and object IDs of an experimental pack. The
+command returns counts without opening a repository. The native
+experimental history reader can use retained legacy parents and
+externally supplied inventory envelopes in one pinned native read.
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter
 contract](ADAPTER-CONTRACT.md), [opaque file workflow](OPAQUE-FILES.md) and
