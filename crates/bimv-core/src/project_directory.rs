@@ -15,11 +15,15 @@ pub use edits::{DirectoryEdit, DirectoryEditLimits};
 mod delta;
 pub use delta::{DirectoryDeltaLimits, DirectoryDeltaObject, plan_experimental_directory_delta};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_diff;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_file_pack;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_history;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_merge;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use native_diff::{InventoryChange, InventoryFileVersion};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 pub use native_file_pack::{InventoryDirectoryInput, InventoryFileInput, InventoryFileRequest};
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]

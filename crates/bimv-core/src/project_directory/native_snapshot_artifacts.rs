@@ -178,7 +178,7 @@ pub(super) fn read_directory(
     Ok(directory)
 }
 
-fn check_object(
+pub(super) fn check_object(
     bytes: &[u8],
     id: ContentId,
     cap: usize,

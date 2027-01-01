@@ -14,6 +14,8 @@ pub(crate) enum InventoryCommand {
     List(crate::inventory_browse::InventoryDirectoryArgs),
     /// Read the declaration and record root of a saved artifact.
     Artifact(crate::inventory_browse::InventoryArtifactArgs),
+    /// Compare artifact identities, paths and descriptors at two exact revisions.
+    Diff(crate::inventory_browse::InventoryDiffArgs),
     /// Inspect a protected inventory repository through an exact branch head.
     Inspect {
         repository: PathBuf,
@@ -45,6 +47,7 @@ pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
         InventoryCommand::Checkout(args) => crate::inventory_checkout::checkout(args),
         InventoryCommand::List(args) => crate::inventory_browse::list(args),
         InventoryCommand::Artifact(args) => crate::inventory_browse::artifact(args),
+        InventoryCommand::Diff(args) => crate::inventory_browse::diff(args),
         InventoryCommand::Inspect { repository, branch } => {
             use bimv_core::revision::RevisionContent;
             let snapshot = InventorySnapshot::open(repository)?;

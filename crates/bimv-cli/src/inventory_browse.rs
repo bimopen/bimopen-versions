@@ -75,6 +75,23 @@ pub(crate) struct InventoryArtifactArgs {
     path: String,
 }
 
+#[derive(Args)]
+pub(crate) struct InventoryDiffArgs {
+    repository: PathBuf,
+    /// Exact base inventory revision.
+    #[arg(long)]
+    base: ContentId,
+    /// Exact head inventory revision.
+    #[arg(long)]
+    head: ContentId,
+    /// Zero-based index of the first change in the page.
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
+    /// Maximum changes returned in one page.
+    #[arg(long, default_value_t = 50)]
+    limit: usize,
+}
+
 pub(crate) struct BrowseClock(pub(crate) Instant);
 impl Clock for BrowseClock {
     fn now(&self) -> Duration {
@@ -169,6 +186,94 @@ pub(crate) fn artifact(args: InventoryArtifactArgs) -> Result<Value> {
         "record_root": resolved.descriptor.record_root,
         "declaration": resolved.descriptor.declaration,
     }))
+}
+
+pub(crate) fn diff(args: InventoryDiffArgs) -> Result<Value> {
+    if !(1..=MAX_INVENTORY_DIRECTORY_PAGE).contains(&args.limit) {
+        return Err(Error::Limit("inventory diff page size"));
+    }
+    let clock = BrowseClock(Instant::now());
+    let mut context = OperationContext::new(operation_limits(), &clock, &NeverCancelled)?;
+    let snapshot = InventorySnapshot::open(&args.repository)?;
+    let changes = snapshot.inventory_diff(args.base, args.head, PATH_LIMITS, &mut context)?;
+    let total = changes.len();
+    if args.offset > total {
+        return Err(Error::Invalid(
+            "inventory diff offset exceeds change count".into(),
+        ));
+    }
+    let end = args.offset.saturating_add(args.limit).min(total);
+    let next_offset = (end < total).then_some(end);
+    let page: Vec<_> = changes[args.offset..end]
+        .iter()
+        .map(|change| {
+            let before = change.before.as_ref().map(|side| {
+                json!({
+                    "path": side.path,
+                    "name": side.name,
+                    "descriptor": side.descriptor,
+                    "identity": side.identity,
+                })
+            });
+            let after = change.after.as_ref().map(|side| {
+                json!({
+                    "path": side.path,
+                    "name": side.name,
+                    "descriptor": side.descriptor,
+                    "identity": side.identity,
+                })
+            });
+            json!({"kind": change.kind(), "before": before, "after": after})
+        })
+        .collect();
+    let result = json!({
+        "base": args.base,
+        "head": args.head,
+        "total": total,
+        "changes": page,
+        "next_offset": next_offset,
+        "semantically_validated": false,
+    });
+    check_diff_output_size(&result)?;
+    Ok(result)
+}
+
+fn check_diff_output_size(result: &Value) -> Result<()> {
+    use serde::Serialize;
+    use std::io::{self, Write};
+
+    struct OutputBudget(usize);
+    impl Write for OutputBudget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("inventory diff output byte limit"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Serialize)]
+    struct Response<'a> {
+        api_version: u8,
+        ok: bool,
+        result: &'a Value,
+    }
+
+    // Match the CLI response framing and reserve one byte for the newline.
+    serde_json::to_writer(
+        OutputBudget((4 << 20) - 1),
+        &Response {
+            api_version: 1,
+            ok: true,
+            result,
+        },
+    )
+    .map_err(|_| Error::Limit("inventory diff output bytes"))
 }
 
 #[cfg(test)]

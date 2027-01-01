@@ -597,6 +597,21 @@ inventory. The original path stays available at the previous revision.
 The pack contains the changed directories and revision. The artifact and
 its records retain their IDs. The branch moves only on application.
 
+Compare two saved inventories with `bimv inventory diff REPO --base BASE
+--head HEAD`. A row shows the exact keys, file display name, identity and
+descriptor before and after a change. Kinds are `added`, `removed`,
+`modified`, `moved` (including a display rename) and `moved_modified`.
+Only one changed occurrence per side can be paired by identity. Ambiguous
+groups are reported as separate removals and additions. A replacement at
+the same path with a different identity is a removal and an addition.
+
+Rows sort by new path, or old path for removals. Repeat the two revision
+IDs with `--offset` set to `next_offset` until it is null. The default
+page has 50 rows, with a maximum of 256 and a 4 MiB JSON response limit.
+Each page recomputes the bounded change set. Identical subtrees are skipped.
+This is a structural file comparison. It excludes empty directory changes,
+directory display-only edits, payload inspection and semantic validation.
+
 Use `bimv inventory-pack remove REPO OUTPUT --base BASE --path KEYS
 --expected DESCRIPTOR --transaction ID` to prepare a revision without one
 artifact. Obtain its descriptor from `inventory artifact` at BASE. A stale

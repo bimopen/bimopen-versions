@@ -1203,6 +1203,7 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         true,
     );
     assert_eq!(std::fs::read(returned_output).unwrap(), report);
+    exercise_inventory_diff(&edited_peer, &base, tip, edited_tip, move_base, moved_tip);
     exercise_artifact_removal(
         directory.path(),
         &edited_peer,
@@ -1312,6 +1313,17 @@ fn exercise_artifact_removal(
         true,
     );
     assert_eq!(std::fs::read(historical).unwrap(), removed_bytes);
+    let removed = inventory_diff(repository, base, head, &[], true);
+    assert_eq!(removed["total"], 1);
+    let change = &removed["changes"][0];
+    assert_eq!(change["kind"], "removed");
+    assert_eq!(
+        change["before"]["path"],
+        serde_json::json!(["plans", "details", "detail.bin"])
+    );
+    assert_eq!(change["before"]["descriptor"], descriptor);
+    assert!(change["after"].is_null());
+
     for (key, expected) in [
         ("report.bin", report),
         ("notes.md", b"Field notes".as_slice()),
@@ -1331,4 +1343,125 @@ fn exercise_artifact_removal(
         );
         assert_eq!(std::fs::read(output).unwrap(), expected);
     }
+}
+
+fn inventory_diff(
+    repository: &Path,
+    base: &str,
+    head: &str,
+    extra: &[&str],
+    success: bool,
+) -> Value {
+    let mut args = vec![
+        "inventory",
+        "diff",
+        path(repository),
+        "--base",
+        base,
+        "--head",
+        head,
+    ];
+    args.extend_from_slice(extra);
+    let result = run(&args, success);
+    if success {
+        assert_eq!(result["base"], base);
+        assert_eq!(result["head"], head);
+        assert_eq!(result["semantically_validated"], false);
+    }
+    result
+}
+
+fn exercise_inventory_diff(
+    repository: &Path,
+    common_base: &str,
+    incoming_tip: &str,
+    edited_tip: &str,
+    move_base: &str,
+    moved_tip: &str,
+) {
+    let moved = inventory_diff(repository, move_base, moved_tip, &[], true);
+    assert_eq!(moved["total"], 1);
+    let change = &moved["changes"][0];
+    assert_eq!(change["kind"], "moved");
+    assert_eq!(change["before"]["path"], serde_json::json!(["report.bin"]));
+    assert_eq!(
+        change["after"]["path"],
+        serde_json::json!(["plans", "details", "report.bin"])
+    );
+    assert_eq!(change["after"]["name"], "Moved report");
+    assert_eq!(change["before"]["identity"], change["after"]["identity"]);
+    assert_eq!(
+        change["before"]["descriptor"],
+        change["after"]["descriptor"]
+    );
+
+    let edited = inventory_diff(repository, common_base, edited_tip, &[], true);
+    assert_eq!(edited["total"], 2);
+    let changes = edited["changes"].as_array().unwrap();
+    let moved_modified = changes
+        .iter()
+        .find(|row| row["kind"] == "moved_modified")
+        .unwrap();
+    assert_eq!(
+        moved_modified["before"]["path"],
+        serde_json::json!(["report.bin"])
+    );
+    assert_eq!(
+        moved_modified["after"]["path"],
+        serde_json::json!(["local-report"])
+    );
+    assert_eq!(
+        moved_modified["before"]["identity"],
+        moved_modified["after"]["identity"]
+    );
+    assert_ne!(
+        moved_modified["before"]["descriptor"],
+        moved_modified["after"]["descriptor"]
+    );
+    let added = changes.iter().find(|row| row["kind"] == "added").unwrap();
+    assert!(added["before"].is_null());
+    assert_eq!(
+        added["after"]["path"],
+        serde_json::json!(["local-notes.md"])
+    );
+
+    let incoming = inventory_diff(repository, common_base, incoming_tip, &[], true);
+    let modified = incoming["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "modified")
+        .unwrap();
+    assert_eq!(
+        modified["before"]["path"],
+        serde_json::json!(["report.bin"])
+    );
+    assert_eq!(modified["before"]["path"], modified["after"]["path"]);
+    assert_ne!(
+        modified["before"]["descriptor"],
+        modified["after"]["descriptor"]
+    );
+
+    let first = inventory_diff(repository, common_base, edited_tip, &["--limit", "1"], true);
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["changes"].as_array().unwrap(), &changes[..1]);
+    assert_eq!(first["next_offset"], 1);
+    let last = inventory_diff(
+        repository,
+        common_base,
+        edited_tip,
+        &["--offset", "1", "--limit", "1"],
+        true,
+    );
+    assert_eq!(last["total"], 2);
+    assert_eq!(last["changes"].as_array().unwrap(), &changes[1..]);
+    assert!(last["next_offset"].is_null());
+    for invalid in [["--limit", "0"], ["--limit", "257"], ["--offset", "3"]] {
+        inventory_diff(repository, common_base, edited_tip, &invalid, false);
+    }
+
+    let same = inventory_diff(repository, moved_tip, moved_tip, &[], true);
+    assert_eq!(same["total"], 0);
+    assert_eq!(same["changes"], serde_json::json!([]));
+    assert!(same["next_offset"].is_null());
 }
