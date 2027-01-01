@@ -606,7 +606,14 @@ Apply the resulting pack explicitly. The CLI currently accepts regular
 input files up to 64 MiB. Preparation reads the input file and assembles
 the changed objects in memory under staging limits. Unchanged payload
 objects from the previous artifact can be omitted from the pack.
-Working-directory batch saves and remote publication remain open.
+To group changes in one revision, use `bimv inventory-pack batch REPO OUTPUT
+--base BASE --transaction TX --message MESSAGE` and repeat `--file JSON`.
+Each JSON object specifies `input` (a local file), `path` (exact inventory
+keys), `name` (display name) and `identity` (artifact commitment). For an
+update, include `expected` with the current descriptor ID. Each batch
+accepts up to 64 files totaling at most 64 MiB in existing directories.
+Apply the completed pack once to advance the branch. Automatic discovery
+of working-directory changes and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter

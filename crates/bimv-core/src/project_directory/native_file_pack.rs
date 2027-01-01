@@ -3,7 +3,7 @@
 
 use super::{
     DirectoryEdit, DirectoryEditLimits, DirectoryEntry, DirectoryTarget, InventoryPackEndpoints,
-    InventoryPackLimits, InventoryPathLimits, ProjectArtifact,
+    InventoryPackLimits, InventoryPathLimits, ProjectArtifact, ProjectDirectory,
     native_payload::read_node,
     native_rename_pack::{add_frame, pack_size, read_retained_directory},
     native_snapshot_artifacts::{check_key, check_path, inventory_root},
@@ -27,6 +27,7 @@ use std::{
     mem::size_of,
 };
 
+#[derive(Clone, Copy)]
 pub struct InventoryFileRequest<'a> {
     pub base: ContentId,
     pub directory_keys: &'a [&'a str],
@@ -36,6 +37,11 @@ pub struct InventoryFileRequest<'a> {
     pub expected: Option<ContentId>,
     pub transaction: TransactionId,
     pub message: &'a str,
+}
+
+pub struct InventoryFileInput<'a> {
+    pub request: InventoryFileRequest<'a>,
+    pub input: &'a mut dyn ByteSource,
 }
 
 impl InventorySnapshot {
@@ -59,6 +65,173 @@ impl InventorySnapshot {
         result
     }
 
+    /// Prepare one atomic revision for multiple opaque-file changes. All
+    /// inputs share the exact base, transaction and message. Requests are
+    /// processed in canonical path order, and any refused request refuses the
+    /// entire pack. Output is provisional until the call succeeds.
+    pub fn write_inventory_batch_pack(
+        &self,
+        files: &mut [InventoryFileInput<'_>],
+        limits: InventoryPathLimits,
+        pack_limits: InventoryPackLimits,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
+        let baseline = context.work().staging_bytes;
+        let result = self.prepare_inventory_batch(files, limits, pack_limits, context, output);
+        let staged = context.work().staging_bytes.saturating_sub(baseline);
+        context.release_staging(staged)?;
+        result
+    }
+
+    fn prepare_inventory_batch(
+        &self,
+        files: &mut [InventoryFileInput<'_>],
+        limits: InventoryPathLimits,
+        pack_limits: InventoryPackLimits,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
+        let witness = files
+            .first()
+            .ok_or_else(|| Error::Invalid("inventory file batch is empty".into()))?
+            .request;
+        if files.len() > context.limits().max_records {
+            return Err(Error::Limit("inventory file batch requests"));
+        }
+        let order_bytes = files
+            .len()
+            .checked_mul(size_of::<usize>())
+            .ok_or(Error::Limit("inventory file batch order bytes"))?;
+        context.reserve_staging(order_bytes)?;
+        let mut order = Vec::new();
+        order
+            .try_reserve_exact(files.len())
+            .map_err(|_| Error::Limit("inventory file batch order allocation"))?;
+        let mut identities = BTreeSet::new();
+        for (index, item) in files.iter().enumerate() {
+            let request = &item.request;
+            if request.base != witness.base
+                || request.transaction != witness.transaction
+                || request.message != witness.message
+            {
+                return Err(Error::Invalid(
+                    "inventory file batch bindings disagree".into(),
+                ));
+            }
+            validate_file_request(request, limits, context)?;
+            if identities.contains(&request.identity) {
+                return Err(Error::Invalid(
+                    "duplicate inventory file batch artifact identity".into(),
+                ));
+            }
+            remember_id(&mut identities, request.identity, context)?;
+            order.push(index);
+        }
+        context.charge_work(order.len().saturating_mul(usize::BITS as usize))?;
+        order.sort_unstable_by(|&left, &right| {
+            let left = &files[left].request;
+            let right = &files[right].request;
+            left.directory_keys
+                .cmp(right.directory_keys)
+                .then_with(|| left.key.cmp(right.key))
+        });
+        if order.windows(2).any(|pair| {
+            let left = &files[pair[0]].request;
+            let right = &files[pair[1]].request;
+            left.directory_keys == right.directory_keys && left.key == right.key
+        }) {
+            return Err(Error::Invalid("duplicate inventory file batch path".into()));
+        }
+        let identities_bytes = identities.len() * 96;
+        drop(identities);
+        context.release_staging(identities_bytes)?;
+
+        let objects = self.backup_transaction().open_table(OBJECTS)?;
+        let root = inventory_root(self, witness.base, context)?;
+        let root = read_retained_directory(&objects, root, limits.directory, context)?;
+        let mut directories = BTreeMap::new();
+        directories.insert(Vec::new(), BatchDirectory::new(root));
+        let mut pack = FilePack::new(pack_limits);
+        for index in order {
+            let InventoryFileInput { request, input } = &mut files[index];
+            let path = request.directory_keys;
+            for (index, key) in path.iter().enumerate() {
+                let prefix = &path[..=index];
+                context.charge_edges(1)?;
+                if directories.contains_key(prefix) {
+                    continue;
+                }
+                let parent = directories.get(&path[..index]).ok_or_else(|| {
+                    Error::Integrity("missing inventory file batch parent".into())
+                })?;
+                let child = match parent.retained.get(key).map(DirectoryEntry::target) {
+                    Some(DirectoryTarget::Directory(id)) => id,
+                    _ => {
+                        return Err(Error::Invalid(
+                            "inventory file directory does not exist".into(),
+                        ));
+                    }
+                };
+                let bytes = prefix
+                    .len()
+                    .checked_mul(size_of::<&str>())
+                    .and_then(|bytes| bytes.checked_add(96))
+                    .ok_or(Error::Limit("inventory file batch directory key bytes"))?;
+                context.reserve_staging(bytes)?;
+                let directory =
+                    read_retained_directory(&objects, child, limits.directory, context)?;
+                directories.insert(prefix.to_vec(), BatchDirectory::new(directory));
+            }
+            let target = directories
+                .get_mut(path)
+                .ok_or_else(|| Error::Integrity("missing inventory file batch directory".into()))?;
+            let descriptor = self.prepare_file_payload(
+                request,
+                target.retained.get(request.key),
+                limits,
+                &mut pack,
+                context,
+                &mut **input,
+            )?;
+            target.push(
+                DirectoryEntry::new(
+                    request.name.into(),
+                    request.key.into(),
+                    DirectoryTarget::Artifact(descriptor),
+                )?,
+                context,
+            )?;
+        }
+
+        // Every prefix sorts before its descendants. Popping from the back
+        // rewrites each changed directory exactly once, after its children.
+        while let Some((mut path, mut directory)) = directories.pop_last() {
+            let new_root = directory.encode(limits, &mut pack, context)?;
+            let stored_bytes = directory.retained_bytes + directory.replacement_bytes;
+            drop(directory);
+            context.release_staging(stored_bytes)?;
+            let Some(key) = path.pop() else {
+                return pack.finish(self.project(), &witness, new_root, context, output);
+            };
+            let parent = directories
+                .get_mut(path.as_slice())
+                .ok_or_else(|| Error::Integrity("missing inventory file batch parent".into()))?;
+            let previous = parent.retained.get(key).ok_or_else(|| {
+                Error::Integrity("missing inventory file batch parent edge".into())
+            })?;
+            parent.push(
+                DirectoryEntry::new(
+                    previous.name().into(),
+                    previous.key().into(),
+                    DirectoryTarget::Directory(new_root),
+                )?,
+                context,
+            )?;
+        }
+        Err(Error::Integrity("missing inventory file batch root".into()))
+    }
+
     fn prepare_inventory_file(
         &self,
         request: &InventoryFileRequest<'_>,
@@ -68,15 +241,7 @@ impl InventorySnapshot {
         input: &mut dyn ByteSource,
         output: impl Write,
     ) -> Result<InventoryPackEndpoints> {
-        check_path(request.directory_keys, limits, context)?;
-        check_key(request.key, context)?;
-        check_key(request.name, context)?;
-        if request.directory_keys.len() >= limits.max_path_segments {
-            return Err(Error::Limit("project artifact path segments"));
-        }
-        if request.message.len() > crate::revision::MAX_REVISION_MESSAGE_BYTES {
-            return Err(Error::Limit("inventory file message bytes"));
-        }
+        validate_file_request(request, limits, context)?;
         let root = inventory_root(self, request.base, context)?;
         let objects = self.backup_transaction().open_table(OBJECTS)?;
         let mut current = read_retained_directory(&objects, root, limits.directory, context)?;
@@ -98,11 +263,85 @@ impl InventorySnapshot {
             current = read_retained_directory(&objects, child, limits.directory, context)?;
         }
         let previous_entry = current.0.get(request.key);
+        let mut pack = FilePack::new(pack_limits);
+        let descriptor =
+            self.prepare_file_payload(request, previous_entry, limits, &mut pack, context, input)?;
+        let replacement = DirectoryEntry::new(
+            request.name.into(),
+            request.key.into(),
+            DirectoryTarget::Artifact(descriptor),
+        )?;
+        let edit_limits = DirectoryEditLimits {
+            max_edits: 1,
+            max_entries: limits.directory.max_entries,
+            max_name_bytes: limits.directory.max_name_bytes,
+        };
+        context.charge_work(current.0.entries().len())?;
+        let changed_memory = current
+            .1
+            .checked_add(size_of::<DirectoryEntry>())
+            .and_then(|total| total.checked_add(replacement.name().len()))
+            .and_then(|total| total.checked_add(replacement.key().len()))
+            .ok_or(Error::Limit("inventory file directory staging"))?;
+        context.reserve_staging(changed_memory)?;
+        let changed = current.0.apply_edits(
+            &[DirectoryEdit {
+                key: request.key,
+                before: previous_entry,
+                after: Some(&replacement),
+            }],
+            edit_limits,
+        )?;
+        drop(current.0);
+        context.release_staging(current.1)?;
+        let bytes = changed.encode_native_object(limits.directory)?;
+        drop(changed);
+        context.release_staging(changed_memory)?;
+        let mut new_root = pack.add(bytes, context)?;
+        for ((parent, memory), key) in parents.into_iter().zip(request.directory_keys).rev() {
+            let previous = parent
+                .get(key)
+                .ok_or_else(|| Error::Integrity("missing inventory file parent edge".into()))?;
+            let next_entry = DirectoryEntry::new(
+                previous.name().into(),
+                previous.key().into(),
+                DirectoryTarget::Directory(new_root),
+            )?;
+            context.charge_work(parent.entries().len())?;
+            context.reserve_staging(memory)?;
+            let next = parent.apply_edits(
+                &[DirectoryEdit {
+                    key,
+                    before: Some(previous),
+                    after: Some(&next_entry),
+                }],
+                edit_limits,
+            )?;
+            drop(parent);
+            context.release_staging(memory)?;
+            let bytes = next.encode_native_object(limits.directory)?;
+            drop(next);
+            context.release_staging(memory)?;
+            new_root = pack.add(bytes, context)?;
+        }
+        pack.finish(self.project(), request, new_root, context, output)
+    }
+
+    fn prepare_file_payload(
+        &self,
+        request: &InventoryFileRequest<'_>,
+        previous_entry: Option<&DirectoryEntry>,
+        limits: InventoryPathLimits,
+        pack: &mut FilePack,
+        context: &mut OperationContext<'_>,
+        input: &mut dyn ByteSource,
+    ) -> Result<ContentId> {
         if previous_entry.map(DirectoryEntry::target)
             != request.expected.map(DirectoryTarget::Artifact)
         {
             return Err(Error::HeadChanged);
         }
+        let objects = self.backup_transaction().open_table(OBJECTS)?;
         let adapter = OpaqueAdapter::default();
         let (declaration, previous_root) = if let Some(previous_entry) = previous_entry {
             if previous_entry.name() != request.name {
@@ -199,15 +438,13 @@ impl InventorySnapshot {
             },
             |(ids, context), _, value| remember_id(ids, value, context),
         )?;
-        let mut frames = BTreeMap::new();
-        let mut payload_bytes = 0;
         let staged_index_bytes =
             (needed.len() + prior.len() + records.entries.len()).saturating_mul(96);
         for id in needed {
             if !prior.contains(&id) {
                 let frame = records.frames.remove(&id).ok_or(Error::Missing(id))?;
                 context.release_staging(frame.len().saturating_add(96))?;
-                add_frame(frame, pack_limits, &mut frames, &mut payload_bytes, context)?;
+                pack.add(frame, context)?;
             }
         }
         let discarded_bytes =
@@ -228,76 +465,150 @@ impl InventorySnapshot {
             record_root: Some(root),
         }
         .encode_native_object(context)?;
-        let descriptor = add_frame(
-            descriptor,
-            pack_limits,
-            &mut frames,
-            &mut payload_bytes,
-            context,
-        )?;
-        let replacement = DirectoryEntry::new(
-            request.name.into(),
-            request.key.into(),
-            DirectoryTarget::Artifact(descriptor),
-        )?;
-        let edit_limits = DirectoryEditLimits {
-            max_edits: 1,
-            max_entries: limits.directory.max_entries,
-            max_name_bytes: limits.directory.max_name_bytes,
-        };
-        context.charge_work(current.0.entries().len())?;
-        let changed_memory = current
-            .1
-            .checked_add(size_of::<DirectoryEntry>())
-            .and_then(|total| total.checked_add(replacement.name().len()))
-            .and_then(|total| total.checked_add(replacement.key().len()))
-            .ok_or(Error::Limit("inventory file directory staging"))?;
-        context.reserve_staging(changed_memory)?;
-        let changed = current.0.apply_edits(
-            &[DirectoryEdit {
-                key: request.key,
-                before: previous_entry,
-                after: Some(&replacement),
-            }],
-            edit_limits,
-        )?;
-        drop(current.0);
-        context.release_staging(current.1)?;
-        let bytes = changed.encode_native_object(limits.directory)?;
-        drop(changed);
-        context.release_staging(changed_memory)?;
-        let mut new_root = add_frame(bytes, pack_limits, &mut frames, &mut payload_bytes, context)?;
-        for ((parent, memory), key) in parents.into_iter().zip(request.directory_keys).rev() {
-            let previous = parent
-                .get(key)
-                .ok_or_else(|| Error::Integrity("missing inventory file parent edge".into()))?;
-            let next_entry = DirectoryEntry::new(
-                previous.name().into(),
-                previous.key().into(),
-                DirectoryTarget::Directory(new_root),
-            )?;
-            context.charge_work(parent.entries().len())?;
-            context.reserve_staging(memory)?;
-            let next = parent.apply_edits(
-                &[DirectoryEdit {
-                    key,
-                    before: Some(previous),
-                    after: Some(&next_entry),
-                }],
-                edit_limits,
-            )?;
-            drop(parent);
-            context.release_staging(memory)?;
-            let bytes = next.encode_native_object(limits.directory)?;
-            drop(next);
-            context.release_staging(memory)?;
-            new_root = add_frame(bytes, pack_limits, &mut frames, &mut payload_bytes, context)?;
+        pack.add(descriptor, context)
+    }
+}
+
+fn validate_file_request(
+    request: &InventoryFileRequest<'_>,
+    limits: InventoryPathLimits,
+    context: &mut OperationContext<'_>,
+) -> Result<()> {
+    check_path(request.directory_keys, limits, context)?;
+    check_key(request.key, context)?;
+    check_key(request.name, context)?;
+    if request.directory_keys.len() >= limits.max_path_segments {
+        return Err(Error::Limit("project artifact path segments"));
+    }
+    if request.message.len() > crate::revision::MAX_REVISION_MESSAGE_BYTES {
+        return Err(Error::Limit("inventory file message bytes"));
+    }
+    Ok(())
+}
+
+struct BatchDirectory {
+    retained: ProjectDirectory,
+    retained_bytes: usize,
+    replacements: Vec<DirectoryEntry>,
+    replacement_bytes: usize,
+}
+
+impl BatchDirectory {
+    fn new((retained, retained_bytes): (ProjectDirectory, usize)) -> Self {
+        Self {
+            retained,
+            retained_bytes,
+            replacements: Vec::new(),
+            replacement_bytes: 0,
         }
+    }
+
+    fn push(&mut self, entry: DirectoryEntry, context: &mut OperationContext<'_>) -> Result<()> {
+        let bytes = size_of::<DirectoryEntry>()
+            .checked_add(entry.name().len())
+            .and_then(|total| total.checked_add(entry.key().len()))
+            .ok_or(Error::Limit("inventory file batch edit bytes"))?;
+        context.reserve_staging(bytes)?;
+        self.replacements
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("inventory file batch edits allocation"))?;
+        self.replacements.push(entry);
+        self.replacement_bytes = self
+            .replacement_bytes
+            .checked_add(bytes)
+            .ok_or(Error::Limit("inventory file batch edit bytes"))?;
+        Ok(())
+    }
+
+    fn encode(
+        &mut self,
+        limits: InventoryPathLimits,
+        pack: &mut FilePack,
+        context: &mut OperationContext<'_>,
+    ) -> Result<ContentId> {
+        context.charge_work(
+            self.replacements
+                .len()
+                .saturating_mul(usize::BITS as usize)
+                .saturating_add(self.retained.entries().len()),
+        )?;
+        self.replacements
+            .sort_unstable_by(|left, right| left.key().cmp(right.key()));
+        let edit_bytes = self
+            .replacements
+            .len()
+            .checked_mul(size_of::<DirectoryEdit<'_>>())
+            .ok_or(Error::Limit("inventory file batch edit index bytes"))?;
+        let next_bytes = self
+            .retained_bytes
+            .checked_add(self.replacement_bytes)
+            .ok_or(Error::Limit("inventory file batch directory bytes"))?;
+        context.reserve_staging(edit_bytes)?;
+        context.reserve_staging(next_bytes)?;
+        let mut edits = Vec::new();
+        edits
+            .try_reserve_exact(self.replacements.len())
+            .map_err(|_| Error::Limit("inventory file batch edit index allocation"))?;
+        edits.extend(self.replacements.iter().map(|entry| DirectoryEdit {
+            key: entry.key(),
+            before: self.retained.get(entry.key()),
+            after: Some(entry),
+        }));
+        let directory = self.retained.apply_edits(
+            &edits,
+            DirectoryEditLimits {
+                max_edits: limits.directory.max_entries,
+                max_entries: limits.directory.max_entries,
+                max_name_bytes: limits.directory.max_name_bytes,
+            },
+        )?;
+        drop(edits);
+        context.release_staging(edit_bytes)?;
+        let bytes = directory.encode_native_object(limits.directory)?;
+        drop(directory);
+        context.release_staging(next_bytes)?;
+        pack.add(bytes, context)
+    }
+}
+
+struct FilePack {
+    limits: InventoryPackLimits,
+    frames: BTreeMap<ContentId, Vec<u8>>,
+    payload_bytes: u64,
+}
+
+impl FilePack {
+    fn new(limits: InventoryPackLimits) -> Self {
+        Self {
+            limits,
+            frames: BTreeMap::new(),
+            payload_bytes: 0,
+        }
+    }
+
+    fn add(&mut self, bytes: Vec<u8>, context: &mut OperationContext<'_>) -> Result<ContentId> {
+        add_frame(
+            bytes,
+            self.limits,
+            &mut self.frames,
+            &mut self.payload_bytes,
+            context,
+        )
+    }
+
+    fn finish(
+        mut self,
+        project: crate::ProjectId,
+        request: &InventoryFileRequest<'_>,
+        root: ContentId,
+        context: &mut OperationContext<'_>,
+        output: impl Write,
+    ) -> Result<InventoryPackEndpoints> {
         let mut revision = ProjectInventoryRevision {
-            project: self.project(),
+            project,
             transaction: request.transaction,
             parents: vec![request.base],
-            directory_root: new_root,
+            directory_root: root,
             request: ContentId::from_bytes([0; 32]),
             message: request.message.into(),
         };
@@ -307,27 +618,25 @@ impl InventorySnapshot {
         digest.update(b"bimv/inventory-file-request/v1\0");
         digest.update(&unsigned);
         revision.request = ContentId::from_bytes(digest.finalize().into());
-        let head = add_frame(
-            revision.encode_stored()?,
-            pack_limits,
-            &mut frames,
-            &mut payload_bytes,
-            context,
-        )?;
+        let head = self.add(revision.encode_stored()?, context)?;
         let endpoints = InventoryPackEndpoints {
             base: request.base,
             head,
         };
         let mut borrowed = Vec::new();
         borrowed
-            .try_reserve_exact(frames.len())
+            .try_reserve_exact(self.frames.len())
             .map_err(|_| Error::Limit("inventory file pack frame allocation"))?;
-        borrowed.extend(frames.iter().map(|(id, bytes)| (*id, bytes.as_slice())));
-        let wire_bytes = pack_size(payload_bytes, frames.len())?;
+        borrowed.extend(
+            self.frames
+                .iter()
+                .map(|(id, bytes)| (*id, bytes.as_slice())),
+        );
+        let wire_bytes = pack_size(self.payload_bytes, self.frames.len())?;
         context.charge_output(
             usize::try_from(wire_bytes).map_err(|_| Error::Limit("inventory file output bytes"))?,
         )?;
-        write_experimental_inventory_pack(output, endpoints, &borrowed, pack_limits)?;
+        write_experimental_inventory_pack(output, endpoints, &borrowed, self.limits)?;
         context.check()?;
         Ok(endpoints)
     }

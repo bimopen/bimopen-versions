@@ -364,4 +364,93 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
         report[10] = index as u8;
         assert_eq!(std::fs::read(output).unwrap(), report);
     }
+
+    let notes = directory.path().join("notes.md");
+    std::fs::write(&notes, b"Field notes").unwrap();
+    report[10] = 2;
+    std::fs::write(&report_path, &report).unwrap();
+    let insert = serde_json::json!({
+        "input": notes, "path":"notes.md", "name":"Notes.md",
+        "identity": ContentId::hash(b"field notes")
+    })
+    .to_string();
+    let mut update = serde_json::json!({
+        "input": report_path, "path":"report.bin", "name":"Report.bin",
+        "identity": report_identity, "expected": descriptor
+    });
+    let valid_update = update.to_string();
+    update["expected"] = serde_json::json!(artifact_id);
+    let batch = |output: &Path, first: &str, second: &str, success| {
+        run(
+            &[
+                "inventory-pack",
+                "batch",
+                path(&repository_path),
+                path(output),
+                "--base",
+                &base,
+                "--transaction",
+                &TransactionId::from_bytes([41; 16]).to_string(),
+                "--message",
+                "Update report and add notes",
+                "--file",
+                first,
+                "--file",
+                second,
+            ],
+            success,
+        )
+    };
+    let pack = directory.path().join("batch.pack");
+    batch(&pack, &insert, &update.to_string(), false);
+    batch(&pack, &insert, &insert, false);
+    assert!(!pack.exists());
+    assert_eq!(
+        run(&["inventory", "inspect", path(&repository_path)], true),
+        inspection
+    );
+    let planned = batch(&pack, &insert, &valid_update, true);
+    let reversed = directory.path().join("reversed.pack");
+    batch(&reversed, &valid_update, &insert, true);
+    assert_eq!(
+        std::fs::read(&pack).unwrap(),
+        std::fs::read(reversed).unwrap()
+    );
+    let tip = planned["head"].as_str().unwrap();
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&repository_path),
+            path(&pack),
+            "main",
+            "--base",
+            &base,
+            "--head",
+            tip,
+        ],
+        true,
+    );
+    let final_state = run(&["inventory", "inspect", path(&repository_path)], true);
+    assert_eq!(final_state["parents"], serde_json::json!([base]));
+    assert_eq!(final_state["head"], tip);
+    for (key, bytes) in [
+        ("report.bin", report.as_slice()),
+        ("notes.md", b"Field notes".as_slice()),
+        ("renamed-model", payload.as_slice()),
+    ] {
+        let output = directory.path().join(format!("batch-{key}"));
+        run(
+            &[
+                "inventory",
+                "checkout",
+                path(&repository_path),
+                path(&output),
+                "--path",
+                key,
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read(output).unwrap(), bytes);
+    }
 }
