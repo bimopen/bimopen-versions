@@ -11,6 +11,8 @@ use crate::{
 use serde::Serialize;
 mod project_inventory;
 pub use project_inventory::ProjectInventoryRevision;
+mod project_history;
+pub use project_history::walk_experimental_project_history;
 
 pub const MAX_LINEAR_REVISION_BYTES: usize = 4238;
 pub const MAX_MERGE_REVISION_BYTES: usize = 4464;

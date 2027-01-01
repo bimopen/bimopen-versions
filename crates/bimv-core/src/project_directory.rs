@@ -19,6 +19,8 @@ mod native_opaque;
 mod native_payload;
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
+mod merge_tree;
+pub use merge_tree::{DirectoryTreeConflict, DirectoryTreeMerge, DirectoryTreeMergeLimits};
 mod pack;
 pub use pack::{
     InventoryPackEndpoints, InventoryPackLimits, read_experimental_inventory_pack,

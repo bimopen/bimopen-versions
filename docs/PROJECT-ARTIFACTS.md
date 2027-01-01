@@ -542,7 +542,15 @@ The core opaque adapter versions, compares and restores exact bytes for
 one file. The local WebUI opens a standalone opaque README, license, text,
 PNG or CSV at an exact saved revision. It supports formatted Markdown with tables and a source view,
 side-by-side PNG comparison, bounded CSV tables and exact downloads for
-opaque files. The project still has a single model or file projection.
+opaque files. The operational repository still has a single model or file projection.
+The experimental inventory code can encode directories, descriptors and
+mixed-parent revision envelopes, copy a changed path, plan sparse
+metadata and reconstruct opaque bytes from pinned native record trees.
+The storage fixture receives a pack in one database transaction and
+checks the entire referenced inventory before moving its head. A
+truncated pack leaves staged objects and the head uncommitted. The
+fixture has a separate schema and does not qualify production backup,
+remote transfer or inventory publication.
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter
 contract](ADAPTER-CONTRACT.md), [opaque file workflow](OPAQUE-FILES.md) and
