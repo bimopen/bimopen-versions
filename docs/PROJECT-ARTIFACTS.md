@@ -138,6 +138,59 @@ input before allocation and rejects invalid text, unordered or duplicate
 keys, malformed target kinds and trailing bytes. Portable keys remain
 caller-supplied. Repository readers and writers do not use this encoding.
 
+### Persistent profile proposal
+
+The first production profile would use a project revision envelope with
+a required directory-root commitment and the existing project,
+transaction, ordered parent and request fields. A directory can be
+empty. Revision parents can include legacy model revisions.
+Directory and artifact edges belong to content verification. Only
+revision parent edges belong to ancestry.
+
+| Object | Committed data | Verified outgoing edges |
+|---|---|---|
+| Project revision | Project, transaction, request, ordered parents, directory root and message | Revision parents and one directory root |
+| Directory | Immediate child names in canonical key order, each with a target kind and ID | Child directories and artifact descriptors |
+| Artifact descriptor | Stable artifact identity, existing adapter declaration and payload root | Existing adapter record tree, if present |
+
+Reuse the existing canonical declaration codec. Check its project and
+the declared reconstruction contract at the artifact boundary. A
+descriptor need not contain the physical project path. An explicit
+rename can therefore reuse the exact descriptor. Introduce stable
+artifact identity through an explicit creation or migration operation.
+Leave the byte representation and uniqueness scope of that identity
+open until they can be checked against offline creation and duplicate
+root reuse.
+
+Use an explicit repository capability marker before writing any new
+object kind. Keep read support for existing linear and DAG envelopes
+and their existing exact encodings. Gate all native authority roles
+independently. The first operational writer may target local draft
+repositories after qualification. An authority role whose full
+verification and publication paths are unavailable must refuse the
+activation. Activation must preserve every existing ref and historical
+object. A branch moves to the inventory representation only when an
+explicit transition commits the first directory root and a legacy
+parent together.
+
+Proposed qualification order:
+
+1. Decode and inspect the new objects under explicit limits. Reuse the
+   typed edge reader for selected and full verification.
+2. Integrate sparse delta, staged intake and backup/restore. Exercise
+   old parents and shared payloads. Require immutable reader support at
+   both ends and reject a missing or wrong-kind dependency before any
+   received ref moves.
+3. Enable an explicit local draft writer only after the preceding
+   checks pass. Exercise crash recovery at the object and ref
+   publication boundaries. Leave the existing model commands valid
+   for branches whose heads still use legacy envelopes.
+
+The experimental transaction fixture verifies object staging and head
+publication in an isolated database. It shares the directory codec and
+walker with the core prototype. It does not activate a native
+repository profile or exercise transport.
+
 ### Initial merge and compatibility rules
 
 - Derive a common ancestor from the project DAG. Compare only changed
