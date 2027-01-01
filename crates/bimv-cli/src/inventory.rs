@@ -8,6 +8,26 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum InventoryCommand {
+    /// Create a working branch at an exact retained inventory revision.
+    Branch {
+        repository: PathBuf,
+        name: String,
+        #[arg(long)]
+        from: ContentId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
+    /// Advance a working branch to a verified local descendant without a new commit.
+    FastForward {
+        repository: PathBuf,
+        name: String,
+        #[arg(long)]
+        base: ContentId,
+        #[arg(long)]
+        head: ContentId,
+        #[command(flatten)]
+        limits: crate::MaintenanceArgs,
+    },
     /// List branch names and heads, optionally limited to received work.
     Branches {
         repository: PathBuf,
@@ -61,6 +81,29 @@ pub(crate) enum InventoryCommand {
 
 pub(crate) fn run(command: InventoryCommand) -> Result<Value> {
     match command {
+        InventoryCommand::Branch {
+            repository,
+            name,
+            from,
+            limits,
+        } => {
+            let repo = bimv_core::InventoryRepository::open(repository)?;
+            repo.create_branch(&name, from, limits.limits())?;
+            Ok(json!({"project":repo.project(),"branch":name,"head":from,"shared_admission":false}))
+        }
+        InventoryCommand::FastForward {
+            repository,
+            name,
+            base,
+            head,
+            limits,
+        } => {
+            let repo = bimv_core::InventoryRepository::open(repository)?;
+            repo.fast_forward(&name, base, head, limits.limits())?;
+            Ok(
+                json!({"project":repo.project(),"branch":name,"base":base,"head":head,"shared_admission":false}),
+            )
+        }
         InventoryCommand::Branches {
             repository,
             received_only,

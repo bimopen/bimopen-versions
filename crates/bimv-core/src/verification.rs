@@ -865,6 +865,62 @@ pub(crate) fn verify_selected_revisions(
     )
 }
 
+/// Verify one retained inventory closure before creating or advancing a branch.
+/// Only parent edges can reach another inventory revision from this root.
+pub(crate) fn verify_inventory_target(
+    tx: &ReadTransaction,
+    project: ProjectId,
+    target: ContentId,
+    ancestor: Option<ContentId>,
+    limits: MaintenanceLimits,
+    start: Instant,
+) -> Result<VerificationReport> {
+    limits.deadline(start)?;
+    let profile = crate::schema::read_verification_profile(tx)?;
+    if profile != crate::schema::Profile::InventoryDraft {
+        return Err(Error::Invalid("expected an inventory draft".into()));
+    }
+    if tx
+        .open_table(META)?
+        .get("project")?
+        .is_none_or(|value| value.value() != project.as_bytes())
+    {
+        return Err(Error::Integrity("inventory target project mismatch".into()));
+    }
+    verify_selected_objects_then(
+        IntegrityTables {
+            source_ref_events: None,
+            objects: tx.open_table(OBJECTS)?,
+            transactions: tx.open_table(TRANSACTIONS)?,
+            ref_events: Some(tx.open_table(crate::schema::REF_EVENTS)?),
+        },
+        project,
+        profile.has_dag(),
+        (
+            &[target],
+            ExpectedKind::Exact(codec::PROJECT_REVISION),
+            None,
+            None,
+        ),
+        limits,
+        start,
+        |summaries, report| {
+            if let Some(base) = ancestor
+                && (base == target
+                    || summaries
+                        .get(base.as_bytes().as_slice())?
+                        .is_none_or(|row| row.value() != [codec::PROJECT_REVISION]))
+            {
+                return Err(Error::Invalid(
+                    "expected a strict inventory revision ancestor".into(),
+                ));
+            }
+            limits.deadline(start)?;
+            Ok(report)
+        },
+    )
+}
+
 pub(crate) struct IntegrityTables<'a, T> {
     /// Optional independent source namespace for shared pull frontiers.
     pub(crate) source_ref_events: Option<&'a PinnedObjectTable>,

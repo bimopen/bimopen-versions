@@ -1848,6 +1848,112 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
         }
     }
 
+    // Review an incoming second parent locally, then advance only the review branch.
+    let review = scratch.join("merge-range-second");
+    let repository = path(&review);
+    let incoming = run(
+        &[
+            "inventory-pack",
+            "receive",
+            repository,
+            path(alternate_pack),
+            "--base",
+            base,
+            "--head",
+            alternate_tip,
+        ],
+        true,
+    );
+    let reserved = incoming["branch"].as_str().unwrap();
+    let create = |name: &str, from: &str, ok| {
+        run(
+            &["inventory", "branch", repository, name, "--from", from],
+            ok,
+        )
+    };
+    let advance = |name: &str, from: &str, to: &str, ok| {
+        run(
+            &[
+                "inventory",
+                "fast-forward",
+                repository,
+                name,
+                "--base",
+                from,
+                "--head",
+                to,
+            ],
+            ok,
+        )
+    };
+    let branch_head = |repo: &Path, name: &str| {
+        run(
+            &["inventory", "inspect", path(repo), "--branch", name],
+            true,
+        )["head"]
+            .clone()
+    };
+    let name = "review/structure";
+    let created = create(name, alternate_tip, true);
+    assert_eq!(created["branch"], name);
+    assert_eq!(created["head"], alternate_tip);
+    create(name, intermediate, false);
+    create("received/manual", base, false);
+    advance(reserved, alternate_tip, merge_tip, false);
+    run(
+        &[
+            "inventory-pack",
+            "apply",
+            repository,
+            path(&scratch.join("merge-range-second.pack")),
+            reserved,
+            "--base",
+            alternate_tip,
+            "--head",
+            merge_tip,
+            "--range",
+        ],
+        false,
+    );
+    run(
+        &[
+            "inventory",
+            "branch",
+            repository,
+            "review/over-limit",
+            "--from",
+            base,
+            "--max-branches",
+            "1",
+        ],
+        false,
+    );
+    assert!(branch_head(&review, "review/over-limit").is_null());
+    advance(name, base, merge_tip, false);
+    advance(name, alternate_tip, intermediate, false);
+    assert_eq!(branch_head(&review, name), alternate_tip);
+    assert_eq!(branch_head(&review, reserved), alternate_tip);
+    let advanced = advance(name, alternate_tip, merge_tip, true);
+    assert_eq!(advanced["branch"], name);
+    assert_eq!(advanced["head"], merge_tip);
+    advance(name, merge_tip, base, false);
+    let archive_refs = scratch.join("inventory-branches.backup");
+    let saved = run(
+        &["inventory", "backup", repository, path(&archive_refs)],
+        true,
+    );
+    let restored_refs = scratch.join("inventory-branches-restored");
+    restore(
+        &archive_refs,
+        saved["inventory_backup"]["snapshot"].as_str().unwrap(),
+        &restored_refs,
+    );
+    for copy in [&review, &restored_refs] {
+        assert_eq!(branch_head(copy, "main"), merge_tip);
+        assert_eq!(branch_head(copy, name), merge_tip);
+        assert_eq!(branch_head(copy, reserved), alternate_tip);
+    }
+
     let divergent = scratch.join("inventory-range-divergent");
     restore(archive, snapshot, &divergent);
     run(
@@ -1964,6 +2070,7 @@ fn exercise_inventory_range(fixture: RangeFixture<'_>) {
     let promoted = run(&["inventory", "pull", path(&cached), path(&direct)], true);
     assert_eq!(promoted["action"], "fast_forward");
     assert_eq!(promoted["replayed"], true);
+    assert_eq!(promoted["pack_bytes"], 0);
     assert_eq!(inspect(&cached), tip);
     let initial = checkpoint("before-preview.backup");
     let mut limited = pull.to_vec();

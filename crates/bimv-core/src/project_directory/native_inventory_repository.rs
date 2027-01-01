@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::StagedInventoryPack;
-use crate::{MaintenanceLimits, ProjectId, Receipt, Repository, Result};
+use crate::{
+    ContentId, MaintenanceLimits, ProjectId, Receipt, Repository, Result, VerificationReport,
+};
 use std::path::Path;
 
 /// Restricted writer for an existing protected native inventory repository.
@@ -25,6 +27,31 @@ impl InventoryRepository {
     /// Return the logical project identity of this protected repository.
     pub fn project(&self) -> ProjectId {
         self.repository.project()
+    }
+
+    /// Create a new working branch at an exact retained inventory revision.
+    pub fn create_branch(
+        &self,
+        branch: &str,
+        from: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        self.repository
+            .set_inventory_branch(branch, None, from, limits)
+    }
+
+    /// Advance an existing branch only from the expected strict ancestor.
+    /// The target and its entire closure must already be present locally.
+    pub fn fast_forward(
+        &self,
+        branch: &str,
+        base: ContentId,
+        head: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<Receipt> {
+        self.repository
+            .set_inventory_branch(branch, Some(base), head, limits)?;
+        Ok(super::native_publish::retained_receipt(head))
     }
 
     /// Verify and apply an exact staged advance to a local inventory branch.

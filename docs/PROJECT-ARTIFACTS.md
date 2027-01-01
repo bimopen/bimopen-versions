@@ -699,6 +699,31 @@ receipts, without inspecting file payloads. For long histories use
 Graph limits still apply to the entire selected history. Transaction IDs
 do not establish human authorship.
 
+### Review and integrate retained revisions
+
+Create a working branch at an exact local inventory revision. For example,
+after reviewing a received head, use its revision ID as HEAD.
+
+```sh
+bimv inventory branch REPO review/structure --from HEAD
+bimv inventory fast-forward REPO main --base BASE --head HEAD
+```
+
+These are independent operations. Creation requires an unused name.
+Fast-forward requires the branch to be exactly at BASE, a strict ancestor
+of HEAD through any parent. A stale base, rewind, unrelated revision or
+divergent target is rejected. For divergence, prepare an explicit merge
+instead. The `received/` namespace is reserved for intake. Create a
+working branch to continue editing a received revision.
+
+Both commands verify retained history, file data and receipts before
+updating the reference. They create no new revision and copy no file
+payloads. Verification cost depends on reachable history. The destination
+reference and storage generation are checked again under the writer lock.
+These local draft operations neither certify design rules nor authorize
+publication. A pull can also use this path to advance to an already
+retained head with zero pack bytes.
+
 ### Pull from another local copy
 
 Run `bimv inventory pull LOCAL PEER --dry-run` to compare two accessible

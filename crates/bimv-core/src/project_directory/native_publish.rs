@@ -3,7 +3,8 @@
 
 use super::StagedInventoryPack;
 use crate::{
-    Error, MaintenanceLimits, Receipt, Repository, Result, WriteStats,
+    ContentId, Error, MaintenanceLimits, Receipt, Repository, Result, VerificationReport,
+    WriteStats,
     repository::{META, OBJECTS, REFS, TRANSACTIONS, branch_name, read_head},
     revision::{MAX_REVISION_BYTES, ProjectInventoryRevision},
     schema::{self, Profile},
@@ -22,6 +23,99 @@ enum Publication {
 }
 
 impl Repository {
+    // Recheck the exact reference and storage generation after any costly
+    // verification outside the writer. None means a missing reference.
+    fn inventory_writer(
+        &self,
+        branch: &str,
+        current_head: Option<Option<ContentId>>,
+        profile: Profile,
+        floor: &[u8],
+    ) -> Result<crate::native_write::NativeWrite> {
+        let mut write = self.db.begin_write()?;
+        write.set_durability(Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        if schema::write_verification_profile(&write)? != profile {
+            return Err(Error::HeadChanged);
+        }
+        {
+            let metadata = write.open_table(META)?;
+            if metadata
+                .get("project")?
+                .is_none_or(|value| value.value() != self.project().as_bytes())
+                || metadata.get("storage")?.as_ref().map(|value| value.value()) != Some(floor)
+            {
+                return Err(Error::HeadChanged);
+            }
+        }
+        {
+            let refs = write.open_table(REFS)?;
+            let current = refs
+                .get(branch)?
+                .map(|row| read_head(row.value()))
+                .transpose()?;
+            if current != current_head {
+                return Err(Error::HeadChanged);
+            }
+        }
+        Ok(write)
+    }
+
+    pub(super) fn set_inventory_branch(
+        &self,
+        branch: &str,
+        base: Option<ContentId>,
+        target: ContentId,
+        limits: MaintenanceLimits,
+    ) -> Result<VerificationReport> {
+        branch_name(branch)?;
+        working_branch(branch)?;
+        let start = Instant::now();
+        self.check_storage_health()?;
+        let read = self.db.begin_read()?;
+        let metadata = read.open_table(META)?;
+        crate::merge_store::project(&metadata, self)?;
+        let floor = metadata
+            .get("storage")?
+            .ok_or(Error::LegacyStorageReadOnly)?
+            .value()
+            .to_vec();
+        let refs = read.open_table(REFS)?;
+        let current = refs
+            .get(branch)?
+            .map(|row| read_head(row.value()))
+            .transpose()?;
+        match base {
+            None if current.is_some() => return Err(Error::BranchExists(branch.into())),
+            Some(_) if current.is_none() => return Err(Error::BranchMissing(branch.into())),
+            Some(id) if current != Some(Some(id)) => return Err(Error::HeadChanged),
+            _ => {}
+        }
+        drop(refs);
+        drop(metadata);
+        let report = crate::verification::verify_inventory_target(
+            &read,
+            self.project(),
+            target,
+            base,
+            limits,
+            start,
+        )?;
+        drop(read);
+        limits.deadline(start)?;
+        let write = self.inventory_writer(branch, current, Profile::InventoryDraft, &floor)?;
+        {
+            let mut refs = write.open_table(REFS)?;
+            if base.is_none() && refs.len()? >= limits.max_branches {
+                return Err(Error::Limit("inventory branches"));
+            }
+            refs.insert(branch, target.as_bytes().as_slice())?;
+        }
+        limits.deadline(start)?;
+        write.commit()?;
+        Ok(report)
+    }
+
     /// Explicitly transition an exact protected reference-event draft to the
     /// inventory profile. This is a one-time migration. Future ordinary
     /// repository operations remain subject to the inventory capability gate.
@@ -95,6 +189,9 @@ impl Repository {
             publication,
             Publication::RangeAdvance | Publication::RangeReceive
         );
+        if !receive {
+            working_branch(branch)?;
+        }
         let expected_profile = if transition {
             Profile::RefDraft
         } else {
@@ -181,33 +278,7 @@ impl Repository {
         let frames = StagedInventoryPack::open_frames(&staged_read)?;
         limits.deadline(start)?;
 
-        let mut write = self.db.begin_write()?;
-        write.set_durability(Durability::Immediate)?;
-        write.set_two_phase_commit(true);
-        if schema::write_verification_profile(&write)? != profile {
-            return Err(Error::HeadChanged);
-        }
-        {
-            let metadata = write.open_table(META)?;
-            if metadata
-                .get("project")?
-                .is_none_or(|value| value.value() != self.project().as_bytes())
-                || metadata.get("storage")?.as_ref().map(|value| value.value())
-                    != Some(floor.as_slice())
-            {
-                return Err(Error::HeadChanged);
-            }
-        }
-        {
-            let refs = write.open_table(REFS)?;
-            let current = refs
-                .get(branch)?
-                .map(|row| read_head(row.value()))
-                .transpose()?;
-            if current != current_head {
-                return Err(Error::HeadChanged);
-            }
-        }
+        let write = self.inventory_writer(branch, current_head, profile, &floor)?;
         crate::ref_namespace::ensure_model_write(&write, profile, revision.transaction)?;
         let transaction = revision.transaction.as_bytes().as_slice();
         let mut record = [0; 64];
@@ -234,13 +305,7 @@ impl Repository {
                     limits.deadline(start)?;
                     write.commit()?;
                 }
-                return Ok(Receipt {
-                    revision: endpoints.head,
-                    durability: "local-durable",
-                    attribution: "unattributed-draft",
-                    replayed: true,
-                    stats: WriteStats::default(),
-                });
+                return Ok(retained_receipt(endpoints.head));
             }
             if saved.is_some() {
                 return Err(Error::TransactionReused);
@@ -328,6 +393,25 @@ impl Repository {
         limits.deadline(start)?;
         write.commit()?;
         Ok(receipt)
+    }
+}
+
+fn working_branch(name: &str) -> Result<()> {
+    if name.starts_with("received/") {
+        return Err(Error::Invalid(
+            "received inventory references are read-only".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn retained_receipt(revision: ContentId) -> Receipt {
+    Receipt {
+        revision,
+        durability: "local-durable",
+        attribution: "unattributed-draft",
+        replayed: true,
+        stats: WriteStats::default(),
     }
 }
 

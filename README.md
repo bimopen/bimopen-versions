@@ -23,6 +23,8 @@ two trusted local copies. Omit `--dry-run` to advance the local branch
 or save divergent work on a separate branch for review.
 Find incoming branches with `bimv inventory branches LOCAL --received-only`
 and read their history with `bimv inventory log LOCAL --branch NAME`.
+You can [create a working branch or fast-forward](docs/PROJECT-ARTIFACTS.md#review-and-integrate-retained-revisions)
+to an already received revision without transferring the files again.
 An experimental [SSH watcher](docs/RESUMABLE-TRANSFER.md#follow-a-published-inventory-branch-over-ssh)
 can follow a published branch and retain incoming revisions for review.
 On transfer, the receiver checks history and file integrity. Design validation remains

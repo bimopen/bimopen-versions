@@ -199,6 +199,27 @@ fn pass(
         result["action"] = json!("already_received");
         return Ok(result);
     }
+    // A previous fetch may already have installed the exact closure.
+    // Reverify locally under the branch guard instead of rebuilding a pack.
+    if action == "fast_forward" {
+        match local.revision(head) {
+            Ok(_) => {
+                drop(local);
+                drop(peer);
+                let repo = InventoryRepository::open(&args.local)?;
+                if repo.project() != project {
+                    return Err(Error::HeadChanged);
+                }
+                limits.max_duration = remaining()?;
+                let receipt = repo.fast_forward(&args.branch, base, head, limits)?;
+                result["replayed"] = json!(receipt.replayed);
+                result["receipt"] = json!(receipt);
+                return Ok(result);
+            }
+            Err(Error::Missing(id)) if id == head => {}
+            Err(error) => return Err(error),
+        }
+    }
     drop(local);
     let endpoints = InventoryPackEndpoints { base, head };
     let mut pack_limits = crate::inventory_pack::LIMITS;
