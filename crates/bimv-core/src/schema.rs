@@ -326,7 +326,7 @@ macro_rules! profile_check {
                 ));
             }
         }
-        let profile = Profile::from_marker(marker.value())?.require_operational()?;
+        let profile = Profile::from_marker(marker.value())?;
         let mut names = $tx
             .list_tables()?
             .map(|table| table.name().to_owned())
@@ -341,10 +341,17 @@ macro_rules! profile_check {
     }};
 }
 pub(crate) fn read_profile(tx: &ReadTransaction) -> Result<Profile> {
+    read_verification_profile(tx)?.require_operational()
+}
+
+/// Read an exact recognized profile for closure verification. Operational
+/// readers and writers must still check that the profile is enabled.
+pub(crate) fn read_verification_profile(tx: &ReadTransaction) -> Result<Profile> {
     Ok(profile_check!(tx))
 }
+
 pub(crate) fn write_profile(tx: &crate::native_write::NativeWrite) -> Result<Profile> {
-    Ok(profile_check!(tx))
+    profile_check!(tx).require_operational()
 }
 
 #[cfg(test)]

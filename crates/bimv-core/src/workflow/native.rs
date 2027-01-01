@@ -208,7 +208,11 @@ fn capture_at(
     if plan.context().project != project {
         return Err(invalid("workflow plan belongs to another project"));
     }
-    let profile = schema::read_profile(tx)?;
+    let profile = if retained_event {
+        schema::read_verification_profile(tx)?
+    } else {
+        schema::read_profile(tx)?
+    };
     let required = match plan.inputs().kind() {
         Kind::Integration => matches!(profile, Profile::DagDraft | Profile::RefDraft),
         Kind::LinearReplay if retained_event => profile.has_ref_events(),

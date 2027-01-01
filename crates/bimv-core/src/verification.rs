@@ -148,7 +148,15 @@ impl Summary {
         b
     }
     fn decode(b: &[u8]) -> Result<Self> {
-        if let [kind @ (codec::BLOB | codec::REVISION | codec::MERGE_REVISION)] = b {
+        if let [
+            kind @ (codec::BLOB
+            | codec::REVISION
+            | codec::MERGE_REVISION
+            | codec::PROJECT_REVISION
+            | codec::PROJECT_DIRECTORY
+            | codec::PROJECT_ARTIFACT),
+        ] = b
+        {
             return Ok(Self::simple(*kind));
         }
         if b.len() != NODE_SUMMARY_BYTES || b[0] != codec::NODE {
@@ -203,10 +211,38 @@ impl crate::adapter::Clock for InventoryInspectionClock {
 
 type PinnedObjectTable = redb::ReadOnlyTable<&'static [u8], &'static [u8]>;
 
+#[derive(Clone, Copy)]
+enum InventoryVerification {
+    Disabled,
+    Committed,
+    Staged(crate::project_directory::InventoryPackEndpoints),
+}
+
+impl InventoryVerification {
+    fn accepts_inventory(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    fn revision_family(self) -> ExpectedKind {
+        if self.accepts_inventory() {
+            ExpectedKind::InventoryRevisionFamily
+        } else {
+            ExpectedKind::RevisionFamily
+        }
+    }
+
+    fn staged_endpoints(self) -> Option<crate::project_directory::InventoryPackEndpoints> {
+        match self {
+            Self::Staged(endpoints) => Some(endpoints),
+            _ => None,
+        }
+    }
+}
+
 struct Inspector<'a, T> {
     objects: T,
     alternate_objects: Option<PinnedObjectTable>,
-    provisional_inventory: Option<crate::project_directory::InventoryPackEndpoints>,
+    inventory: InventoryVerification,
     inventory_edges: u64,
     transactions: T,
     // Optional only in declared event formats; selected closures must enforce
@@ -289,7 +325,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
         let value = self
             .cached(id)?
             .ok_or_else(|| Error::Integrity("missing revision summary".into()))?;
-        if !ExpectedKind::RevisionFamily.accepts(value.kind)
+        if !self.inventory.revision_family().accepts(value.kind)
             || (value.kind == codec::MERGE_REVISION && !self.allow_merge)
         {
             return Err(Error::Integrity(
@@ -361,7 +397,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                         codec::PROJECT_REVISION
                             | codec::PROJECT_DIRECTORY
                             | codec::PROJECT_ARTIFACT
-                    ) && self.provisional_inventory.is_none()
+                    ) && !self.inventory.accepts_inventory()
                     {
                         return Err(Error::Integrity(
                             "inventory inspection is not enabled".into(),
@@ -520,7 +556,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                             if revision.project != self.report.project {
                                 return Err(Error::Integrity("foreign project revision".into()));
                             }
-                            if let Some(endpoints) = self.provisional_inventory
+                            if let Some(endpoints) = self.inventory.staged_endpoints()
                                 && endpoints.head == id
                                 && revision.parents.first() != Some(&endpoints.base)
                             {
@@ -537,7 +573,9 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                                 self.report.merge_revisions += 1;
                             }
                             self.report.revisions += 1;
-                            self.report.transactions += 1;
+                            if self.selected {
+                                self.report.transactions += 1;
+                            }
                             self.limits.counts(
                                 self.report.objects,
                                 self.report.branches,
@@ -574,7 +612,8 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>> Inspector<'_, T> {
                                     }
                                 }
                                 None if self
-                                    .provisional_inventory
+                                    .inventory
+                                    .staged_endpoints()
                                     .is_some_and(|endpoints| endpoints.head == id)
                                     && self.objects.get(id.as_bytes().as_slice())?.is_none() => {}
                                 None => {
@@ -906,7 +945,10 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     let mut inspector = Inspector {
         objects: tables.objects,
         alternate_objects,
-        provisional_inventory,
+        inventory: provisional_inventory.map_or(
+            InventoryVerification::Disabled,
+            InventoryVerification::Staged,
+        ),
         inventory_edges: 0,
         transactions: tables.transactions,
         ref_events: tables.ref_events,
@@ -949,7 +991,12 @@ pub(crate) fn verify_snapshot(
     start: Instant,
 ) -> Result<VerificationReport> {
     limits.deadline(start)?;
-    let profile = crate::schema::read_profile(tx)?;
+    let profile = crate::schema::read_verification_profile(tx)?;
+    let inventory = if profile == crate::schema::Profile::InventoryDraft {
+        InventoryVerification::Committed
+    } else {
+        InventoryVerification::Disabled
+    };
     let metadata = tx.open_table(META)?;
     if metadata.get("project")?.as_ref().map(|v| v.value()) != Some(project.as_bytes().as_slice()) {
         return Err(Error::Integrity("invalid repository project".into()));
@@ -967,7 +1014,7 @@ pub(crate) fn verify_snapshot(
         source_ref_events: None,
         objects,
         alternate_objects: None,
-        provisional_inventory: None,
+        inventory,
         inventory_edges: 0,
         transactions,
         ref_events: if profile.has_ref_events() {
@@ -999,7 +1046,7 @@ pub(crate) fn verify_snapshot(
         branch_name(name.value())
             .map_err(|_| Error::Integrity("invalid stored branch name".into()))?;
         if let Some(head) = read_head(head.value())? {
-            inspector.inspect(head, Some(ExpectedKind::RevisionFamily))?;
+            inspector.inspect(head, Some(inventory.revision_family()))?;
         }
     }
     for item in inspector.transactions.iter()? {
@@ -1019,13 +1066,19 @@ pub(crate) fn verify_snapshot(
             ));
         }
         let id = ContentId::from_bytes(bytes[32..].try_into().expect("length checked"));
-        inspector.summary_revision(id)?;
+        let summary = inspector.summary_revision(id)?;
         let value = inspector
             .objects
             .get(id.as_bytes().as_slice())?
             .ok_or(Error::Missing(id))?;
-        let revision = RevisionEnvelope::decode(value.value())?;
-        if revision.transaction() != transaction || revision.request().as_bytes() != &bytes[..32] {
+        let (revision_transaction, request) = if summary.kind == codec::PROJECT_REVISION {
+            let revision = crate::revision::ProjectInventoryRevision::decode_stored(value.value())?;
+            (revision.transaction, revision.request)
+        } else {
+            let revision = RevisionEnvelope::decode(value.value())?;
+            (revision.transaction(), revision.request())
+        };
+        if revision_transaction != transaction || request.as_bytes() != &bytes[..32] {
             return Err(Error::Integrity(
                 "transaction receipt references a different request".into(),
             ));
@@ -1590,6 +1643,99 @@ mod tests {
             Err(Error::Missing(id)) if id == ContentId::hash(&blob)
         ));
         assert_eq!(repository.head("main").unwrap(), Some(base));
+    }
+
+    #[test]
+    fn verifies_committed_inventory_only_under_its_profile_and_with_receipts() {
+        use crate::project_directory::{DirectoryEncodingLimits, ProjectDirectory};
+        use crate::revision::ProjectInventoryRevision;
+        use crate::schema::{Profile, REF_EVENTS};
+        use redb::ReadableDatabase;
+
+        let db = Database::builder()
+            .create_file(tempfile::tempfile().unwrap())
+            .unwrap();
+        let project = ProjectId::from_bytes([1; 16]);
+        let directory = ProjectDirectory::new(Vec::new(), 0, 0)
+            .unwrap()
+            .encode_native_object(DirectoryEncodingLimits {
+                max_entries: 0,
+                max_name_bytes: 0,
+                max_encoded_bytes: 64,
+            })
+            .unwrap();
+        let root = ContentId::hash(&directory);
+        let revision = ProjectInventoryRevision {
+            project,
+            transaction: TransactionId::from_bytes([1; 16]),
+            parents: Vec::new(),
+            directory_root: root,
+            request: ContentId::hash(b"request"),
+            message: "Initial inventory".into(),
+        };
+        let bytes = revision.encode_stored().unwrap();
+        let head = ContentId::hash(&bytes);
+        let write = db.begin_write().unwrap();
+        {
+            let mut metadata = write.open_table(META).unwrap();
+            metadata
+                .insert("project", project.as_bytes().as_slice())
+                .unwrap();
+            metadata
+                .insert("format", Profile::RefDraft.marker())
+                .unwrap();
+            let mut objects = write.open_table(OBJECTS).unwrap();
+            objects
+                .insert(root.as_bytes().as_slice(), directory.as_slice())
+                .unwrap();
+            objects
+                .insert(head.as_bytes().as_slice(), bytes.as_slice())
+                .unwrap();
+            write
+                .open_table(REFS)
+                .unwrap()
+                .insert("main", head.as_bytes().as_slice())
+                .unwrap();
+            write.open_table(TRANSACTIONS).unwrap();
+            write.open_table(REF_EVENTS).unwrap();
+        }
+        write.commit().unwrap();
+        let limits = MaintenanceLimits::default();
+        let verify = || verify_snapshot(&db.begin_read().unwrap(), project, limits, Instant::now());
+        assert!(
+            matches!(verify(), Err(Error::Integrity(message)) if message.contains("inventory inspection is not enabled"))
+        );
+
+        let write = db.begin_write().unwrap();
+        write
+            .open_table(META)
+            .unwrap()
+            .insert("format", Profile::InventoryDraft.marker())
+            .unwrap();
+        write.commit().unwrap();
+        assert!(
+            matches!(verify(), Err(Error::Integrity(message)) if message.contains("no transaction receipt"))
+        );
+
+        let receipt = [
+            revision.request.as_bytes().as_slice(),
+            head.as_bytes().as_slice(),
+        ]
+        .concat();
+        let write = db.begin_write().unwrap();
+        write
+            .open_table(TRANSACTIONS)
+            .unwrap()
+            .insert(
+                revision.transaction.as_bytes().as_slice(),
+                receipt.as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+        let report = verify().unwrap();
+        assert_eq!(report.objects, 2);
+        assert_eq!(report.revisions, 1);
+        assert_eq!(report.transactions, 1);
     }
 
     fn repo() -> (tempfile::TempDir, Repository) {

@@ -113,7 +113,7 @@ pub(crate) fn verify_ref_events(
 ) -> Result<RefVerificationReport> {
     generic.matches(tx, project)?;
     limits.deadline(start)?;
-    let profile = schema::read_profile(tx)?;
+    let profile = schema::read_verification_profile(tx)?;
     if !profile.has_ref_events() || !profile.has_dag() {
         return Err(invalid(
             "reference-event verification requires its exact native family",

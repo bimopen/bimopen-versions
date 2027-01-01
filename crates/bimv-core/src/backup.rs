@@ -90,6 +90,7 @@ const MAGIC_V3: &[u8; 8] = b"BVBACK\x03\0";
 const MAGIC_V4: &[u8; 8] = b"BVBACK\x04\0";
 const MAGIC_V5: &[u8; 8] = b"BVBACK\x05\0";
 const MAGIC_V6: &[u8; 8] = b"BVBACK\x06\0";
+const MAGIC_V7: &[u8; 8] = b"BVBACK\x07\0";
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupReport {
     pub project: ProjectId,
@@ -217,7 +218,12 @@ fn write_header(
     counts: ArchiveCounts,
 ) -> Result<()> {
     if profile.has_ref_events() {
-        encoder.write(MAGIC_V6)?;
+        let magic = if profile == crate::schema::Profile::InventoryDraft {
+            MAGIC_V7
+        } else {
+            MAGIC_V6
+        };
+        encoder.write(magic)?;
         encoder.write(&[profile.base_tag()])?;
     } else if profile.has_dag() {
         encoder.write(MAGIC_V5)?;
@@ -266,7 +272,13 @@ fn read_header(
             "legacy GitB backups cannot be opened by BIMopen Versions".into(),
         ));
     }
-    let profile = if magic == *MAGIC_V6 {
+    let profile = if magic == *MAGIC_V7 {
+        let profile = crate::schema::Profile::InventoryDraft;
+        if decoder.array::<1>()?[0] != profile.base_tag() {
+            return Err(Error::Integrity("unsupported inventory backup role".into()));
+        }
+        profile
+    } else if magic == *MAGIC_V6 {
         crate::schema::Profile::dag_from_tag(decoder.array::<1>()?[0])?.with_ref_events()?
     } else if magic == *MAGIC_V5 {
         crate::schema::Profile::dag_from_tag(decoder.array::<1>()?[0])?
@@ -1051,7 +1063,7 @@ mod wire_tests {
         }
     }
     #[test]
-    fn exact_old_eight_headers_and_new_four_role_headers_have_independent_vectors() {
+    fn archive_headers_have_independent_vectors() {
         let fixtures = [
             (
                 Profile::Draft,
@@ -1137,6 +1149,13 @@ mod wire_tests {
                 13,
                 "bef4e6dea70474e848796591e34604d55b71a759334aabf545662a71085c0f59",
             ),
+            (
+                Profile::InventoryDraft,
+                7,
+                Some(1),
+                3,
+                "5735beb6c60447237d40e8478817f5aedc6e917758cdda1c0a7fea39b842f96e",
+            ),
         ];
         for (profile, version, role, last, digest) in fixtures {
             let project = ProjectId::from_bytes([7; 16]);
@@ -1149,7 +1168,7 @@ mod wire_tests {
             for n in 1..=last {
                 expected.extend((n as u64).to_be_bytes());
             }
-            if version == 6 {
+            if profile.has_ref_events() {
                 expected.extend(14u64.to_be_bytes());
             }
             assert_eq!(ContentId::hash(&expected).to_string(), digest);
@@ -1189,17 +1208,21 @@ mod wire_tests {
                     [0; 2]
                 }
             );
-            assert_eq!(decoded.ref_events, if version == 6 { 14 } else { 0 });
+            assert_eq!(
+                decoded.ref_events,
+                if profile.has_ref_events() { 14 } else { 0 }
+            );
             assert_eq!(input.finish().unwrap().0, snapshot);
         }
     }
     #[test]
-    fn public_restore_rejects_unknown_families_before_payload_or_staging() {
+    fn public_restore_rejects_unavailable_families_before_payload_or_staging() {
         for profile in [
             Profile::RefDraft,
             Profile::RefJournal,
             Profile::RefRealization,
             Profile::RefCredentialLifecycle,
+            Profile::InventoryDraft,
         ] {
             let directory = tempfile::tempdir().unwrap();
             let source = directory.path().join("unavailable.backup");
@@ -1213,7 +1236,12 @@ mod wire_tests {
                 counts(),
             )
             .unwrap();
-            raw[6] = 7; // Unknown archive family, irrespective of its role/count bytes.
+            let expected = if profile == Profile::InventoryDraft {
+                "project inventory repository profile is not operational"
+            } else {
+                raw[6] = 8; // Unknown archive family, irrespective of its role/count bytes.
+                "unsupported backup profile"
+            };
             fs::write(&source, &raw).unwrap();
             let entries = || {
                 let mut paths: Vec<_> = fs::read_dir(directory.path())
@@ -1239,7 +1267,7 @@ mod wire_tests {
                 };
                 assert!(
                     matches!(error, Error::Integrity(ref message)
-                    if message == "unsupported backup profile"),
+                    if message == expected),
                     "unexpected failure for {profile:?}: {error}"
                 );
                 assert_eq!(fs::read(&source).unwrap(), raw);
@@ -1247,6 +1275,28 @@ mod wire_tests {
                 assert_eq!(entries(), before);
             }
         }
+    }
+
+    #[test]
+    fn inventory_header_rejects_wrong_role_and_truncated_event_count() {
+        let mut bytes = Vec::new();
+        write_header(
+            &mut encoder(&mut bytes),
+            Profile::InventoryDraft,
+            ProjectId::from_bytes([7; 16]),
+            counts(),
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_draft_backup_header(&mut bytes.as_slice(), MaintenanceLimits::default())
+                .unwrap()
+                .transactions,
+            17
+        );
+        let truncated = &bytes[..bytes.len() - 1];
+        assert!(read_header(&mut decoder(truncated, MaintenanceLimits::default())).is_err());
+        bytes[8] = Profile::RefJournal.base_tag();
+        assert!(read_header(&mut decoder(&bytes, MaintenanceLimits::default())).is_err());
     }
 
     #[test]
