@@ -4256,3 +4256,27 @@ receiver matched the expected object set. A missing README payload and
 a directory edge pointing to a blob were both rejected. This prototype
 measured closure and object reuse. It did not use the production codec,
 database, receive transaction or network.
+
+#### Experimental Rust directory encoding
+
+A release harness at `12a8fa8` exercised the standalone encoding
+without the native storage backend. The flat case contained 100,000
+entries named `report-NNNNNN.txt`. The grouped update encoded one
+directory of 1,000 reports and its parent with 100 child directories.
+Each comparison checked that exactly one entry changed. Each decode
+recovered the exact input directory. Numbers are medians of seven
+in-process observations per directory.
+
+| Directory | Encoded bytes | Encode | Decode | Compare |
+|---|---:|---:|---:|---:|
+| 100,000 report entries | 8,300,038 | 11.010 ms | 72.211 ms | 9.792 ms |
+| 1,000 report entries | 83,038 | 0.030 ms | 0.342 ms | 0.026 ms |
+| 100 child directories | 6,738 | 0.003 ms | 0.030 ms | 0.002 ms |
+
+The grouped update re-encoded 89,776 bytes of directory metadata.
+Each encoded entry includes the display name and its supplied key.
+The fixture used equal ASCII names and keys, synthetic content IDs,
+and no payload loads. The timers exclude content-ID calculation,
+compression, database I/O and network transfer. These measurements
+do not qualify the persistent format or establish a production
+directory size limit.
