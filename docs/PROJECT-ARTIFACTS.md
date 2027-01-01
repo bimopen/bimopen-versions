@@ -248,6 +248,14 @@ UTF-8 length can exceed the display length: 100 capital dotted I
 characters grow from 200 to 300 bytes. Both lengths need their own checks.
 This verifies the proposed algorithm against one reference version.
 The production Rust dependency and pinned Unicode version remain open.
+
+An offline Rust probe compared ICU4X casemap and normalizer 2.4.0 with
+the Unicode 16 reference on all 1,112,064 scalar inputs. The NFC, full
+default fold and NFC sequence differed on 49 inputs, all unassigned in
+Unicode 16. The cached library therefore cannot implement the Unicode 16
+key contract unmodified. This scalar comparison does not establish
+equivalence on multi-character sequences or qualify either dependency
+for production use.
 A native Linux ext4 probe created distinct entries for each of the
 case-only, composed-accent and sharp-S pairs that collide under the
 proposed key. It also read back exact UTF-8 filenames in Arabic, Chinese,
