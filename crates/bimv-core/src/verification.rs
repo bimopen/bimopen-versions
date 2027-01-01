@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod inventory_export;
 use crate::{
     ContentId, ElementId, Error, ProjectId, Repository, Result, RevisionEnvelope, TransactionId,
 };
@@ -955,9 +956,13 @@ fn verify_selected_objects_then<T: ReadableTable<&'static [u8], &'static [u8]>, 
     let mut inspector = Inspector {
         objects: tables.objects,
         alternate_objects,
-        inventory: provisional_inventory.map_or(InventoryVerification::Disabled, |scope| {
-            InventoryVerification::Staged(scope.endpoints)
-        }),
+        inventory: match provisional_inventory {
+            Some(scope) => InventoryVerification::Staged(scope.endpoints),
+            None if matches!(kind, ExpectedKind::Exact(codec::PROJECT_REVISION)) => {
+                InventoryVerification::Committed
+            }
+            None => InventoryVerification::Disabled,
+        },
         inventory_edges: 0,
         missing_inventory_root: provisional_inventory.and_then(|scope| scope.legacy_root),
         transactions: tables.transactions,

@@ -57,7 +57,7 @@ mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
 mod merge_tree;
 pub use merge_tree::{DirectoryTreeConflict, DirectoryTreeMerge, DirectoryTreeMergeLimits};
-mod pack;
+pub(crate) mod pack;
 pub use pack::{
     InventoryPackEndpoints, InventoryPackLimits, read_experimental_inventory_pack,
     write_experimental_inventory_pack,

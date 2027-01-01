@@ -434,6 +434,58 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
     let final_state = run(&["inventory", "inspect", path(&repository_path)], true);
     assert_eq!(final_state["parents"], serde_json::json!([base]));
     assert_eq!(final_state["head"], tip);
+    let exported = directory.path().join("exported.pack");
+    let export = run(
+        &[
+            "inventory-pack",
+            "export",
+            path(&repository_path),
+            path(&exported),
+            "--base",
+            &base,
+            "--head",
+            tip,
+        ],
+        true,
+    );
+    assert!(export["pack_bytes"].as_u64().unwrap() < 300_000);
+    let received = run(
+        &[
+            "inventory-pack",
+            "apply",
+            path(&restored_path),
+            path(&exported),
+            "main",
+            "--base",
+            &base,
+            "--head",
+            tip,
+        ],
+        true,
+    );
+    assert_eq!(
+        received["receipt"]["stats"]["objects_inserted"],
+        export["objects"]
+    );
+    assert_eq!(
+        run(&["inventory", "inspect", path(&restored_path)], true),
+        final_state
+    );
+    let refused = directory.path().join("wrong-base.pack");
+    run(
+        &[
+            "inventory-pack",
+            "export",
+            path(&repository_path),
+            path(&refused),
+            "--base",
+            &head_text,
+            "--head",
+            tip,
+        ],
+        false,
+    );
+    assert!(!refused.exists());
     for (key, bytes) in [
         ("report.bin", report.as_slice()),
         ("notes.md", b"Field notes".as_slice()),
@@ -444,7 +496,7 @@ fn explicit_transition_backs_up_and_restores_one_shared_history() {
             &[
                 "inventory",
                 "checkout",
-                path(&repository_path),
+                path(&restored_path),
                 path(&output),
                 "--path",
                 key,

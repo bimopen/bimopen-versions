@@ -311,7 +311,7 @@ impl Wire {
     }
 }
 
-fn visit_difference(
+pub(crate) fn visit_difference(
     base: &impl ReadableTable<&'static [u8], &'static [u8]>,
     head: &impl ReadableTable<&'static [u8], &'static [u8]>,
     limits: MaintenanceLimits,

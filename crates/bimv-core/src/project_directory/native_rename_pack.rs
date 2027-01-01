@@ -272,8 +272,8 @@ pub(super) fn pack_size(payload_bytes: u64, frames: usize) -> Result<u64> {
     // Pack header: magic, two content IDs, object count. Frame prefix:
     // content ID and payload byte length.
     (frames as u64)
-        .checked_mul(32 + 8)
-        .and_then(|size| size.checked_add(8 + 32 + 32 + 4))
+        .checked_mul(super::pack::FRAME_BYTES)
+        .and_then(|size| size.checked_add(super::pack::HEADER_BYTES))
         .and_then(|size| size.checked_add(payload_bytes))
         .ok_or(Error::Limit("inventory rename pack bytes"))
 }

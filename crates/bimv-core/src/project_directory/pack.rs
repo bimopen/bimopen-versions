@@ -5,8 +5,8 @@ use crate::{ContentId, Error, Result};
 use std::io::{ErrorKind, Read, Write};
 
 const MAGIC: &[u8; 8] = b"BIMVIPK\x01";
-const HEADER_BYTES: u64 = 8 + 32 + 32 + 4;
-const FRAME_BYTES: u64 = 32 + 8;
+pub(crate) const HEADER_BYTES: u64 = 8 + 32 + 32 + 4;
+pub(crate) const FRAME_BYTES: u64 = 32 + 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InventoryPackEndpoints {
@@ -41,15 +41,34 @@ pub fn write_experimental_inventory_pack(
         check_hash(id, bytes)?;
     }
 
+    write_inventory_pack_header(&mut writer, endpoints, count)?;
+    for &(id, bytes) in frames {
+        write_inventory_pack_frame(&mut writer, id, bytes)?;
+    }
+    Ok(())
+}
+
+// Both encoders validate ordering, hashes and limits before writing.
+pub(crate) fn write_inventory_pack_header(
+    writer: &mut impl Write,
+    endpoints: InventoryPackEndpoints,
+    count: u32,
+) -> Result<()> {
     writer.write_all(MAGIC)?;
     writer.write_all(endpoints.base.as_bytes())?;
     writer.write_all(endpoints.head.as_bytes())?;
     writer.write_all(&count.to_be_bytes())?;
-    for &(id, bytes) in frames {
-        writer.write_all(id.as_bytes())?;
-        writer.write_all(&(bytes.len() as u64).to_be_bytes())?;
-        writer.write_all(bytes)?;
-    }
+    Ok(())
+}
+
+pub(crate) fn write_inventory_pack_frame(
+    writer: &mut impl Write,
+    id: ContentId,
+    bytes: &[u8],
+) -> Result<()> {
+    writer.write_all(id.as_bytes())?;
+    writer.write_all(&(bytes.len() as u64).to_be_bytes())?;
+    writer.write_all(bytes)?;
     Ok(())
 }
 

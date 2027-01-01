@@ -612,8 +612,13 @@ Each JSON object specifies `input` (a local file), `path` (exact inventory
 keys), `name` (display name) and `identity` (artifact commitment). For an
 update, include `expected` with the current descriptor ID. Each batch
 accepts up to 64 files totaling at most 64 MiB in existing directories.
-Apply the completed pack once to advance the branch. Automatic discovery
-of working-directory changes and remote publication remain open.
+Apply the completed pack once to advance the branch. To transfer an already saved change between copies, use
+`bimv inventory-pack export REPO OUTPUT --base BASE --head HEAD` and apply
+the pack on the destination at BASE. Both revisions must be inventory
+revisions and BASE must be HEAD's sole parent. Export verifies both full
+closures from a pinned read and streams only the objects absent from BASE.
+Verification cost therefore still depends on retained history. Automatic
+working-directory discovery and remote publication remain open.
 
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter

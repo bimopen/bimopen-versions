@@ -15,6 +15,7 @@ mod inventory_apply;
 mod inventory_batch;
 mod inventory_browse;
 mod inventory_checkout;
+mod inventory_export;
 mod inventory_file;
 mod inventory_pack;
 mod inventory_prepare;
