@@ -6,6 +6,7 @@
 //! Neither local durability nor a valid signature is shared quorum admission.
 
 pub mod adapter;
+pub mod project_directory;
 
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod authority_store;

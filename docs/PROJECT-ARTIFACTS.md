@@ -129,6 +129,12 @@ and peak memory before choosing entry limits or an internal paging
 representation. The persistent encoding and portable name policy
 remain open.
 
+The core's in-memory directory type orders entries by caller-supplied
+keys, distinguishes directory from artifact targets and rejects
+duplicate keys and invalid single segments. It enforces caller-selected
+entry and name byte limits. The type does not generate portable keys,
+encode disk objects or publish revisions.
+
 ### Initial merge and compatibility rules
 
 - Derive a common ancestor from the project DAG. Compare only changed
