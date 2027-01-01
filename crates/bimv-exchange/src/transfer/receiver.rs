@@ -83,13 +83,13 @@ impl PreparedDelta {
     }
 }
 
-struct SceneBlocks<'a> {
+struct FixedBlocks<'a> {
     receiver: &'a Receiver,
     next: usize,
     block: Cursor<Vec<u8>>,
 }
 
-impl Read for SceneBlocks<'_> {
+impl Read for FixedBlocks<'_> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if output.is_empty() {
             return Ok(0);
@@ -105,7 +105,7 @@ impl Read for SceneBlocks<'_> {
                 .map_err(io::Error::other)?;
             if bytes.len() as u64 != chunk.length || ContentId::hash(&bytes) != chunk.hash {
                 return Err(io::Error::other(
-                    "cached scene block differs from the manifest",
+                    "cached transfer block differs from the manifest",
                 ));
             }
             self.block = Cursor::new(bytes);
@@ -286,7 +286,20 @@ impl Receiver {
         if !self.manifest.is_scene_set() {
             return Err(invalid("expected a retained scene set transfer"));
         }
-        Ok(SceneBlocks {
+        Ok(FixedBlocks {
+            receiver: self,
+            next: 0,
+            block: Cursor::new(Vec::new()),
+        })
+    }
+
+    /// Stream a retained inventory pack, checking each cached block on read.
+    /// The caller validates pack framing and inventory closure independently.
+    pub fn inventory_pack_blocks(&self) -> Result<impl Read + '_> {
+        if !self.manifest.is_inventory_pack() {
+            return Err(invalid("expected a retained inventory pack transfer"));
+        }
+        Ok(FixedBlocks {
             receiver: self,
             next: 0,
             block: Cursor::new(Vec::new()),
@@ -573,6 +586,11 @@ impl Receiver {
         self.owner.deadline.check()?;
         if self.manifest.is_scene_set() {
             return Err(invalid("scene set transfer requires scene unpacking"));
+        }
+        if self.manifest.is_inventory_pack() {
+            return Err(invalid(
+                "experimental inventory pack has no native publication route",
+            ));
         }
         // Native staging requires a real directory, under the caller's trusted
         // private staging policy. It is independent of the cache namespace.

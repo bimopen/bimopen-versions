@@ -557,6 +557,13 @@ the framing, endpoints and object IDs of an experimental pack. The
 command returns counts without opening a repository. The native
 experimental history reader can use retained legacy parents and
 externally supplied inventory envelopes in one pinned native read.
+
+The experimental carrier uses the existing fixed-block receiver. Its
+manifest binds the project and the exact base and head. A receiver can
+reopen the cache, receive missing blocks and stream frames into a
+disposable database with bounded reads. Successful framing and staging
+do not authorize native publication. The generic archive publication
+route refuses this experimental carrier.
 Archive reference rows preserve external paths and metadata as records;
 they do not automatically retain the referenced files. The [adapter
 contract](ADAPTER-CONTRACT.md), [opaque file workflow](OPAQUE-FILES.md) and

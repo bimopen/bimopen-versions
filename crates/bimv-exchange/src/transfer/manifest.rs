@@ -22,6 +22,7 @@ const DELTA_MAGIC: &[u8; 8] = b"GBDTMAN1";
 const EVENT_MAGIC: &[u8; 8] = b"GBETMAN1";
 const REPLICA_MAGIC: &[u8; 8] = b"GBRPMAN1";
 const SCENE_SET_MAGIC: &[u8; 8] = b"GBSCMAN1";
+const INVENTORY_PACK_MAGIC: &[u8; 8] = b"GBIPMAN1";
 pub const REPLICA_BLOCK_BYTES: usize = 1 << 20;
 const HEADER: usize = 106;
 const ROW: usize = 82;
@@ -61,6 +62,7 @@ enum Payload {
     Event { thin: bool },
     Replica,
     SceneSet,
+    InventoryPack,
 }
 impl Payload {
     fn from_profiles(exchange_profile: u8, backup_profile: u8) -> Result<Self> {
@@ -71,12 +73,13 @@ impl Payload {
             (0, 4) => Ok(Self::Event { thin: true }),
             (4, 0) => Ok(Self::Replica),
             (5, 0) => Ok(Self::SceneSet),
+            (super::inventory_pack::INVENTORY_PACK_PROFILE, 0) => Ok(Self::InventoryPack),
             _ => Err(invalid("unsupported transfer payload profile")),
         }
     }
 
     fn block_framed(self) -> bool {
-        matches!(self, Self::Replica | Self::SceneSet)
+        matches!(self, Self::Replica | Self::SceneSet | Self::InventoryPack)
     }
 
     fn minimum_chunks(self) -> usize {
@@ -90,6 +93,7 @@ impl Payload {
             Self::Event { .. } => EVENT_MAGIC,
             Self::Replica => REPLICA_MAGIC,
             Self::SceneSet => SCENE_SET_MAGIC,
+            Self::InventoryPack => INVENTORY_PACK_MAGIC,
         }
     }
 }
@@ -192,7 +196,7 @@ impl Coverage {
             (Payload::Archive { .. }, ChunkKind::Prefix) => {}
             (Payload::Archive { .. }, ChunkKind::Trailer) if chunk.length == 64 => {}
             (Payload::Archive { .. }, _) => return Err(invalid("invalid archive transfer frame")),
-            (Payload::Replica | Payload::SceneSet, _) => {
+            (Payload::Replica | Payload::SceneSet | Payload::InventoryPack, _) => {
                 unreachable!("fixed-block coverage is handled above")
             }
         }
@@ -242,6 +246,12 @@ impl Manifest {
     /// Whether this inventory carries a separately published revision scene set.
     pub fn is_scene_set(&self) -> bool {
         (self.exchange_profile, self.backup_profile) == (5, 0)
+    }
+
+    /// Whether this manifest carries an experimental inventory pack.
+    pub fn is_inventory_pack(&self) -> bool {
+        (self.exchange_profile, self.backup_profile)
+            == (super::inventory_pack::INVENTORY_PACK_PROFILE, 0)
     }
 
     pub fn validate(&self, limits: Limits) -> Result<()> {
@@ -794,7 +804,7 @@ pub(super) fn replica_native_limits(
     Ok(native)
 }
 
-fn block_inventory(total: u64, maximum: u64, limits: Limits) -> Result<Vec<Chunk>> {
+pub(super) fn block_inventory(total: u64, maximum: u64, limits: Limits) -> Result<Vec<Chunk>> {
     let count = usize::try_from(total.div_ceil(REPLICA_BLOCK_BYTES as u64))
         .map_err(|_| Error::Limit("transfer block count"))?;
     if total == 0

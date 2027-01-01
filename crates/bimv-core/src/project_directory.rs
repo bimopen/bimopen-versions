@@ -18,7 +18,11 @@ mod native_history;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_opaque;
 #[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+mod native_pack;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
 mod native_payload;
+#[cfg(all(feature = "native-store", not(target_family = "wasm")))]
+pub use native_pack::StagedInventoryPack;
 mod path_edit;
 pub use path_edit::{DirectoryPathEditLimits, DirectoryPathUpdate};
 mod merge_tree;

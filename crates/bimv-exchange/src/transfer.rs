@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded, resumable local transfer of canonical archives, model deltas and
 //! reference-event artifacts, and scene sets. Domain intake verifies the selected scope.
+mod inventory_pack;
 mod maintenance;
 mod manifest;
+pub use inventory_pack::{build_inventory_pack_manifest, read_inventory_pack_carrier};
 pub use maintenance::discovery::{
     CacheListReport, CacheObservation, CacheTransfer, DiscoveryLimits, MaintenanceObservation,
     MaintenancePhase, MaintenanceStatus, list_cache, list_cached_model_deltas,
