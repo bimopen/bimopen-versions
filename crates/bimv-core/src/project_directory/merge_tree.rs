@@ -157,7 +157,7 @@ pub(super) fn merge_trees(
         objects: Vec::new(),
         conflicts: Vec::new(),
     };
-    let root = planner.merge(base, ours, theirs, &mut Vec::new())?;
+    let root = planner.merge([Some(base), Some(ours), Some(theirs)], &mut Vec::new())?;
     if !planner.moves.is_empty() {
         return Err(Error::Invalid("unreachable cross-directory move".into()));
     }
@@ -224,6 +224,15 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
         }
     }
 
+    fn read_optional(&mut self, id: Option<ContentId>) -> Result<ProjectDirectory> {
+        match id {
+            Some(id) => self.read(id),
+            None => Ok(ProjectDirectory {
+                entries: Vec::new(),
+            }),
+        }
+    }
+
     fn has_moves(&self, path: &[String]) -> bool {
         use std::ops::Bound::{Included, Unbounded};
         self.moves
@@ -234,26 +243,28 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
 
     fn merge(
         &mut self,
-        base_id: ContentId,
-        ours_id: ContentId,
-        theirs_id: ContentId,
+        ids: [Option<ContentId>; 3],
         path: &mut Vec<String>,
     ) -> Result<Option<ContentId>> {
         // Cap recursion independently of caller-configured budgets.
         if path.len() > self.limits.max_depth.min(64) {
             return Err(Error::Limit("project directory merge depth"));
         }
-        if !self.has_moves(path) {
+        let resolving_move = self.has_moves(path);
+        let [base_id, ours_id, theirs_id] = ids;
+        if !resolving_move {
             if ours_id == theirs_id || theirs_id == base_id {
-                return Ok(Some(ours_id));
+                return Ok(ours_id);
             }
             if ours_id == base_id {
-                return Ok(Some(theirs_id));
+                return Ok(theirs_id);
             }
         }
-        let base = self.read(base_id)?;
-        let ours = self.read(ours_id)?;
-        let theirs = self.read(theirs_id)?;
+        // Missing directories are virtual empty trees, never stored objects.
+        // Keep the IDs optional so reusing a tree cannot invent an empty ID.
+        let base = self.read_optional(base_id)?;
+        let ours = self.read_optional(ours_id)?;
+        let theirs = self.read_optional(theirs_id)?;
         let conflict_count = self.conflicts.len();
         let mut changes = BTreeMap::new();
         if matches!(self.encoding, Encoding::Native(_)) {
@@ -280,20 +291,24 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
                     continue;
                 }
                 if self.has_moves(path) {
-                    let Some((template, b, o, t)) =
-                        directories(base.get(key), ours.get(key), theirs.get(key))
+                    let Some((template, children)) =
+                        directories([base.get(key), ours.get(key), theirs.get(key)])
                     else {
                         return Err(Error::Invalid(
-                            "cross-directory move requires existing parent directories".into(),
+                            "cross-directory move overlaps a file or incompatible directory names"
+                                .into(),
                         ));
                     };
-                    let result = self.merge(b, o, t, path)?;
+                    let result = self.merge(children, path)?;
                     path.pop();
-                    if let Some(id) = result {
-                        let mut entry = template.clone();
-                        entry.target = DirectoryTarget::Directory(id);
-                        changes.insert(key, Some(entry));
-                    }
+                    changes.insert(
+                        key,
+                        result.map(|id| {
+                            let mut entry = template.clone();
+                            entry.target = DirectoryTarget::Directory(id);
+                            entry
+                        }),
+                    );
                     continue;
                 }
                 path.pop();
@@ -302,9 +317,12 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
                 DirectoryMerge::Selected(entry) => entry.cloned(),
                 DirectoryMerge::Diverged { base, ours, theirs } => {
                     path.push(key.to_owned());
-                    let result = if let Some((template, b, o, t)) = directories(base, ours, theirs)
+                    let result = if ours.is_some()
+                        && theirs.is_some()
+                        && (base.is_some() || matches!(self.encoding, Encoding::Native(_)))
+                        && let Some((template, children)) = directories([base, ours, theirs])
                     {
-                        self.merge(b, o, t, path).map(|id| {
+                        self.merge(children, path).map(|id| {
                             id.map(|id| {
                                 let mut entry = template.clone();
                                 entry.target = DirectoryTarget::Directory(id);
@@ -344,14 +362,15 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
                 max_name_bytes: self.limits.encoding.max_name_bytes,
             },
         )?;
-        if merged == base {
-            return Ok(Some(base_id));
+        // A losing move must not leave new empty ancestors or resurrect
+        // a deleted folder. Existing empty directories remain representable.
+        if resolving_move && merged.entries().is_empty() && ids.contains(&None) {
+            return Ok(None);
         }
-        if merged == ours {
-            return Ok(Some(ours_id));
-        }
-        if merged == theirs {
-            return Ok(Some(theirs_id));
+        for (tree, id) in [base, ours, theirs].into_iter().zip(ids) {
+            if merged == tree && id.is_some() {
+                return Ok(id);
+            }
         }
         let encoding = DirectoryEncodingLimits {
             max_encoded_bytes: self
@@ -573,23 +592,22 @@ fn exact_move<'a>(
     }
 }
 
-fn directories<'a>(
-    base: Option<&'a DirectoryEntry>,
-    ours: Option<&'a DirectoryEntry>,
-    theirs: Option<&'a DirectoryEntry>,
-) -> Option<(&'a DirectoryEntry, ContentId, ContentId, ContentId)> {
-    let (base, ours, theirs) = (base?, ours?, theirs?);
-    if base.name() != ours.name() || base.name() != theirs.name() {
-        return None;
+fn directories(
+    entries: [Option<&DirectoryEntry>; 3],
+) -> Option<(&DirectoryEntry, [Option<ContentId>; 3])> {
+    let template = entries.iter().flatten().copied().next()?;
+    let mut ids = [None; 3];
+    for (slot, entry) in ids.iter_mut().zip(entries) {
+        let Some(entry) = entry else { continue };
+        if entry.name() != template.name() {
+            return None;
+        }
+        let DirectoryTarget::Directory(id) = entry.target() else {
+            return None;
+        };
+        *slot = Some(id);
     }
-    match (base.target(), ours.target(), theirs.target()) {
-        (
-            DirectoryTarget::Directory(b),
-            DirectoryTarget::Directory(o),
-            DirectoryTarget::Directory(t),
-        ) => Some((base, b, o, t)),
-        _ => None,
-    }
+    Some((template, ids))
 }
 
 #[cfg(test)]

@@ -637,14 +637,18 @@ the stored artifact identity, even after the payload changes. A conflict
 within one directory uses the original key and offers the complete renamed
 entry. The lower-level directory-only API can match only exact descriptors.
 
-For moves between existing directories, competing destinations, deletion
+For moves between directories, competing destinations, deletion
 or a concurrent edit at the original path produce one conflict at the
 original key. The CLI includes full key arrays in `ours_path` and
 `theirs_path` for these conflicts. A missing side represents deletion.
 For example, `--resolve '{"path":["source","model"],"choice":"ours"}'`
 keeps the local location and descriptor while preserving unrelated edits
-in all three folders. Occupied destinations, ambiguous moves and changes
-to the parent directory structure can block the operation.
+in all three folders. Missing parents are treated as empty during move
+resolution. Choosing the base can restore just the selected file under a
+deleted parent. Newly created destination folders left empty by a rejected
+move are omitted. Independent files added under the same new directory
+merge recursively. Occupied destinations, ambiguous moves, file versus
+directory collisions and incompatible parent names can block the operation.
 
 The check walks changed subtrees and caches verified descriptor identities
 under the shared read and input byte limits. It does not load file payloads

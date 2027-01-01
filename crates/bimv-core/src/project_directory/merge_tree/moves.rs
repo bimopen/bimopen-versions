@@ -178,14 +178,12 @@ impl<F: FnMut(ContentId, usize) -> Result<Vec<u8>>> Planner<'_, F> {
             if path.len() >= self.limits.max_depth.min(64) {
                 return Err(Error::Limit("project directory merge depth"));
             }
-            let [base, ours, theirs] = children.map(|id| match id {
-                Some(id) => self.read(id),
-                None => Ok(ProjectDirectory {
-                    entries: Vec::new(),
-                }),
-            });
+            let [base, ours, theirs] = children;
+            let base = self.read_optional(base)?;
+            let ours = self.read_optional(ours)?;
+            let theirs = self.read_optional(theirs)?;
             path.push(key.into());
-            self.index_moves([&base?, &ours?, &theirs?], path, index)?;
+            self.index_moves([&base, &ours, &theirs], path, index)?;
             path.pop();
         }
         Ok(())

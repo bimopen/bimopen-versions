@@ -208,3 +208,182 @@ fn move_against_delete_or_edit_honors_the_incoming_choice() {
         assert!(candidate.objects.is_empty());
     }
 }
+
+impl Fixture {
+    fn directory_at(
+        &self,
+        candidate: &DirectoryPathUpdate,
+        keys: &[&str],
+    ) -> Option<ProjectDirectory> {
+        let load = |id| {
+            let bytes = candidate
+                .objects
+                .iter()
+                .find(|(staged, _)| *staged == id)
+                .map(|(_, bytes)| bytes)
+                .or_else(|| self.objects.get(&id))
+                .expect("candidate's directory is available");
+            ProjectDirectory::decode_native_object(bytes, LIMITS.encoding).unwrap()
+        };
+        let mut directory = load(candidate.root);
+        for key in keys {
+            let DirectoryTarget::Directory(id) = directory.get(key)?.target() else {
+                return None;
+            };
+            directory = load(id);
+        }
+        Some(directory)
+    }
+}
+
+#[test]
+fn competing_moves_restore_only_the_selected_file_under_deleted_or_new_parents() {
+    let mut fixture = Fixture::default();
+    let model = artifact(b"model descriptor");
+    let obsolete = artifact(b"obsolete descriptor");
+    let notes = artifact(b"notes descriptor");
+    let source = fixture.directory(&[("model", model), ("obsolete", obsolete)]);
+    let base = fixture.directory(&[("source", DirectoryTarget::Directory(source))]);
+    let left = fixture.directory(&[("first", model)]);
+    let ours = fixture.directory(&[("new-left", DirectoryTarget::Directory(left))]);
+    let nested = fixture.directory(&[("second", model)]);
+    let right = fixture.directory(&[
+        ("level", DirectoryTarget::Directory(nested)),
+        ("notes", notes),
+    ]);
+    let theirs = fixture.directory(&[("new-right", DirectoryTarget::Directory(right))]);
+
+    let plan = ProjectDirectory::merge_native_trees(base, ours, theirs, LIMITS, |id, cap| {
+        fixture.load(id, cap)
+    })
+    .unwrap();
+    let DirectoryTreeMerge::Conflicts(conflicts) = plan else {
+        panic!("competing moves must require a choice");
+    };
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].path, ["source", "model"]);
+    assert_eq!(
+        conflicts[0].ours_path.as_deref().unwrap(),
+        ["new-left", "first"]
+    );
+    assert_eq!(
+        conflicts[0].theirs_path.as_deref().unwrap(),
+        ["new-right", "level", "second"]
+    );
+
+    for choice in [
+        DirectoryChoice::Base,
+        DirectoryChoice::Ours,
+        DirectoryChoice::Theirs,
+    ] {
+        let choices = BTreeMap::from([(vec!["source".into(), "model".into()], choice)]);
+        let plan = ProjectDirectory::resolve_native_trees(
+            base,
+            ours,
+            theirs,
+            LIMITS,
+            &choices,
+            |id, cap| fixture.load(id, cap),
+        )
+        .unwrap();
+        let DirectoryTreeMerge::Candidate(candidate) = plan else {
+            panic!("the exact move choice must resolve the conflict");
+        };
+        let model = Some(ContentId::hash(b"model descriptor"));
+        assert_eq!(
+            fixture.artifact_at(&candidate, &["source", "model"]),
+            if choice == DirectoryChoice::Base {
+                model
+            } else {
+                None
+            },
+        );
+        assert_eq!(
+            fixture.artifact_at(&candidate, &["new-left", "first"]),
+            if choice == DirectoryChoice::Ours {
+                model
+            } else {
+                None
+            },
+        );
+        assert_eq!(
+            fixture.artifact_at(&candidate, &["new-right", "level", "second"]),
+            if choice == DirectoryChoice::Theirs {
+                model
+            } else {
+                None
+            },
+        );
+        assert_eq!(
+            fixture.artifact_at(&candidate, &["new-right", "notes"]),
+            Some(ContentId::hash(b"notes descriptor")),
+        );
+        assert!(
+            fixture
+                .artifact_at(&candidate, &["source", "obsolete"])
+                .is_none()
+        );
+        assert_eq!(
+            fixture.directory_at(&candidate, &["source"]).is_some(),
+            choice == DirectoryChoice::Base,
+        );
+        assert_eq!(
+            fixture.directory_at(&candidate, &["new-left"]).is_some(),
+            choice == DirectoryChoice::Ours,
+        );
+        assert_eq!(
+            fixture
+                .directory_at(&candidate, &["new-right", "level"])
+                .is_some(),
+            choice == DirectoryChoice::Theirs,
+        );
+    }
+}
+
+#[test]
+fn competing_move_does_not_replace_a_file_at_the_destination_parent() {
+    let mut fixture = Fixture::default();
+    let model = artifact(b"model descriptor");
+    let unrelated = artifact(b"unrelated file");
+    let source = fixture.directory(&[("model", model)]);
+    let base = fixture.directory(&[("source", DirectoryTarget::Directory(source))]);
+    let left = fixture.directory(&[("first", model)]);
+    let ours = fixture.directory(&[("new-left", DirectoryTarget::Directory(left))]);
+    let right = fixture.directory(&[("second", model)]);
+    let theirs = fixture.directory(&[
+        ("new-left", unrelated),
+        ("new-right", DirectoryTarget::Directory(right)),
+    ]);
+    let choices = BTreeMap::from([(vec!["source".into(), "model".into()], DirectoryChoice::Ours)]);
+    assert!(
+        ProjectDirectory::resolve_native_trees(base, ours, theirs, LIMITS, &choices, |id, cap| {
+            fixture.load(id, cap)
+        },)
+        .is_err()
+    );
+}
+
+#[test]
+fn concurrent_creation_of_a_directory_merges_independent_files() {
+    let mut fixture = Fixture::default();
+    let base = fixture.directory(&[]);
+    let mut branch = |key: &str| {
+        let child = fixture.directory(&[(key, artifact(key.as_bytes()))]);
+        fixture.directory(&[("drawings", DirectoryTarget::Directory(child))])
+    };
+    let ours = branch("floor");
+    let theirs = branch("section");
+    let result = ProjectDirectory::merge_native_trees(base, ours, theirs, LIMITS, |id, cap| {
+        fixture.load(id, cap)
+    })
+    .unwrap();
+    let DirectoryTreeMerge::Candidate(candidate) = result else {
+        panic!("independent files should merge")
+    };
+    for key in ["floor", "section"] {
+        assert_eq!(
+            fixture.artifact_at(&candidate, &["drawings", key]),
+            Some(ContentId::hash(key.as_bytes()))
+        );
+    }
+}
