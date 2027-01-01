@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Antonio Sanna <atsanna@antoniosanna.dev>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use super::{MAX_MERGE_PARENTS, MAX_REVISION_MESSAGE_BYTES, message, validate_parents};
+use crate::{
+    ContentId, Error, ProjectId, Result, TransactionId,
+    codec::{Reader, put_bytes},
+};
+
+const PREFIX: &[u8] = b"BIMV-PROJECT-REVISION-EXPERIMENT\x01";
+
+/// Experimental project revision. The directory root is a content edge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectInventoryRevision {
+    pub project: ProjectId,
+    pub transaction: TransactionId,
+    pub parents: Vec<ContentId>,
+    pub directory_root: ContentId,
+    pub request: ContentId,
+    pub message: String,
+}
+
+impl ProjectInventoryRevision {
+    /// Encode a standalone experimental envelope for qualification fixtures.
+    pub fn encode_experimental(&self) -> Result<Vec<u8>> {
+        if self.parents.len() > 1 {
+            validate_parents(&self.parents)?;
+        }
+        if self.message.len() > MAX_REVISION_MESSAGE_BYTES {
+            return Err(Error::Integrity(
+                "oversized project revision message".into(),
+            ));
+        }
+        let mut bytes = PREFIX.to_vec();
+        bytes.extend_from_slice(self.project.as_bytes());
+        bytes.extend_from_slice(self.transaction.as_bytes());
+        bytes.push(self.parents.len() as u8);
+        for parent in &self.parents {
+            bytes.extend_from_slice(parent.as_bytes());
+        }
+        bytes.extend_from_slice(self.directory_root.as_bytes());
+        bytes.extend_from_slice(self.request.as_bytes());
+        put_bytes(&mut bytes, self.message.as_bytes());
+        Ok(bytes)
+    }
+
+    /// Parse the experimental envelope. A storage reader must separately
+    /// verify the exact project, parents and referenced directory closure.
+    pub fn decode_experimental(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::with_prefix(bytes, PREFIX)?;
+        let project = ProjectId::from_bytes(reader.array()?);
+        let transaction = TransactionId::from_bytes(reader.array()?);
+        let parent_count = usize::from(reader.array::<1>()?[0]);
+        if parent_count > MAX_MERGE_PARENTS {
+            return Err(Error::Integrity(
+                "invalid project revision parent count".into(),
+            ));
+        }
+        let parents = (0..parent_count)
+            .map(|_| reader.array().map(ContentId::from_bytes))
+            .collect::<Result<Vec<_>>>()?;
+        if parent_count > 1 {
+            validate_parents(&parents)?;
+        }
+        let directory_root = ContentId::from_bytes(reader.array()?);
+        let request = ContentId::from_bytes(reader.array()?);
+        let message = message(&mut reader)?.to_owned();
+        reader.finish()?;
+        Ok(Self {
+            project,
+            transaction,
+            parents,
+            directory_root,
+            request,
+            message,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::revision::{Revision, RevisionEnvelope};
+
+    #[test]
+    fn legacy_parent_keeps_exact_bytes_and_id() {
+        let project = ProjectId::from_bytes([1; 16]);
+        let request = ContentId::from_bytes([3; 32]);
+        let legacy = RevisionEnvelope::Linear(Revision {
+            project,
+            transaction: TransactionId::from_bytes([1; 16]),
+            parent: None,
+            root: None,
+            request,
+            message: "Legacy model".into(),
+        });
+        let legacy_bytes = legacy.encode().unwrap();
+        let parent = ContentId::hash(&legacy_bytes);
+        let mut transition = ProjectInventoryRevision {
+            project,
+            transaction: TransactionId::from_bytes([2; 16]),
+            parents: vec![parent],
+            directory_root: ContentId::from_bytes([9; 32]),
+            request,
+            message: "Enable project inventory".into(),
+        };
+        let encoded = transition.encode_experimental().unwrap();
+        let reopened = ProjectInventoryRevision::decode_experimental(&encoded).unwrap();
+        assert_eq!(reopened, transition);
+        assert_eq!(reopened.parents, [parent]);
+        assert_ne!(reopened.directory_root, parent);
+        let old = RevisionEnvelope::decode(&legacy_bytes).unwrap();
+        assert_eq!(old.encode().unwrap(), legacy_bytes);
+        assert_eq!(ContentId::hash(&old.encode().unwrap()), parent);
+        assert!(RevisionEnvelope::decode(&encoded).is_err());
+        assert!(ProjectInventoryRevision::decode_experimental(&legacy_bytes).is_err());
+        assert!(
+            ProjectInventoryRevision::decode_experimental(&encoded[..encoded.len() - 1]).is_err()
+        );
+        transition.parents.push(parent);
+        assert!(transition.encode_experimental().is_err());
+    }
+}
