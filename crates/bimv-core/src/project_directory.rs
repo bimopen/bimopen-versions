@@ -4,7 +4,7 @@
 //! In-memory directory entries for a multi-artifact project inventory.
 //! The caller supplies name keys from its selected portable path policy.
 
-use crate::{ContentId, Error, Result};
+use crate::{ContentId, Error, Result, adapter::OperationContext};
 
 /// The expected kind of the object reached by a directory entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -190,6 +190,44 @@ impl ProjectDirectory {
             right.next_if_eq(&key);
             Some((key, self.merge_entry(ours, theirs, key)))
         })
+    }
+
+    /// Walk every directory edge in key order and visit the artifact targets.
+    ///
+    /// The caller loads and verifies each directory by its exact ID and checks
+    /// each artifact target in the visitor. Every edge is charged to the
+    /// shared work budget, including repeated links to the same target.
+    pub fn visit_artifacts(
+        self,
+        max_depth: usize,
+        context: &mut OperationContext<'_>,
+        mut load_directory: impl FnMut(ContentId, &mut OperationContext<'_>) -> Result<Self>,
+        mut visit_artifact: impl FnMut(ContentId, &mut OperationContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        context.check()?;
+        let mut stack = vec![self.entries.into_iter()];
+        while let Some(entries) = stack.last_mut() {
+            let Some(entry) = entries.next() else {
+                stack.pop();
+                continue;
+            };
+            context.charge_work(1)?;
+            context.charge_edges(1)?;
+            match entry.target {
+                DirectoryTarget::Artifact(id) => visit_artifact(id, context)?,
+                DirectoryTarget::Directory(id) => {
+                    if stack.len() > max_depth {
+                        return Err(Error::Limit("project directory depth"));
+                    }
+                    stack
+                        .try_reserve(1)
+                        .map_err(|_| Error::Limit("project directory traversal stack"))?;
+                    let child = load_directory(id, context)?;
+                    stack.push(child.entries.into_iter());
+                }
+            }
+        }
+        context.check()
     }
 
     /// Resolve an artifact against this directory and its exact child targets.
@@ -394,6 +432,94 @@ mod tests {
             assert_eq!(decision, base.merge_entry(&ours, &theirs, key));
         }
         assert_eq!(base.merge_changes(&base, &base).next(), None);
+    }
+
+    #[test]
+    fn visits_typed_edges_and_counts_repeated_targets() {
+        use crate::adapter::{Clock, NeverCancelled, OperationLimits};
+        use std::time::Duration;
+
+        struct FixedClock;
+        impl Clock for FixedClock {
+            fn now(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        let child = ContentId::from_bytes([1; 32]);
+        let artifact = ContentId::from_bytes([2; 32]);
+        let build = |entries: &[(&str, DirectoryTarget)]| {
+            ProjectDirectory::new(
+                entries
+                    .iter()
+                    .map(|(key, target)| {
+                        DirectoryEntry::new((*key).into(), (*key).into(), *target).unwrap()
+                    })
+                    .collect(),
+                2,
+                64,
+            )
+            .unwrap()
+        };
+        let root = || {
+            build(&[
+                ("dir", DirectoryTarget::Directory(child)),
+                ("readme", DirectoryTarget::Artifact(artifact)),
+            ])
+        };
+        let load = |id, _: &mut OperationContext<'_>| {
+            assert_eq!(id, child);
+            Ok(build(&[("model", DirectoryTarget::Artifact(artifact))]))
+        };
+        let mut visited = Vec::new();
+        let mut context =
+            OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)
+                .unwrap();
+        root()
+            .visit_artifacts(1, &mut context, load, |id, _| {
+                visited.push(id);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(visited, [artifact, artifact]);
+
+        let mut context = OperationContext::new(
+            OperationLimits {
+                max_edges: 2,
+                ..OperationLimits::default()
+            },
+            &FixedClock,
+            &NeverCancelled,
+        )
+        .unwrap();
+        assert!(
+            root()
+                .visit_artifacts(1, &mut context, load, |_, _| Ok(()))
+                .is_err()
+        );
+        assert!(
+            root()
+                .visit_artifacts(
+                    0,
+                    &mut context,
+                    |_, _| panic!("over-depth load"),
+                    |_, _| Ok(())
+                )
+                .is_err()
+        );
+
+        let mut context =
+            OperationContext::new(OperationLimits::default(), &FixedClock, &NeverCancelled)
+                .unwrap();
+        assert!(matches!(
+            root().visit_artifacts(
+                1,
+                &mut context,
+                |_, _| { Err(Error::Integrity("missing directory".into())) },
+                |_, _| panic!("walk continued after missing object")
+            ),
+            Err(Error::Integrity(_))
+        ));
     }
 
     #[test]
